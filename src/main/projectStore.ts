@@ -1,3 +1,4 @@
+import { expertSelection } from '@shared/expert'
 import { normalizeIconData } from '@shared/iconImage'
 import { normalizeIconEmoji } from '@shared/iconEmoji'
 import { normalizeCompressionPrompt } from '@shared/summaryPrompt'
@@ -17,7 +18,7 @@ import { getAvailableProjectName, hasDuplicateProjectName } from '@shared/projec
 import { isProjectDirectoryId, isProjectStorageEntry } from './projectStorageEntries'
 import { parseResourceDirectories } from './resourceDirectories'
 import { DEFAULT_WORKSPACE_ICON, PROJECT_ICON_COLORS, PROJECT_ICON_NAMES } from '@shared/projectAppearance'
-import { normalizeCapabilityChoices, defaultCapabilities, defaultProjectSettings, defaultRestrictSubagents, parseCapabilities, serializeCapabilities, validateCapabilities } from '@shared/agentCapabilities'
+import { normalizeCapabilityChoices, defaultCapabilities, defaultProjectSettings, parseCapabilities, serializeCapabilities, validateCapabilities } from '@shared/agentCapabilities'
 import {
   compareProjects,
   DEFAULT_WORKSPACE_PROJECT_ID,
@@ -91,7 +92,7 @@ function requireProject(value: unknown, index: number): Project {
   if (!Array.isArray(sourceFolders) || sourceFolders.some(folder => typeof folder !== 'string' || !folder.trim())) {
     throw new Error(`Project ${index + 1} has an invalid format.`)
   }
-  const { icon_data, icon_emoji, model_config_id, model_parameter_preset_id, capabilities, restrict_subagents = defaultRestrictSubagents,
+  const { icon_data, icon_emoji, model_config_id, model_parameter_preset_id, capabilities,
     coding_mode = defaultProjectSettings.codingMode, compression_prompt, access_mode, sort_order, thread_order,
     skill_directories, tool_directories } = project
   if (sort_order !== undefined && (typeof sort_order !== 'number' || !Number.isSafeInteger(sort_order))) {
@@ -106,12 +107,12 @@ function requireProject(value: unknown, index: number): Project {
     modelConfigId: model_config_id,
     modelParameterPresetId: model_parameter_preset_id
   })
-  if (typeof restrict_subagents !== 'boolean') throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Invalid project subagent restriction.')
   if (typeof coding_mode !== 'boolean') throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Invalid project coding mode.')
   return {
     id: project.id,
     name: project.name,
     pinned: project.pinned,
+    ...(project.expert === undefined ? {} : { expert: expertSelection(project.expert) }),
     collapsed: project.collapsed,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
@@ -127,7 +128,6 @@ function requireProject(value: unknown, index: number): Project {
     toolDirectories: parseResourceDirectories(tool_directories),
     accessMode: validateProjectAccessMode(access_mode),
     capabilities: capabilities === undefined ? structuredClone(defaultCapabilities) : normalizeCapabilityChoices(parseCapabilities(capabilities)),
-    restrictSubagents: restrict_subagents,
     codingMode: coding_mode,
     compressionPrompt: normalizeCompressionPrompt(compression_prompt),
     prompt: validateProjectPrompt(project.prompt === undefined ? defaultProjectSettings.prompt : project.prompt)
@@ -249,10 +249,9 @@ export function serializeProjectStore(store: StoredProjects): { version: 0; proj
   return {
     version: store.version,
     projects: store.projects.map((project) => {
-      const { iconData, iconEmoji, modelConfigId, modelParameterPresetId, sortOrder, threadOrder, ...metadata } = project
+      const { iconData, iconEmoji, expert, modelConfigId, modelParameterPresetId, sortOrder, threadOrder, ...metadata } = project
       const stored = { ...metadata } as Record<string, unknown>
       delete stored.capabilities
-      delete stored.restrictSubagents
       delete stored.compressionPrompt
       delete stored.accessMode
       delete stored.codingMode
@@ -260,6 +259,7 @@ export function serializeProjectStore(store: StoredProjects): { version: 0; proj
       delete stored.toolDirectories
       return {
         ...stored,
+        ...(expert === undefined ? {} : { expert: expertSelection(expert) }),
         skill_directories: project.skillDirectories ?? [], tool_directories: project.toolDirectories ?? [],
         ...(iconData ? { icon_data: iconData } : {}),
         ...(iconEmoji ? { icon_emoji: iconEmoji } : {}),
@@ -267,7 +267,7 @@ export function serializeProjectStore(store: StoredProjects): { version: 0; proj
         ...(threadOrder !== undefined ? { thread_order: threadOrder } : {}),
         ...(project.accessMode && project.accessMode !== 'smart_approval'
           ? { access_mode: project.accessMode } : {}),
-        capabilities: serializeCapabilities(project.capabilities), restrict_subagents: project.restrictSubagents, coding_mode: project.codingMode, ...(project.compressionPrompt ? { compression_prompt: project.compressionPrompt } : {}),
+        capabilities: serializeCapabilities(project.capabilities), coding_mode: project.codingMode, ...(project.compressionPrompt ? { compression_prompt: project.compressionPrompt } : {}),
         ...(modelConfigId ? { model_config_id: modelConfigId } : {}),
         ...(modelConfigId && modelParameterPresetId !== undefined
           ? { model_parameter_preset_id: modelParameterPresetId }
@@ -316,7 +316,6 @@ async function initializeMissingStore(path: string): Promise<void> {
           toolDirectories: [],
           ...defaultProjectSettings,
           capabilities: structuredClone(defaultCapabilities),
-          restrictSubagents: defaultRestrictSubagents,
           createdAt: timestamp,
           updatedAt: timestamp
         }]
@@ -476,15 +475,16 @@ function validateProjectAccessMode(value: unknown): AgentAccessMode {
 }
 
 function projectCapabilities(request: ProjectCreateRequest) {
-  if (typeof request.restrictSubagents !== 'boolean') throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Invalid project subagent restriction.')
   if (typeof request.codingMode !== 'boolean') throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Invalid project coding mode.')
   let capabilities
+  let expert
   try {
     capabilities = normalizeCapabilityChoices(validateCapabilities(request.capabilities))
+    expert = expertSelection(request.expert)
   } catch {
     throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Invalid capability settings.')
   }
-  return { skillDirectories: parseResourceDirectories(request.skillDirectories), toolDirectories: parseResourceDirectories(request.toolDirectories), accessMode: validateProjectAccessMode(request.accessMode), compressionPrompt: normalizeCompressionPrompt(request.compressionPrompt), capabilities, restrictSubagents: request.restrictSubagents, codingMode: request.codingMode, prompt: validateProjectPrompt(request.prompt) }
+  return { expert, skillDirectories: parseResourceDirectories(request.skillDirectories), toolDirectories: parseResourceDirectories(request.toolDirectories), accessMode: validateProjectAccessMode(request.accessMode), compressionPrompt: normalizeCompressionPrompt(request.compressionPrompt), capabilities, codingMode: request.codingMode, prompt: validateProjectPrompt(request.prompt) }
 }
 
 async function resolveProjectName(name: unknown, projects: Project[], excludedProjectId?: string): Promise<string> {

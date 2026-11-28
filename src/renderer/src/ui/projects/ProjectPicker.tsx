@@ -83,7 +83,7 @@ export function ProjectPicker({
           <DropdownMenu.Separator className="ui-menu-separator" />
           <DropdownMenu.Item className="project-picker-item ui-menu-item ui-menu-item-row" onSelect={openCreateDialog}>
             <Plus size={15} />
-            <span>{t('project.create')}</span>
+            <span className="ui-truncate">{t('project.create')}</span>
           </DropdownMenu.Item>
         </DropdownMenuContent>
       </DropdownMenu.Portal>

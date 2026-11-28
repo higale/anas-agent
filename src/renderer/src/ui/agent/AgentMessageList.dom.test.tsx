@@ -10,6 +10,7 @@ import * as contentServiceModule from '../panels/contentServices'
 import { backgroundCleanupCompleted, backgroundCleanupStarted, backgroundTasksPendingError } from '@shared/backgroundCleanup'
 import { activityAtomsFromItems, ActivityGroupBuilder, isProcessAtom } from '@shared/activityView'
 import { projectRunActivityItems } from '@shared/agentTimeline'
+import { displayActivityPage } from '@shared/activityDisplay'
 import type { ActivityDirectoryInput } from '@shared/activityDirectory'
 import { notice } from '../notice'
 
@@ -384,6 +385,36 @@ describe('sleep countdown', () => {
     if (invalid === 'other-tool') run.tools[0].call.name = 'other-tool'
     render(<AgentMessageList {...props} activities={[run]} />)
     expect(screen.queryByRole('timer')).toBeNull()
+  })
+})
+
+describe('expert loading activity labels', () => {
+  it.each([
+    ['running', false], ['completed', false], ['running', true], ['completed', true]
+  ] as const)('shows requested IDs in the %s activity (subagent=%s)', (status, child) => {
+    const source = activity(status)
+    source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { ids: ['research', 'docs', 'research'] } },
+      startedAt: '2026-11-28T00:00:00.000Z', ...(status === 'completed' ? { completedAt: '2026-11-28T00:00:00.030Z' } : {}) }
+    source.models = [{ id: 'm', sequence: 0, status: 'completed', text: '', reasoning: '', toolCallIds: ['tool-1'], subagentId: child ? 'child' : undefined }]
+    if (child) {
+      source.tools[0].subagentId = 'child'
+      source.subagents = [{ id: 'child', name: 'Child', sequence: 0, status }]
+    }
+    const run = status === 'completed' ? displayActivityPage('thread', source) : source
+    const view = render(child ? <AgentSubagentPanel run={run} subagentId="child" />
+      : <AgentMessageList title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
+        followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    if (status === 'running') {
+      expect(group.querySelector('summary')).toHaveTextContent('agent.load_expert')
+      expect(group.querySelector('summary')).toHaveTextContent('research, docs')
+    }
+    expand(group)
+    const summary = view.container.querySelector('.agent-activity-tool > summary')!
+    expect(summary).toHaveTextContent('agent.load_expert')
+    expect(summary).toHaveTextContent('research, docs')
+    expect(summary.querySelector('code')).toBeNull()
+    if (status === 'completed') expect(summary).toHaveTextContent('30 ms')
   })
 })
 

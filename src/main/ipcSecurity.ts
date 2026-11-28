@@ -25,6 +25,7 @@ const applicationDataIpcPrefixes = [
   'projects:',
   'skills:',
   'subagents:',
+  'experts:',
   'tools:'
 ] as const
 

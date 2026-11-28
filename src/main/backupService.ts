@@ -28,7 +28,7 @@ import { createPreservationDirectory } from './recoveryData'
 import { readProjectStoreFile } from './projectStore'
 import type { RecoveryResetTarget } from '@shared/recovery'
 
-const requiredRestoreFiles = new Set(configFileNames.map((fileName) => `${configDirName}/${fileName}`))
+const requiredRestoreFiles = new Set(configFileNames.filter(file => file !== 'experts.json').map((fileName) => `${configDirName}/${fileName}`))
 const windowsReservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
 const maxBackupNameBytes = 96
 

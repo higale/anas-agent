@@ -1,3 +1,5 @@
+import { loadExpertSpec } from '../../runtime/expert'
+import { effectiveExpertConfiguration } from '@shared/expert'
 import { getAppSettings } from '../config/appConfig'
 import { getProject } from '../projectStore'
 import { withApplicationDataMutation } from '../applicationDataSnapshot'
@@ -60,12 +62,12 @@ export async function createConversationInstance(thread: AgentThread, database: 
     throw new Error('Native execution requires a run and its native result owner.')
   }
   const identity = { threadId: thread.id, runId: context.requestId }
-  const resources = await prepareAgentRuntimeResources(thread, database, config, { ...context,
+  const resourceContext: AgentResourceContext = { ...context,
     writeMemory: (scope, content, signal) => withApplicationDataMutation(async () => {
       const [settings, currentProject] = await Promise.all([getAppSettings(), getProject(thread.projectId)])
       signal?.throwIfAborted()
       const memory = database.memoryStore.preferences
-      if (!memory || settings.memoryMode !== 'foreground' || !currentProject.capabilities.memory) {
+      if (!memory || settings.memoryMode !== 'foreground' || !(resources?.capabilities.memory ?? currentProject.capabilities.memory)) {
         throw new ToolInputError('Foreground memory is disabled.')
       }
       const head = owner.store.readHead(thread.id)
@@ -87,20 +89,28 @@ export async function createConversationInstance(thread: AgentThread, database: 
       memory.writeForeground(target, content, thread.id, cursor)
     }),
     configuration: owner.configuration.getRunConfiguration(identity),
-    parentConfiguration: context.subagentCall ? owner.configuration.getRunConfiguration({
-      threadId: context.subagentCall.parentThreadId, runId: context.subagentCall.parentRunId }) : undefined,
+    parentConfiguration: context.subagentCall ? (() => {
+      const { parentThreadId: threadId, parentRunId: runId } = context.subagentCall
+      const base = owner.configuration.getRunConfiguration({ threadId, runId })
+      const state = owner.store.load(threadId)
+      return base ? effectiveExpertConfiguration(base, state?.runId === runId ? state.context.loadedExpert ?? [] : []) : undefined
+    })() : undefined,
     onConfigurationResolved: value => owner.configuration.resolveRunConfiguration(identity, value)
-  }, {
+  }
+  const resourceOptions = {
     project, persistent: true, prepareWorkspace: context.prepareWorkspace !== false, review: context.review,
     requestSubagentApproval: createConversationSubagentApproval(owner.store, { threadId: thread.id, runId: context.requestId })
-  })
-  const { workspace, resolveModel, requestSystemPrompt, activeSubagent, runConfiguration, capabilities, outputLanguage } = resources
+  }
+  const storedState = owner.store.load(thread.id)
+  let loadedExpert = storedState?.runId === context.requestId ? storedState.context.loadedExpert ?? [] : []
+  const resources = await prepareAgentRuntimeResources(thread, database, config, { ...resourceContext, loadedExpert }, resourceOptions)
+  const { workspace, resolveModel, activeSubagent, runConfiguration, capabilities, outputLanguage } = resources
   const operations = new ToolRunScope()
   const { refreshTools, catalog, tools, attachments, memory, includeRules, contextRuntime } = prepareConversationContext(thread, database, config, resources, context)
   const accessMode = createAgentAccessModeResolver(database, thread.id, context.subagentCall)
   const preparation: ConversationToolPreparationOptions = { runId: context.requestId, folders: workspace.trustedFolders,
     primaryFolder: workspace.primaryFolder, fileEditStore: database.fileEditStore, accessMode, directories: resources.approvalDirectories, signal: context.signal,
-    includeRules, definitions: [...catalog.definitions, ...(catalog.planning ? [planningToolSpec] : [])], review: context.review,
+    includeRules, definitions: [...catalog.definitions, ...(catalog.planning ? [planningToolSpec] : []), ...(resources.baseConfiguration.expert?.length ? [loadExpertSpec] : [])], review: context.review,
     ...(resources.commandShell && resources.shellCommandAuthorization ? { shell: { toolName: commandShellToolName(resources.commandShell.executable),
       analyzer: resources.shellCommandAuthorization, accessMode } } : {}) }
   const managedDefinitions = () => catalog.definitions.map(definition => createManagedToolRuntime(definition, {
@@ -118,7 +128,7 @@ export async function createConversationInstance(thread: AgentThread, database: 
   const observeContext = (status: AgentContextStatus) => {
     try { context.onContextStatus?.(status) } catch (error) { if (!observationErrors.length) observationErrors.push(error) }
   }
-  const modelOptions: ConversationModelExecutionOptions = { store: owner.store, resolveModel, systemPrompt: model => requestSystemPrompt(model).text,
+  const modelOptions: ConversationModelExecutionOptions = { store: owner.store, resolveModel, systemPrompt: model => resources.requestSystemPrompt(model).text,
     memoryWriteGeneration: model => resources.offersMemoryWrite(model) ? database.memoryStore.preferences?.generation() : undefined,
     tools, requiresTools: () => Boolean(context.review), maxModelCalls: activeSubagent ? 0 : config.settings.maxModelCallsPerRun,
     review: context.review, attachments, memory, rules: includeRules ? preparation : undefined,
@@ -151,15 +161,25 @@ export async function createConversationInstance(thread: AgentThread, database: 
       if (context.onContextStatus && state) observeContext(await contextRuntime.projectedStatus(conversationContextSource(state, owner.store)))
     },
     prepareModel: async (state, request, observer) => {
+      const nextLoaded = state.context.loadedExpert ?? []
+      if (JSON.stringify(nextLoaded) !== JSON.stringify(loadedExpert)) {
+        const next = await prepareAgentRuntimeResources(thread, database, config, { ...resourceContext,
+          configuration: resources.baseConfiguration, loadedExpert: nextLoaded }, resourceOptions)
+        Object.assign(capabilities, next.capabilities)
+        Object.assign(resources, next, { capabilities })
+        loadedExpert = [...nextLoaded]
+        preparation.shell = resources.commandShell && resources.shellCommandAuthorization ? {
+          toolName: commandShellToolName(resources.commandShell.executable), analyzer: resources.shellCommandAuthorization, accessMode } : undefined
+      }
       await refreshTools()
-      preparation.definitions = [...catalog.definitions, ...(catalog.planning ? [planningToolSpec] : [])]
+      preparation.definitions = [...catalog.definitions, ...(catalog.planning ? [planningToolSpec] : []), ...(resources.baseConfiguration.expert?.length ? [loadExpertSpec] : [])]
       definitions.splice(0, definitions.length, ...managedDefinitions())
       attachments.addArtifacts(database.listAttachmentsForThread(thread.id))
       return prepareModel(state, request, observer)
     }, afterModel: async () => ({ kind: 'complete' }),
     prepareTools: state => prepareConversationToolBatch(state, preparation),
     executeTool: (call, state, request, observer) => createConversationToolExecutor({ store: owner.store, definitions,
-      preparation, operations, planning: catalog.planning,
+      preparation, operations, planning: catalog.planning, expert: resources.baseConfiguration.expert,
       managed: owner.managed, persistFileChange: owner.persistFileChange })(call, state, request, observer), directions: owner.directions,
     completeResponse: context.review ? state => completeConversationReview(state, context.review!) : undefined,
     observeWaiting: (state, observer) => {

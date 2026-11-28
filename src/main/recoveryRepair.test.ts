@@ -24,13 +24,35 @@ async function fixture() {
   const data = join(root, 'data')
   await mkdir(join(data, 'config'), { recursive: true })
   await mkdir(join(data, 'db'))
-  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'models.json', 'mcp_servers.json', 'tools.json', 'skills.json']) {
+  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'experts.json', 'models.json', 'mcp_servers.json', 'tools.json', 'skills.json']) {
     await writeFile(join(data, 'config', file), await readFile(join(process.cwd(), 'data/config', file)))
   }
   return { root, data }
 }
 
 describe('field-level recovery', () => {
+  it('exposes damaged expert transactions and preserves them before clearing the startup blocker', async () => {
+    const { root, data } = await fixture()
+    const stage = join(data, 'experts', '.transaction')
+    await mkdir(stage, { recursive: true })
+    await writeFile(join(stage, 'transaction.json'), '{damaged')
+    await writeFile(join(stage, 'previous'), 'retained original manifest')
+    const plan = await inspectRecoveryRepair(data)
+    expect(plan.files.find(file => file.name === 'experts/.transaction')).toMatchObject({ path: stage, repairableFields: ['experts/.transaction'] })
+    await expect(repairRecoveryData(data, 'experts/.transaction', async () => { throw new Error('Preservation failed') })).rejects.toThrow('Preservation failed')
+    expect(await readFile(join(stage, 'previous'), 'utf8')).toBe('retained original manifest')
+    const result = await repairRecoveryData(data, 'experts/.transaction', () => preserveRecoveryData(data, join(root, 'preserved')))
+    expect(result.readyToRestart).toBe(true)
+    expect(await readFile(join(result.preservationPath!, 'data/experts/.transaction/previous'), 'utf8')).toBe('retained original manifest')
+    expect((await inspectRecoveryRepair(data)).files.find(file => file.name === 'experts/.transaction')?.repairableFields).toEqual([])
+    const { readExpertPackages } = await import('./expertPackages')
+    expect(await readExpertPackages(data)).toEqual([])
+  })
+  it('repairs expert management settings without reading or rewriting package definitions', () => {
+    const repaired = repairDocument('experts.json', { version: 0, order: ['reader'], disabled: ['reader'], external_directories: 'invalid' })
+    expect(repaired.value).toMatchObject({ version: 0, order: ['reader'], disabled: ['reader'], external_directories: [] })
+    expect(repairDocument('experts.json', repaired.value).fields).toEqual([])
+  })
   it('repairs an invalid project emoji without losing valid emoji or project settings', () => {
     const project = { id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Keep project', pinned: false, collapsed: true,
       createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z', sourceFolders: ['/keep/path'],
@@ -73,13 +95,13 @@ describe('field-level recovery', () => {
   it('salvages MCP discovery metadata without losing server connections or valid tool choices', () => {
     const tool = { name: 'mcp__alpha__lookup', description: 'Look up', input_schema: { type: 'object' } }
     const server = { id: 'alpha', name: 'Alpha', enabled: true, type: 'http', url: 'https://example.test/mcp',
-      timeout_ms: 30000, args: [], env: {}, tool_choices: { [tool.name]: false, another: true, broken: 'false' },
+      timeout_ms: 30000, args: [], env: {}, disabled_tools: [tool.name, 'another', false, '', tool.name],
       tool_catalog: { connection_key: 'a'.repeat(64), tools: [null, tool, { ...tool, name: 'bad', input_schema: null }, tool] } }
     const original = { version: 0, mcp_servers: [server] }
     const repaired = repairDocument('mcp_servers.json', original)
     const fixed = (repaired.value.mcp_servers as Record<string, unknown>[])[0]
-    expect(fixed).toEqual({ ...server, tool_catalog: { ...server.tool_catalog, tools: [tool] }, tool_choices: { [tool.name]: false, another: true } })
-    expect(repaired.fields).toEqual(['mcp_servers.json: mcp_servers[0].tool_catalog', 'mcp_servers.json: mcp_servers[0].tool_choices'])
+    expect(fixed).toEqual({ ...server, tool_catalog: { ...server.tool_catalog, tools: [tool] }, disabled_tools: [tool.name, 'another'] })
+    expect(repaired.fields).toEqual(['mcp_servers.json: mcp_servers[0].tool_catalog', 'mcp_servers.json: mcp_servers[0].disabled_tools'])
     expect(original.mcp_servers[0]).toBe(server)
     expect(server.tool_catalog.tools).toHaveLength(4)
     expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])

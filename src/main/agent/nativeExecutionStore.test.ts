@@ -48,6 +48,26 @@ function approval(): Extract<ExecutionApproval, { kind: 'tool' | 'effect_recover
 }
 
 describe('native message snapshots and incremental bodies', () => {
+  it.each(['completed', 'cancelled', 'failed'] as const)('persists additive expert loads across reopening and releases them when %s', outcome => {
+    const root = mkdtempSync(join(tmpdir(), 'anas-expert-state-')); roots.push(root)
+    const file = join(root, 'execution.sqlite'), first = database(file), store = new NativeExecutionStore(first)
+    begin(store); batch(store)
+    store.prepareTools(scope(store), [{ callId: 'left', args: {} }, { callId: 'right', args: {} }])
+    store.settleCall(scope(store), 'left', result('left-result', 'Loaded reader'), { loadedExpert: ['reader'] })
+    store.wait(scope(store), [{ ...approval(), callIds: ['right'] }])
+    first.close()
+    const reopened = new NativeExecutionStore(database(file, false))
+    expect(reopened.load('thread')!.phase).toBe('waiting')
+    expect(reopened.load('thread')!.context.loadedExpert).toEqual(['reader'])
+    reopened.resolveWait(scope(reopened), { approval: 'generation-1' }, () => {})
+    reopened.settleCall(scope(reopened), 'right', result('right-result', 'Loaded planner'), { loadedExpert: ['planner', 'reader'] })
+    expect(reopened.load('thread')!.context.loadedExpert).toEqual(['reader', 'planner'])
+    reopened.finishBatch(scope(reopened))
+    reopened.finish(scope(reopened), outcome, outcome === 'failed' ? 'Stopped' : undefined)
+    expect(reopened.load('thread')!.context.loadedExpert).toBeUndefined()
+    reopened.start({ threadId: 'thread', runId: 'next', expectedRevisionId: reopened.load('thread')!.revisionId, messages: [input('next-input', 'Next task')], context: context() })
+    expect(reopened.load('thread')!.context.loadedExpert).toBeUndefined()
+  })
   it('retains invalid numeric arguments across reopen without authorizing an effect', () => {
     const root = mkdtempSync(join(tmpdir(), 'anas-native-invalid-number-')); roots.push(root)
     const file = join(root, 'state.sqlite'), first = database(file)

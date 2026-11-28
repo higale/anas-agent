@@ -55,7 +55,7 @@ async function verifyCapabilities(launchApplication) {
     await expect(page.locator('[data-settings-tab="capabilities"]')).toHaveCount(0)
     await page.getByRole('button', { name: 'Back to app', exact: true }).click()
     const initialCatalogs = await page.evaluate(async id => ({
-      skills: await globalThis.gale.skills.get(id), tools: await globalThis.gale.tools.get(id)
+      skills: await globalThis.gale.skills.get({ projectId: id }), tools: await globalThis.gale.tools.get({ projectId: id })
     }), projectId)
     assert.equal(initialCatalogs.skills.skills.some(skill => skill.source === 'project'), false)
     assert.equal(initialCatalogs.tools.tools.some(tool => tool.source === 'project'), false)
@@ -104,7 +104,7 @@ async function verifyCapabilities(launchApplication) {
     assert.equal(resourcePreviews.cleared.includes('PROJECT_TOOL_DIRECTORY_MARKER'), false)
     assert.equal(resourcePreviews.cleared.includes('Project-local instructions.'), false)
     const isolated = await page.evaluate(async () => ({
-      global: await globalThis.gale.tools.get(), other: await globalThis.gale.tools.get('default-workspace')
+      global: await globalThis.gale.tools.get(), other: await globalThis.gale.tools.get({ projectId: 'default-workspace' })
     }))
     assert.equal(isolated.global.tools.some(tool => tool.source === 'project'), false)
     assert.equal(isolated.other.tools.some(tool => tool.source === 'project'), false)
@@ -123,7 +123,7 @@ async function verifyCapabilities(launchApplication) {
       const api = globalThis.gale
       for (const id of ['alpha', 'beta']) await api.config.saveMcpServer({ id, name: id + ' MCP', enabled: false,
         type: 'stdio', command: 'unused-fixture', args: [], env: {}, timeoutMs: 30000 })
-      const catalog = await api.skills.get(projectId)
+      const catalog = await api.skills.get({ projectId })
       await api.skills.updateAvailability(projectId, catalog.skills.find(skill => skill.name === 'user-guide').id,
         { userAvailable: true, modelAvailable: false })
     }, projectId)

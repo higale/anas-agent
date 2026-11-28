@@ -8,6 +8,7 @@ import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
 export const configDirName = 'config'
 export const settingsConfigFileName = 'settings.json'
 export const modelsConfigFileName = 'models.json'
+export const expertsConfigFileName = 'experts.json'
 export const subagentsConfigFileName = 'subagents.json'
 export const mcpServersConfigFileName = 'mcp_servers.json'
 export const customToolsConfigFileName = 'tools.json'
@@ -17,6 +18,7 @@ export const configFileNames = [
   settingsConfigFileName,
   modelsConfigFileName,
   subagentsConfigFileName,
+  expertsConfigFileName,
   mcpServersConfigFileName,
   customToolsConfigFileName,
   skillsConfigFileName

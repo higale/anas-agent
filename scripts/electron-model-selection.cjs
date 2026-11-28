@@ -6,7 +6,7 @@ const { basename, dirname, join } = require('node:path')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 const settingsDefaults = require('../data/config/settings.json')
-const { restrict_subagents, ...capabilityDefaults } = require('../data/config/capabilities.json')
+const capabilityDefaults = require('../data/config/capabilities.json')
 
 async function verifyModelSelection(launchApplication) {
   const root = await mkdtemp(join(tmpdir(), 'anas-model-selection-e2e-'))
@@ -62,7 +62,7 @@ async function verifyModelSelection(launchApplication) {
     await mkdir(join(profile, 'db/projects/default-workspace'), { recursive: true })
     await writeFile(join(profile, 'db/projects/default-workspace/project.json'), `${JSON.stringify({ version: 0, project: {
       id: 'default-workspace', name: 'Model selection test',
-      sourceFolders: [workspace], capabilities, restrict_subagents, advanced_settings: true,
+      sourceFolders: [workspace], capabilities, advanced_settings: true,
       coding_mode: false, prompt: '', createdAt: timestamp, updatedAt: timestamp
     } })}\n`)
     await writeFile(join(profile, 'db/projects/state.json'), JSON.stringify({ version: 0, storage_layout: 'project-directories', projects: [] }))

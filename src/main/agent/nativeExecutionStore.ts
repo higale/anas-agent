@@ -111,6 +111,7 @@ function validContext(context: ExecutionContext): ExecutionContext {
     if (observed !== undefined && (!observed || typeof observed !== 'object' || Array.isArray(observed)
       || Object.entries(observed).some(([id, value]) => !id || value !== true))) throw new Error('Invalid persisted background observation evidence.')
   }
+  if (context.loadedExpert !== undefined && (!Array.isArray(context.loadedExpert) || context.loadedExpert.some(id => typeof id !== "string" || !id))) throw new Error("Invalid loaded expert.")
   if (!Number.isSafeInteger(context.modelCalls) || context.modelCalls < 0 || !Array.isArray(context.todos)
     || context.threadModelCalls !== undefined && (!Number.isSafeInteger(context.threadModelCalls) || context.threadModelCalls < 0)
     || context.todos.some(todo => !todo || typeof todo.content !== 'string' || !['pending', 'in_progress', 'completed'].includes(todo.status))) {
@@ -223,6 +224,7 @@ function readAuthorization(value: unknown): ExecutionToolCall['authorization'] {
 function contextValue(context: ExecutionContext): unknown {
   validContext(context)
   return { model_calls: context.modelCalls, todos: context.todos,
+    ...(context.loadedExpert ? { loaded_expert: context.loadedExpert } : {}),
     ...(context.modelRecovery ? { model_recovery: { attempts: context.modelRecovery.attempts, reason: context.modelRecovery.reason,
       retry_at: context.modelRecovery.retryAt, ...(context.modelRecovery.inFlight === undefined ? {} : { in_flight: context.modelRecovery.inFlight }),
       ...(context.modelRecovery.feedback ? { feedback: context.modelRecovery.feedback } : {}) } } : {}),
@@ -264,6 +266,7 @@ function readContext(bytes: Uint8Array): ExecutionContext {
     ...(value.model_failure_boundaries === undefined ? {} : { modelFailureBoundaries: Object.fromEntries(Object.entries(value.model_failure_boundaries as Record<string, { message_id: string; model_request_failed: boolean }>).map(([id, value]) =>
       [id, { messageId: value?.message_id, modelRequestFailed: value?.model_request_failed }])) }),
     ...(value.model_request_failed === undefined ? {} : { modelRequestFailed: value.model_request_failed as boolean }),
+    ...(value.loaded_expert === undefined ? {} : { loadedExpert: value.loaded_expert as string[] }),
     modelCalls: value.model_calls as number, todos: value.todos as ExecutionContext['todos'],
     ...(value.observed_managed_calls === undefined ? {} : { observedManagedCalls: value.observed_managed_calls as Record<string, true> }),
     ...(value.observed_subagents === undefined ? {} : { observedSubagents: value.observed_subagents as Record<string, true> }),
@@ -711,7 +714,11 @@ export class NativeExecutionStore {
         throw new Error('The tool result does not answer this call.')
       }
       const prepared = this.prepareBody(result)
-      const updateBytes = update === undefined ? null : encodeExecutionValue(update)
+      if (update && Object.keys(update).some(key => !['todos', 'loadedExpert'].includes(key))) throw new Error('Invalid tool state update.')
+      const updateBytes = update === undefined ? null : encodeExecutionValue({
+        ...(update.todos === undefined ? {} : { todos: update.todos }),
+        ...(update.loadedExpert === undefined ? {} : { loaded_expert: update.loadedExpert })
+      })
       if (updateBytes) this.readToolStateUpdate(updateBytes)
       if (call.result_record_id) {
         if (call.result_record_id !== prepared.recordId || Boolean(updateBytes) !== Boolean(call.result_update_value)
@@ -722,7 +729,8 @@ export class NativeExecutionStore {
       this.database.prepare('UPDATE execution_calls SET result_record_id=?,result_update_value=? WHERE thread_id=? AND call_id=?')
         .run(prepared.recordId, updateBytes, scope.threadId, callId)
       if (updateBytes) {
-        const context = { ...readContext(head.context_value), ...this.readToolStateUpdate(updateBytes) }
+        const previous = readContext(head.context_value), changes = this.readToolStateUpdate(updateBytes)
+        const context = { ...previous, ...changes, ...(changes.loadedExpert ? { loadedExpert: [...new Set([...(previous.loadedExpert ?? []), ...changes.loadedExpert])] } : {}) }
         this.database.prepare('UPDATE execution_state SET context_value=? WHERE thread_id=?').run(encodeExecutionValue(contextValue(context)), scope.threadId)
       }
       return this.publish(scope, head.phase, [this.readBody({ record_id: prepared.recordId, message_id: result.id, value: prepared.bytes })])
@@ -861,6 +869,7 @@ export class NativeExecutionStore {
         || head.phase === 'model_result' && Boolean(head.response_record_id)
           && modelOutputWasTruncated(this.requireBody(scope.threadId, head.response_record_id!).value))
       else delete context.modelRequestFailed
+      delete context.loadedExpert
       // Entered operations have been drained by the executor. Preserve every
       // confirmed sibling result even when the remaining work was cancelled.
       const results = this.callRows(scope.threadId).flatMap(call => call.result_record_id ? [this.requireBody(scope.threadId, call.result_record_id)] : [])
@@ -1046,9 +1055,13 @@ export class NativeExecutionStore {
     return row
   }
   private readToolStateUpdate(bytes: Uint8Array): ExecutionToolStateUpdate {
-    const value = decodeExecutionValue(bytes) as ExecutionToolStateUpdate
-    if (!value || Object.keys(value).length !== 1 || !Object.hasOwn(value, 'todos')) throw new Error('Invalid tool state update.')
-    validContext({ modelCalls: 0, todos: value.todos })
+    const stored = decodeExecutionValue(bytes) as { todos?: ExecutionToolStateUpdate['todos']; loaded_expert?: string[] }
+    if (!stored || !Object.keys(stored).length || Object.keys(stored).some(key => !['todos', 'loaded_expert'].includes(key))) throw new Error('Invalid tool state update.')
+    const value: ExecutionToolStateUpdate = {
+      ...(stored.todos === undefined ? {} : { todos: stored.todos }),
+      ...(stored.loaded_expert === undefined ? {} : { loadedExpert: stored.loaded_expert })
+    }
+    validContext({ modelCalls: 0, todos: value.todos === undefined ? [] : value.todos, ...(value.loadedExpert === undefined ? {} : { loadedExpert: value.loadedExpert }) })
     return value
   }
   recordPosition(threadId: string, recordId: string): number | undefined {

@@ -32,7 +32,7 @@ interface McpServerRuntimeStatus {
   state: McpRuntimeState
   toolCount: number
   toolNames: string[]
-  toolChoices?: Record<string, boolean>
+  disabledTools?: string[]
   lastCheckedAt?: string
   lastError?: string
   lastStartedAt?: string
@@ -211,7 +211,7 @@ class McpServerRuntime {
           error: this.lastError
         }]
       : []
-    return asMcpToolLoadResult(this.server.enabled ? this.catalogDefinitions().filter(tool => this.server.toolChoices?.[tool.name] !== false) : [], loaded, errors)
+    return asMcpToolLoadResult(this.server.enabled ? this.catalogDefinitions().filter(tool => !this.server.disabledTools?.includes(tool.name)) : [], loaded, errors)
   }
 
   catalogDefinitions(): ToolDefinition[] {
@@ -223,7 +223,7 @@ class McpServerRuntime {
           const config = await getMcpRuntimeConfigSnapshot()
           if (!this.canUse() || this.stopping) throw new Error('MCP runtime is unavailable while stopping.')
           const current = config.servers.find(server => server.id === this.server.id)
-          if (!config.enabled || !current?.enabled || current.toolChoices?.[definition.name] === false) throw new Error(`MCP tool is disabled: ${definition.name}`)
+          if (!config.enabled || !current?.enabled || current.disabledTools?.includes(definition.name)) throw new Error(`MCP tool is disabled: ${definition.name}`)
           if (runtimeKey(current) !== key || this.configKey !== key) throw new Error(`MCP connection changed; refresh the tool catalog: ${definition.name}`)
           if (!current.toolCatalog?.tools.some(tool => tool.name === definition.name)) throw new Error(`此工具已不存在: ${definition.name} (${this.server.name})`)
         }
@@ -257,7 +257,7 @@ class McpServerRuntime {
       state: this.state,
       toolCount: this.catalog?.tools.length ?? 0,
       toolNames: this.catalog?.tools.map(tool => tool.name) ?? [],
-      toolChoices: this.server.toolChoices ?? {},
+      disabledTools: this.server.disabledTools ?? [],
       lastCheckedAt: this.lastCheckedAt,
       lastError: this.lastError,
       lastStartedAt: this.lastStartedAt,

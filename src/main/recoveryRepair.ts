@@ -1,7 +1,7 @@
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
-import { parseMcpToolCatalog, parseMcpToolChoices } from '@shared/mcpCatalog'
+import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
 import { compressionPromptError } from '@shared/summaryPrompt'
 import { requireDataVersion } from '@shared/dataVersion'
 import { UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN } from '@shared/uiPreferences'
@@ -14,7 +14,6 @@ import modelDefaults from '../../data/config/models.json'
 import subagentDefaults from '../../data/config/subagents.json'
 import skillsDefaults from '../../data/config/skills.json'
 import mcpDefaults from '../../data/config/mcp_servers.json'
-import capabilityDefaults from '../../data/config/capabilities.json'
 import { normalizeToolSettings } from '@shared/toolPackages'
 import toolsDefaults from '../../data/config/tools.json'
 import projectDefaultsDocument from '../../data/config/projects.json'
@@ -28,11 +27,15 @@ import { normalizeAppConfigSnapshot } from './config/appConfig'
 import type { RawAppConfig } from './config/rawAppConfig'
 import { parseProjectStore } from './projectStore'
 import { normalizeIconEmoji } from '@shared/iconEmoji'
+import { expertSelection } from '@shared/expert'
 import { normalizeSkillsConfig } from './skillsStore'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
 import { inspectProjectStorageRepair, repairProjectsForStartup, readRepairProjectDocument } from './recoveryProjectStorage'
 import { getInputHistoryFile, getProjectStoreFile } from './config/dataDir'
 import { validateExecutionStorageDirectory } from './executionStorageValidation'
+import { normalizeExpertPackageSettings } from '@shared/expertPackages'
+import expertDefaults from '../../data/config/experts.json'
+import { packageExists, repairExpertTransaction } from './expertPackages'
 
 const { version: _projectDefaultsVersion, ...projectDefaults } = projectDefaultsDocument
 type RecordValue = Record<string, unknown>
@@ -40,6 +43,7 @@ const isObject = (value: unknown): value is RecordValue => Boolean(value) && typ
 const projectCapabilityDefaults = serializeCapabilities(defaultCapabilities)
 const templates: Record<string, unknown> = {
   'settings.json': settingsDefaults,
+  'experts.json': expertDefaults,
   // Provider/model defaults belong to the bundled creation template, not the
   // user document written by writeRawModelsConfig.
   'models.json': { version: modelDefaults.version, providers: modelDefaults.providers },
@@ -135,6 +139,7 @@ class Repair {
 function validateConfig(file: string, value: RecordValue): void {
   requireDataVersion(value, file === 'subagents.json' ? 1 : 0, file)
   if (file === 'subagents.json') { normalizeSubagentPackageSettings(value); return }
+  if (file === 'experts.json') { normalizeExpertPackageSettings(value); return }
   if (file === 'skills.json') { normalizeSkillsConfig(value); return }
   if (file === 'tools.json') { normalizeToolSettings(value); return }
   const raw: RawAppConfig = {
@@ -183,11 +188,12 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       const path = `projects[${index}]`
       repair.fill(project, { pinned: false, collapsed: false, prompt: projectDefaults.prompt }, path)
       if (project.id === DEFAULT_WORKSPACE_PROJECT_ID && project.pinned !== false) repair.replace(project, 'pinned', false, `${path}.pinned`)
-      repair.fill(project, { ...projectDefaults, sourceFolders: [], restrict_subagents: capabilityDefaults.restrict_subagents }, path)
+      repair.fill(project, { ...projectDefaults, sourceFolders: [] }, path)
       if (compressionPromptError(project.compression_prompt)) repair.replace(project, 'compression_prompt', '', `${path}.compression_prompt`)
       if (project.access_mode !== undefined) repair.choice(project, 'access_mode', ['strict_approval', 'smart_approval', 'full_access'], 'smart_approval', path)
       repair.capabilities(project, projectCapabilityDefaults, path)
       try { normalizeIconEmoji(project.icon_emoji) } catch { repair.replace(project, 'icon_emoji', '', `${path}.icon_emoji`) }
+      try { expertSelection(project.expert) } catch { repair.replace(project, 'expert', expertSelection(undefined), `${path}.expert`) }
     }
     parseProjectStore(value)
   } else {
@@ -206,6 +212,8 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     } else if (file === 'subagents.json') {
       if ('subagents' in value) throw new Error('Subagent array configuration is no longer supported. Create or import Agent packages; the original configuration is retained.')
       repair.validated(value, templates[file] as RecordValue, normalizeSubagentPackageSettings)
+    } else if (file === 'experts.json') {
+      repair.validated(value, expertDefaults, normalizeExpertPackageSettings)
     } else if (file === 'models.json') {
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
         const path = `providers[${index}]`
@@ -260,10 +268,9 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
             repair.record(`${path}.tool_catalog`)
           }
         }
-        try { parseMcpToolChoices(server.tool_choices) } catch {
-          const choices = isObject(server.tool_choices) ? server.tool_choices : {}
-          repair.replace(server, 'tool_choices', Object.fromEntries(Object.entries(choices)
-            .filter(([name, enabled]) => name && typeof enabled === 'boolean')), `${path}.tool_choices`)
+        try { parseMcpDisabledTools(server.disabled_tools) } catch {
+          const names = Array.isArray(server.disabled_tools) ? server.disabled_tools : []
+          repair.replace(server, 'disabled_tools', [...new Set(names.filter(name => typeof name === 'string' && name))], `${path}.disabled_tools`)
         }
         // Connection endpoints and transport identity are not guessed.
         if (!['stdio', 'http', 'sse'].includes(server.type as string)) throw new Error(`${path}.type: cannot determine the transport; review or reset.`)
@@ -323,12 +330,17 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
   const documents = new Map<string, RecordValue>()
   for (const file of [...resettableConfigFiles, 'projects.json', ...recoverableAuxiliaryFiles] as const) {
     const auxiliary = recoverableAuxiliaryFiles.includes(file as typeof recoverableAuxiliaryFiles[number])
-    const path = file === 'config/assets/avatar-transform.json' ? join(root, 'config', 'assets')
+    const path = file === 'experts/.transaction' ? join(root, 'experts', '.transaction')
+      : file === 'config/assets/avatar-transform.json' ? join(root, 'config', 'assets')
       : file === 'projects.json' ? getProjectStoreFile(root)
         : file === 'input_history.json' ? getInputHistoryFile(root) : join(root, 'config', file)
     const status: RecoveryFileStatus = { name: file, path, repairableFields: [] }
     plan.files.push(status)
     try {
+      if (file === 'experts/.transaction') {
+        if (await packageExists(path)) status.repairableFields = ['experts/.transaction']
+        continue
+      }
       if (file === 'config/assets/avatar-transform.json') {
         const avatar = await inspectAvatarRepair(root)
         status.repairableFields = avatar.fields
@@ -343,7 +355,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
       if (!samePath(parent, dirname(path))) throw new Error('Linked configuration directories must be handled manually.')
       const before = file === 'projects.json' ? await readRepairProjectDocument(root) : await readRepairFile(path)
       // These optional stores are created by their owners when first needed.
-      if (before === undefined && auxiliary) continue
+      if (before === undefined && (auxiliary || file === 'experts.json')) continue
       if (before === undefined && file === 'projects.json') {
         await validateExecutionStorageDirectory(root, { requireEmptyConversations: true })
         await inspectMemoryWithoutProjects(root)
@@ -381,6 +393,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
 
 export async function repairRecoveryData(dataDir: string, file: RecoveryFile, preserve: () => Promise<string>): Promise<RecoveryRepairResult> {
   requireRecoveryFile(file)
+  if (file === 'experts/.transaction') return repairExpertTransaction(await realpath(dataDir), preserve)
   if (file === 'config/assets/avatar-transform.json') return repairAvatarData(await realpath(dataDir), preserve)
   const plan = await inspectRecoveryRepair(dataDir)
   const candidates = plan.candidates.filter((candidate) => candidate.file === file)

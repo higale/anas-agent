@@ -1,3 +1,4 @@
+import { ExpertSettings } from './ExpertSettings'
 import { useState, type DragEvent, type FormEvent, type RefObject } from 'react'
 import { PanelLeftOpen, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -279,7 +280,7 @@ export function SettingsScreen({
                 onClear={() => void onSaveSettings({ memoryModelId: null })}
                 onSelect={memoryModelId => onSaveSettings({ memoryModelId })} />
             </div>}
-            {(activeTab === 'subagents' || activeTab === 'tools') && <div className="ui-toolbar" ref={setPackageActionsTarget} />}
+            {(activeTab === 'subagents' || activeTab === 'tools' || activeTab === 'expert') && <div className="ui-toolbar" ref={setPackageActionsTarget} />}
             {activeTab === 'mcp' && <div className="ui-toolbar">
               <button className="ui-button" type="button" disabled={!config}
                 data-tooltip={t('settings.new_mcp_server')} onClick={() => void onAddMcpServer()}>
@@ -347,6 +348,7 @@ export function SettingsScreen({
               onUpdateEnvDraft={onUpdateEnvDraft}
             />
           )}
+          {config && <ExpertSettings actionsTarget={activeTab === 'expert' ? packageActionsTarget : null} sectionClass={sectionClass('expert', 'settings-workbench ui-workbench ui-grid-sidebar')} config={config} skills={skills} mcpStatus={mcpStatus} runtimeToolStatus={runtimeToolStatus} onConfigChange={onConfigChange} />}
           {activeTab === 'subagents' && (
             <SubagentSettings
               actionsTarget={packageActionsTarget}

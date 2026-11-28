@@ -8,6 +8,22 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
 
 describe('project Skill directory controls', () => {
+  it('labels expert directories independently and keeps offline references removable', async () => {
+    const remove = vi.fn()
+    const roots: SkillSnapshot['roots'] = [
+      { id: 'project', kind: 'project', name: 'Project', path: '/project/skills', shortcutAlias: 'project', available: true, removable: true },
+      { id: 'expert', kind: 'expert', name: 'Private', path: '/expert/skills', shortcutAlias: 'expert', available: false, removable: true, issue: 'not_found' }
+    ]
+    render(<ProjectSkillGroup source="expert" skills={{ roots, skills: [] }} onRemoveDirectory={remove} renderSkill={() => null} />)
+    const section = screen.getByRole('region', { name: '/expert/skills' })
+    expect(within(section).getByText('settings.skill_group_expert - Private')).toBeVisible()
+    expect(within(section).getByRole('button', { name: 'project.open_skills_folder' })).toBeDisabled()
+    expect(section).toHaveAccessibleDescription('settings.skill_root_not_found')
+    expect(screen.queryByRole('region', { name: '/project/skills' })).not.toBeInTheDocument()
+    await userEvent.click(within(section).getByRole('button', { name: 'project.remove_skill_directory' }))
+    expect(remove).toHaveBeenCalledWith('/expert/skills')
+  })
+
   it('keeps directory management available at zero skills', () => {
     const roots: SkillSnapshot['roots'] = [{ id: 'empty', kind: 'project', name: 'Empty', path: '/empty/.agents/skills', shortcutAlias: 'project', available: true, removable: true }]
     const remove = vi.fn()

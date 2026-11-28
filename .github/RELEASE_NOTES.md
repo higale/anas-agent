@@ -1,15 +1,17 @@
-## Anas v5.2.30
+## Anas v5.2.31
 
 ### 中文
 
-- 紧凑用量栏的刷新按钮在整行悬停或键盘聚焦时原位显示，为用量文字留出空间，并修复收起后残留焦点导致刷新图标不恢复的问题。
-- 项目图标支持拖放图片，以及表情符号与内置图标两种选择方式；表情支持离线中英文搜索、分类、键盘和鼠标滚轮操作，并内置彩色表情字体。
-- 内置图标补充菠萝与 House，形成一页 32 个图标；默认项目未定制时使用 House，保留已有图标、图片和表情选择。
-- 同步更新中英文使用说明及新增表情资源的许可证声明。
+- 新增专家：以独立目录和 `EXPERT.json` 管理能力组合，支持导入、外部目录引用、包内技能和工具，以及独立引用技能、工具总目录。模型通过可编辑 ID 调用 `load_expert` 按需加载，活动记录显示 ID，本轮结束后自动释放。
+- 项目与自定义子 Agent 独立选择专家。新任务按子 Agent 自身能力执行，取消项目能力上限，根项目允许启动的子 Agent 名单仍生效；已有任务保留冻结配置。加载专家时保留基础同名技能和工具，专家之间按本轮冻结顺序决定。
+- 完善专家自动保存、配置冲突检测、中断事务恢复与手动修复，保留外部修改和包内资源，并补齐操作失败提示；配置读取失败时直接进入恢复页面。
+- MCP 工具选择改用 `disabled_tools` 字符串数组，空列表表示全部启用。原 `tool_choices` 不再读取或迁移，升级后如需停用个别工具，请重新勾选。
+- 修复项目菜单中 Unicode 表情图标被拉伸及长名称溢出的问题，并同步中英文说明。
 
 ### English
 
-- The compact usage row reveals its refresh button in place when the row is hovered or receives keyboard focus, leaving more room for usage text. Fixed lingering focus keeping the refresh icon visible after collapsing the row.
-- Project icons now support image drag and drop, emoji, and built-in symbols. Emoji selection includes offline Chinese and English search, categories, keyboard and mouse-wheel navigation, and a bundled color emoji font.
-- Added Pineapple and House to complete a single page of 32 icons. The default project uses House when no icon is configured, while preserving existing icon, image, and emoji choices.
-- Updated Chinese and English instructions and license notices for the added emoji resources.
+- Added experts as standalone directories with `EXPERT.json`, package import, external directory references, packaged Skills and tools, and separately referenced Skill and tool directories. Models load experts on demand through editable IDs with `load_expert`; activity entries show IDs, and capabilities are released when the task ends.
+- Projects and custom subagents select experts independently. New subagent tasks use their own capabilities without the former project capability ceiling; the root project's allowed subagent list still applies, and existing tasks retain frozen configurations. Baseline Skills and tools keep priority on name conflicts, followed by the frozen expert order.
+- Improved expert autosave, configuration conflict detection, interrupted transaction recovery, and manual repair while preserving external edits and package resources, and added localized failure messages. Configuration read failures now open the recovery page directly.
+- MCP tool selection now uses a `disabled_tools` string array; an empty array enables all tools. The former `tool_choices` field is neither read nor migrated. After upgrading, reselect any tools that should remain disabled.
+- Fixed stretched Unicode emoji and overflowing long names in the project menu, and updated Chinese and English documentation.

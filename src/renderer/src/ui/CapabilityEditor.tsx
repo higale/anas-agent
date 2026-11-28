@@ -3,7 +3,7 @@ import { isPluginSkillId } from '@shared/pluginTools'
 import { PluginCapabilitySelection } from './plugins/PluginCapabilitySelection'
 import { setAllCustomTools, type ToolRoot } from '@shared/toolPackages'
 import { SubagentSelectionEditor, type SubagentSelectionProps } from './SubagentSelectionEditor'
-import { SubagentPackagePanel } from './subagent/SubagentPackagePanel'
+import { PackageCapabilityPanel } from './PackageCapabilityPanel'
 import { packageResourceKey } from '@shared/packageResourceSelection'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -39,37 +39,37 @@ interface Props {
   subagents?: SubagentSelectionProps['definitions']
   subagent?: boolean
   subagentId?: string
-  restrictSubagents?: boolean
+  expertId?: string
   disabled?: boolean
-  toolbarEnd?: ReactNode
+  additionalSections?: ReactNode
   projectSkills?: ProjectDirectoryControls
+  expertSkills?: ProjectDirectoryControls
   projectTools?: ProjectDirectoryControls
+  expertTools?: ProjectDirectoryControls
   onChange(value: AgentCapabilities): void
-  onEnableAll?(capabilities: AgentCapabilities): void
+  onSetAll?(capabilities: AgentCapabilities, checked: boolean): void
 }
 
-export function CapabilityEditor({ customTools: globalTools = [], customToolRoots, value: storedValue, skills: globalSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, restrictSubagents = false, disabled = false, toolbarEnd, projectSkills, projectTools, onChange: onValueChange, onEnableAll }: Props) {
+export function CapabilityEditor({ customTools = [], customToolRoots, value: storedValue, skills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, disabled = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
   const { t } = useTranslation()
   const [packageCatalog, setPackageCatalog] = useState<{ key: string; resources?: Awaited<ReturnType<typeof window.gale.config.subagentResources>>; error?: string }>()
-  const packageIds = subagent ? (subagentId ? `agent:${subagentId}` : '')
-    : restrictSubagents ? subagents.flatMap(a => a.id ? [a.id] : []).join(',') : ''
+  const packageIds = expertId ? `expert:${expertId}` : subagent && subagentId ? `agent:${subagentId}` : ''
   useEffect(() => {
     let active = true
     if (!packageIds) return
-    window.gale.config.subagentResources(subagent ? subagentId : undefined)
+    const request = expertId ? window.gale.experts.resources(expertId) : window.gale.config.subagentResources(subagentId!)
+    request
       .then(resources => { if (active) setPackageCatalog({ key: packageIds, resources }) })
       .catch(reason => { if (active) setPackageCatalog({ key: packageIds, error: String(reason) }) })
     return () => { active = false }
-  }, [packageIds, subagent, subagentId])
+  }, [packageIds, subagent, subagentId, expertId])
   const catalog = packageIds && packageCatalog?.key === packageIds ? packageCatalog : undefined
   const packageError = catalog?.error
-  const ownResources = subagent ? catalog?.resources : undefined
-  const resources = subagent ? undefined : catalog?.resources
-  const packageSelectionPending = Boolean(subagent && subagentId && !ownResources)
-  const skillSelectionPending = Boolean(projectSkills && (!globalSkills || (packageIds && !catalog?.resources)))
-  const customTools = [...globalTools, ...(resources?.tools ?? []).map(tool => ({ ...tool, rootName: t('settings.subagent_resource_source', { name: tool.rootName }) }))]
-  const skills = resources ? { ...globalSkills,
-    roots: [...(globalSkills?.roots ?? []), ...resources.skills.roots.map(root => ({ ...root, name: t('settings.subagent_resource_source', { name: root.name }) }))], skills: [...(globalSkills?.skills ?? []), ...resources.skills.skills.map(skill => ({ ...skill, rootName: t('settings.subagent_resource_source', { name: skill.rootName }) }))] } : globalSkills
+  const ownResources = catalog?.resources
+  const packageSelectionPending = Boolean(packageIds && !ownResources)
+  const skillDirectories = projectSkills ?? expertSkills
+  const skillDirectorySource = expertSkills ? 'expert' : 'project'
+  const skillSelectionPending = Boolean(skillDirectories && !skills)
   const { plugins, error: pluginsError } = usePlugins()
   const ordinaryTools = builtinToolCatalog.filter((tool) => tool.feature !== 'backgroundTools')
   const servers = new Map(mcpServers.map((server) => [server.id, server]))
@@ -89,7 +89,7 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
     const runtime = runtimeServers.get(server.id)
     const inactiveReason = !configuredIds.has(server.id) ? t('capabilities.deleted')
       : !server.enabled ? t('capabilities.globally_disabled')
-        : runtime?.lastError || (!runtime?.toolNames.some(name => runtime.toolChoices?.[name] !== false) ? t('capabilities.mcp_not_ready') : undefined)
+        : runtime?.lastError || (!runtime?.toolNames.some(name => !runtime.disabledTools?.includes(name)) ? t('capabilities.mcp_not_ready') : undefined)
     return {
       id: server.id, name: server.name, enabled: server.enabled, inactiveReason,
       selection: mcpServerSelection(value.mcp, server.id)
@@ -150,19 +150,19 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
   const isSkillGroupSelected = (items: readonly { id: string; unavailable?: boolean; loadError?: SkillSummary['loadError'] }[]) =>
     items.every(skill => skill.unavailable || skill.loadError || isSkillSelected(skill.id))
   function setSkillsSelected(items: readonly { id: string; source?: string; unavailable?: boolean; loadError?: SkillSummary['loadError'] }[], enabled: boolean, includeProject = false) {
-    const targets = items.filter(skill => !(skill.source === 'project' && projectSkills?.disabled)
+    const targets = items.filter(skill => !(skill.source === skillDirectorySource && skillDirectories?.disabled)
       && (!enabled || !(skill.unavailable || skill.loadError) || isSkillSelected(skill.id)))
     const selection = targets.reduce((selection, skill) => setSkillEnabled(selection, skills?.skills ?? [], skill.id, enabled), value.skills)
     onChange({ ...value, skills: includeProject ? { ...selection, project: enabled } : selection })
   }
   const bulkSkills = [...visibleSkills.filter(skill => skillRootIds.has(skill.rootId)), ...missingSkills]
-    .filter(skill => !('source' in skill && skill.source === 'project' && projectSkills?.disabled))
+    .filter(skill => !('source' in skill && skill.source === skillDirectorySource && skillDirectories?.disabled))
   const hasProjectSkillToggle = subagent && Boolean(skills?.roots.some(root => root.kind === 'project'))
   function renderSkill(skill: { id: string; name: string; description: string; unavailable: boolean; missing?: boolean; modelAvailable?: boolean; userAvailable?: boolean; source?: string; requiredTools?: string[]; dirPath?: string; loadError?: SkillSummary['loadError'] }) {
     const missing = skill.requiredTools?.filter(id => !value.pluginTools.includes(id)) ?? []
     const selected = isSkillSelected(skill.id)
-    const available = skill.source === 'project' || skill.modelAvailable !== false || (!subagent && skill.source !== 'subagent' && skill.userAvailable !== false)
-    const projectControls = skill.source === 'project' ? projectSkills : undefined
+    const available = skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable !== false || (!subagent && skill.source !== 'subagent' && skill.userAvailable !== false)
+    const directoryControls = skill.source === skillDirectorySource ? skillDirectories : undefined
     const inactiveReason = [skill.missing && t('capabilities.deleted'),
       skill.loadError && [t(`settings.skill_issue_${skill.loadError.code}`, { name: skill.loadError.name, expected: skill.loadError.expected }), skill.loadError.detail].filter(Boolean).join('\n'),
       skill.unavailable && !skill.missing && !skill.loadError && t('capabilities.inactive'),
@@ -171,7 +171,7 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
     return <div className="ui-field-stack" key={skill.id}>
       <div className="ui-capability-resource">
         <CheckboxField className="ui-checkbox-field-inline" checked={selected} aria-label={skill.name}
-          disabled={skillSelectionDisabled || projectControls?.disabled || (skill.unavailable && !selected)}
+          disabled={skillSelectionDisabled || directoryControls?.disabled || (skill.unavailable && !selected)}
           onChange={checked => setSkill(skill.id, checked)} inactiveReason={inactiveReason} tooltip={[skill.description, skill.dirPath].filter(Boolean).join('\n')}
           label={<>{skill.name}<SkillDescriptionWarning description={skill.description} /></>} />
         {skill.missing && <button type="button" className="ui-icon-button" disabled={skillSelectionDisabled}
@@ -199,7 +199,7 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
         if (keys.size) next[group].package = Object.fromEntries([...keys].map(key => [key, checked]))
       }
     }
-    if (checked && onEnableAll) onEnableAll(next)
+    if (onSetAll) onSetAll(next, checked)
     else onChange(next)
   }
   return (
@@ -211,7 +211,7 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
             <button type="button" className="ui-button ui-button-compact" disabled={packageSelectionPending} onClick={() => setAll(true)}>{t('settings.capabilities_enable_all')}</button>
             <button type="button" className="ui-button ui-button-compact" disabled={packageSelectionPending} onClick={() => setAll(false)}>{t('settings.capabilities_disable_all')}</button>
           </div>
-          {packageError && <p role="alert" className="ui-status-danger">{packageError}</p>}{toolbarEnd}
+          {packageError && <p role="alert" className="ui-status-danger">{packageError}</p>}
         </div>
         <div className="ui-grid-auto">
           {orderedGroups.map((group) => {
@@ -238,8 +238,10 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
             </div>
           })}
         </div>
+        {additionalSections}
         <CustomToolSelectionEditor value={value.customTools} tools={customTools} roots={customToolRoots} subagent={subagent}
-          backgroundTools={value.backgroundTools} projectTools={projectTools} disabled={disabled} onChange={customTools => onChange({ ...value, customTools })} />
+          backgroundTools={value.backgroundTools} projectTools={projectTools} expertTools={expertTools}
+          selectionPending={Boolean(expertTools && !customToolRoots)} disabled={disabled} onChange={customTools => onChange({ ...value, customTools })} />
         {mcpGroups.length > 0 && <div className="ui-form-section ui-form-section-divided">
           <CapabilitySection label={t('settings.capability_mcp')}
             mode={value.mcp.mode ?? (value.mcp.defaultMode === 'all' && !value.mcp.servers.length ? 'all' : 'custom')}
@@ -263,12 +265,12 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
             selectionDisabled={skillSelectionDisabled || (!bulkSkills.length && !hasProjectSkillToggle)}
             onSelectionChange={checked => setSkillsSelected(bulkSkills, checked, hasProjectSkillToggle)}
             onChange={mode => onChange({ ...value, skills: { ...value.skills, mode: mode === 'all' ? 'default' : mode } })}
-            actions={projectSkills && <ProjectDirectoryAddButton kind="skill" onAddDirectories={projectSkills.onAddDirectories} disabled={disabled || projectSkills.disabled} />}
+            actions={skillDirectories && <ProjectDirectoryAddButton kind="skill" onAddDirectories={skillDirectories.onAddDirectories} disabled={disabled || skillDirectories.disabled} />}
             countSuffix={projectSkillsSelected && <> + {t('settings.skill_group_project')}</>}
             reason={skillWarning ? t('settings.subagent_skills_require_file_read') : undefined}>
             <div className="ui-capability-list">
                 {skillSourceGroups((skills?.roots ?? []).filter(root => root.kind !== 'plugin'), t).map((group) => {
-                  if (projectSkills && group.id === 'project') return null
+                  if (skillDirectories && group.id === skillDirectorySource) return null
                   if (subagent && group.id === 'project') return <CheckboxField key={group.id}
                       checked={Boolean(projectSkillsSelected)}
                       label={<span className="ui-row"><span>{t('capabilities.project_skills')}</span></span>}
@@ -301,14 +303,14 @@ export function CapabilityEditor({ customTools: globalTools = [], customToolRoot
                   <div className="ui-grid-auto">{missingSkills.map(renderSkill)}</div>
                 </CapabilityResourceGroup>}
                 {!skills && <small>{t('capabilities.loading')}</small>}
-                {projectSkills && <ProjectSkillGroup skills={skills} disabled={disabled || projectSkills.disabled}
+                {skillDirectories && <ProjectSkillGroup source={skillDirectorySource} skills={skills} disabled={disabled || skillDirectories.disabled}
                   isAllSelected={isSkillGroupSelected} onSelectionChange={value.skills.mode === 'custom' ? setSkillsSelected : undefined} selectionDisabled={skillSelectionDisabled}
-                  onRemoveDirectory={projectSkills.onRemoveDirectory}
+                  onRemoveDirectory={skillDirectories.onRemoveDirectory}
                   renderSkill={skill => renderSkill({ ...skill, unavailable: Boolean(skill.loadError) })} />}
             </div>
           </CapabilitySection>
         </div>
-        {ownResources && <SubagentPackagePanel resources={ownResources} value={value} onChange={onChange} />}
+        {ownResources && <PackageCapabilityPanel resources={ownResources} value={value} onChange={onChange} />}
       </div>
     </fieldset>
   )

@@ -15,11 +15,11 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
   const { t } = useTranslation()
   const runtime = status?.servers.find(server => server.id === id)
   const catalog = status?.loaded.find(server => server.id === id)
-  const [pendingChoices, setPendingChoices] = useState<Record<string, boolean>>()
+  const [pendingDisabledTools, setPendingDisabledTools] = useState<string[]>()
   const choicesPending = useRef(false)
   const [pendingAction, setPendingAction] = useState(false)
   const actionPending = useRef(false)
-  const choices = pendingChoices ?? runtime?.toolChoices ?? {}
+  const disabledTools = pendingDisabledTools ?? runtime?.disabledTools ?? []
   const names = catalog?.toolNames ?? []
   const starting = runtime?.state === 'starting' || runtime?.state === 'recovering'
   const running = runtime?.state === 'ready'
@@ -36,10 +36,15 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
   async function setTools(names: string[], enabled: boolean) {
     if (choicesPending.current) return
     choicesPending.current = true
-    setPendingChoices({ ...choices, ...Object.fromEntries(names.map(name => [name, enabled])) })
+    const next = new Set(disabledTools)
+    for (const name of names) {
+      if (enabled) next.delete(name)
+      else next.add(name)
+    }
+    setPendingDisabledTools([...next])
     try { await window.gale.mcp.setToolsEnabled(id, names, enabled) }
     catch (error) { notice.error(t('settings.failed_save_mcp_tools'), { description: errorDetail(error) }) }
-    finally { choicesPending.current = false; setPendingChoices(undefined) }
+    finally { choicesPending.current = false; setPendingDisabledTools(undefined) }
   }
   return <>
     <div className="ui-row">
@@ -53,14 +58,14 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
     <div className="ui-field-stack">
       <div className="ui-row">
         <strong>{t('settings.tools_page')}</strong>
-        {catalog && <span className="ui-muted">{names.filter(name => choices[name] !== false).length}/{names.length}</span>}
-        {names.length > 0 && <CapabilityGroupActions allSelected={names.every(name => choices[name] !== false)}
-          busy={Boolean(pendingChoices)} onChange={enabled => void setTools(names, enabled)} />}
+        {catalog && <span className="ui-muted">{names.filter(name => !disabledTools.includes(name)).length}/{names.length}</span>}
+        {names.length > 0 && <CapabilityGroupActions allSelected={names.every(name => !disabledTools.includes(name))}
+          busy={Boolean(pendingDisabledTools)} onChange={enabled => void setTools(names, enabled)} />}
       </div>
       {names.length > 0 ? <div className="ui-capability-list ui-grid-auto">
         {names.map(name => <CheckboxField key={name}
           label={<code className="ui-tool-name">{name.replace(`mcp__${id}__`, '')}</code>}
-          checked={choices[name] !== false} aria-disabled={Boolean(pendingChoices) || undefined} aria-busy={Boolean(pendingChoices) || undefined}
+          checked={!disabledTools.includes(name)} aria-disabled={Boolean(pendingDisabledTools) || undefined} aria-busy={Boolean(pendingDisabledTools) || undefined}
           inactiveReason={!enabled ? t('capabilities.globally_disabled') : undefined}
           tooltip={status?.tools.find(tool => tool.name === name)?.description}
           onChange={value => void setTools([name], value)} />)}

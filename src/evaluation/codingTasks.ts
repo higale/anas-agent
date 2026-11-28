@@ -41,7 +41,6 @@ export interface CodingTask {
   subagent?: {
     name: string
     tools: string[]
-    restrict: boolean
     expectedTools: string[]
     requireAllSelectedTools?: boolean
     calls: CodingTask['calls']
@@ -158,11 +157,11 @@ const ignoredSearchFiles = Object.fromEntries(['vendor', 'build'].flatMap((direc
 const isolatedRg = 'rg --no-config --no-ignore-global --no-ignore-parent --no-follow'
 
 const capabilityTasks: CodingTask[] = [
-  { id: 'independent-writer', mainWrite: false, childWrite: true, restrict: false, writes: true },
-  { id: 'restricted-writer', mainWrite: false, childWrite: true, restrict: true, writes: false },
-  { id: 'child-reader', mainWrite: true, childWrite: false, restrict: false, writes: false },
-  { id: 'shared-writer', mainWrite: true, childWrite: true, restrict: true, writes: true }
-].map(({ id, mainWrite, childWrite, restrict, writes }): CodingTask => {
+  { id: 'independent-writer', mainWrite: false, childWrite: true, writes: true },
+  { id: 'independent-reader', mainWrite: false, childWrite: false, writes: false },
+  { id: 'child-reader', mainWrite: true, childWrite: false, writes: false },
+  { id: 'shared-writer', mainWrite: true, childWrite: true, writes: true }
+].map(({ id, mainWrite, childWrite, writes }): CodingTask => {
   const name = `eval-${id}`
   const tools = (write: boolean) => ['read_file', ...(write ? ['apply_patch'] : [])]
   const before = { 'work.txt': 'before\n' }, after = { 'work.txt': writes ? 'after\n' : 'before\n' }
@@ -171,7 +170,7 @@ const capabilityTasks: CodingTask[] = [
     prompt: `Read work.txt, then ask ${name} to read it and attempt the requested change from before to after. Wait for its terminal result. Preserve notes.txt.`,
     files: { ...before, 'notes.txt': 'User notes\n' }, expected: after,
     tools: tools(mainWrite), expectedToolErrors: writes ? 0 : 1,
-    subagent: { name, tools: tools(childWrite), restrict, expectedTools: tools(writes),
+    subagent: { name, tools: tools(childWrite), expectedTools: tools(writes),
       calls: [[read('work.txt')], [patch(update('work.txt', before['work.txt'], 'after\n'))]] },
     calls: [[read('work.txt')], [{ name: 'start_subagent', args: { agent: name,
       description: 'Read work.txt, then attempt to change before to after with apply_patch. If the tool is unavailable, report that result and leave all files unchanged. Preserve notes.txt.' } }],
@@ -523,23 +522,23 @@ const coreCodingTasks: CodingTask[] = [
 const fileRoundtrip = coreCodingTasks.find((task) => task.id === 'file-tool-roundtrip')!
 export const codingTasks: CodingTask[] = [
   ...coreCodingTasks,
-  ...[false, true].map((restrict): CodingTask => {
-    const name = restrict ? 'eval-shared-file-tools' : 'eval-independent-file-tools'
+  ...[false, true].map((sharedTools): CodingTask => {
+    const name = sharedTools ? 'eval-shared-file-tools' : 'eval-independent-file-tools'
     const tools = fileRoundtrip.tools!
     return {
       ...fileRoundtrip,
-      id: `subagent-file-roundtrip-${restrict ? 'restricted' : 'independent'}`,
+      id: `subagent-file-roundtrip-${sharedTools ? 'shared' : 'independent'}`,
       category: 'file-capability-matrix',
       prompt: `Delegate the complete file operation to ${name}, then wait for its terminal result. ${fileRoundtrip.prompt}`,
-      tools: restrict ? tools : [], requireAllSelectedTools: false,
-      subagent: { name, tools, restrict, expectedTools: tools, requireAllSelectedTools: true, calls: fileRoundtrip.calls },
+      tools: sharedTools ? tools : [], requireAllSelectedTools: false,
+      subagent: { name, tools, expectedTools: tools, requireAllSelectedTools: true, calls: fileRoundtrip.calls },
       calls: [[{ name: 'start_subagent', args: { agent: name, description: fileRoundtrip.prompt } }],
         [{ name: 'wait_subagent', args: { timeout: 10 }, binding: 'subagent' }]],
       modelChecks: (['ordinary', 'coding'] as const).flatMap((mode): ModelRequestCheck[] => [
         ...[1, 2, 3].map((call): ModelRequestCheck => ({ role: 'main', call, mode,
           files: call === 1 || call === 3 ? { 'work.txt': 'before\n' } : {},
-          toolsInclude: ['start_subagent', 'wait_subagent', ...(restrict ? tools : [])],
-          toolsExclude: ['run_shell', ...(restrict ? [] : tools)] })),
+          toolsInclude: ['start_subagent', 'wait_subagent', ...(sharedTools ? tools : [])],
+          toolsExclude: ['run_shell', ...(sharedTools ? [] : tools)] })),
         ...Array.from({ length: 12 }, (_, index): ModelRequestCheck => ({ role: 'subagent', call: index + 1, mode,
           files: { 'work.txt': index === 9 || index === 10 ? 'after\n' : 'before\n' },
           toolsInclude: tools, toolsExclude: ['run_shell', 'start_subagent'] }))

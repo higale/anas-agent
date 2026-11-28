@@ -17,6 +17,7 @@ export interface ExecutionMessageRecord extends ExecutionMessageInput {
 }
 
 export interface ExecutionContext {
+  loadedExpert?: string[]
   modelRecovery?: import('../shared/modelRecovery').ModelRecoveryState
   modelCalls: number
   modelRequestFailed?: boolean
@@ -57,7 +58,7 @@ export interface ExecutionPendingCall extends ExecutionToolCall {
   resultUpdate?: ExecutionToolStateUpdate
 }
 
-export interface ExecutionToolStateUpdate { todos: AgentTodo[] }
+export interface ExecutionToolStateUpdate { todos?: AgentTodo[]; loadedExpert?: string[] }
 
 export interface ExecutionToolPreparation {
   callId: string

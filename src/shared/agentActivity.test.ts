@@ -5,6 +5,7 @@ import {
   delegationToolForSubagent,
   subagentDescription,
   toolArgumentSummary,
+  toolCallSummary,
   toolProvidedSummary,
   upsertSubagentActivity,
   visibleToolsForAgent
@@ -42,6 +43,27 @@ describe('agent activity presentation', () => {
     expect(toolProvidedSummary({ path: '/workspace/settings.json' })).toBeUndefined()
     expect(toolArgumentSummary({ path: '/workspace/settings.json' }))
       .toBe('/workspace/settings.json')
+  })
+
+  it('summarizes expert IDs in request order without duplicates and bounds stored previews', () => {
+    const call = { name: 'load_expert', args: { ids: ['research', 'code-review', 'research'], summary: 'Other summary' } }
+    expect(toolCallSummary(call)).toBe('research, code-review')
+    const ids = Array.from({ length: 20 }, (_, index) => `expert_${index}_${'x'.repeat(40)}`)
+    const caption = toolCallSummary({ name: 'load_expert', args: { ids } }, 240)
+    expect(caption).toHaveLength(240)
+    expect(caption).toBe(ids.join(', ').slice(0, 240))
+    expect(toolCallSummary({ name: 'load_expert', args: { summary: caption } }, 240)).toBe(caption)
+  })
+
+  it.each([undefined, null, [], {}, { ids: [] }, { ids: [''] }, { ids: ['research', 42] }, { ids: 'research' }])(
+    'does not invent an expert caption for malformed arguments %j', args => {
+      expect(toolCallSummary({ name: 'load_expert', args })).toBe('')
+    }
+  )
+
+  it('keeps ordinary tool captions and already projected expert captions', () => {
+    expect(toolCallSummary({ name: 'lookup', args: { ids: ['research'], query: 'Search sources' } })).toBe('Search sources')
+    expect(toolCallSummary({ name: 'load_expert', args: { summary: 'research, code-review' } })).toBe('research, code-review')
   })
 
   it('separates successful delegations from ordinary tools without hiding failed tasks', () => {

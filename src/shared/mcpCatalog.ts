@@ -7,11 +7,10 @@ export interface McpCatalogTool {
 }
 export interface McpToolCatalog { connection_key: string; tools: McpCatalogTool[] }
 
-export function parseMcpToolChoices(value: unknown): Record<string, boolean> {
-  if (value === undefined) return {}
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.entries(value).some(([name, enabled]) => !name || typeof enabled !== 'boolean')) throw new Error('Invalid MCP tool choices.')
-  return Object.fromEntries(Object.entries(value)) as Record<string, boolean>
+export function parseMcpDisabledTools(value: unknown): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.some(name => typeof name !== 'string' || !name)) throw new Error('Invalid MCP disabled tools.')
+  return [...new Set(value)]
 }
 
 export function parseMcpToolCatalog(value: unknown): McpToolCatalog | undefined {

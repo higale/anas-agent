@@ -40,6 +40,7 @@ async function loadRawConfig() {
     settings: 'settings.json',
     models: 'models.json',
     subagents: 'subagents.json',
+    experts: 'experts.json',
     mcpServers: 'mcp_servers.json',
     customTools: 'tools.json',
     skills: 'skills.json'
@@ -59,6 +60,7 @@ async function loadRawConfig() {
     getConfigFile: (fileName = fileNames.settings) => join(configDir, fileName)
   }))
   await writeJson(join(bundledDir, fileNames.customTools), { tools: [] })
+  await writeJson(join(bundledDir, fileNames.experts), { order: [], disabled: [], external_directories: [] })
   await mkdir(join(dirname(bundledDir), 'subagents'), { recursive: true })
   return {
     bundledDir,

@@ -13,7 +13,7 @@ const roots: string[] = []
 
 function workspaceProject(sourceFolder: string): Project {
   return {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
     id: 'workspace-project',
 
     name: 'Workspace',

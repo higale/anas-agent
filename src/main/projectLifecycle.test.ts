@@ -22,7 +22,7 @@ vi.mock('./runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 let root = ''
 
 function projectSettings() {
-  return { sourceFolders: [root], capabilities: structuredClone(defaultCapabilities), codingMode: false, restrictSubagents: false }
+  return { sourceFolders: [root], capabilities: structuredClone(defaultCapabilities), codingMode: false }
 }
 
 beforeEach(async () => {
@@ -120,7 +120,7 @@ describe('project deletion lifecycle', () => {
     const source = join(root, 'source')
     await mkdir(source)
     const project = await projectStore.createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Project', sourceFolders: [source] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Project', sourceFolders: [source] })
     const storage = AgentStorage.openNative(root)
     const runtime = new NativeRuntimeCoordinator(storage, { push: vi.fn() }, { prepareWorkspace: false })
     try {
@@ -155,7 +155,7 @@ describe('project deletion lifecycle', () => {
     const source = join(root, 'source')
     await mkdir(source)
     const project = await projectStore.createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Project', sourceFolders: [source] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Project', sourceFolders: [source] })
     const storage = AgentStorage.openNative(root)
     const runtime = new NativeRuntimeCoordinator(storage, { push: vi.fn() }, { prepareWorkspace: false })
     try {

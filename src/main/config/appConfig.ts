@@ -1,4 +1,4 @@
-import { parseMcpToolCatalog, parseMcpToolChoices, type McpToolCatalog } from '@shared/mcpCatalog'
+import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
 import { mcpConfigKey } from './mcpServerConfigMapper'
 // Skill settings keep their domain store and serialized mutation queue.
 import { createHash, randomUUID } from 'node:crypto'
@@ -313,7 +313,7 @@ export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot
   if (defaultModelId && !defaultModel) {
     throw new Error(`Default model configuration ID "${defaultModelId}" is not configured.`)
   }
-  return { customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId, defaultModel }
+  return { experts: raw.experts ?? [], customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId, defaultModel }
 }
 
 const maxConfigValueBytes = 256 * 1024
@@ -1111,7 +1111,12 @@ export async function setMcpToolEnabled(id: string, names: string[], enabled: bo
     if (index < 0) throw new Error('MCP server no longer exists.')
     const server = normalizeMcpServer(servers[index], index)
     if (server.toolCatalog?.connection_key !== mcpConfigKey(server) || names.some(name => !server.toolCatalog?.tools.some(tool => tool.name === name))) throw new Error('MCP tool no longer exists.')
-    servers[index] = { ...asRecord(servers[index]), tool_choices: parseMcpToolChoices({ ...server.toolChoices, ...Object.fromEntries(names.map(name => [name, enabled])) }) }
+    const disabledTools = new Set(server.disabledTools)
+    for (const name of names) {
+      if (enabled) disabledTools.delete(name)
+      else disabledTools.add(name)
+    }
+    servers[index] = { ...asRecord(servers[index]), disabled_tools: [...disabledTools] }
     await writeRawMcpServersConfig(raw)
   })
 }

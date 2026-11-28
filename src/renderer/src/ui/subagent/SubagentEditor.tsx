@@ -14,6 +14,8 @@ import { ModelParameterPresetPicker } from '../model/ModelParameterPresetPicker'
 import { CommitTextInput, CommitTextarea } from '../CommitTextField'
 import { UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
 import { CapabilityEditor } from '../CapabilityEditor'
+import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
+import { subagentExpertSelection } from '@shared/subagentConfig'
 import type { SubagentDraft } from './subagentDraft'
 
 interface SubagentEditorProps {
@@ -99,6 +101,10 @@ export function SubagentEditor({
 
       <CapabilityEditor customTools={customTools} value={draft.capabilities} subagent skills={skills} mcpStatus={mcpStatus} mcpServers={mcpServers} runtimeToolStatus={runtimeToolStatus}
         subagents={subagents} subagentId={draft.id}
+        additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor
+          entries={config?.experts ?? []} value={subagentExpertSelection(draft.expert)} subagent
+          onChange={expert => onUpdate({ expert })} /></div>}
+        onSetAll={(capabilities, checked) => onUpdate({ capabilities, expert: { ...subagentExpertSelection(draft.expert), mode: checked ? 'all' : 'off' } })}
         onChange={(capabilities) => onUpdate({ capabilities })} />
     </div>
   )

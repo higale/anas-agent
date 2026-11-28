@@ -182,7 +182,7 @@ describe('Agent directory packages', () => {
     const userScript = join(root, 'skills/local-guide/query.py')
     await text(userScript, 'print(1)')
     const ownSkills = await skills.listSubagentSkills(['reporter'])
-    const catalog = await skills.listSkillSnapshot(undefined, [join(workspace, '.agents/skills')])
+    const catalog = await skills.listSkillSnapshot({ skillDirectories: [join(workspace, '.agents/skills')] })
     const local = catalog.skills.find(skill => skill.source === 'project')!
     const capabilities = structuredClone(defaultCapabilities)
     capabilities.skills = { mode: 'custom', project: false, entries: [
@@ -191,7 +191,7 @@ describe('Agent directory packages', () => {
       { id: ownSkills.skills[0].id, shortcut: false, model: true }
     ] }
     const { getProject } = await import('./projectStore')
-    vi.mocked(getProject, { partial: true }).mockResolvedValue({ id: 'project', sourceFolders: [workspace], skillDirectories: [join(workspace, '.agents/skills')], capabilities, restrictSubagents: true })
+    vi.mocked(getProject, { partial: true }).mockResolvedValue({ id: 'project', sourceFolders: [workspace], skillDirectories: [join(workspace, '.agents/skills')], capabilities })
     const savedSelection = structuredClone(capabilities.skills)
     const ownSelection = resolveSkillSelection(defaultCapabilities.skills, ownSkills.skills, true, true)
     expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: 'reporter' }, selection: ownSelection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))

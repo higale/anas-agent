@@ -42,6 +42,8 @@ import { getProject } from './projectStore'
 import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
 import { parseCapabilities, resolveSkillSelection, defaultCapabilities, resolvePluginCapabilities, type SkillSelection } from '@shared/agentCapabilities'
 import { packageResourceEnabled } from '@shared/packageResourceSelection'
+import type { ExpertSkillSource } from '@shared/expert'
+import type { SkillCatalogInput } from '@shared/types'
 
 
 interface ExternalSkillDirectory {
@@ -269,7 +271,7 @@ function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'skills'
 }
 
-async function resolveSkillRoots(directories?: string[]): Promise<SkillRootSummary[]> {
+async function resolveSkillRoots(directories?: string[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
   const config = await readSkillsConfig()
   const roots: SkillRootSummary[] = [
     { id: 'system', kind: 'system', name: 'System', shortcutAlias: 'system', path: getSystemSkillsDir(), removable: false, available: true },
@@ -311,13 +313,32 @@ async function resolveSkillRoots(directories?: string[]): Promise<SkillRootSumma
     removable: true,
     available: true
   })))
+  if (!Array.isArray(expertSources) || expertSources.length > 100) throw new Error('Invalid expert Skill sources.')
+  const sourceIds = new Set<string>()
+  for (const source of expertSources) {
+    if (!source || typeof source.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(source.id) || sourceIds.has(source.id)
+      || !Array.isArray(source.directories)) {
+      throw new Error('Invalid expert Skill source identity.')
+    }
+    sourceIds.add(source.id)
+    if (source.packageDirectory !== undefined) {
+      const [path] = parseResourceDirectories([source.packageDirectory])
+      roots.push({ id: `expert:${source.id}:skill:package`, kind: 'expert', name: 'skills',
+        shortcutAlias: `expert-${source.id}`, path, removable: false, available: true })
+    }
+    for (const path of parseResourceDirectories(source.directories)) {
+      const hash = createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)
+      roots.push({ id: `expert:${source.id}:skill:${hash}`, kind: 'expert', name: defaultExternalDirectoryName(path),
+        shortcutAlias: `expert-${source.id}-${hash}`, path, removable: true, available: true })
+    }
+  }
   return roots
 }
 
 function invalidSkill(root: SkillRootSummary, directory: SkillDirectory, issue: SkillLoadIssue, config: SkillsConfigFile): LoadedSkill {
   const name = directory.name
   const id = directory.id ?? `${root.id}:${name}`
-  const availability = config.availability[id]
+  const availability = root.kind === 'expert' ? undefined : config.availability[id]
   return {
     summary: {
       id,
@@ -325,7 +346,7 @@ function invalidSkill(root: SkillRootSummary, directory: SkillDirectory, issue: 
       name,
       description: '',
       modelAvailable: availability?.model_available ?? true,
-      userAvailable: availability?.user_available ?? true,
+      userAvailable: root.kind !== 'expert' && (availability?.user_available ?? true),
       dirPath: directory.path,
       linked: directory.linked,
       ...(directory.linkTarget ? { linkTarget: directory.linkTarget } : {}),
@@ -368,7 +389,7 @@ async function skillDirectories(rootPath: string, userRoot: boolean): Promise<Sk
 
 async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declaredDirectories?: SkillDirectory[]): Promise<RootScan> {
   let directories = declaredDirectories
-  const userSource = root.kind === 'user' || root.kind === 'external' || root.kind === 'project'
+  const userSource = root.kind === 'user' || root.kind === 'external' || root.kind === 'project' || root.kind === 'expert'
   try {
     if (userSource) await assertUserResourceDirectory(root.path)
     const info = await stat(root.path)
@@ -405,7 +426,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
       continue
     }
     const id = directory.id ?? `${root.id}:${directory.name}`
-    const availability = root.kind === 'project' ? undefined : config.availability[id]
+    const availability = root.kind === 'project' || root.kind === 'expert' ? undefined : config.availability[id]
     skills.push({
       summary: {
         id,
@@ -414,7 +435,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
         description: parsed.description,
         ...(parsed.compatibility ? { compatibility: parsed.compatibility } : {}),
         modelAvailable: availability?.model_available ?? true,
-        userAvailable: availability?.user_available ?? true,
+        userAvailable: root.kind !== 'expert' && (availability?.user_available ?? true),
         dirPath: directory.path,
         linked: directory.linked,
         ...(directory.linkTarget ? { linkTarget: directory.linkTarget } : {}),
@@ -432,6 +453,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
 
 function precedence(kind: SkillRootKind): number {
   if (kind === 'subagent') return -1
+  if (kind === 'expert') return 5
   return kind === 'project' ? 0 : kind === 'user' ? 1 : kind === 'external' ? 2 : kind === 'system' ? 3 : 4
 }
 
@@ -463,7 +485,7 @@ async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins
   })
 }
 
-function resolveConflicts(scans: RootScan[]): LoadedSkill[] {
+function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = []): LoadedSkill[] {
   const rootOrder = new Map(scans.map((scan, index) => [scan.root.id, index]))
   const skills = scans.flatMap((scan) => scan.skills).sort((left, right) => (
     precedence(left.summary.source) - precedence(right.summary.source)
@@ -471,11 +493,14 @@ function resolveConflicts(scans: RootScan[]): LoadedSkill[] {
     || left.summary.name.localeCompare(right.summary.name)
   ))
   const modelWinners = new Map<string, LoadedSkill>()
+  const modelRanks = new Map(modelOrder.map((id, index) => [id, index]))
+  const modelRank = (skill: LoadedSkill) => modelRanks.get(skill.summary.id) ?? Infinity
   const userWinners = new Map<string, LoadedSkill>()
   for (const skill of skills) {
     if (skill.summary.loadError) continue
     const name = skill.summary.name.toLowerCase()
-    if (skill.summary.modelAvailable && !modelWinners.has(name)) modelWinners.set(name, skill)
+    const previous = modelWinners.get(name)
+    if (skill.summary.modelAvailable && (!previous || modelRank(skill) < modelRank(previous))) modelWinners.set(name, skill)
     if (skill.summary.userAvailable && !userWinners.has(name)) userWinners.set(name, skill)
   }
   return skills.map((skill) => {
@@ -517,22 +542,22 @@ export async function listSubagentSkills(ids: readonly string[]): Promise<SkillS
 
 export type SkillAgentScope = { kind: 'main' } | { kind: 'subagent'; id?: string }
 
-export interface SkillCatalogRequest {
+export interface SkillCatalogRequest extends SkillCatalogInput {
   /** The caller owns discovery scope; saved selections never add package sources. */
   agent: SkillAgentScope
-  projectId?: string
-  skillDirectories?: string[]
   selection?: SkillSelection
+  /** Frozen model selection order; shortcut discovery keeps ordinary source precedence. */
+  modelOrder?: readonly string[]
   pluginTools?: readonly string[]
   includeDisabledPlugins?: boolean
 }
 
-async function loadCatalog({ agent, projectId, selection, pluginTools, skillDirectories, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+async function loadCatalog({ agent, projectId, selection, modelOrder, pluginTools, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
   if (projectId && skillDirectories === undefined) {
     const project = await getProject(projectId)
     skillDirectories ??= project.skillDirectories ?? []
   }
-  const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories), readSkillsConfig()])
+  const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories, expertSources), readSkillsConfig()])
   // A source owns its IDs, availability and explicit shortcut alias even when
   // another source points to the same directory. Resolve winners after selection.
   const scans = await Promise.all(roots.map(root => scanRoot(root, config)))
@@ -555,12 +580,14 @@ async function loadCatalog({ agent, projectId, selection, pluginTools, skillDire
       skill.summary.userAvailable = agent.kind === 'main' && (entries.get(skill.summary.id)?.shortcut ?? false)
     }
   }
-  return { roots: scans.map((scan) => scan.root), skills: resolveConflicts(scans) }
+  return { roots: scans.map((scan) => scan.root), skills: resolveConflicts(scans, modelOrder) }
 }
 
-export async function listSkillSnapshot(projectId?: string, skillDirectories?: string[]): Promise<SkillSnapshot> {
+export async function listSkillSnapshot(input: SkillCatalogInput = {}): Promise<SkillSnapshot> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid Skill catalog request.')
+  const { projectId, skillDirectories, expertSources } = input
   const directories = skillDirectories === undefined ? undefined : parseResourceDirectories(skillDirectories)
-  const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, skillDirectories: directories, includeDisabledPlugins: !projectId })
+  const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, skillDirectories: directories, expertSources, includeDisabledPlugins: !projectId })
   return { ...(projectId ? { projectId } : {}), roots: catalog.roots, skills: catalog.skills.map((skill) => skill.summary) }
 }
 
@@ -614,7 +641,7 @@ export async function updateSkillAvailability(projectId: string | undefined, ski
       user_available: update.userAvailable ?? current.user_available
     }
     await writeSkillsConfig(config)
-    return listSkillSnapshot(projectId)
+    return listSkillSnapshot({ projectId })
   })
 }
 
@@ -797,7 +824,7 @@ export async function addExternalSkillDirectory(path: string, projectId?: string
     const name = defaultExternalDirectoryName(absolute)
     config.external_directories.push({ id: randomUUID(), name, shortcut_alias: uniqueAlias(config, name), path: absolute })
     await writeSkillsConfig(config)
-    return listSkillSnapshot(projectId)
+    return listSkillSnapshot({ projectId })
   })
 }
 
@@ -808,7 +835,7 @@ export async function removeExternalSkillDirectory(rootId: string, projectId?: s
     config.external_directories.splice(index, 1)
     for (const id of Object.keys(config.availability)) if (id.startsWith(`${rootId}:`)) delete config.availability[id]
     await writeSkillsConfig(config)
-    return listSkillSnapshot(projectId)
+    return listSkillSnapshot({ projectId })
   })
 }
 
@@ -824,7 +851,7 @@ export async function updateExternalSkillDirectory(rootId: string, update: Skill
     directory.name = name
     directory.shortcut_alias = shortcutAlias
     await writeSkillsConfig(config)
-    return listSkillSnapshot(projectId)
+    return listSkillSnapshot({ projectId })
   })
 }
 
@@ -839,7 +866,7 @@ export async function moveExternalSkillDirectory(rootId: string, direction: -1 |
       config.external_directories.splice(nextIndex, 0, directory)
       await writeSkillsConfig(config)
     }
-    return listSkillSnapshot(projectId)
+    return listSkillSnapshot({ projectId })
   })
 }
 

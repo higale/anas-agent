@@ -335,28 +335,48 @@ describe('MCP runtime configuration snapshot', () => {
     expect((await appConfig.saveMcpServer({ ...disabled.mcpServers[1], enabled: true })).mcpServers[1].enabled).toBe(true)
   })
 
-  it('persists discovery and individual choices without changing the configuration version', async () => {
+  it('persists discovery and disabled names and removes names when enabled again', async () => {
     const raw = rawConfig()
     const { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
     const { mcpConfigKey } = await import('./mcpServerConfigMapper')
     const initial = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
     expect(initial.toolCatalog).toBeUndefined()
-    expect(initial.toolChoices).toEqual({})
+    expect(initial.disabledTools).toEqual([])
+    expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
     const catalog = { connection_key: mcpConfigKey(initial), tools: [{ name: 'mcp__enabled__lookup', description: 'Look up',
       input_schema: { type: 'object', properties: { query: { type: 'string' } } }, annotations: { readOnlyHint: true } }] }
     await expect(appConfig.saveMcpToolCatalog(initial.id, catalog)).resolves.toBe(true)
     await appConfig.setMcpToolEnabled(initial.id, ['mcp__enabled__lookup'], false)
     let saved = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
     expect(saved.toolCatalog).toEqual(catalog)
-    expect(saved.toolChoices).toEqual({ mcp__enabled__lookup: false })
+    expect(saved.disabledTools).toEqual(['mcp__enabled__lookup'])
     await appConfig.updateMcpServer(0, { enabled: false })
     saved = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
     expect(saved.toolCatalog).toEqual(catalog)
-    expect(saved.toolChoices).toEqual({ mcp__enabled__lookup: false })
+    expect(saved.disabledTools).toEqual(['mcp__enabled__lookup'])
+    await appConfig.setMcpToolEnabled(initial.id, ['mcp__enabled__lookup'], true)
+    expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0].disabledTools).toEqual([])
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [] })
     await appConfig.saveMcpToolCatalog(initial.id, { ...catalog, tools: [] })
     expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0].toolCatalog?.tools).toEqual([])
     expect(writeRawMcpServersConfig).toHaveBeenCalled()
     await expect(appConfig.setMcpToolEnabled(initial.id, ['mcp__enabled__lookup'], true)).rejects.toThrow('no longer exists')
+  })
+
+  it('deduplicates bulk disables and preserves unrelated disabled tools when enabling a subset', async () => {
+    const raw = rawConfig(), { appConfig } = await loadAppConfig(raw)
+    const { mcpConfigKey } = await import('./mcpServerConfigMapper')
+    const server = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
+    const names = ['mcp__enabled__lookup', 'mcp__enabled__read']
+    await appConfig.saveMcpToolCatalog(server.id, { connection_key: mcpConfigKey(server),
+      tools: names.map(name => ({ name, description: '', input_schema: {} })) })
+    await appConfig.setMcpToolEnabled(server.id, [...names, names[0]], false)
+    await appConfig.setMcpToolEnabled(server.id, names, false)
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: names })
+    await appConfig.setMcpToolEnabled(server.id, [names[0]], true)
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [names[1]] })
+    await appConfig.setMcpToolEnabled(server.id, names, true)
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [] })
   })
 
   it('rejects stale discovery after changing connection settings and preserves newer configuration', async () => {
@@ -1225,7 +1245,7 @@ describe('subagent configuration', () => {
     const agent = (await appConfig.getAppConfigSnapshot()).subagents[0]
     const snapshot = await appConfig.saveSubagent({ ...agent, enabled: false })
     expect(snapshot.subagents[0]).toEqual({ ...agent, enabled: false })
-    expect(raw.subagents).toEqual([{ ...builtIn, enabled: false }])
+    expect(raw.subagents).toEqual([{ ...builtIn, enabled: false, expert: { mode: 'off', ids: [] } }])
   })
 
   it('rejects duplicate machine identifiers', async () => {

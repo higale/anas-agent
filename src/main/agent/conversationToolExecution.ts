@@ -1,3 +1,5 @@
+import { loadExpertSpec } from '../../runtime/expert'
+import { expertLoadId, type ExpertSnapshot } from '@shared/expert'
 import { requireObjectToolCall } from '../../runtime/toolInput'
 import { randomUUID } from 'node:crypto'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
@@ -38,6 +40,7 @@ export interface ConversationToolExecutionOptions {
   preparation: ConversationToolPreparationOptions
   operations: ToolRunScope
   planning: boolean
+  expert?: ExpertSnapshot[]
   managed?: ManagedResults
   persistFileChange(record: FilePatchEditRecord, observed: boolean): void
 }
@@ -80,7 +83,19 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
         const changed = planningUpdate(args.todos as z.infer<typeof todoListSchema>)
         update = { todos: changed.todos }
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, content: changed.content, resultStatus: 'success' }
-      } } : undefined : available.get(call.name)
+      } } : undefined : call.name === loadExpertSpec.name && options.expert?.length ? {
+      ...loadExpertSpec, execute: args => {
+        const ids = [...new Set(args.ids as string[])]
+        const selected = ids.map(id => {
+          const item = options.expert!.find(item => expertLoadId(item) === id)
+          if (!item) throw new ToolInputError('Requested expert is not available in this project.')
+          return item
+        })
+        update = { loadedExpert: selected.map(item => item.id) }
+        return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, resultStatus: 'success',
+          content: JSON.stringify({ loaded: selected.map(item => ({ id: expertLoadId(item), name: item.name })) }) }
+      }
+    } : available.get(call.name)
     try {
       if (!definition) throw new ToolInputError(`Tool '${call.name}' is not available in this run.`)
       if (options.preparation.includeRules) {

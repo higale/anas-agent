@@ -36,7 +36,7 @@ import { isCommandShellToolName } from '@shared/commandShell'
 import {
   delegationToolForSubagent,
   subagentDescription,
-  toolArgumentSummary,
+  toolCallSummary,
   visibleToolsForAgent
 } from '@shared/agentActivity'
 import {
@@ -654,10 +654,11 @@ function ToolActivityLabel({ tool, progress, active }: Pick<ToolDisclosureInput,
   const freeform = tool.freeform ?? (tool.call.name === 'apply_patch' && args !== null && typeof args === 'object'
     && !Array.isArray(args) && Object.keys(args).length === 1 && 'input' in args && typeof args.input === 'string'
   )
-  const summary = toolArgumentSummary(tool.call.args)
+  const summary = toolCallSummary(tool.call)
   const duration = activityDuration(tool.startedAt, tool.completedAt)
   return <>
-    {tool.call.name ? <code>{tool.call.name}</code> : <span>{t('agent.tool_call')}</span>}
+    {tool.call.name === 'load_expert' ? <span>{t('agent.load_expert')}</span>
+      : tool.call.name ? <code>{tool.call.name}</code> : <span>{t('agent.tool_call')}</span>}
     {freeform && <span className="ui-badge ui-badge-inline" data-tooltip={t('agent.tool_call_freeform_hint')}>{t('agent.tool_call_freeform')}</span>}
     {summary && <span className="agent-activity-argument">{summary}</span>}
     {active && !progress && tool.approval?.status !== 'pending_approval' && tool.call.name.startsWith('mcp__') && <McpStartupLabel toolName={tool.call.name} />}

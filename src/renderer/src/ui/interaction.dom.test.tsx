@@ -2,11 +2,11 @@ import { ProjectOperationFailure } from '@shared/projectOperation'
 import { PROJECT_ICON_NAMES } from '@shared/projectAppearance'
 import { defaultCapabilities, } from '@shared/agentCapabilities'
 import axe from 'axe-core'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useRef, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_WORKSPACE_PROJECT_ID, type AppConfigSnapshot, type Project, type SelectedAttachment, type SkillSnapshot } from '@shared/types'
+import { DEFAULT_WORKSPACE_PROJECT_ID, type AppConfigSnapshot, type Project, type SelectedAttachment } from '@shared/types'
 import type { AgentSystemContextPreviewInput, AgentThread } from '@shared/agentTypes'
 import { AgentTaskPlan } from './agent/AgentTaskPlan'
 import { ThreadTopbar } from './agent/ThreadTopbar'
@@ -26,7 +26,7 @@ import { NoFocusButton } from './NoFocusButton'
 import { installNativeContextMenuPolicy } from '../nativeContextMenuPolicy'
 
 function projectSettings() {
-  return { sourceFolders: ['D:/project'], skillDirectories: [], toolDirectories: [], capabilities: structuredClone(defaultCapabilities), codingMode: false, restrictSubagents: false }
+  return { sourceFolders: ['D:/project'], skillDirectories: [], toolDirectories: [], expert: { mode: 'all' as const, ids: [] }, capabilities: structuredClone(defaultCapabilities), codingMode: false }
 }
 
 const capabilityApis = {
@@ -858,7 +858,7 @@ describe('renderer interaction accessibility', () => {
     const onTogglePinned = vi.fn()
     const onStartChat = vi.fn()
     const project: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
 
       name: 'Project',
@@ -901,7 +901,7 @@ describe('renderer interaction accessibility', () => {
     const onTogglePinned = vi.fn()
     const openSourceFolder = vi.fn(async () => '/workspace')
     const project: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
 
       name: 'Project',
@@ -958,7 +958,7 @@ describe('renderer interaction accessibility', () => {
     const onOpenThread = vi.fn()
     const onTogglePinned = vi.fn()
     const project: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
 
       name: 'Project',
@@ -1086,7 +1086,7 @@ describe('renderer interaction accessibility', () => {
   it('opens project details and thread actions from the topbar', async () => {
     const user = userEvent.setup()
     const project: Project = {
-      capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: true, prompt: '',
+      capabilities: structuredClone(defaultCapabilities), codingMode: true, prompt: '',
       id: 'project-1',
 
       name: 'Project',
@@ -1137,7 +1137,7 @@ describe('renderer interaction accessibility', () => {
   it('shows the default workspace as a separate section and omits its custom image from the heading', async () => {
     const user = userEvent.setup()
     const workspace: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'workspace-project',
 
       name: 'Workspace project',
@@ -1158,7 +1158,7 @@ describe('renderer interaction accessibility', () => {
       updatedAt: '2026-08-13T00:00:00.000Z'
     }
     const defaultWorkspace: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: DEFAULT_WORKSPACE_PROJECT_ID,
 
       name: 'Default Workspace',
@@ -1382,43 +1382,6 @@ describe('renderer interaction accessibility', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
-  it.each(['default', 'off'] as const)('preserves saved subagent Skill grants when switching from %s to custom and editing a project Skill', async mode => {
-    const user = userEvent.setup(), onSave = vi.fn().mockResolvedValue(undefined)
-    const root: SkillSnapshot['roots'][number] = { id: 'project', kind: 'project', name: 'Project', path: '/project/.agents/skills', shortcutAlias: 'project', available: true, removable: false }
-    const local: SkillSnapshot['skills'][number] = { id: 'project:guide', rootId: root.id, name: 'guide', description: 'Local guide', source: 'project', rootName: root.name,
-      dirPath: root.path + '/guide', relativePath: 'guide', shortcutAlias: root.shortcutAlias, modelAvailable: true, userAvailable: true, linked: false }
-    const ownedRoot = { ...root, id: 'subagent:reviewer:skill', kind: 'subagent' as const, name: 'Reviewer', path: '/reviewer/skills' }
-    const owned = { ...local, id: 'subagent:reviewer:skill:owned', name: 'owned', rootId: ownedRoot.id, source: 'subagent' as const, userAvailable: false }
-    const resources = { skills: { roots: [ownedRoot], skills: [owned] }, tools: [] }
-    let resolveResources!: (value: typeof resources) => void
-    const pending = new Promise<typeof resources>(resolve => { resolveResources = resolve })
-    Object.defineProperty(window, 'gale', { configurable: true, value: { ...capabilityApis,
-      skills: { get: vi.fn(async () => ({ roots: [root], skills: [local] })) },
-      config: { subagentResources: vi.fn(() => pending) } } })
-    const project: Project = { id: 'project', name: 'Project', sourceFolders: ['/project'],
-      codingMode: false, prompt: '', capabilities: { ...structuredClone(defaultCapabilities), skills: { ...defaultCapabilities.skills, mode, entries: [
-        { id: local.id, model: true, shortcut: true }, { id: owned.id, model: true, shortcut: false }
-      ] } }, restrictSubagents: true,
-      pinned: false, collapsed: false, createdAt: '', updatedAt: '' }
-    const config = { ...modelPickerConfig(), subagents: [{ id: 'reviewer', name: 'reviewer', index: 0, enabled: true, builtIn: false,
-      description: '', systemPrompt: '', capabilities: structuredClone(defaultCapabilities) }] }
-    render(<ProjectDialog open project={project} config={config} onClose={vi.fn()} onSave={onSave} />)
-    await user.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
-    const localModel = await screen.findByRole('checkbox', { name: 'guide' })
-    expect(localModel).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'project.add_skill_directories' })).toBeEnabled()
-    expect(localModel).toBeDisabled()
-    await act(async () => { resolveResources(resources); await pending })
-    expect(localModel).toBeEnabled()
-    await user.click(localModel)
-    await user.click(screen.getByRole('button', { name: 'common.save' }))
-    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ capabilities: expect.objectContaining({ skills: expect.objectContaining({ mode: 'custom',
-      entries: expect.arrayContaining([
-        { id: local.id, model: mode === 'off', shortcut: mode === 'off' },
-        { id: owned.id, model: mode !== 'off', shortcut: mode !== 'off' }
-      ]) }) }) }))
-  })
-
   it('starts new projects with all custom tools and saves explicit changes', async () => {
     const user = userEvent.setup(), onSave = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(window, 'gale', { configurable: true, value: { ...capabilityApis,
@@ -1437,7 +1400,7 @@ describe('renderer interaction accessibility', () => {
     const user = userEvent.setup()
     const onSave = vi.fn().mockResolvedValue(undefined)
     const defaultWorkspace: Project = {
- capabilities: { ...structuredClone(defaultCapabilities), memory: false }, restrictSubagents: false, codingMode: false,
+ capabilities: { ...structuredClone(defaultCapabilities), memory: false }, codingMode: false,
       prompt: 'Saved project instructions', compressionPrompt: 'Saved summary: {conversation}',
       id: DEFAULT_WORKSPACE_PROJECT_ID,
 
@@ -1466,7 +1429,7 @@ describe('renderer interaction accessibility', () => {
     expect(screen.getByRole('region', { name: 'settings.capabilities' })).toBeVisible()
     expect(screen.getByRole('checkbox', { name: 'settings.capability_profile' })).toBeChecked()
     await user.click(screen.getByRole('checkbox', { name: 'settings.capability_profile' }))
-    await user.click(screen.getByRole('checkbox', { name: 'capabilities.restrict_subagents' }))
+    expect(screen.queryByRole('checkbox', { name: 'capabilities.restrict_subagents' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('checkbox', { name: 'project.coding_mode' }))
     await user.click(screen.getByRole('button', { name: 'project.set_primary_folder' }))
     await user.click(screen.getAllByRole('button', { name: /project.remove_folder/ })[1])
@@ -1493,7 +1456,7 @@ describe('renderer interaction accessibility', () => {
       name: 'Default Workspace', sourceFolders: ['/another-workspace'],
       icon: 'braces', modelConfigId: 'model-1', modelParameterPresetId: null,
       codingMode: true, prompt: 'Edited project instructions', compressionPrompt: 'Edited summary: {conversation}',
-      capabilities: { ...defaultCapabilities, memory: false, profile: false }, restrictSubagents: true
+      capabilities: { ...defaultCapabilities, memory: false, profile: false }
     }))
     expect(screen.getByText('common.default')).toHaveClass('project-default-badge')
     expect(screen.queryByText('project.primary_folder')).not.toBeInTheDocument()
@@ -1503,7 +1466,7 @@ describe('renderer interaction accessibility', () => {
   it('marks the first project folder as primary and promotes another folder by reordering', async () => {
     const user = userEvent.setup()
     const project: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
 
       name: 'Workspace',
@@ -1532,7 +1495,7 @@ describe('renderer interaction accessibility', () => {
       .toHaveTextContent('/workspace/additional')
     await user.click(screen.getByRole('button', { name: 'common.save' }))
     expect(onSave).toHaveBeenCalledWith({
-      skillDirectories: [], toolDirectories: [], capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+      skillDirectories: [], toolDirectories: [], expert: { mode: 'all', ids: [] }, capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       name: 'Workspace',
       sourceFolders: ['/workspace/additional', '/workspace/primary']
@@ -1542,7 +1505,7 @@ describe('renderer interaction accessibility', () => {
   it.each(['workspace-project', DEFAULT_WORKSPACE_PROJECT_ID])('edits tool permissions independently of capabilities in project %s', async (id) => {
     const user = userEvent.setup()
     const project: Project = { id, name: 'Permissions', sourceFolders: ['/workspace'],
-      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-10-06T00:00:00Z', updatedAt: '2026-10-06T00:00:00Z' }
     const onSave = vi.fn().mockResolvedValue(project)
     const onClose = vi.fn()
@@ -1603,7 +1566,7 @@ describe('renderer interaction accessibility', () => {
     const project: Project = {
       id: 'appearance-project', name: 'Appearance', sourceFolders: ['D:/project'],
       codingMode, icon, iconColor, prompt: '',
-      capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-09-08T00:00:00Z', updatedAt: '2026-09-08T00:00:00Z'
     }
     const onSave = vi.fn().mockResolvedValue(project)
@@ -1622,7 +1585,7 @@ describe('renderer interaction accessibility', () => {
     const project: Project = {
       id: 'appearance-project', name: 'Appearance', sourceFolders: ['D:/project'],
       codingMode: false, icon: 'brain', iconColor: 'blue', prompt: '',
-      capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-09-08T00:00:00Z', updatedAt: '2026-09-08T00:00:00Z'
     }
     const onSave = vi.fn().mockResolvedValue(project)
@@ -1648,7 +1611,7 @@ describe('renderer interaction accessibility', () => {
     const user = userEvent.setup()
     const project: Project = {
       id: 'coding-project', name: 'Coding', sourceFolders: ['D:/project'],
-      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-09-08T00:00:00Z', updatedAt: '2026-09-08T00:00:00Z'
     }
     const saved = { ...project, codingMode: true }
@@ -1686,7 +1649,7 @@ describe('renderer interaction accessibility', () => {
   it('edits both prompt tabs as one project draft and restores default compression by clearing it', async () => {
     const user = userEvent.setup(), onSave = vi.fn(), onClose = vi.fn()
     const project: Project = { id: 'summary-project', name: 'Summary', sourceFolders: ['D:/project'],
-      codingMode: false, prompt: 'Retained project rules', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      codingMode: false, prompt: 'Retained project rules', capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-09-06T00:00:00Z', updatedAt: '2026-09-06T00:00:00Z' }
     const view = render(<ProjectDialog open project={project} onClose={onClose} onSave={onSave} />)
     const compression = () => screen.getByRole('textbox', { name: 'settings.view_context_compression_prompt' })
@@ -1737,7 +1700,7 @@ describe('renderer interaction accessibility', () => {
     const onSave = vi.fn()
     const project: Project = {
       id: 'advanced-project', name: 'Advanced', sourceFolders: ['D:/project'],
-      codingMode: false, prompt: 'Saved rules', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+      codingMode: false, prompt: 'Saved rules', capabilities: structuredClone(defaultCapabilities),
       pinned: false, collapsed: false, createdAt: '2026-09-06T00:00:00Z', updatedAt: '2026-09-06T00:00:00Z'
     }
     render(<ProjectDialog open project={project} onClose={vi.fn()} onSave={onSave} />)
@@ -1766,7 +1729,7 @@ describe('renderer interaction accessibility', () => {
   it('leaves a blank name for automatic numbering after choosing a folder', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async () => ({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
 
       name: '未命名项目',
@@ -1794,13 +1757,13 @@ describe('renderer interaction accessibility', () => {
       />
     )
 
-    await waitFor(() => expect(capabilityApis.skills.get).toHaveBeenLastCalledWith(undefined, []))
+    await waitFor(() => expect(capabilityApis.skills.get).toHaveBeenLastCalledWith({ projectId: undefined, skillDirectories: [] }))
     await user.click(screen.getByRole('button', { name: 'project.add_folders' }))
-    await waitFor(() => expect(capabilityApis.skills.get).toHaveBeenLastCalledWith(undefined, []))
+    await waitFor(() => expect(capabilityApis.skills.get).toHaveBeenLastCalledWith({ projectId: undefined, skillDirectories: [] }))
     await user.click(screen.getByRole('button', { name: 'project.create' }))
 
     expect(onSave).toHaveBeenCalledWith({
-      skillDirectories: [], toolDirectories: [], capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+      skillDirectories: [], toolDirectories: [], expert: { mode: 'all', ids: [] }, capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       name: '',
       sourceFolders: ['/workspace']

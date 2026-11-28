@@ -216,7 +216,7 @@ describe('NativeAgentRuntime system prompt preview', () => {
 
     const preview = await runtime.previewSystemContext({
       projectId: thread.projectId,
-      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, restrictSubagents: false, name: 'Draft', prompt: 'Unsaved prompt' },
+      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, name: 'Draft', prompt: 'Unsaved prompt' },
       settings
     })
 
@@ -275,7 +275,7 @@ describe('NativeAgentRuntime system prompt preview', () => {
 
     await expect(runtime.previewSystemContext({
       projectId: '0',
-      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, restrictSubagents: false, name: 'Draft', prompt: '', modelConfigId: selectedModel.id },
+      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, name: 'Draft', prompt: '', modelConfigId: selectedModel.id },
       settings
     })).resolves.toEqual({ content: 'SELECTED MODEL PROMPT' })
     expect(previewMocks.captureAgentSystemPrompt).toHaveBeenCalledWith(
@@ -375,7 +375,7 @@ describe('NativeAgentRuntime system prompt preview', () => {
     const resource = connection.resources
     const input = {
       projectId: thread.projectId,
-      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, restrictSubagents: false, name: 'Draft', prompt: 'Unsaved prompt', ...scenario.project },
+      project: { sourceFolders: [nativeRoot!], codingMode: false, capabilities: defaultCapabilities, name: 'Draft', prompt: 'Unsaved prompt', ...scenario.project },
       currentModelSelection: scenario.current,
       settings
     }

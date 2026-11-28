@@ -205,7 +205,7 @@ export async function defineCodingSuite(options: CodingSuiteOptions): Promise<vo
       })
       const project = await createProject({
         name: 'Fixed coding evaluation', sourceFolders: [workspace],
-        codingMode, restrictSubagents: task.subagent?.restrict ?? false, prompt: '',
+        codingMode, prompt: '',
         capabilities: capabilities(enabledTools, Boolean(task.subagent))
       })
       storage = AgentStorage.openNative(getDataDir())
@@ -440,8 +440,7 @@ export async function defineCodingSuite(options: CodingSuiteOptions): Promise<vo
             configuration?.codingMode === codingMode && configuration.capabilities.toolMode === 'selected'
             && fingerprint([...configuration.capabilities.tools].sort()) === fingerprint([...task.subagent.expectedTools].sort())
             && configuration.capabilities.subagents.mode === 'off'
-            // A parent intersection can represent no permitted Skills as an
-            // empty custom selection; verify the grants, not the mode spelling.
+            // Resolved empty custom selections also mean no available Skills.
             && !configuration.capabilities.skills.project
             && !configuration.capabilities.skills.entries.some(entry => entry.model || entry.shortcut)
             && !configuration.capabilities.applicationEnvironment

@@ -40,8 +40,9 @@ function ResourceFolder({ root, kind }: { root: ResourceRoot; kind: 'skill' | 't
 }
 
 /** Project references share directory actions; resource rows keep their own controls. */
-export function ProjectResourceGroup<T extends { rootId: string }>({ kind, roots, items, disabled, onRemoveDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
+export function ProjectResourceGroup<T extends { rootId: string }>({ kind, source = 'project', roots, items, disabled, onRemoveDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
   kind: 'skill' | 'tool'
+  source?: 'project' | 'expert'
   roots: ResourceRoot[]
   items: T[]
   renderItem(item: T): ReactNode
@@ -60,7 +61,7 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, roots
     </>
   }
   return <>{roots.map((root, index) => <CapabilityResourceGroup key={root.id} divider={index === 0}
-    label={`${t('settings.skill_group_project')} - ${root.name}`} ariaLabel={root.path} tooltip={root.path}
+    label={`${t(`settings.skill_group_${source}`)} - ${root.name}`} ariaLabel={root.path} tooltip={root.path}
     inactiveReason={root.error}
     allSelected={isAllSelected?.(items.filter(item => item.rootId === root.id))}
     onSelectionChange={onSelectionChange ? checked => onSelectionChange(items.filter(item => item.rootId === root.id), checked) : undefined}

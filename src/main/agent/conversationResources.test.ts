@@ -128,7 +128,7 @@ describe('prepareAgentSystemPrompt workspace context', () => {
 
   it('includes a tagged workspace context when the task has a project', async () => {
     const project: Project = {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
       id: 'project-1',
       name: 'Anas',
 
@@ -673,7 +673,7 @@ describe('native model request preview', () => {
     snapshot.subagents = [snapshot.subagents[0], { ...snapshot.subagents[0], name: 'researcher', description: 'Research only' },
       { ...snapshot.subagents[0], name: 'disabled-agent', enabled: false }]
     projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-      restrictSubagents: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, names } } })
+      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, names } } })
     const database = openDatabase()
     try {
       const owner = configuredThread(database, { title: 'Selected agents' })

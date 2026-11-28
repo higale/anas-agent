@@ -102,6 +102,7 @@ describe('bundled configuration contract', () => {
       subagents: { mode: 'off' }, skills: { mode: 'off' }, customTools: { mode: 'off' }, pluginMode: 'off'
     })
     expect(defaultSubagentConfig).toEqual({
+      expert: { mode: 'off', ids: [] },
  capabilities: parseCapabilities(subagents.subagent_defaults.capabilities),
       enabled: subagents.subagent_defaults.enabled,
     })

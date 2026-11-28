@@ -187,6 +187,19 @@ const api: GaleApi = {
     chooseSkillDirectories: (): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseSkillDirectories'),
     chooseToolDirectories: (): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseToolDirectories')
   },
+  experts: {
+    save: (expert, expected) => ipcRenderer.invoke('experts:save', expert, expected),
+    delete: id => ipcRenderer.invoke('experts:delete', id),
+    move: (id, direction) => ipcRenderer.invoke('experts:move', id, direction),
+    roots: () => ipcRenderer.invoke('experts:roots'),
+    addDirectory: () => ipcRenderer.invoke('experts:addDirectory'),
+    updateDirectory: (id, update) => ipcRenderer.invoke('experts:updateDirectory', id, update),
+    import: () => ipcRenderer.invoke('experts:import'),
+    resources: id => ipcRenderer.invoke('experts:resources', id),
+    listFiles: (id, path) => ipcRenderer.invoke('experts:listFiles', id, path),
+    readFile: (id, path) => ipcRenderer.invoke('experts:readFile', id, path),
+    saveFile: (id, path, update) => ipcRenderer.invoke('experts:saveFile', id, path, update)
+  },
   config: {
     get: (): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:get'),
     selectDefaultModel: (modelConfigId: string | null): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:selectDefaultModel', modelConfigId),
@@ -204,7 +217,7 @@ const api: GaleApi = {
     addSubagentDirectory: () => ipcRenderer.invoke('subagents:addDirectory'),
     updateSubagentDirectory: (id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => ipcRenderer.invoke('subagents:updateDirectory', id, update),
     importSubagentPackage: () => ipcRenderer.invoke('subagents:import'),
-    subagentResources: (id?: string) => ipcRenderer.invoke('subagents:resources', id),
+    subagentResources: (id: string) => ipcRenderer.invoke('subagents:resources', id),
     listSubagentFiles: (id: string, path?: string) => ipcRenderer.invoke('subagents:listFiles', id, path),
     readSubagentFile: (id: string, path: string) => ipcRenderer.invoke('subagents:readFile', id, path),
     saveSubagentFile: (id: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate) => ipcRenderer.invoke('subagents:saveFile', id, path, update),
@@ -229,7 +242,7 @@ const api: GaleApi = {
   tools: {
     setEnabled: (id, enabled) => ipcRenderer.invoke('tools:setEnabled', id, enabled),
     validateSchema: schema => ipcRenderer.invoke('tools:validateSchema', schema),
-    get: (projectId, toolDirectories) => ipcRenderer.invoke('tools:get', projectId, toolDirectories),
+    get: input => ipcRenderer.invoke('tools:get', input),
     refresh: () => ipcRenderer.invoke('tools:refresh'),
     addDirectory: () => ipcRenderer.invoke('tools:addDirectory'),
     updateDirectory: (id, name) => ipcRenderer.invoke('tools:updateDirectory', id, name),
@@ -243,7 +256,7 @@ const api: GaleApi = {
     importDirectories: (rootId?: string) => ipcRenderer.invoke('tools:importDirectories', rootId)
   },
   skills: {
-    get: (projectId?: string, skillDirectories?: string[]): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:get', projectId, skillDirectories),
+    get: (input?: import('@shared/types').SkillCatalogInput): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:get', input),
     listFiles: (projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]> => ipcRenderer.invoke('skills:listFiles', projectId, skillId, relativePath),
     saveFile: (projectId, skillId, path, update) => ipcRenderer.invoke('skills:saveFile', projectId, skillId, path, update),
     readFile: (projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> => ipcRenderer.invoke('skills:readFile', projectId, skillId, relativePath),

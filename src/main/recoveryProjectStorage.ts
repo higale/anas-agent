@@ -14,7 +14,7 @@ import { repairArchivedFileChangeVersions } from './recoveryFileChanges'
 import { getProjectDir, getProjectStoreFile } from './config/dataDir'
 import { readConversationCatalogSnapshot, writeConversationCatalogSnapshot } from './agent/conversationCatalog'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
-import { defaultCapabilities, defaultRestrictSubagents, serializeCapabilities } from '@shared/agentCapabilities'
+import { defaultCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import projectDefaultsDocument from '../../data/config/projects.json'
 import { isConversationStorageEntry, isProjectStorageEntry } from './projectStorageEntries'
 
@@ -338,7 +338,6 @@ export async function repairProjectsForStartup(
     const { version: _version, ...defaults } = projectDefaultsDocument
     const timestamp = new Date().toISOString()
     const defaultProject = (id: string) => ({ ...defaults, capabilities: serializeCapabilities(defaultCapabilities),
-      restrict_subagents: defaultRestrictSubagents,
       id, name: id === DEFAULT_WORKSPACE_PROJECT_ID ? 'Default Project' : id,
       pinned: false, collapsed: false, sourceFolders: [], createdAt: timestamp, updatedAt: timestamp })
     const base = defaultProject(DEFAULT_WORKSPACE_PROJECT_ID)

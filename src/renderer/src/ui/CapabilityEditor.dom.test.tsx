@@ -15,6 +15,52 @@ function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: {
   return <CapabilityEditor value={value} skills={skills} subagent={subagent} mcpStatus={mcpStatus} onChange={(next) => { setValue(next); onChange(next) }} />
 }
 describe('shared capability editor', () => {
+  it('binds expert tool directory controls and waits for their scoped catalog', async () => {
+    const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
+    const root = { id: 'expert:reader:tool:0123456789abcdef', name: 'Private', source: 'expert' as const, path: '/private/tools' }
+    const tool = { id: `${root.id}:lookup`, rootId: root.id, rootName: root.name, source: root.source, name: 'lookup', description: 'Lookup private data', directory: root.path + '/lookup',
+      definition: { id: 'lookup', name: 'lookup', description: 'Lookup private data', command: 'node tool.js {{args}}', inputSchema: {}, timeoutSeconds: 15, interactive: false } }
+    const value = { ...defaultCapabilities, customTools: { mode: 'custom' as const, project: false, entries: [tool.id] } }
+    const props = { value, skills, expertTools: { onAddDirectories: add, onRemoveDirectory: remove }, onChange: changed }
+    const view = render(<CapabilityEditor {...props} />)
+    await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+    expect(screen.getByRole('checkbox', { name: tool.id })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
+    expect(add).toHaveBeenCalledOnce()
+    view.rerender(<CapabilityEditor {...props} customTools={[tool]} customToolRoots={[root]} />)
+    const directory = within(screen.getByRole('region', { name: root.path }))
+    expect(directory.getByText('settings.skill_group_expert - Private')).toBeVisible()
+    expect(directory.getByRole('checkbox', { name: 'Private lookup' })).toBeEnabled()
+    await userEvent.click(directory.getByRole('checkbox', { name: 'Private lookup' }))
+    expect(changed.mock.lastCall![0].customTools.entries).toEqual([])
+    await userEvent.click(directory.getByRole('button', { name: 'project.remove_tool_directory' }))
+    expect(remove).toHaveBeenCalledWith(root.path)
+  })
+
+  it('manages expert directories in their own source group and selects model use only', async () => {
+    const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
+    const root = { ...skills.roots[0], id: 'expert:reader:skill:0123456789abcdef', kind: 'expert' as const, name: 'Private', path: '/expert-skills' }
+    const local = { ...skills.skills[0], id: `${root.id}:local`, rootId: root.id, name: 'expert-only', source: 'expert' as const, modelAvailable: true, userAvailable: false }
+    const catalog = { roots: [...skills.roots, root], skills: [...skills.skills, local] }
+    function Editor() {
+      const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false, entries: [] } })
+      return <CapabilityEditor value={value} skills={catalog} expertSkills={{ onAddDirectories: add, onRemoveDirectory: remove }}
+        onChange={next => { setValue(next); changed(next) }} />
+    }
+    render(<Editor />)
+    await userEvent.click(screen.getByRole('button', { name: 'project.add_skill_directories' }))
+    expect(add).toHaveBeenCalledOnce()
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    const directory = within(screen.getByRole('region', { name: root.path }))
+    expect(directory.getByText('settings.skill_group_expert - Private')).toBeVisible()
+    await userEvent.click(directory.getByRole('checkbox', { name: 'expert-only' }))
+    expect(changed.mock.lastCall![0].skills.entries).toContainEqual({ id: local.id, model: true, shortcut: false })
+    expect(screen.getByRole('checkbox', { name: 'private' })).not.toBeChecked()
+    await userEvent.click(directory.getByRole('button', { name: 'project.remove_skill_directory' }))
+    expect(remove).toHaveBeenCalledWith(root.path)
+    expect(screen.getAllByRole('checkbox', { name: 'expert-only' })).toHaveLength(1)
+  })
+
   it('selects and clears only the chosen skill source, including individual project directories', async () => {
     const projectRoot = { ...skills.roots[0], id: 'project', kind: 'project' as const, name: 'Workspace', path: '/workspace/skills' }
     const local = { ...skills.skills[0], id: 'project:local', rootId: projectRoot.id, name: 'local', source: 'project' as const }

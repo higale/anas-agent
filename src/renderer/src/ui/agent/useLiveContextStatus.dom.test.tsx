@@ -29,7 +29,7 @@ const continuation = { config: undefined, project: undefined, continuationRunId:
 const project: Project = {
   id: 'project', name: 'Project', sourceFolders: ['C:/workspace'],
   prompt: 'Project instructions.', codingMode: false,
-  capabilities: structuredClone(defaultCapabilities), restrictSubagents: false,
+  capabilities: structuredClone(defaultCapabilities),
   pinned: false, collapsed: false, createdAt: '', updatedAt: ''
 }
 function installStatusReader(reader: ReturnType<typeof vi.fn>) {
@@ -91,7 +91,7 @@ describe('useLiveContextStatus', () => {
     expect(result.current).toBeUndefined()
   })
 
-  it.each(['name', 'prompt', 'coding', 'tools'] as const)('reprojects an idle conversation after its project %s changes', async (change) => {
+  it.each(['name', 'prompt', 'coding', 'tools', 'expert'] as const)('reprojects an idle conversation after its project %s changes', async (change) => {
     const reader = vi.fn().mockResolvedValue(contextStatus(model, 300))
     installStatusReader(reader)
     const reported = contextStatus()
@@ -105,6 +105,7 @@ describe('useLiveContextStatus', () => {
       ...(change === 'name' ? { name: 'Renamed workspace' } : {}),
       ...(change === 'prompt' ? { prompt: 'Revised project instructions.' } : {}),
       ...(change === 'coding' ? { codingMode: true } : {}),
+      ...(change === 'expert' ? { expert: { mode: 'off' as const, ids: [] } } : {}),
       ...(change === 'tools' ? { capabilities: { ...project.capabilities, planning: !project.capabilities.planning } } : {})
     } })
     expect(result.current).toBeUndefined()
@@ -130,6 +131,9 @@ describe('useLiveContextStatus', () => {
     expect(result.current?.estimatedInputTokens).toBe(900)
     expect(result.current?.inputCapacityTokens).toBe(19_000)
     expect(reader.mock.calls).toHaveLength(calls)
+    reader.mockResolvedValue(contextStatus(model, 1100))
+    rerender({ currentConfig: { ...changed, experts: [{ id: 'reader', name: 'Reader', description: 'Read files', enabled: true, capabilities: project.capabilities }] }, selected: model })
+    await waitFor(() => expect(result.current?.estimatedInputTokens).toBe(1100))
   })
 
   it.each([{ sourceFolders: [] }, { sourceFolders: ['/explicit'] }])('refreshes the default directory only when the project inherits it: $sourceFolders', async ({ sourceFolders }) => {

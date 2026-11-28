@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 /** Shared page actions for skills, tools, and subagent packages. */
 export function PackageActions({ resource, destination, disabled, create, importLabel, onImport, addDirectory, target }: {
-  resource: 'skill' | 'tool' | 'subagent'
+  resource: 'skill' | 'tool' | 'subagent' | 'expert'
   destination: string
   disabled?: boolean
   create?: { label: string; onClick(): void }

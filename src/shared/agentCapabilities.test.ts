@@ -11,6 +11,23 @@ const skill = (id: string, modelAvailable = false, userAvailable = false): Skill
 })
 
 describe('whole resource capability choices', () => {
+  it('selects expert skills for the model without creating shortcuts or overriding ordinary global usage', () => {
+    const privateSkill = { ...skill('expert:reader:skill:1234567890abcdef:guide'), name: 'guide', source: 'expert' as const }
+    const ordinary = skill('user:ordinary', false, true)
+    const catalog = [privateSkill, ordinary]
+    expect(resolveSkillSelection(defaultCapabilities.skills, catalog).entries).toEqual([
+      { id: privateSkill.id, model: true, shortcut: false }, { id: ordinary.id, model: false, shortcut: true }
+    ])
+    const chosen = { mode: 'custom' as const, project: false, entries: [{ id: privateSkill.id, model: true, shortcut: true }] }
+    expect(setSkillEnabled(defaultCapabilities.skills, catalog, ordinary.id, false).entries[0]).toEqual({ id: privateSkill.id, model: true, shortcut: false })
+    expect(setSkillEnabled({ ...chosen, mode: 'off' }, catalog, privateSkill.id, true).entries.find(entry => entry.id === privateSkill.id))
+      .toEqual({ id: privateSkill.id, model: true, shortcut: false })
+    expect(normalizeCapabilityChoices({ ...defaultCapabilities, skills: chosen }).skills.entries)
+      .toEqual([{ id: privateSkill.id, model: true, shortcut: false }])
+    expect(resolveSkillSelection(chosen, catalog, false, true).entries[0]).toEqual({ id: privateSkill.id, model: true, shortcut: false })
+    expect(resolveSkillSelection({ ...chosen, mode: 'off' }, catalog).entries.every(entry => !entry.model && !entry.shortcut)).toBe(true)
+    expect(resolveSkillSelection(chosen, [{ ...privateSkill, requiredTools: ['missing-tool'] }], false, false, []).entries[0].model).toBe(false)
+  })
   it.each(['all', 'off', 'custom'] as const)('retains custom policies beneath the %s outer mode across editable save/read', mode => {
     const original: AgentCapabilities = { ...structuredClone(defaultCapabilities), pluginGroupMode: mode, pluginMode: 'custom',
       plugins: [{ id: 'selected', mode: 'all' }, { id: 'excluded', mode: 'off' }],

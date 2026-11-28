@@ -32,6 +32,19 @@ describe('activity display ownership', () => {
     const [tool] = displayActivityPage('thread', source).tools
     expect(tool.call.args).toHaveProperty('summary', expected)
   })
+  it('keeps expert IDs in bounded headers through history and repeated event replay projection', () => {
+    const source = run()
+    source.tools[0].call = { id: 'load', name: 'load_expert', args: { ids: ['research', 'code-review', 'research'] } }
+    const original = structuredClone(source)
+    const first = displayActivityPage('thread', source)
+    expect(first.tools[0].call.args).toEqual({ summary: 'research, code-review' })
+    expect(displayActivityPage('thread', first).tools[0].call.args).toEqual({ summary: 'research, code-review' })
+    const event: AgentRuntimeEvent = { type: 'tool_started', threadId: 'thread', runId: 'r', sequence: 0, call: source.tools[0].call }
+    expect(displayEvent(displayEvent(event))).toMatchObject({ call: { args: { summary: 'research, code-review' } } })
+    const completed: AgentRuntimeEvent = { ...event, type: 'tool_completed', output: 'OUTPUT_BODY' }
+    expect(displayEvent(displayEvent(completed))).toMatchObject({ call: { args: { summary: 'research, code-review' } }, output: undefined })
+    expect(source).toEqual(original)
+  })
   it('retains no completed inner items in a collapsed run summary', () => {
     const summary = displayRunSummary('thread', run())
     expect([summary.models, summary.tools, summary.subagents, summary.memoryRecalls]).toEqual([[], [], [], []])

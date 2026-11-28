@@ -98,6 +98,25 @@ it('toggles a tool by name without opening details or starting a disabled, stopp
   expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
 })
 
+it('renders disabled names and optimistically enables every tool with an empty disabled list', async () => {
+  let resolve!: (status: McpToolStatus) => void
+  const setToolsEnabled = vi.fn(() => new Promise<McpToolStatus>(done => { resolve = done }))
+  vi.stubGlobal('gale', { mcp: { setToolsEnabled } })
+  const disabled = { ...status, servers: [{ ...status.servers[0], disabledTools: names }] }
+  const { rerender } = render(<McpRuntimeControls id="alpha" enabled status={disabled} onFlushDraft={async () => 'alpha'} />)
+  expect(screen.getByText('0/2')).toBeInTheDocument()
+  expect(screen.getByRole('checkbox', { name: 'lookup' })).not.toBeChecked()
+  fireEvent.click(screen.getByRole('button', { name: 'capabilities.select_group_all' }))
+  expect(setToolsEnabled).toHaveBeenCalledWith('alpha', names, true)
+  expect(screen.getByText('2/2')).toBeInTheDocument()
+  for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeChecked()
+  const enabled = { ...status, servers: [{ ...status.servers[0], disabledTools: [] }] }
+  rerender(<McpRuntimeControls id="alpha" enabled status={enabled} onFlushDraft={async () => 'alpha'} />)
+  await act(async () => resolve(enabled))
+  expect(screen.getByRole('button', { name: 'capabilities.clear_group_all' })).not.toHaveAttribute('aria-busy')
+  for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeChecked()
+})
+
 it('waits for autosave before starting and allows stopping while discovery is pending', async () => {
   let resolve!: (id: string) => void
   const flush = vi.fn(() => new Promise<string>(done => { resolve = done }))

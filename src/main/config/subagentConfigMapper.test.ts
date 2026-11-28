@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest'
 import { normalizeSubagent, rawSubagentFromSave } from './subagentConfigMapper'
 
 describe('subagent configuration mapping', () => {
+  it.each([undefined, { mode: 'off' as const, ids: ['reader'] }, { mode: 'all' as const, ids: [] }, { mode: 'custom' as const, ids: ['reader', 'missing'] }])('round trips independent expert choices %j and defaults missing fields to off', expert => {
+    const input = { name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities), expert }
+    const raw = rawSubagentFromSave(input)
+    expect(raw.expert).toEqual(expert ?? { mode: 'off', ids: [] })
+    expect(normalizeSubagent(raw, 0).expert).toEqual(raw.expert)
+    expect(normalizeSubagent({ ...raw, expert: undefined }, 0).expert).toEqual({ mode: 'off', ids: [] })
+    expect(() => normalizeSubagent({ ...raw, expert: { mode: 'custom', ids: [42] } }, 0)).toThrow('expert')
+  })
   it.each([undefined, null, 'precise'])('round trips independent model selection and preset %s', (modelParameterPresetId) => {
     const config = { name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.',
       capabilities: structuredClone(defaultCapabilities), modelConfigId: 'model-b', modelParameterPresetId }
@@ -48,6 +56,7 @@ describe('subagent configuration mapping', () => {
       index: 2,
       preset: 'web-researcher',
       builtIn: true,
+      expert: { mode: 'off', ids: [] },
       name: 'web-researcher',
       enabled: true,
       description: 'Research current information.',

@@ -14,7 +14,6 @@
     "mode": "default",
     "entries": []
   },
-  "restrict_subagents": false,
   "profile": true,
   "environment": true,
   "workspace": true,

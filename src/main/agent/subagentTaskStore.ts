@@ -5,6 +5,7 @@ import { DEFAULT_WORKSPACE_PROJECT_ID, type SubagentConfig, type SubagentPreset 
 import { requireSubagentPackageId, subagentPresetIds } from '../../shared/subagentPackages'
 import { validateSubagentModelSelection } from '../../shared/subagentConfig'
 import { validateCapabilities } from '../../shared/agentCapabilities'
+import { expertSelection } from '../../shared/expert'
 import { createThreadRecord, readThreadRecord, defaultTitle, accessModeColumns } from './conversationThreads'
 import { RunSubmissionStore } from './runSubmissionStore'
 import { RunActivityMetadata } from './runActivityMetadata'
@@ -101,6 +102,7 @@ export function normalizeSubagentConfigSnapshot(value: unknown): SubagentConfig 
     description,
     systemPrompt,
     ...validateSubagentModelSelection(raw),
+    ...(raw.expert === undefined ? {} : { expert: expertSelection(raw.expert) }),
     capabilities: validateCapabilities(raw.capabilities)
   }
 }

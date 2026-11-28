@@ -1,4 +1,5 @@
 import { NativeRunHost, type NativeRunContext, type NativeRunFactory } from './nativeRunHost'
+import { effectiveExpertConfiguration } from '@shared/expert'
 import type { NativeConversationDatabase } from './nativeConversationDatabase'
 import { ManagedCallService } from './managedCallService'
 import { NativeSubagentService } from './nativeSubagentService'
@@ -152,7 +153,13 @@ export class NativeAgentRuntime extends NativeRunHost {
         conversationContextSource({ threadId, ...history }, this.connection.runs.store), {
           requestId: continuation?.runId, managedCalls: this.managedCalls, subagentCall,
           configuration: continuation ? this.connection.runs.getRunConfiguration(continuation) : undefined,
-          parentConfiguration: subagentCall ? this.connection.runs.getRunConfiguration({ threadId: subagentCall.parentThreadId, runId: subagentCall.parentRunId }) : undefined,
+          loadedExpert: continuation ? head.context.loadedExpert : undefined,
+          parentConfiguration: subagentCall ? (() => {
+            const { parentThreadId: threadId, parentRunId: runId } = subagentCall
+            const base = this.connection.runs.getRunConfiguration({ threadId, runId })
+            const state = this.connection.runs.store.load(threadId)
+            return base ? effectiveExpertConfiguration(base, state?.runId === runId ? state.context.loadedExpert ?? [] : []) : undefined
+          })() : undefined,
           review: scope === undefined ? undefined : validateCodeReviewSnapshot(scope)
         })
       const model = await createAgentModelResolver(threadId, this.connection.resources)()

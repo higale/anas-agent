@@ -46,7 +46,7 @@ const settings = {
   projectDefaultDirectory: '', backupDir: ''
 } satisfies AppSettings
 
-const project: ProjectCreateRequest = { name: 'Draft', sourceFolders: ['C:/draft'], prompt: 'Unsaved prompt', codingMode: false, capabilities: defaultCapabilities, restrictSubagents: false, modelConfigId: 'model-2', modelParameterPresetId: 'preset-2' }
+const project: ProjectCreateRequest = { name: 'Draft', sourceFolders: ['C:/draft'], prompt: 'Unsaved prompt', codingMode: false, capabilities: defaultCapabilities, modelConfigId: 'model-2', modelParameterPresetId: 'preset-2' }
 
 describe('model request preview', () => {
   beforeEach(() => {

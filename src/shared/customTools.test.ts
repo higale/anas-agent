@@ -24,7 +24,7 @@ describe('custom tool definitions', () => {
     expect(parseCustomTools([serializeCustomTool({ ...definition, interactive: true })])[0].interactive).toBe(true)
     expect(() => validateCustomTool({ ...definition, interactive: 'true' })).toThrow('boolean')
   })
-  it.each(['read_file', 'start_subagent', 'mcp_service_tool', 'shell_custom', 'fish', '9bad', 'space name'])('rejects reserved or invalid tool name %s', (name) => {
+  it.each(['read_file', 'start_subagent', 'load_expert', 'mcp_service_tool', 'shell_custom', 'fish', '9bad', 'space name'])('rejects reserved or invalid tool name %s', (name) => {
     expect(() => validateCustomTool({ ...definition, name })).toThrow()
   })
   it('rejects malformed schemas, unresolved references, duplicate names and invalid timeouts', () => {

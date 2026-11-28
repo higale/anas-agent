@@ -1,12 +1,12 @@
 import stableStringify from 'fast-json-stable-stringify'
 import { createHash } from 'node:crypto'
-import { parseMcpToolCatalog, parseMcpToolChoices, type McpToolCatalog } from '@shared/mcpCatalog'
+import { parseMcpToolCatalog, parseMcpDisabledTools, type McpToolCatalog } from '@shared/mcpCatalog'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType } from '@shared/types'
 import { asRecord, type RawMcpServer } from './rawAppConfig'
 
 export interface McpServerConfig {
   toolCatalog?: McpToolCatalog
-  toolChoices?: Record<string, boolean>
+  disabledTools?: string[]
   index: number
   name: string
   enabled: boolean
@@ -53,7 +53,7 @@ export function normalizeMcpServer(raw: unknown, index: number): McpServerConfig
   const type = normalizeMcpType(server.type?.trim(), Boolean(command))
   return {
     toolCatalog: parseMcpToolCatalog(server.tool_catalog),
-    toolChoices: parseMcpToolChoices(server.tool_choices),
+    disabledTools: parseMcpDisabledTools(server.disabled_tools),
     index,
     name: server.name?.trim() || `MCP Server ${index}`,
     enabled: server.enabled ?? false,

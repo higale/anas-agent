@@ -10,7 +10,8 @@ import { shell } from 'electron'
 import { listPackageFiles, readPackageFile, savePackageFile, createPackageFile, packageFileExists } from './packageFiles'
 import { customToolsConfigFileName, getBundledConfigFile, getBundledDataDir, getConfigFile, getDataDir } from './config/dataDir'
 import { parseCustomTools, serializeCustomTool, validateCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
-import { normalizeToolSettings, serializeToolSettings, type ToolImportError, type ToolLoadError, type ToolPackage, type ToolRoot, type ToolSnapshot, type ToolSettings } from '@shared/toolPackages'
+import { normalizeToolSettings, serializeToolSettings, type ToolCatalogInput, type ToolImportError, type ToolLoadError, type ToolPackage, type ToolRoot, type ToolSnapshot, type ToolSettings } from '@shared/toolPackages'
+import type { ExpertToolSource } from '@shared/expert'
 import { parseCapabilities } from '@shared/agentCapabilities'
 import { packageResourceEnabled } from '@shared/packageResourceSelection'
 import { assertUserResourceDirectory } from './bundledDirectories'
@@ -211,7 +212,7 @@ async function scan(root: ToolRoot, config: ToolSettings): Promise<ToolPackage[]
       tool.error = { code: 'duplicate_id', path: join(tool.directory, manifestName) }
       delete tool.definition
     }
-    const rank = new Map(config.order.map((id, index) => [id, index]))
+    const rank = new Map((root.source === 'expert' ? [] : config.order).map((id, index) => [id, index]))
     return tools.sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.name.localeCompare(b.name))
   } catch (reason) { root.error = toToolLoadError(reason, root.path, 'read_failed'); return [] }
 }
@@ -243,11 +244,14 @@ export function setToolEnabled(id: string, enabled: boolean): Promise<void> {
   })
 }
 
-export function listToolSnapshot(toolDirectories: readonly string[] = []): Promise<ToolSnapshot> {
-  return serialize(() => readToolSnapshot(toolDirectories))
+export function listToolSnapshot(input: ToolCatalogInput = {}): Promise<ToolSnapshot> {
+  return serialize(() => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid tool catalog request.')
+    return readToolSnapshot(input.toolDirectories, input.expertSources)
+  })
 }
 
-async function readToolSnapshot(toolDirectories: readonly string[] = []): Promise<ToolSnapshot> {
+async function readToolSnapshot(toolDirectories: readonly string[] = [], expertSources: ExpertToolSource[] = []): Promise<ToolSnapshot> {
   const config = await settings()
   const roots: ToolRoot[] = [
     ...parseResourceDirectories(toolDirectories).map(path => ({
@@ -258,15 +262,30 @@ async function readToolSnapshot(toolDirectories: readonly string[] = []): Promis
     ...config.externalDirectories.map(directory => ({ ...directory, source: 'external' as const })),
     { id: 'system', name: 'System', path: join(getBundledDataDir(), 'tools'), source: 'system' }
   ]
+  if (!Array.isArray(expertSources) || expertSources.length > 100) throw new Error('Invalid expert tool sources.')
+  const sourceIds = new Set<string>()
+  for (const source of expertSources) {
+    if (!source || typeof source.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(source.id) || sourceIds.has(source.id)
+      || !Array.isArray(source.directories)) throw new Error('Invalid expert tool source identity.')
+    sourceIds.add(source.id)
+    if (source.packageDirectory !== undefined) {
+      const [path] = parseResourceDirectories([source.packageDirectory])
+      roots.push({ id: `expert:${source.id}:tool:package`, name: 'tools', path, source: 'expert' })
+    }
+    for (const path of parseResourceDirectories(source.directories)) {
+      const hash = createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)
+      roots.push({ id: `expert:${source.id}:tool:${hash}`, name: resourceDirectoryName(path, 'tools'), path, source: 'expert' })
+    }
+  }
   const tools = (await Promise.all(roots.map(root => scan(root, config)))).flat()
-  return { roots, tools: tools.map(tool => ({ ...tool, enabled: tool.source === 'project' || !config.disabledTools?.includes(tool.id) })) }
+  return { roots, tools: tools.map(tool => ({ ...tool, enabled: tool.source === 'project' || tool.source === 'expert' || !config.disabledTools?.includes(tool.id) })) }
 }
 
-/** Pin resources for the process lifetime; saved runs keep their definition but follow the user's package ID. */
+/** Pin resources for the process lifetime. Scoped definitions retain their frozen directory. */
 export async function withToolPackageDirectory<T>(definition: CustomToolDefinition, operation: (directory: string) => Promise<T>): Promise<T> {
   const directory = await serialize(async () => {
     let current = definition.directory
-    // Catalog IDs resolve current global sources; project and standalone definitions use their supplied directory.
+    // Global IDs follow configured packages; project, expert and standalone definitions use their frozen directory.
     const agentId = /^subagent:([^:]+):tool:/.exec(definition.id)?.[1]
     if (agentId) {
       return withSubagentPackage(agentId, async agent => {
@@ -276,7 +295,8 @@ export async function withToolPackageDirectory<T>(definition: CustomToolDefiniti
         activeDirectories.set(directory, (activeDirectories.get(directory) ?? 0) + 1)
         return directory
       })
-    } else if (definition.id.includes(':') && !definition.id.startsWith('project-')) {
+    } else if (definition.id.includes(':') && !definition.id.startsWith('project-')
+      && !/^expert:[A-Za-z0-9_-]{1,100}:tool:(?:[a-f0-9]{16}|package):[A-Za-z0-9_-]{1,100}$/.test(definition.id)) {
       current = (await readToolSnapshot()).tools.find(tool => tool.id === definition.id && tool.enabled !== false)?.definition?.directory
     }
     if (!current) throw new Error(`Tool package is unavailable: ${definition.id}`)

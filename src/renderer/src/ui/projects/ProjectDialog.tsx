@@ -1,3 +1,5 @@
+import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
+import { expertSelection } from '@shared/expert'
 import * as Tabs from '@radix-ui/react-tabs'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Folder, FolderPlus, Plus, Save, X } from 'lucide-react'
@@ -17,12 +19,11 @@ import { findProviderModelConfig } from '@shared/modelConfig'
 import { unwrapProjectResult } from '@shared/projectOperation'
 import { getAvailableProjectName } from '@shared/projectName'
 import { projectErrorDescription } from './projectErrorDescription'
-import { defaultCapabilities, defaultProjectSettings, defaultRestrictSubagents, removeEmptyMissingMcpSelections } from '@shared/agentCapabilities'
+import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections } from '@shared/agentCapabilities'
 import type { SkillSnapshot, McpToolStatus, RuntimeToolStatus } from '@shared/types'
 import { CapabilityEditor } from '../CapabilityEditor'
 import { notice } from '../notice'
 import { CheckboxField } from '../CheckboxField'
-import { CheckboxButton } from '../CheckboxButton'
 import type { AgentAccessMode } from '@shared/agentTypes'
 import { ComposerAccessPicker } from '../chat/ComposerAccessPicker'
 import { ModelPicker } from '../model/ModelPicker'
@@ -49,6 +50,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const { t } = useTranslation()
   const nameInputId = useId()
   const [name, setName] = useState('')
+  const [expert, setExpert] = useState(() => expertSelection(undefined))
   const [icon, setIcon] = useState<ProjectIconName>()
   const [iconData, setIconData] = useState<string>()
   const [iconEmoji, setIconEmoji] = useState<string>()
@@ -66,7 +68,6 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const compressionError = compressionPromptError(compressionPrompt)
   const [codingMode, setCodingMode] = useState(defaultProjectSettings.codingMode)
   const [capabilities, setCapabilities] = useState(() => structuredClone(defaultCapabilities))
-  const [restrictSubagents, setRestrictSubagents] = useState(defaultRestrictSubagents)
   const [skills, setSkills] = useState<SkillSnapshot>()
   const [mcpStatus, setMcpStatus] = useState<McpToolStatus>()
   const [runtimeToolStatus, setRuntimeToolStatus] = useState<RuntimeToolStatus>()
@@ -91,15 +92,16 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
       ...(iconColor ? { iconColor } : {}),
       ...(modelConfigId ? { modelConfigId, modelParameterPresetId } : {})
     }
-    return { ...preferences, sourceFolders, skillDirectories, toolDirectories,
+    return { ...preferences, expert, sourceFolders, skillDirectories, toolDirectories,
         capabilities: config ? removeEmptyMissingMcpSelections(capabilities, new Set(config.mcpServers.map((server) => server.id))) : capabilities,
-        restrictSubagents, prompt, codingMode, ...(accessMode !== 'smart_approval' ? { accessMode } : {}), ...(compressionPrompt.trim() ? { compressionPrompt } : {}) }
-  }, [accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconEmoji, modelConfigId,
-    modelParameterPresetId, name, prompt, restrictSubagents, sourceFolders, skillDirectories, toolDirectories])
+        prompt, codingMode, ...(accessMode !== 'smart_approval' ? { accessMode } : {}), ...(compressionPrompt.trim() ? { compressionPrompt } : {}) }
+  }, [expert, accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconEmoji, modelConfigId,
+    modelParameterPresetId, name, prompt, sourceFolders, skillDirectories, toolDirectories])
 
   useEffect(() => {
     if (!open) return
     const selectedCodingMode = project?.codingMode ?? defaultProjectSettings.codingMode
+    setExpert(expertSelection(project?.expert))
     setName(project?.name ?? '')
     setIcon(project?.icon)
     setIconData(project?.iconData)
@@ -111,7 +113,6 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     setPrompt(project?.prompt ?? defaultProjectSettings.prompt)
     setCodingMode(selectedCodingMode)
     setCapabilities(structuredClone(project ? project.capabilities : defaultCapabilities))
-    setRestrictSubagents(project ? project.restrictSubagents : defaultRestrictSubagents)
     setAccessMode(project ? project.accessMode ?? 'smart_approval' : 'smart_approval')
     setModelConfigId(project?.modelConfigId)
     setModelParameterPresetId(project?.modelParameterPresetId)
@@ -164,7 +165,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     if (!open) return
     let disposed = false
     setSkills(undefined)
-    void window.gale.skills.get(project?.id, skillDirectories)
+    void window.gale.skills.get({ projectId: project?.id, skillDirectories })
       .then((snapshot) => { if (!disposed) setSkills(snapshot) })
       .catch((reason) => { if (!disposed) notice.error(t('chat.failed_load_app'), { description: projectErrorDescription(reason, t) }) })
     return () => { disposed = true }
@@ -172,7 +173,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   useEffect(() => {
     let cancelled = false
     setProjectTools(undefined)
-    if (open) void window.gale.tools.get(project?.id, toolDirectories).then(snapshot => {
+    if (open) void window.gale.tools.get({ projectId: project?.id, toolDirectories }).then(snapshot => {
       if (!cancelled) setProjectTools(snapshot)
     }).catch(error => { if (!cancelled) notice.error(t('custom_tools.update_failed'), { description: String(error) }) })
     return () => { cancelled = true }
@@ -450,8 +451,9 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
               <section className="ui-dialog-pane ui-form-section" aria-label={t('settings.capabilities')}>
                 <h3 className="ui-dialog-title">{t('settings.capabilities')}</h3>
                 <CapabilityEditor customTools={projectTools?.tools} customToolRoots={projectTools?.roots} value={capabilities} skills={skills} mcpStatus={mcpStatus} mcpServers={config?.mcpServers} runtimeToolStatus={runtimeToolStatus} disabled={busy}
-                  subagents={config?.subagents ?? []} restrictSubagents={restrictSubagents}
+                  subagents={config?.subagents ?? []}
                   onChange={setCapabilities}
+                  additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor entries={config?.experts ?? []} value={expert} disabled={busy} onChange={setExpert} /></div>}
                   projectTools={{
                     disabled: choosingTools,
                     onAddDirectories: () => void chooseDirectories('tool'),
@@ -462,9 +464,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
                     onAddDirectories: () => void chooseDirectories('skill'),
                     onRemoveDirectory: path => setSkillDirectories(current => current.filter(directory => directory !== path))
                   }}
-                  onEnableAll={(capabilities) => { setCapabilities(capabilities); setRestrictSubagents(false) }}
-                  toolbarEnd={<CheckboxButton label={t('capabilities.restrict_subagents')} checked={restrictSubagents} disabled={busy}
-                    tooltip={t('capabilities.restrict_subagents_hint')} onChange={setRestrictSubagents} />} />
+                  onSetAll={(capabilities, checked) => { setCapabilities(capabilities); setExpert(current => ({ ...current, mode: checked ? 'all' : 'off' })) }} />
               </section>
             </div>
 

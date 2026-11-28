@@ -1,6 +1,7 @@
 import { Box, ChevronRight, File, FileCode2, Folder, Link2, Pencil, Puzzle, SquareChevronDown, SquareChevronRight, UserRound } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { PackageFileNode, PackageFilePreview, PackageFileUpdate } from '@shared/packageFiles'
+import type { SkillRootKind } from '@shared/types'
 import { usePanelState } from '../agent/PanelViewState'
 import { contentServices } from '../panels/contentServices'
 import { CodeFileEditor } from '../CodeFileEditor'
@@ -32,7 +33,7 @@ export function PackageList({ items, label, emptyLabel, onSelect }: {
 
 export function PackageTreeRoot({ name, count, expanded, selected, onSelect, onExpand, expandLabel, children, icon, source }: {
   name: string; count: number; expanded: boolean; selected: boolean; onSelect(): void; onExpand(): void; expandLabel: string; children?: ReactNode; icon?: ReactNode
-  source?: 'system' | 'user' | 'project' | 'external' | 'plugin' | 'subagent'
+  source?: SkillRootKind
 }) {
   const SourceIcon = source === 'system' ? Box : source === 'user' ? UserRound : source === 'plugin' ? Puzzle : Folder
   return <div>

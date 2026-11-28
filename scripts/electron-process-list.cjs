@@ -86,7 +86,7 @@ async function verifyProcessList(launchApplication) {
       const modelConfigId = models.providers.find(provider => provider.id === providerId).models[0].id
       await api.config.selectDefaultModel(modelConfigId)
       const result = await api.projects.create({ name: '进程列表验证', sourceFolders: [workspace], codingMode: true,
-        prompt: '', restrictSubagents: false, capabilities: { profile: false, environment: false, workspace: true, memory: false,
+        prompt: '', capabilities: { profile: false, environment: false, workspace: true, memory: false,
           applicationEnvironment: false, backgroundTools: true, subagents: { mode: 'off', names: [] }, planning: false,
           toolMode: 'selected', tools: ['run_shell', 'read_call', 'cancel_call'], customTools: { project: false, entries: [] },
           mcp: { defaultMode: 'selected', servers: [] }, skills: { project: false, mode: 'off', entries: [] } } })

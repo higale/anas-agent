@@ -72,7 +72,8 @@ describe('MCP tool source groups', () => {
           type: 'stdio',
           state: 'ready',
           toolCount: 1,
-          toolNames: ['lookup']
+          toolNames: ['lookup'],
+          disabledTools: ['lookup']
         },
         {
           id: 'beta',
@@ -96,6 +97,9 @@ describe('MCP tool source groups', () => {
       ],
       toolNames: ['lookup', 'lookup', 'orphan']
     }, [])
+
+    expect(groups[0].tools[0].inactiveReason).toBe('MCP tool is disabled')
+    expect(groups[1].tools[0].inactiveReason).toBeUndefined()
 
     expect(groups.map((group) => ({
       id: group.id,

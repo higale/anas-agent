@@ -38,8 +38,8 @@ npm run eval:coding -- -t empty-sum
 | 压缩及接续 | `automatic-compression-rules`、`compression-resume`、`compression-rules`、`compression-scoped-redecision` |
 | 审核 | `review-regression`、`review-clean` |
 | 文件操作及匹配边界 | `file-tool-roundtrip`、`invalid-path-recovery`、`external-edit`、`repeated-context-first-match`、`repeated-context-with-anchor`、`batch-preflight` |
-| 主子能力组合 | `subagent-independent-writer`、`subagent-restricted-writer`、`subagent-child-reader`、`subagent-shared-writer` |
-| 子任务文件往返 | `subagent-file-roundtrip-independent`、`subagent-file-roundtrip-restricted` |
+| 主子能力组合 | `subagent-independent-writer`、`subagent-independent-reader`、`subagent-child-reader`、`subagent-shared-writer` |
+| 子任务文件往返 | `subagent-file-roundtrip-independent`、`subagent-file-roundtrip-shared` |
 
 脚本基线有 29 个场景，对照普通/编码模式和三种访问模式。Windows 共 174 个样本；当前评测入口在所有非 Windows 平台将 `large-rg-owner` 限为完整访问，因此共 170 个样本，其余组合列入 `excludedCombinations`。这是评测矩阵的限制，不能据此判断产品缺少 macOS 只读 Shell 分析能力。另有 1 项取消隔离诊断，不计入质量样本；每个组合只运行一次。
 
@@ -48,7 +48,7 @@ npm run eval:coding -- -t empty-sum
 - 功能任务通过独立的 Node 行为测试接受等价实现，同时核对无关文件的内容哈希及新增、删除。`evaluatorTests` 是判定器执行测试的证据，不是 Agent 主动运行测试的证据。
 - 规则和压缩场景检查实际模型请求、文件写入时序及持久状态。脚本摘要不包含规则正文，用于验证产品重新注入完整规则；不证明真实模型的压缩质量或规则遵循能力。
 - `large-rg-owner` 在有界合成仓库中实际执行内置 rg，按调用 ID 校验完整工具结果中的文件集合、路径、行号和原文；它不是大仓库性能或模型自主搜索评测。
-- 文件往返场景只覆盖夹具选定的 11 个文件工具。子任务经真实 `start_subagent` / `wait_subagent` 执行，检查实际工具归属、能力交集和 历史重开；技能隔离检查解析后的授权条目，父子交集产生的空 `custom` 列表同样表示没有技能授权。不能推断所有文件工具、嵌套子任务或全部失败边界均已覆盖。
+- 文件往返场景只覆盖夹具选定的 11 个文件工具。子任务经真实 `start_subagent` / `wait_subagent` 执行，检查实际工具归属、主子能力独立选择和历史重开；技能隔离检查解析后的可用条目，空 `custom` 列表表示没有技能授权。不能推断所有文件工具、嵌套子任务或全部失败边界均已覆盖。
 - 失败边界任务必须同时出现预期的未执行结果并保持要求的文件状态；重复上下文任务分别验证同级首个匹配和用上下文定位后续匹配。空操作、提前失败或任意 `run_failed` 不能冒充通过，意外错误仍使样本失败。
 
 ## 结果解释

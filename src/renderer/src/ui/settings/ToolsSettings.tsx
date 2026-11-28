@@ -61,7 +61,7 @@ export function mcpToolDisplayGroups(
       const matches = definitions.get(name) ?? []
       const definition = matches.shift()
       definitions.set(name, matches)
-      return { ...(definition ?? { name }), inactiveReason: ('enabled' in server && !server.enabled || runtime?.toolChoices?.[name] === false) ? disabledReason : undefined }
+      return { ...(definition ?? { name }), inactiveReason: ('enabled' in server && !server.enabled || runtime?.disabledTools?.includes(name)) ? disabledReason : undefined }
     })
     return {
       id: `${server.id}:${server.index}`,

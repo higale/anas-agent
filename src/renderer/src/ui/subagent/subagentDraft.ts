@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import { defaultSubagentConfig } from '@shared/subagentConfig'
+import { defaultSubagentConfig, subagentExpertSelection } from '@shared/subagentConfig'
 import type {
   AppConfigSnapshot,
   SubagentConfig,
@@ -28,6 +28,7 @@ export function createSubagentDraft(
   return {
     name: nextSubagentName(config?.subagents),
     enabled: defaultSubagentConfig.enabled,
+    expert: subagentExpertSelection(undefined),
     builtIn: false,
     description: t('settings.subagent_new_description'),
     systemPrompt: t('settings.subagent_new_prompt'),
@@ -41,6 +42,7 @@ export function subagentSavePayload(draft: SubagentDraft): SubagentConfigSave {
     id: draft.id,
     name: draft.name.trim(),
     enabled: draft.enabled,
+    expert: subagentExpertSelection(draft.expert),
     description: draft.description.trim(),
     systemPrompt: draft.systemPrompt.trim(),
     ...(draft.modelConfigId ? { modelConfigId: draft.modelConfigId, modelParameterPresetId: draft.modelParameterPresetId } : {}),

@@ -176,7 +176,7 @@ it('reconstructs a complete project when both definition and UI state are missin
   expect(result.readyToRestart).toBe(true)
   const storage = AgentStorage.openNative(f.root)
   try { expect(storage.conversationForThread(f.good.id).getThread(f.good.id)?.title).toBe('Healthy conversation') } finally { storage.close() }
-  expect((await readProjectStoreFile(getProjectStoreFile(f.root))).projects[0]).toMatchObject({ restrictSubagents: false })
+  expect((await readProjectStoreFile(getProjectStoreFile(f.root))).projects[0]).not.toHaveProperty('restrictSubagents')
 })
 
 it('reconstructs missing workspace state before declaring repaired storage usable', async () => {

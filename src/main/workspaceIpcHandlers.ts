@@ -1,6 +1,6 @@
-import { getDataDir } from './config/dataDir'
+import { registerExpertIpc } from './expertIpc'
 import { resolveProjectSourceFolders } from './projectWorkspace'
-import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, readSubagentPackages } from './subagentPackages'
+import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages } from './subagentPackages'
 import { listSubagentFiles, readSubagentFile, saveSubagentFile } from './subagentPackageFiles'
 import { listSubagentSkills } from './skillsStore'
 import { listSubagentTools } from './toolsStore'
@@ -155,9 +155,10 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('config:deleteProviderModel', async (_event, providerId: string, modelConfigId: string): Promise<AppConfigSnapshot> => deleteProviderModel(providerId, modelConfigId))
   handleMainIpc('config:moveProviderModel', async (_event, providerId: string, modelConfigId: string, direction: -1 | 1): Promise<AppConfigSnapshot> => moveProviderModel(providerId, modelConfigId, direction))
   handleMainIpc('tools:validateSchema', (_event, schema: unknown) => { validateCustomToolSchema(schema) })
-  handleMainIpc('tools:get', async (_event, projectId?: string, toolDirectories?: string[]) => {
-    const project = toolDirectories === undefined && projectId ? await getProject(projectId) : undefined
-    return listToolSnapshot(toolDirectories ?? (project ? project.toolDirectories ?? [] : []))
+  handleMainIpc('tools:get', async (_event, input: import('@shared/toolPackages').ToolCatalogInput = {}) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid tool catalog request.')
+    const project = input.toolDirectories === undefined && input.projectId ? await getProject(input.projectId) : undefined
+    return listToolSnapshot({ ...input, toolDirectories: input.toolDirectories ?? project?.toolDirectories ?? [] })
   })
   handleMainIpc('tools:setEnabled', async (_event, id: string, enabled: boolean) => setToolEnabled(id, enabled))
   handleMainIpc('tools:refresh', async () => getAppConfigSnapshot())
@@ -192,6 +193,7 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('config:saveCustomTool', async (_event, tool: import('@shared/customTools').CustomToolSave) => saveCustomTool(tool))
   handleMainIpc('config:deleteCustomTool', async (_event, id: string) => deleteCustomTool(id))
   handleMainIpc('config:moveCustomTool', async (_event, id: string, direction: -1 | 1) => moveCustomTool(id, direction))
+  registerExpertIpc()
   handleMainIpc('subagents:roots', () => listSubagentRoots())
   handleMainIpc('subagents:addDirectory', async event => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), { properties: ['openDirectory'] })
@@ -200,8 +202,8 @@ export function registerWorkspaceIpcHandlers(): void {
     return true
   })
   handleMainIpc('subagents:updateDirectory', (_event, id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => updateExternalSubagentDirectory(id, update))
-  handleMainIpc('subagents:resources', async (_event, id?: string) => {
-    const ids = id ? [id] : (await readSubagentPackages(getDataDir())).map(a => a.id!)
+  handleMainIpc('subagents:resources', async (_event, id: string) => {
+    const ids = [id]
     return { skills: await listSubagentSkills(ids), tools: await listSubagentTools(ids) }
   })
   handleMainIpc('subagents:listFiles', (_event, id: string, path?: string) => listSubagentFiles(id, path))
@@ -262,7 +264,7 @@ export function registerWorkspaceIpcHandlers(): void {
     runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(false), 'apply reordered MCP servers')
     return snapshot
   })
-  handleMainIpc('skills:get', async (_event, projectId?: string, skillDirectories?: string[]): Promise<SkillSnapshot> => listSkillSnapshot(projectId, skillDirectories))
+  handleMainIpc('skills:get', async (_event, input?: import('@shared/types').SkillCatalogInput): Promise<SkillSnapshot> => listSkillSnapshot(input))
   handleMainIpc('skills:listFiles', async (_event, projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]> => listSkillFiles(projectId, skillId, relativePath))
   handleMainIpc('skills:saveFile', async (_event, projectId: string | undefined, skillId: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate) => saveSkillFile(projectId, skillId, path, update))
   handleMainIpc('skills:readFile', async (_event, projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> => readSkillFile(projectId, skillId, relativePath))

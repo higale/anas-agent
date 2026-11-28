@@ -6,7 +6,7 @@ const { join, resolve } = require('node:path')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 const settingsDefaults = require('../data/config/settings.json')
-const { restrict_subagents, ...capabilityDefaults } = require('../data/config/capabilities.json')
+const capabilityDefaults = require('../data/config/capabilities.json')
 
 async function verifyModelRetry(launchApplication) {
   const root = await mkdtemp(join(tmpdir(), 'anas-model-retry-e2e-'))
@@ -47,7 +47,7 @@ async function verifyModelRetry(launchApplication) {
     await mkdir(join(profile, 'db/projects/default-workspace'), { recursive: true })
     await writeFile(join(profile, 'db/projects/default-workspace/project.json'), JSON.stringify({ version: 0, project: {
       id: 'default-workspace', name: 'Model retry test', sourceFolders: [workspace], capabilities,
-      restrict_subagents, coding_mode: false, prompt: '', createdAt: timestamp, updatedAt: timestamp
+      coding_mode: false, prompt: '', createdAt: timestamp, updatedAt: timestamp
     } }))
     await writeFile(join(profile, 'db/projects/state.json'), JSON.stringify({ version: 0, storage_layout: 'project-directories', projects: [] }))
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))

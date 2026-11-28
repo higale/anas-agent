@@ -97,25 +97,19 @@ function startApplication(): void {
     if (upgradeBackup) runtimeLog('info', 'backup', 'Conversation databases upgraded; originals preserved.', { path: upgradeBackup })
     await initializeAgentRuntime()
     await initializeAppProfile()
-    try {
-      const config = await getAppConfigSnapshot()
-      configureRuntimeLogger(config.settings.logLevel, config.settings.logRetentionDays)
-      applyNativeTheme(config.settings.theme)
-      runtimeLog('info', 'runtime', 'Application started.', {
-        version: app.getVersion(),
-        dataDir: getDataDir(),
-        programName: getProgramName(),
-        theme: config.settings.theme,
-        logLevel: config.settings.logLevel,
-        logRetentionDays: config.settings.logRetentionDays
-      })
-      if (recoveredInterruptedRestore) {
-        runtimeLog('warn', 'backup', 'Rolled back an interrupted data restore before startup.')
-      }
-    } catch {
-      configureRuntimeLogger('info')
-      applyNativeTheme('system')
-      runtimeLog('warn', 'runtime', 'Application started with fallback theme.')
+    const config = await getAppConfigSnapshot()
+    configureRuntimeLogger(config.settings.logLevel, config.settings.logRetentionDays)
+    applyNativeTheme(config.settings.theme)
+    runtimeLog('info', 'runtime', 'Application started.', {
+      version: app.getVersion(),
+      dataDir: getDataDir(),
+      programName: getProgramName(),
+      theme: config.settings.theme,
+      logLevel: config.settings.logLevel,
+      logRetentionDays: config.settings.logRetentionDays
+    })
+    if (recoveredInterruptedRestore) {
+      runtimeLog('warn', 'backup', 'Rolled back an interrupted data restore before startup.')
     }
     await initializeSkillsStore()
     await initializeToolsStore()

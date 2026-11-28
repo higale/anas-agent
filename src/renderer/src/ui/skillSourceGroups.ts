@@ -8,7 +8,7 @@ export interface SkillSourceGroup {
 
 export function skillSourceGroups(roots: SkillRootSummary[], t: (key: string) => string): SkillSourceGroup[] {
   return [
-    ...(['system', 'user', 'project'] as const).map((kind) => ({
+    ...(['system', 'user', 'project', 'expert'] as const).map((kind) => ({
       id: kind,
       label: t(`settings.skill_group_${kind}`),
       roots: roots.filter((root) => root.kind === kind)

@@ -3,7 +3,7 @@ import type { LucideIcon } from 'lucide-react'
 import { MemoryIcon } from '../MemoryIcon'
 import { ToolsIcon } from '../ToolsIcon'
 
-export type SettingsTab = 'general' | 'chatMode' | 'environment' | 'subagents' | 'memory' | 'dev' | 'model' | 'mcp' | 'tools' | 'skills' | 'plugins'
+export type SettingsTab = 'expert' | 'general' | 'chatMode' | 'environment' | 'subagents' | 'memory' | 'dev' | 'model' | 'mcp' | 'tools' | 'skills' | 'plugins'
 
 export const settingsTabs: Array<{
   id: SettingsTab
@@ -16,6 +16,7 @@ export const settingsTabs: Array<{
   { id: 'chatMode', labelKey: 'settings.tabs.chat_mode', descriptionKey: 'settings.tab_descriptions.chat_mode', Icon: SlidersHorizontal },
   { id: 'environment', labelKey: 'settings.tabs.environment', descriptionKey: 'settings.tab_descriptions.environment', Icon: Earth },
   { id: 'subagents', labelKey: 'settings.tabs.subagents', descriptionKey: 'settings.tab_descriptions.subagents', Icon: GitFork },
+  { id: 'expert', labelKey: 'expert.title', descriptionKey: 'expert.subtitle', Icon: Puzzle },
   { id: 'skills', labelKey: 'settings.tabs.skills', descriptionKey: 'settings.tab_descriptions.skills', Icon: Wand2 },
   { id: 'mcp', labelKey: 'settings.tabs.mcp', descriptionKey: 'settings.tab_descriptions.mcp', Icon: Plug },
   { id: 'tools', labelKey: 'settings.tools_page', descriptionKey: 'settings.tab_descriptions.tools', Icon: ToolsIcon },

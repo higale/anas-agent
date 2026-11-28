@@ -9,8 +9,8 @@ import { serializeCapabilities } from '@shared/agentCapabilities'
 function storedProjectJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) => {
     if (!item || !item.capabilities) return item
-    const { restrictSubagents, capabilities, codingMode, ...metadata } = item
-    return { ...metadata, restrict_subagents: restrictSubagents, coding_mode: codingMode, capabilities: serializeCapabilities(capabilities) }
+    const { capabilities, codingMode, ...metadata } = item
+    return { ...metadata, coding_mode: codingMode, capabilities: serializeCapabilities(capabilities) }
   })
 }
 
@@ -57,7 +57,7 @@ async function writeSnapshot(content: string, _encoding?: string): Promise<void>
 let tempDir = ''
 
 function projectSettings() {
-  return { sourceFolders: [tempDir], capabilities: structuredClone(defaultCapabilities), codingMode: false, restrictSubagents: false }
+  return { sourceFolders: [tempDir], capabilities: structuredClone(defaultCapabilities), codingMode: false }
 }
 
 beforeEach(async () => {
@@ -134,7 +134,7 @@ describe('project store', () => {
       modelConfigId: 'unavailable-model', modelParameterPresetId: null,
       createdAt: original.createdAt, updatedAt: original.updatedAt,
       sourceFolders: [], skillDirectories: [], toolDirectories: [],
-      codingMode: false, restrictSubagents: false, accessMode: 'smart_approval', capabilities: defaultCapabilities
+      codingMode: false, accessMode: 'smart_approval', capabilities: defaultCapabilities
     })
     expect(loaded).not.toHaveProperty('kind')
     expect(await readFile(definition, 'utf8')).toBe(before)
@@ -160,9 +160,9 @@ describe('project store', () => {
         ...project.capabilities, memory: false, tool_mode: 'selected', tools: []
       } })
     expect(store.parseProjectStore(snapshot).projects[0]).toMatchObject({ sourceFolders: [], codingMode: false,
-      restrictSubagents: false, prompt: '', skillDirectories: [], toolDirectories: [],
+      prompt: '', skillDirectories: [], toolDirectories: [],
       capabilities: { memory: false, toolMode: 'selected', tools: [] } })
-    for (const field of ['sourceFolders', 'coding_mode', 'restrict_subagents', 'capabilities', 'prompt']) {
+    for (const field of ['sourceFolders', 'coding_mode', 'capabilities', 'prompt']) {
       expect(() => store.parseProjectStore({ ...snapshot, projects: [{ ...project, [field]: null }] })).toThrow()
     }
   })
@@ -172,7 +172,7 @@ describe('project store', () => {
     const storedField = `${kind}_directories`
     const store = await import('./projectStore')
     const request = { name: 'Skills', sourceFolders: [tempDir],
-      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false }
+      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities) }
     const project = await store.createProject(request)
     const raw = JSON.parse(await readSnapshot())
     const saved = raw.projects.find((p: Project) => p.id === project.id)
@@ -369,7 +369,7 @@ describe('project store', () => {
   it('defaults missing v0 tool permissions to read-only and persists explicit choices without a format upgrade', async () => {
     const store = await import('./projectStore')
     const request = { name: 'Permissions', sourceFolders: [tempDir],
-      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false }
+      codingMode: false, prompt: '', capabilities: structuredClone(defaultCapabilities) }
     const project = await store.createProject(request)
     const original = await readSnapshot()
     expect(JSON.parse(original).projects.find((p: Project) => p.id === project.id)).not.toHaveProperty('access_mode')
@@ -397,7 +397,7 @@ describe('project store', () => {
   it('loads existing v0 projects without compression settings and saves or clears a custom prompt without changing the format', async () => {
     const store = await import('./projectStore')
     const request = { name: 'Summary', sourceFolders: [tempDir],
-      codingMode: false, prompt: 'Keep project rules', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false }
+      codingMode: false, prompt: 'Keep project rules', capabilities: structuredClone(defaultCapabilities) }
     const original = await store.createProject(request)
     const file = await readSnapshot()
     expect(await store.getProject(original.id)).not.toHaveProperty('compressionPrompt', expect.any(String))
@@ -421,7 +421,7 @@ describe('project store', () => {
     const before = await readSnapshot()
     const preview = await store.prepareProjectPreview({
       name: 'Unsaved', prompt: 'Draft instructions', sourceFolders: [tempDir],
-      capabilities: defaultCapabilities, restrictSubagents: false, codingMode: true
+      capabilities: defaultCapabilities, codingMode: true
     }, saved.id)
     expect(preview).toMatchObject({ id: saved.id, prompt: 'Draft instructions', sourceFolders: [tempDir], codingMode: true })
     expect(JSON.parse(await readSnapshot())).toEqual(JSON.parse(before))
@@ -448,14 +448,14 @@ describe('project store', () => {
     const folder = join(tempDir, 'selection')
     await mkdir(folder)
     const request = { name: 'Selected agents', sourceFolders: [folder],
-      codingMode: false, prompt: '', capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['general-purpose', 'removed-agent'] } }, restrictSubagents: false }
+      codingMode: false, prompt: '', capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['general-purpose', 'removed-agent'] } } }
     const created = await store.createProject(request)
-    expect((await store.getProject(created.id))).toMatchObject({ capabilities: { subagents: request.capabilities.subagents }, restrictSubagents: false })
+    expect((await store.getProject(created.id))).toMatchObject({ capabilities: { subagents: request.capabilities.subagents } })
     const raw = JSON.parse(await readSnapshot()).projects.find((item: Project) => item.id === created.id)
     expect(raw.capabilities.subagents).toEqual(request.capabilities.subagents)
     expect(raw).not.toHaveProperty('subagentSelection')
-    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', names: [] } }, restrictSubagents: true })
-    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', names: [] } }, restrictSubagents: true })
+    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', names: [] } } })
+    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', names: [] } } })
     await expect(store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', names: ['bad name'] } } })).rejects.toThrow()
     expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', names: [] } } })
     await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'off', names: request.capabilities.subagents.names } } })
@@ -468,7 +468,7 @@ describe('project store', () => {
     const folder = join(tempDir, 'coding')
     await mkdir(folder)
     const request = { name: 'Coding', sourceFolders: [folder], codingMode: true,
-      prompt: '', capabilities: structuredClone(defaultCapabilities), restrictSubagents: false }
+      prompt: '', capabilities: structuredClone(defaultCapabilities) }
     const created = await store.createProject(request)
     expect(await store.getProject(created.id)).toEqual(created)
     expect(created).toMatchObject({ codingMode: true })
@@ -494,7 +494,7 @@ describe('project store', () => {
   it('reads existing project choices directly without rewriting a retired customization flag', async () => {
     const store = await import('./projectStore')
     const request = { name: 'Existing', sourceFolders: [tempDir], codingMode: false,
-      prompt: 'Retained instructions', capabilities: { ...structuredClone(defaultCapabilities), workspace: false }, restrictSubagents: true }
+      prompt: 'Retained instructions', capabilities: { ...structuredClone(defaultCapabilities), workspace: false } }
     const created = await store.createProject(request)
     const raw = JSON.parse(await readSnapshot())
     const existing = raw.projects.find((item: Project) => item.id === created.id)
@@ -504,7 +504,7 @@ describe('project store', () => {
     await writeSnapshot(JSON.stringify(raw))
     const before = await readSnapshot()
     const loaded = await store.getProject(created.id)
-    expect(loaded).toMatchObject({ capabilities: request.capabilities, prompt: request.prompt, restrictSubagents: true,
+    expect(loaded).toMatchObject({ capabilities: request.capabilities, prompt: request.prompt,
       compressionPrompt: 'Retained summary: {conversation}' })
     expect(await readSnapshot()).toBe(before)
     expect(loaded).not.toHaveProperty('advancedSettings')
@@ -579,7 +579,7 @@ describe('project store', () => {
     const { createProject, listProjects } = await import('./projectStore')
 
     const project = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       name: '  My   Project  ',
       sourceFolders: [firstFolder, secondFolder, firstFolder]
@@ -587,7 +587,7 @@ describe('project store', () => {
 
     expect(project.name).toBe('My Project')
     expect(project).toMatchObject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       pinned: false,
       collapsed: false,
@@ -596,7 +596,7 @@ describe('project store', () => {
     expect(await listProjects()).toEqual([
       project,
       expect.objectContaining({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', id: DEFAULT_WORKSPACE_PROJECT_ID,  })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', id: DEFAULT_WORKSPACE_PROJECT_ID,  })
     ])
   })
 
@@ -606,16 +606,16 @@ describe('project store', () => {
     const { createProject } = await import('./projectStore')
 
     await expect(createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Default folder', sourceFolders: [] }))
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Default folder', sourceFolders: [] }))
       .resolves.toMatchObject({ sourceFolders: [] })
     await expect(createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Example', sourceFolders: [join(tempDir, 'missing')] }))
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Example', sourceFolders: [join(tempDir, 'missing')] }))
       .rejects.toThrow()
 
     await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Example', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Example', sourceFolders: [sourceFolder] })
     await expect(createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'example', sourceFolders: [sourceFolder] }))
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'example', sourceFolders: [sourceFolder] }))
       .rejects.toThrow('already exists')
   })
 
@@ -649,7 +649,7 @@ describe('project store', () => {
     })
     expect(updated).toMatchObject({ ...projectSettings(), prompt: 'Be concise.' })
     await expect(updateProject(project.id, {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       name: 'Plain chat',
       sourceFolders: []
@@ -710,9 +710,9 @@ describe('project store', () => {
     await mkdir(sourceFolder, { recursive: true })
     const { createProject, listProjects, updateProjectState } = await import('./projectStore')
     const first = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'First', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'First', sourceFolders: [sourceFolder] })
     const second = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Second', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Second', sourceFolders: [sourceFolder] })
 
     const updated = await updateProjectState(first.id, { pinned: true, collapsed: true })
 
@@ -735,12 +735,12 @@ describe('project store', () => {
     ])
     const { createProject, listProjects, updateProject } = await import('./projectStore')
     const first = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'First', sourceFolders: [firstFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'First', sourceFolders: [firstFolder] })
     await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Second', sourceFolders: [secondFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Second', sourceFolders: [secondFolder] })
 
     const updated = await updateProject(first.id, {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '',
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '',
 
       name: '  Updated   Project ',
       sourceFolders: [secondFolder, firstFolder, secondFolder]
@@ -754,10 +754,10 @@ describe('project store', () => {
     })
     expect((await listProjects()).find((project) => project.id === first.id)).toEqual(updated)
     await expect(updateProject(first.id, {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'second', sourceFolders: [firstFolder] }))
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'second', sourceFolders: [firstFolder] }))
       .rejects.toThrow('already exists')
     await expect(updateProject('missing', {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Missing', sourceFolders: [firstFolder] }))
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Missing', sourceFolders: [firstFolder] }))
       .rejects.toThrow('not found')
   })
 
@@ -779,7 +779,7 @@ describe('project store', () => {
     await mkdir(sourceFolder, { recursive: true })
     const { createProject, deleteProjectWithThreads, listProjects } = await import('./projectStore')
     const project = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Disposable', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Disposable', sourceFolders: [sourceFolder] })
 
     await deleteProjectWithThreads(project.id, [], (commit) => commit())
 
@@ -795,17 +795,17 @@ describe('project store', () => {
 
     const [first, second, third] = await Promise.all([
       createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'First', sourceFolders: [sourceFolder] }),
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'First', sourceFolders: [sourceFolder] }),
       createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Second', sourceFolders: [sourceFolder] }),
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Second', sourceFolders: [sourceFolder] }),
       createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Third', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Third', sourceFolders: [sourceFolder] })
     ])
     await Promise.all([
       updateProject(first.id, {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'First updated', sourceFolders: [sourceFolder] }),
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'First updated', sourceFolders: [sourceFolder] }),
       updateProject(second.id, {
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Second updated', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Second updated', sourceFolders: [sourceFolder] })
     ])
 
     expect((await listProjects()).filter((project) => project.id !== DEFAULT_WORKSPACE_PROJECT_ID).map((project) => project.id).sort()).toEqual(
@@ -823,7 +823,7 @@ describe('project store', () => {
     await mkdir(sourceFolder, { recursive: true })
     const { createProject, deleteProjectWithThreads, listProjects } = await import('./projectStore')
     const project = await createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Keep', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Keep', sourceFolders: [sourceFolder] })
 
     await expect(deleteProjectWithThreads(project.id, ['thread-1'], (commit) => {
       commit()
@@ -841,7 +841,7 @@ describe('project store', () => {
     await mkdir(sourceFolder, { recursive: true })
     const store = await import('./projectStore')
     const project = await store.createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Crash', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Crash', sourceFolders: [sourceFolder] })
     const previous = { version: 0, projects: await store.listProjects() }
     const next = {
       version: 0,
@@ -881,7 +881,7 @@ describe('project store', () => {
     await mkdir(sourceFolder, { recursive: true })
     const store = await import('./projectStore')
     const project = await store.createProject({
- capabilities: structuredClone(defaultCapabilities), restrictSubagents: false, codingMode: false, prompt: '', name: 'Empty', sourceFolders: [sourceFolder] })
+ capabilities: structuredClone(defaultCapabilities), codingMode: false, prompt: '', name: 'Empty', sourceFolders: [sourceFolder] })
     const previous = { version: 0, projects: await store.listProjects() }
     const next = {
       version: 0,
@@ -941,7 +941,7 @@ describe('project store', () => {
       codingMode: true,
       prompt: 'Follow project instructions',
       compressionPrompt: 'Keep decisions: {conversation}',
-      restrictSubagents: true,
+
       capabilities: { ...initial.capabilities, memory: false, skills: { ...initial.capabilities.skills, mode: 'off' } }
     })
 
@@ -954,7 +954,7 @@ describe('project store', () => {
       modelParameterPresetId: null,
       sourceFolders: [tempDir, join(tempDir, 'default-workspace')],
       codingMode: true, prompt: 'Follow project instructions',
-      compressionPrompt: 'Keep decisions: {conversation}', restrictSubagents: true,
+      compressionPrompt: 'Keep decisions: {conversation}',
       capabilities: { memory: false, skills: { mode: 'off' } }
     })
     expect(updated.createdAt).toBe(initial.createdAt)
@@ -967,7 +967,7 @@ describe('project store', () => {
     const raw = JSON.parse(await readSnapshot())
     expect(raw.version).toBe(0)
     expect(raw.projects.find((item: Project) => item.id === initial.id)).toMatchObject({
-      coding_mode: true, restrict_subagents: true,
+      coding_mode: true,
       compression_prompt: 'Keep decisions: {conversation}'
     })
 
@@ -1040,24 +1040,26 @@ describe('project store', () => {
     const before = JSON.stringify(original)
     await writeSnapshot( before)
     const effective = await store.getProject(project.id)
+    expect(effective).not.toHaveProperty('restrictSubagents')
     expect(effective).toEqual({ ...project, icon: 'braces', iconColor: 'blue', modelConfigId: 'custom-model', modelParameterPresetId: null, collapsed: true,
-      sourceFolders: [join(tempDir, 'old-folder')], prompt: 'Old custom prompt', codingMode: true, restrictSubagents: true,
+      sourceFolders: [join(tempDir, 'old-folder')], prompt: 'Old custom prompt', codingMode: true,
       compressionPrompt: 'Saved summary: {conversation}',
       capabilities: { ...defaultCapabilities, skills: { ...defaultCapabilities.skills, mode: 'off' } }
     })
     expect((await store.listProjects()).at(-1)).toEqual(effective)
     expect(JSON.parse(await readSnapshot())).toEqual(JSON.parse(before))
     const request = { ...effective, sourceFolders: [tempDir],
-      capabilities: defaultCapabilities, restrictSubagents: true, codingMode: true,
+      capabilities: defaultCapabilities, codingMode: true,
       compressionPrompt: 'Draft summary: {conversation}', prompt: 'Draft override', modelConfigId: undefined, modelParameterPresetId: undefined }
     expect(await store.prepareProjectPreview(request, project.id)).toMatchObject({
       id: project.id, name: project.name, sourceFolders: [tempDir], capabilities: defaultCapabilities,
-      restrictSubagents: true, codingMode: true,
+      codingMode: true,
       compressionPrompt: 'Draft summary: {conversation}', prompt: 'Draft override'
     })
     expect(JSON.parse(await readSnapshot())).toEqual(JSON.parse(before))
     expect(await store.updateProjectState(project.id, { collapsed: false })).toEqual({ ...effective, collapsed: false })
     expect(await store.getProject(project.id)).toEqual({ ...effective, collapsed: false })
+    expect(JSON.parse(await readSnapshot()).projects[0]).not.toHaveProperty('restrict_subagents')
   })
 
 })

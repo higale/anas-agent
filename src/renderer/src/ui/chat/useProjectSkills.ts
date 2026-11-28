@@ -9,7 +9,7 @@ export function useProjectSkills(projectId: string, globalSkills: SkillSnapshot 
 
   useEffect(() => {
     let cancelled = false
-    void window.gale.skills.get(projectId, skillDirectories).then((snapshot) => {
+    void window.gale.skills.get({ projectId, skillDirectories }).then((snapshot) => {
       if (!cancelled) setLoaded({ projectId, skillDirectories, snapshot })
     }).catch(() => {
       if (!cancelled) notice.error(t('chat.failed_load_skill'))

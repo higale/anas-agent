@@ -20,6 +20,50 @@ function tool(root: ToolRoot, name: string): ToolPackage {
 const tools = [tool(roots[0], 'format'), tool(roots[1], 'inspect')]
 const toggle = (name: string) => screen.getByRole('checkbox', { name })
 
+it.each(['all', 'custom', 'off'] as const)('manages expert tool directories through the shared controls in %s mode', async mode => {
+  const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
+  const privateRoot: ToolRoot = { id: 'expert:reader:tool:0123456789abcdef', name: 'Private', source: 'expert', path: '/private/tools' }
+  const offline: ToolRoot = { id: 'offline', name: 'Offline', source: 'expert', path: '/offline/tools', error: { code: 'path_not_found', path: '/offline/tools' } }
+  const privateTool = tool(privateRoot, 'lookup')
+  function Harness() {
+    const [value, setValue] = useState<ToolSelection>({ mode, project: false, entries: [] })
+    return <CustomToolSelectionEditor value={value} tools={[tools[0], privateTool]} roots={[roots[0], privateRoot, offline]} backgroundTools
+      expertTools={{ onAddDirectories: add, onRemoveDirectory: remove }} onChange={next => { setValue(next); changed(next) }} />
+  }
+  render(<Harness />)
+  await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
+  expect(add).toHaveBeenCalledOnce()
+  expect(changed).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  const local = within(screen.getByRole('region', { name: privateRoot.path }))
+  expect(local.getByText('settings.skill_group_expert - Private')).toBeVisible()
+  expect(local.getByRole('checkbox', { name: 'Private lookup' })).toBeEnabled()
+  expect(screen.getAllByRole('checkbox', { name: 'Private lookup' })).toHaveLength(1)
+  if (mode === 'all') await userEvent.click(local.getByRole('checkbox', { name: 'Private lookup' }))
+  await userEvent.click(local.getByRole('checkbox', { name: 'Private lookup' }))
+  expect(changed.mock.lastCall![0]).toMatchObject({ mode: 'custom', entries: expect.arrayContaining([privateTool.id]) })
+  expect(screen.getByRole('region', { name: offline.path })).toHaveAccessibleDescription('custom_tools.load_error_path_not_found')
+  const unavailable = within(screen.getByRole('region', { name: offline.path }))
+  expect(unavailable.getByRole('button', { name: 'project.open_tools_folder' })).toBeDisabled()
+  await userEvent.click(unavailable.getByRole('button', { name: 'project.remove_tool_directory' }))
+  expect(remove).toHaveBeenCalledWith(offline.path)
+})
+
+it('disables incomplete catalog selections while keeping the expert directory picker available', async () => {
+  const add = vi.fn(), changed = vi.fn()
+  render(<CustomToolSelectionEditor value={{ mode: 'custom', project: false, entries: ['pending:tool'] }} tools={[]} backgroundTools selectionPending
+    expertTools={{ onAddDirectories: add, onRemoveDirectory: vi.fn() }} onChange={changed} />)
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  expect(screen.getByText('capabilities.loading')).toBeVisible()
+  expect(toggle('pending:tool')).toBeDisabled()
+  for (const button of screen.getAllByRole('button', { name: /capabilities\.(select|clear)_group_all/ })) expect(button).toBeDisabled()
+  expect(screen.getByRole('radio', { name: 'capabilities.all' })).toBeDisabled()
+  await userEvent.click(toggle('pending:tool'))
+  expect(changed).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
+  expect(add).toHaveBeenCalledOnce()
+})
+
 it('applies group actions once, preserves other directories and never enables an invalid tool', async () => {
   const changed = vi.fn()
   const another = tool(roots[0], 'another')

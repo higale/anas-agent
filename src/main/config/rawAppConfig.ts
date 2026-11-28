@@ -1,3 +1,4 @@
+import { initializeExpertPackages, readExpertPackages } from '../expertPackages'
 import { initializeSubagentPackages, readSubagentPackages, writeSubagentPackages } from '../subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
 import { writeJsonFileAtomic } from '../atomicJson'
@@ -64,6 +65,7 @@ export interface RawModelProviderConfig {
 }
 
 export interface RawSubagentConfig {
+  expert?: unknown
   id?: string
   directory?: string
   model_config_id?: string
@@ -136,6 +138,7 @@ export interface RawAppSettings {
 }
 
 export interface RawAppConfig {
+  experts?: import('@shared/expert').Expert[]
   settings?: RawAppSettings
   providers?: RawModelProviderConfig[]
   subagents?: RawSubagentConfig[]
@@ -144,7 +147,7 @@ export interface RawAppConfig {
 
 export interface RawMcpServer {
   tool_catalog?: unknown
-  tool_choices?: unknown
+  disabled_tools?: unknown
   name?: string
   enabled?: boolean
   timeout_ms?: number
@@ -203,6 +206,7 @@ export async function userSettingsConfigExists(): Promise<boolean> {
 
 async function ensureConfigFiles(): Promise<void> {
   await initializeSubagentPackages()
+  await initializeExpertPackages()
   await mkdir(getConfigDir(), { recursive: true })
   for (const fileName of configFileNames) {
     if (fileName === settingsConfigFileName) continue
@@ -283,7 +287,7 @@ export async function readRawConfig(): Promise<RawAppConfig> {
     readConfigFiles(true),
     readConfigFiles(false)
   ])
-  return { ...mergeRawConfig(bundled, parsed), subagents: await readSubagentPackages(getDataDir()) }
+  return { ...mergeRawConfig(bundled, parsed), experts: await readExpertPackages(getDataDir()), subagents: await readSubagentPackages(getDataDir()) }
 }
 
 export async function readRawConfigFromDirectory(configDir: string): Promise<RawAppConfig> {
@@ -291,12 +295,12 @@ export async function readRawConfigFromDirectory(configDir: string): Promise<Raw
     readConfigFiles(true),
     readConfigFilesFrom((fileName) => join(configDir, fileName))
   ])
-  return { ...mergeRawConfig(bundled, parsed), subagents: await readSubagentPackages(dirname(configDir)) }
+  return { ...mergeRawConfig(bundled, parsed), experts: await readExpertPackages(dirname(configDir)), subagents: await readSubagentPackages(dirname(configDir)) }
 }
 
 export async function readBundledRawConfig(): Promise<RawAppConfig> {
   const bundled = await readConfigFiles(true)
-  return { ...mergeRawConfig(bundled, bundled), subagents: await readSubagentPackages(getBundledDataDir()) }
+  return { ...mergeRawConfig(bundled, bundled), experts: await readExpertPackages(getBundledDataDir()), subagents: await readSubagentPackages(getBundledDataDir()) }
 }
 
 export async function writeRawSettingsConfig(config: RawAppConfig): Promise<void> {

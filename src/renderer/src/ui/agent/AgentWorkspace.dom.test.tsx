@@ -277,7 +277,7 @@ describe('AgentWorkspace', () => {
     const project = { id: 'project', name: 'Project',
       prompt: 'Original project instructions.', codingMode: false,
       sourceFolders: ['C:/workspace'], capabilities: structuredClone(defaultCapabilities),
-      restrictSubagents: false, pinned: false, collapsed: false, createdAt: '', updatedAt: '' }
+      pinned: false, collapsed: false, createdAt: '', updatedAt: '' }
     const props = { ...workspaceProps({ ...interruptedRun([]), status: state }), selectedProjectId: project.id }
     if (state === 'running') props.run!.liveContextStatus = contextStatus
     const snapshot: AgentThreadSnapshot = {

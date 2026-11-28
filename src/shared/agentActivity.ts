@@ -1,7 +1,8 @@
 import type {
   AgentRunActivity,
   AgentSubagentActivity,
-  AgentToolActivity
+  AgentToolActivity,
+  AgentToolCall
 } from './agentTypes'
 
 /** Display records can carry visibility after the text itself has been released. */
@@ -125,6 +126,16 @@ export function toolArgumentSummary(args: unknown, maxLength?: number): string {
     ['summary', 'description', 'path', 'input_path', 'url', 'query', 'command'],
     maxLength
   ) ?? ''
+}
+
+export function toolCallSummary(call: Pick<AgentToolCall, 'name' | 'args'>, maxLength?: number): string {
+  if (call.name === 'load_expert' && call.args && typeof call.args === 'object' && !Array.isArray(call.args)) {
+    const ids = (call.args as Record<string, unknown>).ids
+    if (Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && id.trim())) {
+      return compactToolArgument({ summary: [...new Set(ids)].join(', ') }, ['summary'], maxLength) ?? ''
+    }
+  }
+  return toolArgumentSummary(call.args, maxLength)
 }
 
 export function subagentDescription(

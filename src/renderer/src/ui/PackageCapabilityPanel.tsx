@@ -2,12 +2,12 @@ import { customToolCapabilityIssue } from '@shared/customTools'
 import { useTranslation } from 'react-i18next'
 import type { AgentCapabilities } from '@shared/agentCapabilities'
 import { packageResourceEnabled, packageResourceKey } from '@shared/packageResourceSelection'
-import { CheckboxField } from '../CheckboxField'
-import { SkillDescriptionWarning } from '../SkillDescriptionWarning'
-import { CapabilityGroupActions } from '../CapabilityGroupActions'
+import { CheckboxField } from './CheckboxField'
+import { SkillDescriptionWarning } from './SkillDescriptionWarning'
+import { CapabilityGroupActions } from './CapabilityGroupActions'
 
 type Resources = Awaited<ReturnType<typeof window.gale.config.subagentResources>>
-export function SubagentPackagePanel({ resources, value, onChange }: { resources: Resources; value: AgentCapabilities; onChange(value: AgentCapabilities): void }) {
+export function PackageCapabilityPanel({ resources, value, onChange }: { resources: Resources; value: AgentCapabilities; onChange(value: AgentCapabilities): void }) {
   const { t } = useTranslation()
   const toggle = (group: 'skills' | 'customTools', resource: { id: string; rootId: string }, checked: boolean) => {
     const selection = value[group]

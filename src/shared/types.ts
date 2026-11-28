@@ -3,6 +3,7 @@ import type { HelpDocumentId } from './helpDocuments'
 import type { ProjectOperationResult } from './projectOperation'
 import type { AgentAccessMode, AgentApi } from './agentTypes'
 import type { AgentCapabilities } from './agentCapabilities'
+import type { ExpertSelection, ExpertSkillSource } from './expert'
 import type { ProjectIconColor, ProjectIconName } from './projectAppearance'
 
 export type { ProjectIconColor, ProjectIconName } from './projectAppearance'
@@ -13,6 +14,7 @@ export interface ProjectModelSelection {
 }
 
 export interface Project extends ProjectModelSelection {
+  expert?: import('./expert').ExpertSelection
   id: string
   name: string
   icon?: ProjectIconName
@@ -35,7 +37,6 @@ export interface Project extends ProjectModelSelection {
   skillDirectories?: string[]
   toolDirectories?: string[]
   capabilities: AgentCapabilities
-  restrictSubagents: boolean
 }
 
 export const DEFAULT_WORKSPACE_PROJECT_ID = 'default-workspace'
@@ -55,6 +56,7 @@ export function compareProjects(left: Project, right: Project): number {
 }
 
 export interface ProjectCreateRequest extends ProjectModelSelection {
+  expert?: import('./expert').ExpertSelection
   accessMode?: AgentAccessMode
   codingMode: boolean
   compressionPrompt?: string
@@ -68,7 +70,6 @@ export interface ProjectCreateRequest extends ProjectModelSelection {
   skillDirectories?: string[]
   toolDirectories?: string[]
   capabilities: AgentCapabilities
-  restrictSubagents: boolean
 }
 
 export type ProjectUpdateRequest = ProjectCreateRequest
@@ -210,10 +211,12 @@ export interface ModelListResponse {
 export type SubagentPreset = 'general-purpose' | 'web-researcher' | 'project-analyst'
 export interface SubagentDefaults {
   enabled: boolean
+  expert: ExpertSelection
   capabilities: AgentCapabilities
 }
 
 export interface SubagentConfig extends ProjectModelSelection {
+  expert?: ExpertSelection
   /** Package identity; assigned when a new draft is saved. */
   id?: string
   directory?: string
@@ -229,6 +232,7 @@ export interface SubagentConfig extends ProjectModelSelection {
 }
 
 export interface SubagentConfigSave extends ProjectModelSelection {
+  expert?: ExpertSelection
   id?: string
   index?: number
   name: string
@@ -285,7 +289,7 @@ export interface McpToolStatus {
     state: 'idle' | 'starting' | 'ready' | 'degraded' | 'recovering' | 'failed' | 'stopped'
     toolCount: number
     toolNames: string[]
-    toolChoices?: Record<string, boolean>
+    disabledTools?: string[]
     lastCheckedAt?: string
     lastError?: string
     lastStartedAt?: string
@@ -632,6 +636,7 @@ export interface AppProfileUpdate {
 }
 
 export interface AppConfigSnapshot {
+  experts?: import('./expert').Expert[]
   customTools: import('./toolPackages').ToolPackage[]
   providers: ModelProviderConfigDetail[]
   subagents: SubagentConfig[]
@@ -641,7 +646,7 @@ export interface AppConfigSnapshot {
   defaultModel?: ResolvedModelConfig
 }
 
-export type SkillRootKind = 'system' | 'user' | 'project' | 'external' | 'plugin' | 'subagent'
+export type SkillRootKind = 'system' | 'user' | 'project' | 'external' | 'plugin' | 'subagent' | 'expert'
 
 export const SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH = 80
 export const SKILL_SHORTCUT_ALIAS_MAX_LENGTH = 64
@@ -707,6 +712,12 @@ export interface SkillSnapshot {
   skills: SkillSummary[]
 }
 
+export interface SkillCatalogInput {
+  projectId?: string
+  skillDirectories?: string[]
+  expertSources?: ExpertSkillSource[]
+}
+
 export type SkillFileNode = import('./packageFiles').PackageFileNode
 export interface SkillFilePreview extends PackageFilePreview { skillId: string }
 
@@ -757,6 +768,19 @@ export interface SkillInvocationResult {
 }
 
 export interface GaleApi {
+  experts: {
+    save(expert: import('./expert').Expert, expected: import('./expert').Expert | null): Promise<AppConfigSnapshot>
+    delete(id: string): Promise<AppConfigSnapshot>
+    move(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
+    roots(): Promise<import('./expertPackages').ExpertRootSummary[]>
+    addDirectory(): Promise<boolean>
+    updateDirectory(id: string, update: import('./expertPackages').ExpertDirectoryUpdate): Promise<void>
+    import(): Promise<AppConfigSnapshot | null>
+    resources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
+    listFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
+    readFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
+    saveFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
+  }
   preferences: import('./preferenceMemory').PreferenceMemoryApi
   panels: import('./panels').PanelsApi
   usage: import('./usageMeter').UsageApi
@@ -796,7 +820,7 @@ export interface GaleApi {
     addSubagentDirectory(): Promise<boolean>
     updateSubagentDirectory(id: string, update: import('./subagentPackages').SubagentDirectoryUpdate): Promise<void>
     importSubagentPackage(): Promise<AppConfigSnapshot | null>
-    subagentResources(id?: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
+    subagentResources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
     listSubagentFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readSubagentFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
     saveSubagentFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
@@ -817,7 +841,7 @@ export interface GaleApi {
   tools: {
     setEnabled(id: string, enabled: boolean): Promise<void>
     validateSchema(schema: unknown): Promise<void>
-    get(projectId?: string, toolDirectories?: string[]): Promise<import('./toolPackages').ToolSnapshot>
+    get(input?: import('./toolPackages').ToolCatalogInput): Promise<import('./toolPackages').ToolSnapshot>
     refresh(): Promise<AppConfigSnapshot>
     importDirectories(rootId?: string): Promise<ToolImportResult>
     addDirectory(): Promise<{ status: 'added' | 'cancelled' }>
@@ -831,7 +855,7 @@ export interface GaleApi {
     saveFile(id: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFilePreview>
   }
   skills: {
-    get(projectId?: string, skillDirectories?: string[]): Promise<SkillSnapshot>
+    get(input?: SkillCatalogInput): Promise<SkillSnapshot>
     listFiles(projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]>
     readFile(projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview>
     saveFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate): Promise<SkillFilePreview>

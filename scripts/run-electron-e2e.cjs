@@ -25,6 +25,7 @@ const { verifyCurrentStorage } = require('./electron-current-storage.cjs')
 const { verifyProjectPreviews } = require('./electron-project-previews.cjs')
 const { verifyProjectModelPicker } = require('./electron-project-model-picker.cjs')
 const { verifyProjectAppearance } = require('./electron-project-appearance.cjs')
+const { verifyExpert } = require('./electron-expert.cjs')
 const { verifyHelpDocuments } = require('./electron-help-documents.cjs')
 const { verifyWorkspaceTabs } = require('./electron-workspace-tabs.cjs')
 const { verifyMainWindowLifecycle } = require('./electron-main-window-lifecycle.cjs')
@@ -263,15 +264,8 @@ async function verifyApplication(electronApplication, verifyRestart = false) {
   await expect(backgroundTools).not.toBeChecked()
   await backgroundTools.press('Space')
   await expect(backgroundTools).toBeChecked()
-  const restrictSubagents = capabilityDialog.getByRole('checkbox', { name: /^(限制子 Agent 能力|Limit subagent capabilities)$/ })
-  await restrictSubagents.check()
-  const enableAllBounds = await capabilityDialog.getByRole('button', { name: /^(全开|Enable all)$/ }).boundingBox()
-  const restrictionBounds = await restrictSubagents.boundingBox()
-  assert.ok(Math.abs(enableAllBounds.y + enableAllBounds.height / 2 - restrictionBounds.y - restrictionBounds.height / 2) < 3, 'Subagent restriction must share the enable/disable toolbar row.')
-  assert.ok(restrictionBounds.x > enableAllBounds.x + enableAllBounds.width, 'Subagent restriction must be on the right of the toolbar.')
+  await expect(capabilityDialog.getByRole('checkbox', { name: /^(限制子 Agent 能力|Limit subagent capabilities)$/ })).toHaveCount(0)
   await capabilityDialog.getByRole('button', { name: /^(全开|Enable all)$/ }).click()
-  await expect(restrictSubagents).not.toBeChecked()
-  await restrictSubagents.check()
   await capabilityDialog.locator('summary').filter({ hasText: /File read|文件读/ }).click()
   await capabilityDialog.getByRole('checkbox', { name: 'read_multiple_files', exact: true }).uncheck()
   await expect(capabilityDialog.getByRole('checkbox', { name: 'read_file', exact: true })).toBeChecked()
@@ -287,7 +281,7 @@ async function verifyApplication(electronApplication, verifyRestart = false) {
   await capabilityDialog.locator('button[type="submit"]').click()
   await expect(capabilityDialog).not.toBeVisible()
   const scopedProject = await page.evaluate(async (id) => (await globalThis.gale.projects.list()).find((project) => project.id === id), editableProject.id)
-  assert.equal(scopedProject.restrictSubagents, true)
+  assert.equal('restrictSubagents' in scopedProject, false)
   assert.equal(scopedProject.prompt, 'Follow this project instruction.')
   assert.equal(scopedProject.capabilities.backgroundTools, true)
   assert.equal(scopedProject.capabilities.toolMode, 'except')
@@ -1199,6 +1193,10 @@ async function main() {
   }
   if (process.argv.includes('--project-appearance-only')) {
     await verifyProjectAppearance(launchApplication)
+    return
+  }
+  if (process.argv.includes('--expert-only')) {
+    await verifyExpert(launchApplication)
     return
   }
   if (process.argv.includes('--help-only')) {

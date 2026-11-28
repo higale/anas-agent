@@ -15,23 +15,24 @@ export function prepareConversationContext(thread: AgentThread, database: Conver
   resources: Awaited<ReturnType<typeof prepareAgentRuntimeResources>>, context: {
     requestId?: string; providerFetch?: typeof fetch; review?: CodeReviewSnapshot
   }) {
-  const { resolveModel, requestSystemPrompt, activeSubagent, runConfiguration, capabilities, outputLanguage } = resources
+  const { resolveModel, activeSubagent, runConfiguration, outputLanguage } = resources
   const catalog = conversationToolCatalog(resources)
   const tools = (model: Awaited<ReturnType<typeof resolveModel>>) => resources.selectModelTools(model, catalog.declarations)
   const attachments = createConversationAttachmentProjector({ artifacts: database.listAttachmentsForThread(thread.id),
     currentRunId: context.requestId, textMaxChars: config.settings.attachmentTextMaxChars, textOverflow: config.settings.attachmentTextOverflow })
-  const memory = createConversationMemoryProjector({ enabled: capabilities.memory,
-    store: database.memoryStore, projectId: thread.projectId })
+  const memory: ReturnType<typeof createConversationMemoryProjector> = (...args) => createConversationMemoryProjector({ enabled: resources.capabilities.memory,
+    store: database.memoryStore, projectId: thread.projectId })(...args)
   const includeRules = runConfiguration.codingMode
   const contextRuntime = createConversationContextRuntime({ retry: false, codingMode: runConfiguration.codingMode,
     compressionPrompt: activeSubagent ? undefined : runConfiguration.compressionPrompt, includeProjectRules: includeRules,
     developerHttpTrace: resources.developerHttpTrace, providerFetch: context.providerFetch, resolveModel, outputLanguage, requestId: context.requestId,
-    systemPrompt: requestSystemPrompt, projectSystemMessage: memory,
+    systemPrompt: model => resources.requestSystemPrompt(model), projectSystemMessage: memory,
     tools: model => [...tools(model), ...(context.review ? [codeReviewToolDeclaration(context.review.id)] : [])],
     projectMessages: (messages, model) => attachments.project(messages, model.capabilities.vision) })
   async function refreshTools(): Promise<void> {
     await resources.refreshMcpTools()
     const current = conversationToolCatalog(resources)
+    catalog.planning = current.planning
     catalog.definitions.splice(0, catalog.definitions.length, ...current.definitions)
     catalog.declarations.splice(0, catalog.declarations.length, ...current.declarations)
   }

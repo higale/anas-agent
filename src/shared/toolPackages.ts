@@ -1,4 +1,5 @@
 import type { CustomToolDefinition } from './customTools'
+import type { ExpertToolSource } from './expert'
 import { packageResourceEnabled, validatePackageResourceSelection, type PackageResourceSelection } from './packageResourceSelection'
 
 export interface ToolSelection {
@@ -23,7 +24,7 @@ export interface ToolRoot {
   id: string
   name: string
   path: string
-  source: 'system' | 'user' | 'external' | 'project' | 'subagent'
+  source: 'system' | 'user' | 'external' | 'project' | 'subagent' | 'expert'
   error?: ToolLoadError
 }
 
@@ -42,6 +43,11 @@ export interface ToolPackage {
 }
 
 export interface ToolSnapshot { roots: ToolRoot[]; tools: ToolPackage[] }
+export interface ToolCatalogInput {
+  projectId?: string
+  toolDirectories?: readonly string[]
+  expertSources?: ExpertToolSource[]
+}
 export interface ToolImportError {
   code: 'invalid_directory' | 'invalid_tool' | 'already_exists' | 'duplicate_id' | 'too_large' | 'too_many_tools' | 'failed'
   name?: string
@@ -93,11 +99,11 @@ export function setAllCustomTools(selection: ToolSelection, checked: boolean): T
 }
 
 /** Catalog order is source precedence, then the source's user-defined order. */
-export function resolveToolSelection(selection: ToolSelection, tools: readonly ToolPackage[], subagent = false, unique = true): ResolvedToolSelection {
+export function resolveToolSelection(selection: ToolSelection, tools: readonly ToolPackage[], subagent = false, unique = true, expertPackage = false): ResolvedToolSelection {
   const names = new Set<string>()
   const entries = tools.filter(tool => {
     const enabled = selection.mode !== 'off' && tool.enabled !== false && !tool.error && tool.definition
-      && (subagent && tool.source === 'subagent' ? packageResourceEnabled(selection.package, tool)
+      && ((subagent && tool.source === 'subagent' || expertPackage && tool.source === 'expert' && tool.rootId.endsWith(':tool:package')) ? packageResourceEnabled(selection.package, tool)
         : selection.mode === 'all' || (subagent && tool.source === 'project' ? selection.project : selection.entries.includes(tool.id)))
     if (!enabled || (unique && names.has(tool.name.toLowerCase()))) return false
     names.add(tool.name.toLowerCase())

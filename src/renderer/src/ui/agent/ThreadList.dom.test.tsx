@@ -8,13 +8,13 @@ import { ThreadList } from './ThreadList'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 
-const base = { sourceFolders: [], capabilities: defaultCapabilities, restrictSubagents: false, codingMode: false, pinned: false, collapsed: false, createdAt: '2026-10-01', updatedAt: '2026-10-01' }
+const base = { sourceFolders: [], capabilities: defaultCapabilities, codingMode: false, pinned: false, collapsed: false, createdAt: '2026-10-01', updatedAt: '2026-10-01' }
 const projects: Project[] = [
   { ...base, id: 'a', name: 'Alpha', prompt: '' },
   { ...base, id: 'b', name: 'Beta', prompt: '' },
   { ...base, id: 'p', name: 'Pinned', prompt: '', pinned: true },
   { ...base, id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Default', prompt: '', sourceFolders: [],
-    capabilities: defaultCapabilities, restrictSubagents: false, codingMode: false }
+    capabilities: defaultCapabilities, codingMode: false }
 ]
 const threads: AgentThread[] = ['one', 'two'].map(id => ({ ...base, id, title: id, projectId: 'a', status: 'idle', accessMode: 'full_access', userTurnCount: 0 }))
 function fixture(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {

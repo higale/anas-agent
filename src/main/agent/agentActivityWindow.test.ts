@@ -286,6 +286,32 @@ describe('run activity windows', () => {
     } finally { h.close() }
   })
 
+  it('keeps expert ID captions in live, committed and reopened activity directories', async () => {
+    const h = fixture(), { database } = h
+    try {
+      const thread = database.createThread(), run = await createRun(database, thread.id, 'expert-caption')
+      const call = { id: 'load-call', name: 'load_expert', args: { ids: ['read-files', 'plan-work', 'read-files'] } }
+      database.messages.observations.recordTool(run.id, call, 'running')
+      const input = { threadId: thread.id, runId: run.id, requestId: 'expert-caption' }, signal = new AbortController().signal
+      const readTools = async (owner: NativeConversationDatabase) => {
+        const page = await owner.activityDirectory.read(input, signal)
+        const groups = page.items.filter(item => item.type === 'process')
+        const members = await Promise.all(groups.map(group => owner.activityDirectory.read({ ...input, parentId: group.key }, signal)))
+        return members.flatMap(group => group.items).flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : [])
+      }
+      expect(await readTools(database)).toMatchObject([{ status: 'running', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      await putMessages(database, thread.id, [
+        { id: 'request', value: { kind: 'assistant', content: '', calls: [call], context: { runId: run.id } } },
+        { id: 'result', value: { kind: 'tool', resultFor: call.id, content: JSON.stringify({ loaded: [{ id: 'read-files', name: 'Reader' }] }), context: { runId: run.id } } }
+      ], run.id)
+      database.runs.store.finish(scope(database, thread.id, run.id), 'completed')
+      expect(await readTools(database)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      const reopened = h.reopen()
+      expect(await readTools(reopened)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      expect(reopened.messages.activities.getDisplayDetail({ ...input, kind: 'tool', id: call.id })).toMatchObject({ args: call.args })
+    } finally { h.close() }
+  })
+
   it('reads a child stream from its owner without retaining ancestor copies after commit', async () => {
     const h = fixture(), { database } = h
     try {

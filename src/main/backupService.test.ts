@@ -36,7 +36,7 @@ nativeFs.rename = Object.assign((...args: Parameters<typeof nativeRename>) => {
 afterAll(() => { nativeFs.rename = nativeRename })
 
 const temporaryDirectories: string[] = []
-const configFileNames = ['capabilities.json', 'settings.json', 'models.json', 'subagents.json', 'mcp_servers.json', 'tools.json', 'skills.json'] as const
+const configFileNames = ['capabilities.json', 'settings.json', 'models.json', 'subagents.json', 'experts.json', 'mcp_servers.json', 'tools.json', 'skills.json'] as const
 
 async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'anas-backup-service-'))
@@ -113,6 +113,30 @@ afterEach(async () => {
 })
 
 describe('data backup restore', () => {
+  it('accepts a backup without the optional expert management configuration', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), archive = join(root, 'without-experts.zip')
+    await writeText(join(dataRoot, 'config/settings.json'), 'before restore')
+    await writeZip(archive, configFileNames.filter(name => name !== 'experts.json').map(name => ({ name: `config/${name}`, data: '{}' })))
+    const service = await loadBackupService(dataRoot)
+    await service.restoreDataBackupZip(archive)
+    expect(await readFile(join(dataRoot, 'config/settings.json'), 'utf8')).toBe('{}')
+  })
+  it('backs up and restores expert manifests, host choices and owned resources together', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    for (const name of configFileNames) await writeText(join(dataRoot, 'config', name), '{}')
+    const contents = {
+      'config/experts.json': JSON.stringify({ version: 0, order: ['reader'], disabled: ['reader'], external_directories: [] }),
+      'experts/reader/EXPERT.json': JSON.stringify({ version: 0, id: 'reader', name: 'Reader' }),
+      'experts/reader/skills/guide/SKILL.md': 'Private guide',
+      'experts/reader/tools/query/program.cjs': 'console.log("retained")'
+    }
+    for (const [path, text] of Object.entries(contents)) await writeText(join(dataRoot, path), text)
+    const service = await loadBackupService(dataRoot)
+    const archive = await service.createDataBackupZip(join(root, 'expert-backup.zip'))
+    await writeText(join(dataRoot, 'experts/reader/EXPERT.json'), 'changed after backup')
+    await service.restoreDataBackupZip(archive.path)
+    for (const [path, text] of Object.entries(contents)) expect(await readFile(join(dataRoot, path), 'utf8')).toBe(text)
+  })
   it('restores models without importing or repairing retired usage plugin data', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
     await writeText(join(dataRoot, 'config/settings.json'), 'current')

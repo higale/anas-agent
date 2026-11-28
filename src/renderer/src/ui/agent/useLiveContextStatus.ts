@@ -26,12 +26,13 @@ function projectionKey({ config, project, accessMode, continuationRunId, continu
       id: project.id, name: project.name, prompt: project.prompt,
       codingMode: project.codingMode, compressionPrompt: project.compressionPrompt,
       sourceFolders: project.sourceFolders, skillDirectories: project.skillDirectories, toolDirectories: project.toolDirectories, capabilities: project.capabilities,
-      restrictSubagents: project.restrictSubagents
+      expert: project.expert
     },
     customTools: config?.customTools,
     subagents: config?.subagents,
     mcpServers: config?.mcpServers,
     profile: config?.settings.profile,
+    expert: config?.experts,
     environmentContext: config?.settings.environmentContext,
     language: config?.settings.language,
     projectDefaultDirectory: project?.sourceFolders.length === 0 ? config?.settings.projectDefaultDirectory : undefined,

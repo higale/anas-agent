@@ -49,6 +49,27 @@ async function verifyCurrentData(launch) {
     for (const file of ['settings', 'models', 'subagents', 'mcp_servers', 'skills', 'tools']) {
       assert.equal(JSON.parse(await readFile(join(root, `config/${file}.json`), 'utf8')).version, file === 'subagents' ? 1 : 0)
     }
+    // Configuration failures must open recovery directly, before normal UI
+    // subscriptions can request plugins or skills against closed data.
+    const mcpPath = join(root, 'config/mcp_servers.json')
+    const mcpBefore = await readFile(mcpPath, 'utf8')
+    const invalidMcp = JSON.stringify({ ...JSON.parse(mcpBefore), version: 99 })
+    await writeFile(mcpPath, invalidMcp)
+    application = await launchApplication(root)
+    const configFailure = await application.firstWindow()
+    await expect(configFailure.getByRole('group', { name: 'mcp_servers.json', exact: true })).toBeVisible({ timeout: 20000 })
+    assert.equal(new URL(configFailure.url()).hash, '#recovery')
+    await expect(configFailure.locator('[data-agent-composer-input]')).toHaveCount(0)
+    const configFailureState = await configFailure.evaluate(() => globalThis.gale.recovery.inspect())
+    assert.ok(configFailureState.startupError.includes('mcp_servers.json'))
+    assert.ok(configFailureState.startupError.includes('expected 0'))
+    assert.equal(await readFile(mcpPath, 'utf8'), invalidMcp)
+    await closeElectronTestApplication(application)
+    application = undefined
+    const startupLogs = (await Promise.all((await readdir(join(root, 'log')))
+      .filter(name => name.endsWith('_main.log')).map(name => readFile(join(root, 'log', name), 'utf8')))).join('\n')
+    assert.ok(!startupLogs.includes('Application data is unavailable while it is being restored.'), 'Startup failure must not leave the normal UI requesting closed data.')
+    await writeFile(mcpPath, mcpBefore)
     await assert.rejects(readFile(join(root, 'config/capabilities.json')), { code: 'ENOENT' })
     assert.equal(JSON.parse(await readFile(join(root, 'db/projects/state.json'), 'utf8')).version, 0)
     assert.equal(await readFile(join(root, 'projects.json'), 'utf8'), 'abandoned project metadata')
@@ -70,7 +91,7 @@ async function verifyCurrentData(launch) {
     const projectFile = join(root, 'db/projects', projectCreated.value.id, 'project.json')
     const oldDefinition = JSON.parse(await readFile(projectFile, 'utf8'))
     oldDefinition.project.kind = 'simple_chat'
-    for (const key of ['sourceFolders', 'capabilities', 'coding_mode', 'restrict_subagents', 'skill_directories', 'tool_directories']) {
+    for (const key of ['sourceFolders', 'capabilities', 'coding_mode', 'skill_directories', 'tool_directories']) {
       delete oldDefinition.project[key]
     }
     const oldBytes = JSON.stringify(oldDefinition)
@@ -380,7 +401,7 @@ async function verifyCurrentData(launch) {
     }
     const skillFailure = await backupPage.evaluate(async () => {
       try {
-        await globalThis.gale.skills.get('default-workspace', ['relative-skill-source'])
+        await globalThis.gale.skills.get({ projectId: 'default-workspace', skillDirectories: ['relative-skill-source'] })
         return ''
       } catch (error) {
         return error.message

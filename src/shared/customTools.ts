@@ -13,7 +13,7 @@ export interface CustomToolDefinition {
   command: string
   timeoutSeconds: number
   interactive: boolean
-  /** Project package location; user packages are located by ID at invocation. */
+  /** Frozen scoped package directory; global packages are located by ID at invocation. */
   directory?: string
 }
 
@@ -27,7 +27,7 @@ export const customToolDefaults = {
 }
 
 const reservedNames = new Set<string>([...orderedToolCatalog.map((tool) => tool.id),
-  'pwsh', 'powershell', 'bash', 'zsh', 'sh', 'cmd', 'task', 'ls', 'edit_file', 'execute'])
+  'load_expert', 'pwsh', 'powershell', 'bash', 'zsh', 'sh', 'cmd', 'task', 'ls', 'edit_file', 'execute'])
 const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true })
 
 function customToolCommandTokens(command: string): { value: string; start: number; end: number }[] {

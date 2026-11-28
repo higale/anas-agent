@@ -2,6 +2,7 @@
   "version": 1,
   "subagent_defaults": {
     "enabled": false,
+    "expert": { "mode": "off", "ids": [] },
     "capabilities": {
       "application_environment": false,
       "background_tools": false,

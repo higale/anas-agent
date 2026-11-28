@@ -1,5 +1,6 @@
 import rawSubagentsConfig from '../../data/config/subagents.json'
 import { parseCapabilities } from './agentCapabilities'
+import { expertSelection, type ExpertSelection } from './expert'
 import type { ProjectModelSelection, SubagentDefaults } from './types'
 
 /** Missing fields follow the parent; null explicitly selects no parameter preset. */
@@ -19,5 +20,10 @@ export function validateSubagentModelSelection(value: { modelConfigId?: unknown;
 
 export const defaultSubagentConfig: SubagentDefaults = {
   enabled: rawSubagentsConfig.subagent_defaults.enabled,
+  expert: expertSelection(rawSubagentsConfig.subagent_defaults.expert),
   capabilities: parseCapabilities(rawSubagentsConfig.subagent_defaults.capabilities)
+}
+
+export function subagentExpertSelection(value: unknown): ExpertSelection {
+  return expertSelection(value === undefined ? defaultSubagentConfig.expert : value)
 }

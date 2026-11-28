@@ -186,7 +186,7 @@ async function verifyCustomTools(launchApplication) {
     await mkdir(projectToolDir, { recursive: true })
     await writeFile(join(projectToolDir, 'TOOL.json'), JSON.stringify({ ...stored, id: 'project-question' }))
     await writeFile(join(projectToolDir, 'question.cjs'), `console.log('PACKAGE_SOURCE:project');` + questionScript)
-    const catalogs = await page.evaluate(async workspace => ({ global: await globalThis.gale.tools.get(), project: await globalThis.gale.tools.get(undefined, [workspace]) }), join(workspace, '.agents/tools'))
+    const catalogs = await page.evaluate(async workspace => ({ global: await globalThis.gale.tools.get(), project: await globalThis.gale.tools.get({ toolDirectories: [workspace] }) }), join(workspace, '.agents/tools'))
     assert.equal(catalogs.global.tools.length, 1 + systemTools.length)
     const selectedIds = catalogs.global.tools.map(tool => tool.id)
     assert.equal(catalogs.project.tools.length, 2 + systemTools.length)
@@ -242,7 +242,7 @@ async function verifyCustomTools(launchApplication) {
       const modelConfigId = models.providers.find(provider => provider.id === providerId).models[0].id
       const base = (await api.projects.list()).find(project => project.id === 'default-workspace')
       const project = await api.projects.create({ ...base, name: 'Custom terminal fixture', sourceFolders: [workspace], toolDirectories: [toolRoot],
-        codingMode: false, prompt: '', restrictSubagents: false,
+        codingMode: false, prompt: '',
         capabilities: { ...base.capabilities, profile: false, environment: false, workspace: false, memory: false,
           applicationEnvironment: false, backgroundTools: true, subagents: { mode: 'off', names: [] }, planning: false,
           toolMode: 'selected', tools: [], customTools: { project: false, entries: toolIds },

@@ -43,12 +43,13 @@
 
 .project-picker-scroll {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--ui-menu-gap, 3px);
   max-height: 360px;
   overflow-y: auto;
 }
 
-.project-picker-item > span {
+.project-picker-item > .ui-truncate {
   min-width: 0;
   flex: 1 1 auto;
 }
