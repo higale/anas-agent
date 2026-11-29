@@ -1,5 +1,6 @@
 import defaults from '../../data/config/capabilities.json'
 import type { SubagentConfig } from './types'
+import { isAgentPackageName } from './agentPackageNames'
 
 export interface SubagentSelection {
   mode: 'default' | 'custom' | 'off'
@@ -10,7 +11,7 @@ export interface SubagentSelection {
 export function validateSubagentSelection(value: unknown): SubagentSelection {
   const selection = value as Partial<SubagentSelection> | null
   if (!selection || (selection.mode !== 'default' && selection.mode !== 'custom' && selection.mode !== 'off')
-    || !Array.isArray(selection.names) || selection.names.some((name) => typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 64)) {
+    || !Array.isArray(selection.names) || selection.names.some((name) => !isAgentPackageName(name))) {
     throw new Error('Invalid subagent selection.')
   }
   return { mode: selection.mode, names: [...new Set(selection.names)] }

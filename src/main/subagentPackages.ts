@@ -1,4 +1,5 @@
 import { copyPackageContents } from './copyPackageContents'
+import { assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -47,6 +48,14 @@ export async function writeSubagentDefinition(directory: string, agent: RawSubag
 export function initializeSubagentPackages(): Promise<void> { return serializeSubagentPackages(initializeExclusive) }
 export function readSubagentPackages(root: string): Promise<RawSubagentConfig[]> { return serializeSubagentPackages(() => readPackagesExclusive(root)) }
 
+export function nextSubagentPackageName(): Promise<string> {
+  return serializeSubagentPackages(async () => {
+    await initializeExclusive()
+    const packages = await readPackagesExclusive(getDataDir())
+    return nextAvailableAgentPackageName(join(getDataDir(), 'subagents'), packages.map(agent => ({ name: agent.name!, directory: agent.directory })), 'custom-agent')
+  })
+}
+
 export function listSubagentRoots(): Promise<SubagentRootSummary[]> {
   return serializeSubagentPackages(async () => { await initializeExclusive(); return (await readCatalogExclusive(getDataDir())).roots })
 }
@@ -65,11 +74,12 @@ async function recover(root: string): Promise<void> {
     await rm(stage, { recursive: true }); return
   }
   const record = JSON.parse(await readFile(join(stage, 'transaction.json'), 'utf8')) as {
-    version: number; directory: string; hadPackage: boolean; remove: boolean; before: string; after: string; externalRootId?: string; stageId?: string
+    version: number; directory: string; hadPackage: boolean; remove: boolean; before: string; after: string; externalRootId?: string; stageId?: string; previous_directory?: string
   }
   if (record.version !== 0 || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(record.directory)
     || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
-    || typeof record.before !== 'string' || typeof record.after !== 'string') throw new Error('Invalid Agent transaction.')
+    || typeof record.before !== 'string' || typeof record.after !== 'string'
+    || record.previous_directory !== undefined && (!record.hadPackage || record.remove || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(record.previous_directory))) throw new Error('Invalid Agent transaction.')
   const current = await readFile(configPath(root), 'utf8')
   if (current !== record.before && current !== record.after) throw new Error('Agent settings changed during transaction recovery.')
   let parent = join(root, 'subagents'), payload = stage
@@ -85,15 +95,17 @@ async function recover(root: string): Promise<void> {
     payload = join(parent, `.anas-subagent-${record.stageId}`)
   }
   const target = join(parent, record.directory), previous = join(payload, 'previous'), incoming = join(payload, 'incoming')
+  const original = join(parent, record.previous_directory ?? record.directory)
   if (current === record.after && !record.remove && !await packageExists(target)) throw new Error('Committed Agent package is missing; recovery files retained.')
   if (current !== record.after) {
     // The old directory is never deleted before the settings commit.
     if (await packageExists(previous)) {
+      if (original !== target && await packageExists(original)) throw new Error('Original Agent directory is occupied; recovery files retained.')
       if (await packageExists(target)) {
         if (await packageExists(incoming)) throw new Error('Conflicting Agent recovery directories.')
         await rename(target, incoming)
       }
-      await rename(previous, target)
+      await rename(previous, original)
     } else if (!record.hadPackage && !await packageExists(incoming) && await packageExists(target)) {
       await rename(target, incoming)
     }
@@ -250,13 +262,15 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
     const agent = removed[0] ?? changed[0]
     if (!agent || agent.preset) { await writeJsonFileAtomic(configPath(root), updated); return }
     const old = existing.find(a => a.id === agent.id)
-    const folder = old ? basename(old.directory!) : requireSubagentPackageId(agent.name)
-    const target = old?.directory ?? join(root, 'subagents', folder)
+    const original = old?.directory
+    const folder = old && (removed.length || old.name === agent.name) ? basename(original!) : requireSubagentPackageId(agent.name)
+    const target = join(original ? dirname(original) : join(root, 'subagents'), folder)
     const external = settings.external_directories.find(item => item.path === dirname(target))
     if (old && dirname(target) !== join(root, 'subagents') && !external) throw new Error('Agent source changed; refresh before saving.')
     if (!old && await packageExists(target)) throw new Error('Agent directory already exists.')
+    if (original && original !== target) await assertPackageDirectoryAvailable(original, target)
     const stage = join(root, 'subagents', '.transaction')
-    assertToolDirectoryTreeIdle(target)
+    assertToolDirectoryTreeIdle(original ?? target)
     await mkdir(stage)
     const stageId = external ? randomUUID() : undefined
     const payload = external ? join(external.path, `.anas-subagent-${stageId}`) : stage
@@ -267,18 +281,20 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
     try {
       // Write recovery metadata before creating a staging directory on the external volume.
       await writeJsonFileAtomic(join(stage, 'transaction.json'), { version: 0, directory: folder, hadPackage: !!old, remove: !!removed.length, before, after,
+        ...(original && original !== target ? { previous_directory: basename(original) } : {}),
         ...(external ? { externalRootId: external.id, stageId } : {}) })
       if (external) await mkdir(payload)
       if (!removed.length) {
-        if (old) await cp(target, join(payload, 'incoming'), { recursive: true, dereference: false, verbatimSymlinks: true })
+        if (old) await cp(original!, join(payload, 'incoming'), { recursive: true, dereference: false, verbatimSymlinks: true })
         await writeSubagentDefinition(join(payload, 'incoming'), agent)
       }
       if (await readFile(configPath(root), 'utf8') !== before) throw new Error('Agent settings changed during save.')
-      if (old && shape(await readSubagentPackage(target)) !== shape(old)) throw new Error('Agent files changed during save; refresh before saving.')
-      assertToolDirectoryTreeIdle(target)
-      if (old) await rename(target, join(payload, 'previous'))
-      if (!removed.length) await rename(join(payload, 'incoming'), target)
-      await writeJsonFileAtomic(configPath(root), document)
+      if (old && shape(await readSubagentPackage(original!)) !== shape(old)) throw new Error('Agent files changed during save; refresh before saving.')
+      assertToolDirectoryTreeIdle(original ?? target)
+      if (old) await rename(original!, join(payload, 'previous'))
+      const commit = () => writeJsonFileAtomic(configPath(root), document)
+      if (!removed.length) await renamePackageDirectory(join(payload, 'incoming'), target, commit)
+      else await commit()
       await recover(root)
     } catch (error) {
       if (await packageExists(join(stage, 'transaction.json'))) await recover(root)

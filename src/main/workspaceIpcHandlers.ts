@@ -1,6 +1,6 @@
 import { registerExpertIpc } from './expertIpc'
 import { resolveProjectSourceFolders } from './projectWorkspace'
-import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages } from './subagentPackages'
+import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, nextSubagentPackageName } from './subagentPackages'
 import { listSubagentFiles, readSubagentFile, saveSubagentFile } from './subagentPackageFiles'
 import { listSubagentSkills } from './skillsStore'
 import { listSubagentTools } from './toolsStore'
@@ -195,6 +195,7 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('config:moveCustomTool', async (_event, id: string, direction: -1 | 1) => moveCustomTool(id, direction))
   registerExpertIpc()
   handleMainIpc('subagents:roots', () => listSubagentRoots())
+  handleMainIpc('subagents:nextName', () => nextSubagentPackageName())
   handleMainIpc('subagents:addDirectory', async event => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), { properties: ['openDirectory'] })
     if (result.canceled || !result.filePaths[0]) return false

@@ -1,4 +1,5 @@
 import { defaultSubagentConfig } from '@shared/subagentConfig'
+import type { AppConfigSnapshot } from '@shared/types'
 import type { TFunction } from 'i18next'
 import { describe, expect, it } from 'vitest'
 import { createSubagentDraft, subagentSavePayload } from './subagentDraft'
@@ -6,6 +7,15 @@ import { createSubagentDraft, subagentSavePayload } from './subagentDraft'
 const t = ((key: string) => key) as TFunction
 
 describe('subagent draft configuration', () => {
+  it('avoids both configured names and directories retained after renaming', () => {
+    const draft = createSubagentDraft(undefined, t)
+    const config = { subagents: [
+      { ...draft, index: 0, id: 'reader', name: 'research', directory: 'D:\\subagents\\custom-agent-1' },
+      { ...draft, index: 1, id: 'writer', name: 'writing', directory: '/subagents/custom-agent-2' },
+      { ...draft, index: 2, id: 'third', name: 'custom-agent-3' }
+    ] } as AppConfigSnapshot
+    expect(createSubagentDraft(config, t).name).toBe('custom-agent-4')
+  })
   it('saves a model and explicit empty preset, and clears both when following the parent', () => {
     const draft = { ...createSubagentDraft(undefined, t), modelConfigId: 'model-b', modelParameterPresetId: null }
     expect(subagentSavePayload(draft)).toMatchObject({ modelConfigId: 'model-b', modelParameterPresetId: null })

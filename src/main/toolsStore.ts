@@ -1,4 +1,5 @@
 import { copyPackageContents } from './copyPackageContents'
+import { renamePackageDirectory } from './packageDirectory'
 import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
 import { findSubagentPackage, withSubagentPackage } from './subagentPackages'
 import { writeJsonFileAtomic as writeAtomic } from './atomicJson'
@@ -323,24 +324,6 @@ function assertDirectoryIdle(directory: string): void {
   if (activeDirectories.has(directory)) throw new Error('This tool directory is in use. Wait for its running tool calls to finish before renaming or deleting it.')
 }
 
-async function renameToolDirectory(source: string, target: string, document: ReturnType<typeof serializeCustomTool>): Promise<void> {
-  if (await exists(target)) {
-    const [sourceInfo, targetInfo] = await Promise.all([lstat(source), lstat(target)])
-    const sameCaseInsensitiveEntry = source.toLowerCase() === target.toLowerCase()
-      && sourceInfo.dev === targetInfo.dev && sourceInfo.ino === targetInfo.ino
-    if (!sameCaseInsensitiveEntry) throw new Error(`Tool directory already exists: ${basename(target)}`)
-  }
-  // Keep the package at a visible path even if the app exits between these two
-  // atomic operations. A failed manifest replacement leaves the old file intact.
-  await rename(source, target)
-  try { await writeAtomic(join(target, manifestName), document) }
-  catch (reason) {
-    try { await rename(target, source) }
-    catch (rollback) { throw new Error(`Could not save the tool or restore its directory. Files remain at ${target}. ${message(reason)}; ${message(rollback)}`) }
-    throw reason
-  }
-}
-
 async function editableToolRoot(snapshot: ToolSnapshot, rootId: string): Promise<ToolRoot> {
   const root = snapshot.roots.find(root => root.id === rootId)
   if (!root || (root.source !== 'user' && root.source !== 'external')) throw new Error('Only user and added tool directories can be modified.')
@@ -369,7 +352,7 @@ export async function saveToolPackage(input: CustomToolSave): Promise<void> {
     if (!existing && await exists(directory)) throw new Error(`Tool directory already exists: ${definition.name}`)
     if (existing && directory !== existing.directory) {
       assertDirectoryIdle(existing.definition!.directory!)
-      await renameToolDirectory(existing.directory, directory, document)
+      await renamePackageDirectory(existing.directory, directory, () => writeAtomic(join(directory, manifestName), document))
     } else if (existing) await writeAtomic(join(directory, manifestName), document)
     else {
       if ((await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Tool source cannot exceed ${maxSourceEntries} entries.`)

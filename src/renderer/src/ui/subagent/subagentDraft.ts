@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import { defaultSubagentConfig, subagentExpertSelection } from '@shared/subagentConfig'
+import { isAgentPackageName, nextAgentPackageName } from '@shared/agentPackageNames'
 import type {
   AppConfigSnapshot,
   SubagentConfig,
@@ -14,19 +15,12 @@ export function subagentToDraft(subagent: SubagentConfig): SubagentDraft {
   return structuredClone(subagent)
 }
 
-function nextSubagentName(subagents: AppConfigSnapshot['subagents'] | undefined): string {
-  const names = new Set((subagents ?? []).map((subagent) => subagent.name))
-  let index = 1
-  while (names.has(`custom-agent-${index}`)) index += 1
-  return `custom-agent-${index}`
-}
-
 export function createSubagentDraft(
   config: AppConfigSnapshot | undefined,
   t: TFunction
 ): SubagentDraft {
   return {
-    name: nextSubagentName(config?.subagents),
+    name: nextAgentPackageName(config?.subagents ?? [], 'custom-agent'),
     enabled: defaultSubagentConfig.enabled,
     expert: subagentExpertSelection(undefined),
     builtIn: false,
@@ -55,7 +49,7 @@ export function validateSubagentName(
   subagents: AppConfigSnapshot['subagents'] | undefined,
   t: TFunction
 ): string | undefined {
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(draft.name) || draft.name.length > 64) {
+  if (!isAgentPackageName(draft.name)) {
     return t('settings.subagent_name_invalid')
   }
   if (subagents?.some((subagent) =>

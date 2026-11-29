@@ -1,17 +1,13 @@
 import { defaultCapabilities, parseCapabilities, serializeCapabilities, validateCapabilities, mcpServerSelection, type AgentCapabilities, type RunConfiguration } from './agentCapabilities'
 import { builtinToolCatalog } from './toolRegistry'
+import { isAgentPackageName } from './agentPackageNames'
 
-export interface Expert { directory?: string; id: string; loadId?: string; name: string; description: string; enabled: boolean; skillDirectories?: string[]; toolDirectories?: string[]; capabilities: AgentCapabilities }
+export interface Expert { directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: string[]; toolDirectories?: string[]; capabilities: AgentCapabilities }
+export type ExpertSave = Omit<Expert, 'id' | 'directory'> & { id?: string }
 export interface ExpertSkillSource { id: string; directories: string[]; packageDirectory?: string }
 export interface ExpertToolSource { id: string; directories: string[]; packageDirectory?: string }
 export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
 export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { configuration: RunConfiguration }
-
-export const expertLoadIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-/** An omitted loading ID defaults to the entry's identity. References always use id. */
-export function expertLoadId(item: { id: string; loadId?: string }): string {
-  return item.loadId ?? item.id
-}
 
 export function expertSelection(value: unknown): ExpertSelection {
   if (value === undefined) return { mode: 'all', ids: [] }
@@ -27,27 +23,24 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 100) throw new Error('Invalid expert list (maximum 100).')
   const result = value.map((item): Expert => {
-    const loadId = item && (stored ? item.load_id : item.loadId)
     const skillDirectories = item && (stored ? item.skill_directories : item.skillDirectories)
     const toolDirectories = item && (stored ? item.tool_directories : item.toolDirectories)
     if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id)
-      || loadId !== undefined && (typeof loadId !== 'string' || !expertLoadIdPattern.test(loadId))
       || [skillDirectories, toolDirectories].some(directories => directories !== undefined
         && (!Array.isArray(directories) || directories.some(path => typeof path !== 'string' || !path.trim())))
-      || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 100
+      || typeof item.name !== 'string' || !isAgentPackageName(item.name.trim())
       || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 2000
       || typeof item.enabled !== 'boolean') throw new Error('Invalid expert definition.')
-    return { id: item.id, ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), ...(loadId === undefined ? {} : { loadId }), name: item.name.trim(), description: item.description.trim(), enabled: item.enabled,
+    return { id: item.id, ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: item.name.trim(), description: item.description.trim(), enabled: item.enabled,
       ...(skillDirectories === undefined ? {} : { skillDirectories: [...skillDirectories] }),
       ...(toolDirectories === undefined ? {} : { toolDirectories: [...toolDirectories] }),
       capabilities: stored ? parseCapabilities(item.capabilities) : validateCapabilities(item.capabilities) }
   })
-  if (new Set(result.map(item => item.id)).size !== result.length || new Set(result.map(item => item.name.toLowerCase())).size !== result.length) throw new Error('Expert IDs and names must be unique.')
-  if (new Set(result.map(expertLoadId)).size !== result.length) throw new Error('Expert loading IDs must be unique.')
+  if (new Set(result.map(item => item.id)).size !== result.length || new Set(result.map(item => item.name)).size !== result.length) throw new Error('Expert IDs and names must be unique.')
   return result
 }
 export function serializeExpert(value: unknown) {
-  return validateExpert(value).map(({ loadId, skillDirectories, toolDirectories, ...item }) => ({ ...item, ...(loadId === undefined ? {} : { load_id: loadId }),
+  return validateExpert(value).map(({ skillDirectories, toolDirectories, ...item }) => ({ ...item,
     ...(skillDirectories === undefined ? {} : { skill_directories: skillDirectories }),
     ...(toolDirectories === undefined ? {} : { tool_directories: toolDirectories }), capabilities: serializeCapabilities(item.capabilities) }))
 }

@@ -24,9 +24,9 @@ it('lets each child load its own expert independently of the project and release
   const toolDirectory = join(fixtures.root, 'child-tools')
   await writeTool(toolDirectory)
   snapshot.experts = [
-    { id: 'reader-internal', loadId: 'reader', name: 'Reader', description: 'Read delegated files', enabled: true, skillDirectories: [skillDirectory], toolDirectories: [toolDirectory],
+    { id: 'reader-internal', name: 'reader', description: 'Read delegated files', enabled: true, skillDirectories: [skillDirectory], toolDirectories: [toolDirectory],
       capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] }, skills: { mode: 'default', project: false, entries: [] } } },
-    { id: 'disabled', name: 'Disabled', description: 'Globally disabled', enabled: false, capabilities: emptyExpertCapabilities() }
+    { id: 'disabled', name: 'disabled', description: 'Globally disabled', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   await writeFile(join(fixtures.root, 'child.txt'), 'CHILD_EXPERT_CONTENT')
@@ -49,7 +49,7 @@ it('lets each child load its own expert independently of the project and release
       const providerFetch: typeof fetch = async (_url, init) => {
         requests.push(JSON.parse(String(init?.body)))
         const tool = expert && requests.length < 3 ? requests.length === 1
-          ? { name: 'load_expert', arguments: { ids: ['reader'] } }
+          ? { name: 'load_expert', arguments: { names: ['reader'] } }
           : { name: 'read_file', arguments: { path: 'child.txt' } } : undefined
         return Response.json({ id: randomUUID(), object: 'chat.completion', created: 1, model: 'preview-model',
           choices: [{ index: 0, finish_reason: tool ? 'tool_calls' : 'stop', message: { role: 'assistant', content: tool ? '' : 'Done',
@@ -67,7 +67,7 @@ it('lets each child load its own expert independently of the project and release
         expect(names[0]).not.toContain('private_probe')
         if (expert) {
           const loaded = requests[1].messages.find(message => message.role === 'tool' && message.content.includes('"loaded"'))
-          expect(JSON.parse(loaded!.content)).toEqual({ loaded: [{ id: 'reader', name: 'Reader' }] })
+          expect(JSON.parse(loaded!.content)).toEqual({ loaded: [{ name: 'reader' }] })
           expect(names[0]).toContain('load_expert')
           expect(names[1]).toContain('read_file')
           expect(names[1]).toContain('private_probe')
@@ -86,7 +86,7 @@ it('lets each child load its own expert independently of the project and release
   } finally { await managedCalls.shutdown(); database.close(); global.close() }
 })
 
-it.each([false, true])('uses editable load IDs with a frozen catalog across reopening (package resources: %s)', async packaged => {
+it.each([false, true])('uses editable names with a frozen catalog across reopening (package resources: %s)', async packaged => {
   const internalId = randomUUID()
   const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root],
     expert: { mode: 'custom', ids: [internalId] }, capabilities: emptyExpertCapabilities() }
@@ -98,7 +98,7 @@ it.each([false, true])('uses editable load IDs with a frozen catalog across reop
   await writeTool(replacementTools, 'replacement_probe')
   const skillFile = await writeSkill(skillsDirectory, 'frozen-guide', 'FROZEN_PRIVATE_SKILL', 'FROZEN_EXPERT_CONTENT')
   await writeSkill(replacementDirectory, 'replacement-guide', 'REPLACEMENT_PRIVATE_SKILL', 'Replacement instructions.')
-  snapshot.experts = [{ id: internalId, loadId: 'read-files', name: 'Reader', description: 'Read frozen project files',
+  snapshot.experts = [{ id: internalId, name: 'read-files', description: 'Read frozen project files',
     enabled: true, ...(packaged ? { directory: packageDirectory } : { skillDirectories: [skillsDirectory], toolDirectories: [toolsDirectory] }), capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] },
       skills: { mode: 'default', project: false, entries: [] } } }]
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
@@ -111,8 +111,8 @@ it.each([false, true])('uses editable load IDs with a frozen catalog across reop
   const observer: RunObserver = { started: vi.fn(), startModel: () => 'observation', discardModel: vi.fn(), model: vi.fn(), tool: vi.fn(), approval: vi.fn(), committed: async () => {} }
   const requests: { tools?: { function: { name: string } }[]; messages: { role: string; content: string }[] }[] = []
   const batches = [
-    [{ name: 'load_expert', arguments: { ids: [internalId] } }],
-    [{ name: 'load_expert', arguments: { ids: ['read-files'] } }],
+    [{ name: 'load_expert', arguments: { names: [internalId] } }],
+    [{ name: 'load_expert', arguments: { names: ['read-files'] } }],
     [{ name: 'read_file', arguments: { path: skillFile } }, { name: 'private_probe', arguments: { value: 'executed' } }]
   ]
   const providerFetch: typeof fetch = async (_url, init) => {
@@ -131,7 +131,7 @@ it.each([false, true])('uses editable load IDs with a frozen catalog across reop
     const initial = await createConversationInstance(thread, database.resources, snapshot,
       { requestId: 'frozen', prepareWorkspace: false, managedCalls, providerFetch }, database.execution)
     await initial.dispose(); await managedCalls.shutdown(); database.close()
-    snapshot.experts[0] = { ...snapshot.experts[0], loadId: 'renamed-reader', directory: undefined, skillDirectories: [replacementDirectory], toolDirectories: [replacementTools], capabilities: emptyExpertCapabilities() }
+    snapshot.experts[0] = { ...snapshot.experts[0], name: 'renamed-reader', directory: undefined, skillDirectories: [replacementDirectory], toolDirectories: [replacementTools], capabilities: emptyExpertCapabilities() }
     await writeTool(toolsDirectory, 'changed_probe')
     await writeSkill(skillsDirectory, 'late-guide', 'ADDED_AFTER_FREEZE', 'Not in the frozen selection.')
     database = open(); managedCalls = new ManagedCallService(database.managed, database.results)
@@ -156,7 +156,7 @@ it.each([false, true])('uses editable load IDs with a frozen catalog across reop
     expect(requests[0].tools?.map(tool => tool.function.name)).not.toContain('private_probe')
     expect(JSON.stringify(requests[1].messages)).toContain('Requested expert is not available')
     const loaded = requests[2].messages.find(message => message.role === 'tool' && message.content.includes('"loaded"'))
-    expect(JSON.parse(loaded!.content)).toEqual({ loaded: [{ id: 'read-files', name: 'Reader' }] })
+    expect(JSON.parse(loaded!.content)).toEqual({ loaded: [{ name: 'read-files' }] })
     expect(requests[2].tools?.map(tool => tool.function.name)).toContain('read_file')
     expect(requests[2].tools?.map(tool => tool.function.name)).toContain('private_probe')
     expect(requests[2].tools?.map(tool => tool.function.name)).not.toContain('changed_probe')
@@ -216,8 +216,8 @@ it.each([[false, false], [false, true], [true, false], [true, true]])(
     const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], skillDirectories: [higherDirectory], capabilities }
     const snapshot = previewConfig()
     snapshot.experts = [
-      { id: 'first', name: 'First', description: 'First expert', enabled: true, capabilities: selection('user') },
-      { id: 'second', name: 'Second', description: 'Second expert', enabled: true, capabilities: selection('project') }
+      { id: 'first', name: 'first', description: 'First expert', enabled: true, capabilities: selection('user') },
+      { id: 'second', name: 'second', description: 'Second expert', enabled: true, capabilities: selection('project') }
     ]
     // Subagents select project skills through the existing project switch.
     if (child) snapshot.experts[1].capabilities.skills.project = true
@@ -242,7 +242,7 @@ it.each([[false, false], [false, true], [true, false], [true, true]])(
       const expert = ['second', 'first'][prompts.length - 1]
       return Response.json({ id: randomUUID(), object: 'chat.completion', created: 1, model: 'preview-model',
         choices: [{ index: 0, finish_reason: expert ? 'tool_calls' : 'stop', message: { role: 'assistant', content: expert ? '' : 'Done',
-          ...(expert ? { tool_calls: [{ id: randomUUID(), type: 'function', function: { name: 'load_expert', arguments: JSON.stringify({ ids: [expert] }) } }] } : {}) } }] })
+          ...(expert ? { tool_calls: [{ id: randomUUID(), type: 'function', function: { name: 'load_expert', arguments: JSON.stringify({ names: [expert] }) } }] } : {}) } }] })
     }
     const context = { requestId, subagentCall: call, prepareWorkspace: false, providerFetch }
     try {
@@ -268,13 +268,13 @@ it.each([[false, false], [false, true], [true, false], [true, true]])(
     } finally { await managedCalls.shutdown(); database.close(); global.close() }
   })
 
-it('loads overlapping expert with an omitted loading ID in parallel, preserves baseline tools and resets the next turn', async () => {
+it('loads overlapping experts by name in parallel, preserves baseline tools and resets the next turn', async () => {
   const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], capabilities: { ...emptyExpertCapabilities(), tools: ['list_directory'] } }
   const snapshot = previewConfig()
   snapshot.experts = [
-    { id: '_reader', name: 'Reader', description: 'Read project files', enabled: true, capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'] } },
-    { id: 'planner', name: 'Planner', description: 'Plan file work', enabled: true, capabilities: { ...emptyExpertCapabilities(), planning: true, tools: ['read_file'] } },
-    { id: 'disabled', name: 'Disabled', description: 'Never available', enabled: false, capabilities: emptyExpertCapabilities() }
+    { id: '_reader', name: 'reader', description: 'Read project files', enabled: true, capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'] } },
+    { id: 'planner', name: 'planner', description: 'Plan file work', enabled: true, capabilities: { ...emptyExpertCapabilities(), planning: true, tools: ['read_file'] } },
+    { id: 'disabled', name: 'disabled', description: 'Never available', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   await writeFile(join(fixtures.root, 'sample.txt'), 'EXPERT_FILE_CONTENT')
@@ -286,9 +286,9 @@ it('loads overlapping expert with an omitted loading ID in parallel, preserves b
   const observer: RunObserver = { started: vi.fn(), startModel: () => 'observation', discardModel: vi.fn(), model: vi.fn(), tool: vi.fn(), approval: vi.fn(), committed: async () => {} }
   const requests: { tools?: { function: { name: string } }[]; messages: unknown[] }[] = []
   const batches = [
-    [{ name: 'load_expert', arguments: { ids: ['disabled'] } }],
-    [{ name: 'load_expert', arguments: { ids: ['_reader'] } }, { name: 'load_expert', arguments: { ids: ['planner'] } }],
-    [{ name: 'load_expert', arguments: { ids: ['_reader'] } }, { name: 'read_file', arguments: { path: 'sample.txt' } }]
+    [{ name: 'load_expert', arguments: { names: ['disabled'] } }],
+    [{ name: 'load_expert', arguments: { names: ['reader'] } }, { name: 'load_expert', arguments: { names: ['planner'] } }],
+    [{ name: 'load_expert', arguments: { names: ['reader'] } }, { name: 'read_file', arguments: { path: 'sample.txt' } }]
   ]
   const providerFetch: typeof fetch = async (_url, init) => {
     requests.push(JSON.parse(String(init?.body)))

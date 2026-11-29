@@ -34,7 +34,7 @@ describe('activity display ownership', () => {
   })
   it('keeps expert IDs in bounded headers through history and repeated event replay projection', () => {
     const source = run()
-    source.tools[0].call = { id: 'load', name: 'load_expert', args: { ids: ['research', 'code-review', 'research'] } }
+    source.tools[0].call = { id: 'load', name: 'load_expert', args: { names: ['research', 'code-review', 'research'] } }
     const original = structuredClone(source)
     const first = displayActivityPage('thread', source)
     expect(first.tools[0].call.args).toEqual({ summary: 'research, code-review' })

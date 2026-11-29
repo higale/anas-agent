@@ -7,8 +7,8 @@ import type { RawSubagentConfig } from './rawAppConfig'
 import { normalizeCapabilityChoices, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { subagentExpertSelection, validateSubagentModelSelection } from '@shared/subagentConfig'
 import { subagentPresetIds } from '@shared/subagentPackages'
+import { isAgentPackageName } from '@shared/agentPackageNames'
 
-const subagentNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const presets = new Set<SubagentPreset>(subagentPresetIds)
 
 function preset(value: unknown, path: string): SubagentPreset | undefined {
@@ -21,7 +21,7 @@ function preset(value: unknown, path: string): SubagentPreset | undefined {
 
 function requireName(value: unknown): string {
   const name = typeof value === 'string' ? value.trim() : ''
-  if (!subagentNamePattern.test(name) || name.length > 64) {
+  if (!isAgentPackageName(name)) {
     throw new Error('Subagent names must use 1-64 lowercase letters, numbers, or single hyphens.')
   }
   return name

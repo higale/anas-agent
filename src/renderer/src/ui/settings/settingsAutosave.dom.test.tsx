@@ -10,6 +10,7 @@ import { useMcpSettingsState } from '../mcp/useMcpSettingsState'
 import { useSubagentSettingsState } from '../subagent/useSubagentSettingsState'
 import { notice } from '../notice'
 import { createSubagentDraft } from '../subagent/subagentDraft'
+import { nextAgentPackageName } from '@shared/agentPackageNames'
 import type { ConfirmDialogRequest } from '../dialogs/AppDialogs'
 
 vi.mock('../notice', () => ({ notice: { error: vi.fn(), info: vi.fn(), success: vi.fn(), dismiss: vi.fn() } }))
@@ -189,7 +190,7 @@ describe('autosave page boundaries', () => {
       saved = { ...saved, subagents: [...saved.subagents, { ...payload, index: saved.subagents.length, builtIn: false }] }
       return saved
     })
-    vi.stubGlobal('gale', { config: { saveSubagent } })
+    vi.stubGlobal('gale', { config: { saveSubagent, nextSubagentName: vi.fn(async () => nextAgentPackageName(saved.subagents, 'custom-agent')) } })
     const { result } = renderHook(() => {
       const [config, setConfig] = useState(empty)
       return useSubagentSettingsState({ config, setConfig, openConfirmDialog: vi.fn(), t })
@@ -346,7 +347,7 @@ describe('autosave page boundaries', () => {
       saved = { ...saved, subagents: [...saved.subagents.filter((item) => item.index !== index), { ...payload, index, builtIn: false }] }
       return saved
     })
-    vi.stubGlobal('gale', { config: { saveSubagent } })
+    vi.stubGlobal('gale', { config: { saveSubagent, nextSubagentName: vi.fn(async () => nextAgentPackageName(saved.subagents, 'custom-agent')) } })
     const { result } = renderHook(() => {
       const [config, setConfig] = useState(empty)
       return useSubagentSettingsState({ config, setConfig, openConfirmDialog: vi.fn(), t })

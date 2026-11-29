@@ -769,7 +769,8 @@ export interface SkillInvocationResult {
 
 export interface GaleApi {
   experts: {
-    save(expert: import('./expert').Expert, expected: import('./expert').Expert | null): Promise<AppConfigSnapshot>
+    nextName(): Promise<string>
+    save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null): Promise<AppConfigSnapshot>
     delete(id: string): Promise<AppConfigSnapshot>
     move(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
     roots(): Promise<import('./expertPackages').ExpertRootSummary[]>
@@ -817,6 +818,7 @@ export interface GaleApi {
     deleteCustomTool(id: string): Promise<AppConfigSnapshot>
     moveCustomTool(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
     listSubagentRoots(): Promise<import('./subagentPackages').SubagentRootSummary[]>
+    nextSubagentName(): Promise<string>
     addSubagentDirectory(): Promise<boolean>
     updateSubagentDirectory(id: string, update: import('./subagentPackages').SubagentDirectoryUpdate): Promise<void>
     importSubagentPackage(): Promise<AppConfigSnapshot | null>

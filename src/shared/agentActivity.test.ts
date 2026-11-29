@@ -45,17 +45,17 @@ describe('agent activity presentation', () => {
       .toBe('/workspace/settings.json')
   })
 
-  it('summarizes expert IDs in request order without duplicates and bounds stored previews', () => {
-    const call = { name: 'load_expert', args: { ids: ['research', 'code-review', 'research'], summary: 'Other summary' } }
+  it('summarizes expert names in request order without duplicates and bounds stored previews', () => {
+    const call = { name: 'load_expert', args: { names: ['research', 'code-review', 'research'], summary: 'Other summary' } }
     expect(toolCallSummary(call)).toBe('research, code-review')
-    const ids = Array.from({ length: 20 }, (_, index) => `expert_${index}_${'x'.repeat(40)}`)
-    const caption = toolCallSummary({ name: 'load_expert', args: { ids } }, 240)
+    const names = Array.from({ length: 20 }, (_, index) => `expert-${index}-${'x'.repeat(40)}`)
+    const caption = toolCallSummary({ name: 'load_expert', args: { names } }, 240)
     expect(caption).toHaveLength(240)
-    expect(caption).toBe(ids.join(', ').slice(0, 240))
+    expect(caption).toBe(names.join(', ').slice(0, 240))
     expect(toolCallSummary({ name: 'load_expert', args: { summary: caption } }, 240)).toBe(caption)
   })
 
-  it.each([undefined, null, [], {}, { ids: [] }, { ids: [''] }, { ids: ['research', 42] }, { ids: 'research' }])(
+  it.each([undefined, null, [], {}, { names: [] }, { names: [''] }, { names: ['research', 42] }, { names: 'research' }])(
     'does not invent an expert caption for malformed arguments %j', args => {
       expect(toolCallSummary({ name: 'load_expert', args })).toBe('')
     }

@@ -258,7 +258,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
     runConfiguration = await resolveConfiguration(activeSubagent ? activeSubagent.capabilities : project.capabilities)
     const selection = activeSubagent ? subagentExpertSelection(activeSubagent.expert) : project.expert
     const available = (config.experts ?? []).filter(item => item.enabled && expertSelected(selection, item.id))
-    if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => ({ id: item.id, ...(item.loadId === undefined ? {} : { loadId: item.loadId }), name: item.name, description: item.description,
+    if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => ({ id: item.id, name: item.name, description: item.description,
       configuration: await resolveConfiguration(item.capabilities, item) })))
     context.onConfigurationResolved?.(runConfiguration)
   }

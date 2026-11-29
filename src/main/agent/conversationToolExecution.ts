@@ -1,5 +1,5 @@
 import { loadExpertSpec } from '../../runtime/expert'
-import { expertLoadId, type ExpertSnapshot } from '@shared/expert'
+import type { ExpertSnapshot } from '@shared/expert'
 import { requireObjectToolCall } from '../../runtime/toolInput'
 import { randomUUID } from 'node:crypto'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
@@ -85,15 +85,15 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, content: changed.content, resultStatus: 'success' }
       } } : undefined : call.name === loadExpertSpec.name && options.expert?.length ? {
       ...loadExpertSpec, execute: args => {
-        const ids = [...new Set(args.ids as string[])]
-        const selected = ids.map(id => {
-          const item = options.expert!.find(item => expertLoadId(item) === id)
+        const names = [...new Set(args.names as string[])]
+        const selected = names.map(name => {
+          const item = options.expert!.find(item => item.name === name)
           if (!item) throw new ToolInputError('Requested expert is not available in this project.')
           return item
         })
         update = { loadedExpert: selected.map(item => item.id) }
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, resultStatus: 'success',
-          content: JSON.stringify({ loaded: selected.map(item => ({ id: expertLoadId(item), name: item.name })) }) }
+          content: JSON.stringify({ loaded: selected.map(item => ({ name: item.name })) }) }
       }
     } : available.get(call.name)
     try {

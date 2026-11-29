@@ -132,6 +132,8 @@ export function useSubagentSettingsState({
       if (saveFailed.current) return
       creationRef.current = {}
       const next = createSubagentDraft(configRef.current, t)
+      try { next.name = await window.gale.config.nextSubagentName() }
+      catch { notice.error(t('settings.subagent_failed_save'), { id: noticeId }); return }
       draftRef.current = next
       setCreating(true)
       setEditingIndex(undefined)

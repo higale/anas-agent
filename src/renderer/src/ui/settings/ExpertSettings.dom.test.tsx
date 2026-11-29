@@ -4,8 +4,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot, SkillSnapshot } from '@shared/types'
 import type { ToolPackage, ToolRoot, ToolSnapshot } from '@shared/toolPackages'
-import { emptyExpertCapabilities, type Expert } from '@shared/expert'
+import { emptyExpertCapabilities, type Expert, type ExpertSave } from '@shared/expert'
 import { expertSaveConflict } from '@shared/expertPackages'
+import { nextAgentPackageName } from '@shared/agentPackageNames'
 import { ExpertSettings } from './ExpertSettings'
 import { notice } from '../notice'
 
@@ -27,26 +28,27 @@ vi.mock('../CapabilityEditor', () => ({ CapabilityEditor: ({ value, skills, expe
 
 const entry = (id: string): Expert => ({ id, name: id, description: `Use ${id}`, enabled: false, capabilities: emptyExpertCapabilities() })
 let server: AppConfigSnapshot
-function persist(update: Expert, expected: Expert | null) {
+function persist(input: ExpertSave, expected: Expert | null) {
+  const update: Expert = { ...input, id: input.id ?? 'created-' + input.name }
   const entries = server.experts ?? []
   const comparable = (value: Expert | null) => value ? { ...value, directory: value.directory } : null
   if (JSON.stringify(comparable(entries.find(item => item.id === update.id) ?? null)) !== JSON.stringify(comparable(expected))) throw new Error(expertSaveConflict)
   server = { ...server, experts: entries.some(item => item.id === update.id) ? entries.map(item => item.id === update.id ? structuredClone(update) : item) : [...entries, structuredClone(update)] }
   return server
 }
-const saveExpert = vi.fn(async (update: Expert, expected: Expert | null) => persist(update, expected))
+const saveExpert = vi.fn(async (update: ExpertSave, expected: Expert | null) => persist(update, expected))
 const getSkills = vi.fn(async (_input?: unknown): Promise<SkillSnapshot> => ({ roots: [], skills: [] }))
 const chooseSkillDirectories = vi.fn(async () => ({ status: 'ok' as const, value: [] as string[] }))
 const getTools = vi.fn(async (_input?: unknown): Promise<ToolSnapshot> => ({ roots: [], tools: [] }))
 const chooseToolDirectories = vi.fn(async () => ({ status: 'ok' as const, value: [] as string[] }))
 beforeEach(() => {
-  server = { settings: {}, experts: [entry('Reader'), entry('Writer')], customTools: [], subagents: [], mcpServers: [] } as unknown as AppConfigSnapshot
+  server = { settings: {}, experts: [entry('reader'), entry('writer')], customTools: [], subagents: [], mcpServers: [] } as unknown as AppConfigSnapshot
   saveExpert.mockReset().mockImplementation(async (update, expected) => persist(update, expected))
   getSkills.mockReset().mockResolvedValue({ roots: [], skills: [] })
   chooseSkillDirectories.mockReset().mockResolvedValue({ status: 'ok', value: [] })
   getTools.mockReset().mockResolvedValue({ roots: [], tools: [] })
   chooseToolDirectories.mockReset().mockResolvedValue({ status: 'ok', value: [] })
-  vi.stubGlobal('gale', { experts: { save: saveExpert, roots: vi.fn(async () => [{ id: 'user', kind: 'user', name: 'User', path: 'D:/experts', available: true, expertIds: server.experts?.map(item => item.id), errors: [] }]), delete: vi.fn(async (id: string) => { server = { ...server, experts: server.experts?.filter(item => item.id !== id) }; return server }), move: vi.fn(async (id: string, direction: number) => { const entries = [...server.experts!], index = entries.findIndex(item => item.id === id); [entries[index], entries[index + direction]] = [entries[index + direction], entries[index]]; server = { ...server, experts: entries }; return server }) }, config: { get: vi.fn(async () => server) }, skills: { get: getSkills }, tools: { get: getTools }, projects: { chooseSkillDirectories, chooseToolDirectories } })
+  vi.stubGlobal('gale', { experts: { nextName: vi.fn(async () => nextAgentPackageName(server.experts ?? [], 'custom-expert')), save: saveExpert, roots: vi.fn(async () => [{ id: 'user', kind: 'user', name: 'User', path: 'D:/experts', available: true, expertIds: server.experts?.map(item => item.id), errors: [] }]), delete: vi.fn(async (id: string) => { server = { ...server, experts: server.experts?.filter(item => item.id !== id) }; return server }), move: vi.fn(async (id: string, direction: number) => { const entries = [...server.experts!], index = entries.findIndex(item => item.id === id); [entries[index], entries[index + direction]] = [entries[index + direction], entries[index]]; server = { ...server, experts: entries }; return server }) }, config: { get: vi.fn(async () => server) }, skills: { get: getSkills }, tools: { get: getTools }, projects: { chooseSkillDirectories, chooseToolDirectories } })
 })
 afterEach(() => vi.unstubAllGlobals())
 function Harness() {
@@ -55,20 +57,80 @@ function Harness() {
   return <><header><div ref={setTarget} /></header><ExpertSettings actionsTarget={target} sectionClass="settings-section" config={config} onConfigChange={setConfig} /></>
 }
 const nameInput = () => screen.getByRole('textbox', { name: 'expert.name' })
-const idInput = () => screen.getByRole('textbox', { name: 'expert.id' })
+
+describe('expert package overview', () => {
+  it('browses all and source packages, then reveals the selected expert without enabling group deletion', async () => {
+    server.experts = [{ ...entry('reader'), enabled: true, directory: 'D:/experts/reader' }, { ...entry('writer'), directory: 'D:/library/writer' }]
+    vi.mocked(window.gale.experts.roots).mockResolvedValue([
+      { id: 'user', kind: 'user', name: 'User', path: 'D:/experts', available: true, expertIds: ['reader'], errors: [] },
+      { id: 'library', kind: 'external', name: 'Library', path: 'D:/library', available: true, expertIds: ['writer'], errors: [] }
+    ])
+    const user = userEvent.setup()
+    render(<Harness />)
+    await screen.findByRole('button', { name: /^Library/, pressed: false })
+    await user.click(screen.getByRole('button', { name: /^expert.group_all/, pressed: false }))
+    const list = within(screen.getByRole('list', { name: 'expert.title' }))
+    expect(list.getAllByRole('listitem')).toHaveLength(2)
+    expect(list.getByRole('button', { name: /reader/ })).toHaveTextContent('Use reader')
+    expect(list.getByRole('button', { name: /reader/ })).toHaveTextContent('D:/experts/reader')
+    expect(list.getByRole('button', { name: /writer/ })).toHaveTextContent('settings.disabled')
+    expect(screen.getByRole('button', { name: 'expert.delete' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'common.move_down' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /^settings.skill_group_system/ })).not.toBeInTheDocument()
+    await user.click(list.getByRole('button', { name: /writer/ }))
+    expect(nameInput()).toHaveValue('writer')
+    expect(screen.getByRole('button', { name: /^writer/, pressed: true })).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /^Library/, pressed: false }))
+    const sourceList = within(screen.getByRole('list', { name: 'expert.title' }))
+    expect(sourceList.getAllByRole('listitem')).toHaveLength(1)
+    expect(sourceList.getByRole('button', { name: /writer/ })).toHaveTextContent('Use writer')
+    expect(screen.getByRole('textbox', { name: 'expert.directory_name' })).toHaveValue('Library')
+    expect(screen.getByRole('button', { name: 'settings.remove_skill_directory' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: /^settings.skill_group_user/, pressed: false }))
+    expect(screen.getByRole('button', { name: 'settings.remove_skill_directory' })).toBeDisabled()
+    expect(within(screen.getByRole('list', { name: 'expert.title' })).getByRole('button', { name: /reader/ })).toBeVisible()
+    expect(saveExpert).not.toHaveBeenCalled()
+  })
+
+  it('keeps empty groups navigable and explains unavailable sources', async () => {
+    server.experts = []
+    vi.mocked(window.gale.experts.roots).mockResolvedValue([
+      { id: 'user', kind: 'user', name: 'User', path: 'D:/experts', available: true, expertIds: [], errors: [] },
+      { id: 'missing', kind: 'external', name: 'Missing', path: 'D:/missing', available: false, issue: 'not_found', expertIds: [], errors: [] }
+    ])
+    const user = userEvent.setup()
+    render(<Harness />)
+    expect(screen.getByRole('button', { name: /^expert.group_all/, pressed: true })).toHaveTextContent('0')
+    expect(screen.getByText('expert.group_empty')).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: /Missing/, pressed: false }))
+    expect(screen.getByRole('alert')).toHaveTextContent('settings.skill_root_not_found')
+    expect(screen.getByRole('button', { name: 'Missing' })).toBeDisabled()
+    expect(screen.getByText('expert.group_empty')).toBeVisible()
+    expect(saveExpert).not.toHaveBeenCalled()
+  })
+})
 
 describe('expert settings autosave', () => {
+  it('uses the name allocated from the actual package directories', async () => {
+    vi.mocked(window.gale.experts.nextName).mockResolvedValue('custom-expert-2')
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'expert.new' }))
+    await waitFor(() => expect(server.experts).toHaveLength(3))
+    expect(server.experts?.[2].name).toBe('custom-expert-2')
+    expect(saveExpert.mock.calls[0][0]).not.toHaveProperty('id')
+  })
   it.each(['roots', 'move', 'listFiles', 'readFile'] as const)('labels %s failures and retains diagnostic details', async operation => {
     const failure = new Error('Directory unavailable')
     const experts = window.gale.experts
-    experts.listFiles = vi.fn(async () => [{ name: 'EXPERT.json', path: 'D:/experts/Reader/EXPERT.json', relativePath: 'EXPERT.json', kind: 'text' as const }])
+    experts.listFiles = vi.fn(async () => [{ name: 'EXPERT.json', path: 'D:/experts/reader/EXPERT.json', relativePath: 'EXPERT.json', kind: 'text' as const }])
     experts.readFile = vi.fn().mockRejectedValue(failure)
     vi.mocked(experts[operation]).mockRejectedValueOnce(failure)
     const user = userEvent.setup()
     render(<Harness />)
     if (operation === 'move') await user.click(screen.getByRole('button', { name: 'common.move_down' }))
     if (operation === 'listFiles' || operation === 'readFile') {
-      const reader = await screen.findByRole('button', { name: /^Reader/, pressed: true })
+      const reader = await screen.findByRole('button', { name: /^reader/, pressed: true })
       await user.click(within(reader.parentElement!).getByRole('button', { name: 'settings.package_group_expand' }))
       if (operation === 'readFile') await user.click(await screen.findByRole('button', { name: 'EXPERT.json' }))
     }
@@ -81,54 +143,52 @@ describe('expert settings autosave', () => {
     render(<Harness />)
     expect(screen.queryByRole('button', { name: 'common.save' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'common.cancel' })).not.toBeInTheDocument()
-    await user.clear(nameInput()); await user.type(nameInput(), 'Research')
+    await user.clear(nameInput()); await user.type(nameInput(), 'research')
     expect(saveExpert).not.toHaveBeenCalled()
     await user.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ name: 'Research', enabled: true }))
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
-    expect(nameInput()).toHaveValue('Writer')
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ name: 'research', enabled: true }))
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
+    expect(nameInput()).toHaveValue('writer')
     const header = document.querySelector('header')!
     await user.click(within(header).getByRole('button', { name: 'expert.new' }))
     await waitFor(() => expect(server.experts).toHaveLength(3))
-    expect(server.experts?.[2]).toMatchObject({ loadId: 'expert_1', name: 'expert.new_name 1', enabled: false })
-    expect(nameInput()).toHaveValue('expert.new_name 1')
-    expect(idInput()).toHaveValue('expert_1')
+    expect(server.experts?.[2]).toMatchObject({ name: 'custom-expert-1', enabled: false })
+    expect(nameInput()).toHaveValue('custom-expert-1')
+    expect(saveExpert.mock.calls.at(-1)?.[0]).not.toHaveProperty('id')
   })
 
-  it('changes loading IDs without changing entry identity and keeps queued edits together', async () => {
+  it('changes names without changing identity and keeps queued edits together', async () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     saveExpert.mockImplementationOnce(async (update, expected) => { await pending; return persist(update, expected) })
     const user = userEvent.setup()
     render(<Harness />)
-    expect(idInput()).toHaveValue('Reader')
-    await user.clear(idInput()); await user.type(idInput(), 'research'); await user.tab()
+    await user.clear(nameInput()); await user.type(nameInput(), 'research'); await user.tab()
     await user.click(screen.getByRole('checkbox', { name: 'Memory' }))
-    await user.clear(nameInput()); await user.type(nameInput(), 'Sources'); await user.tab()
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
+    await user.clear(nameInput()); await user.type(nameInput(), 'sources'); await user.tab()
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     await act(async () => release())
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'Reader', loadId: 'research', name: 'Sources', capabilities: { memory: true } }))
-    await user.click(await screen.findByRole('button', { name: /^Sources/, pressed: false }))
-    expect(idInput()).toHaveValue('research')
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', name: 'sources', capabilities: { memory: true } }))
+    await user.click(await screen.findByRole('button', { name: /^sources/, pressed: false }))
+    expect(nameInput()).toHaveValue('sources')
   })
 
-  it('rejects empty, invalid and duplicate loading IDs and avoids generated ID collisions', async () => {
+  it('rejects invalid and duplicate names and avoids generated name collisions', async () => {
     const user = userEvent.setup()
     render(<Harness />)
-    for (const value of ['', 'invalid id', '_invalid', 'Writer']) {
-      await user.clear(idInput())
-      if (value) await user.type(idInput(), value)
+    for (const value of ['', 'invalid name', '_invalid', 'UPPER', 'two--hyphens', 'writer']) {
+      await user.clear(nameInput())
+      if (value) await user.type(nameInput(), value)
       await user.tab()
-      expect(notice.error).toHaveBeenLastCalledWith(value === 'Writer' ? 'expert.duplicate_id' : 'expert.id_invalid', expect.anything())
+      expect(notice.error).toHaveBeenLastCalledWith(value === 'writer' ? 'expert.duplicate_name' : 'expert.name_invalid', expect.anything())
     }
     expect(saveExpert).not.toHaveBeenCalled()
-    await user.clear(idInput()); await user.type(idInput(), 'expert_1'); await user.tab()
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'Reader', loadId: 'expert_1' }))
+    await user.clear(nameInput()); await user.type(nameInput(), 'custom-expert-1'); await user.tab()
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', name: 'custom-expert-1' }))
     await user.click(screen.getByRole('button', { name: 'expert.new' }))
-    await waitFor(() => expect(server.experts?.[2]).toMatchObject({ loadId: 'expert_2' }))
-    expect(idInput()).toHaveValue('expert_2')
+    await waitFor(() => expect(server.experts?.[2]).toMatchObject({ name: 'custom-expert-2' }))
+    expect(nameInput()).toHaveValue('custom-expert-2')
   })
-
   it('retains rapid edits across selection changes while an earlier write is pending', async () => {
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
@@ -137,13 +197,13 @@ describe('expert settings autosave', () => {
     render(<Harness />)
     await user.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
     await user.click(screen.getByRole('checkbox', { name: 'Memory' }))
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
-    await user.clear(nameInput()); await user.type(nameInput(), 'Writing'); await user.tab()
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
+    await user.clear(nameInput()); await user.type(nameInput(), 'writing'); await user.tab()
     expect(saveExpert).toHaveBeenCalledTimes(1)
     await act(async () => release())
-    await waitFor(() => expect(server.experts?.[1].name).toBe('Writing'))
+    await waitFor(() => expect(server.experts?.[1].name).toBe('writing'))
     expect(server.experts?.[0]).toMatchObject({ enabled: true, capabilities: { memory: true } })
-    expect(nameInput()).toHaveValue('Writing')
+    expect(nameInput()).toHaveValue('writing')
   })
 
   it('retains failed changes and retries them together with a later edit', async () => {
@@ -153,7 +213,7 @@ describe('expert settings autosave', () => {
     await user.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
     await waitFor(() => expect(notice.error).toHaveBeenCalledWith('expert.save_failed', expect.objectContaining({ action: expect.objectContaining({ label: 'common.retry' }) })))
     expect(screen.getByRole('checkbox', { name: 'settings.enabled' })).toBeChecked()
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     await user.click(screen.getByRole('checkbox', { name: 'Memory' }))
     await waitFor(() => expect(server.experts?.[1].capabilities.memory).toBe(true))
     expect(server.experts?.[0].enabled).toBe(true)
@@ -163,22 +223,22 @@ describe('expert settings autosave', () => {
   it('does not overwrite stored values with empty or duplicate text', async () => {
     const user = userEvent.setup()
     render(<Harness />)
-    await user.clear(nameInput()); await user.type(nameInput(), 'Writer'); await user.tab()
+    await user.clear(nameInput()); await user.type(nameInput(), 'writer'); await user.tab()
     expect(notice.error).toHaveBeenCalledWith('expert.duplicate_name', expect.anything())
     await user.clear(nameInput()); await user.tab()
-    expect(notice.error).toHaveBeenCalledWith('expert.name_required', expect.anything())
+    expect(notice.error).toHaveBeenCalledWith('expert.name_invalid', expect.anything())
     const purpose = screen.getByRole('textbox', { name: 'expert.description' })
     await user.clear(purpose); await user.tab()
     expect(notice.error).toHaveBeenCalledWith('expert.description_required', expect.anything())
     expect(saveExpert).not.toHaveBeenCalled()
-    expect(server.experts?.[0].name).toBe('Reader')
+    expect(server.experts?.[0].name).toBe('reader')
   })
 
   it('persists list order and confirmed deletion without restoring an earlier pending edit', async () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(screen.getByRole('button', { name: 'common.move_down' }))
-    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['Writer', 'Reader']))
+    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['writer', 'reader']))
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     saveExpert.mockImplementationOnce(async (update, expected) => { await pending; return persist(update, expected) })
@@ -186,27 +246,27 @@ describe('expert settings autosave', () => {
     await user.click(screen.getByRole('button', { name: 'expert.delete' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.delete' }))
     await act(async () => release())
-    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['Writer']))
-    expect(nameInput()).toHaveValue('Writer')
+    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['writer']))
+    expect(nameInput()).toHaveValue('writer')
   })
 
   it('retains conflicting edits until refresh is confirmed, then edits the refreshed definition', async () => {
     const user = userEvent.setup()
     render(<Harness />)
-    server = { ...server, experts: server.experts!.map(item => item.id === 'Reader' ? { ...item, description: 'External update' } : item) }
-    await user.clear(nameInput()); await user.type(nameInput(), 'Draft'); await user.tab()
+    server = { ...server, experts: server.experts!.map(item => item.id === 'reader' ? { ...item, description: 'External update' } : item) }
+    await user.clear(nameInput()); await user.type(nameInput(), 'draft'); await user.tab()
     await waitFor(() => expect(notice.error).toHaveBeenCalledWith('expert.save_conflict', expect.anything()))
-    expect(server.experts?.[0]).toMatchObject({ name: 'Reader', description: 'External update' })
-    expect(nameInput()).toHaveValue('Draft')
+    expect(server.experts?.[0]).toMatchObject({ name: 'reader', description: 'External update' })
+    expect(nameInput()).toHaveValue('draft')
     await user.click(screen.getByRole('button', { name: 'common.refresh' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.cancel' }))
-    expect(nameInput()).toHaveValue('Draft')
+    expect(nameInput()).toHaveValue('draft')
     await user.click(screen.getByRole('button', { name: 'common.refresh' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.refresh' }))
-    await waitFor(() => expect(nameInput()).toHaveValue('Reader'))
+    await waitFor(() => expect(nameInput()).toHaveValue('reader'))
     expect(screen.getByRole('textbox', { name: 'expert.description' })).toHaveValue('External update')
-    await user.clear(nameInput()); await user.type(nameInput(), 'Renamed'); await user.tab()
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ name: 'Renamed', description: 'External update' }))
+    await user.clear(nameInput()); await user.type(nameInput(), 'renamed'); await user.tab()
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ name: 'renamed', description: 'External update' }))
   })
 })
 
@@ -227,16 +287,16 @@ describe('expert skill directory references', () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(screen.getByRole('button', { name: 'Add skill directory' }))
-    await screen.findByText('Reader private skills')
-    expect(server.experts?.[0]).toMatchObject({ id: 'Reader', skillDirectories: ['D:/private/skills'] })
+    await screen.findByText('reader private skills')
+    expect(server.experts?.[0]).toMatchObject({ id: 'reader', skillDirectories: ['D:/private/skills'] })
     expect(server.experts?.[0].capabilities.skills.entries).toEqual([])
-    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'Reader', directories: ['D:/private/skills'] }] })
-    await user.click(screen.getByRole('button', { name: 'Select Reader guide' }))
-    await waitFor(() => expect(server.experts?.[0].capabilities.skills.entries).toEqual([{ id: 'Reader-private:guide', model: true, shortcut: false }]))
+    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'reader', directories: ['D:/private/skills'] }] })
+    await user.click(screen.getByRole('button', { name: 'Select reader guide' }))
+    await waitFor(() => expect(server.experts?.[0].capabilities.skills.entries).toEqual([{ id: 'reader-private:guide', model: true, shortcut: false }]))
     await user.click(screen.getByRole('button', { name: 'Remove D:/private/skills' }))
     await waitFor(() => expect(server.experts?.[0]).toMatchObject({ skillDirectories: [], capabilities: { skills: { entries: [] } } }))
-    expect(server.experts?.[1]).toEqual(entry('Writer'))
-    await waitFor(() => expect(screen.queryByText('Reader private skills')).not.toBeInTheDocument())
+    expect(server.experts?.[1]).toEqual(entry('writer'))
+    await waitFor(() => expect(screen.queryByText('reader private skills')).not.toBeInTheDocument())
   })
 
   it('does not save when the directory picker is cancelled or returns only existing references', async () => {
@@ -256,30 +316,30 @@ describe('expert skill directory references', () => {
     render(<Harness />)
     await user.click(screen.getByRole('button', { name: 'Add skill directory' }))
     await user.click(screen.getByRole('checkbox', { name: 'Memory' }))
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
-    expect(nameInput()).toHaveValue('Writer')
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
+    expect(nameInput()).toHaveValue('writer')
     await act(async () => release({ status: 'ok', value: ['D:/reader/skills'] }))
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'Reader', skillDirectories: ['D:/reader/skills'], capabilities: { memory: true } }))
-    expect(server.experts?.[1]).toEqual(entry('Writer'))
-    expect(nameInput()).toHaveValue('Writer')
-    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'Writer', directories: [] }] })
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', skillDirectories: ['D:/reader/skills'], capabilities: { memory: true } }))
+    expect(server.experts?.[1]).toEqual(entry('writer'))
+    expect(nameInput()).toHaveValue('writer')
+    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'writer', directories: [] }] })
   })
 
   it('discards catalog results from another selected expert and retries current failures', async () => {
     let release!: (value: SkillSnapshot) => void
     getSkills.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
       .mockRejectedValueOnce(new Error('Directory unavailable'))
-      .mockResolvedValue(privateSkillCatalog('Writer', 'D:/writer/skills'))
+      .mockResolvedValue(privateSkillCatalog('writer', 'D:/writer/skills'))
     const user = userEvent.setup()
     render(<Harness />)
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     await screen.findByRole('alert')
-    await act(async () => release(privateSkillCatalog('Reader', 'D:/reader/skills')))
-    expect(screen.queryByText('Reader private skills')).not.toBeInTheDocument()
+    await act(async () => release(privateSkillCatalog('reader', 'D:/reader/skills')))
+    expect(screen.queryByText('reader private skills')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'common.retry' }))
-    await screen.findByText('Writer private skills')
+    await screen.findByText('writer private skills')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    expect(nameInput()).toHaveValue('Writer')
+    expect(nameInput()).toHaveValue('writer')
     expect(saveExpert).not.toHaveBeenCalled()
   })
 
@@ -291,11 +351,11 @@ describe('expert skill directory references', () => {
     await user.click(screen.getByRole('button', { name: 'Add skill directory' }))
     await user.click(screen.getByRole('button', { name: 'expert.delete' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.delete' }))
-    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['Writer']))
+    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['writer']))
     await act(async () => release({ status: 'ok', value: ['D:/deleted/skills'] }))
-    expect(server.experts).toEqual([entry('Writer')])
+    expect(server.experts).toEqual([entry('writer')])
     expect(saveExpert).not.toHaveBeenCalled()
-    expect(nameInput()).toHaveValue('Writer')
+    expect(nameInput()).toHaveValue('writer')
   })
 })
 
@@ -308,10 +368,10 @@ function privateToolCatalog(id: string, path: string): ToolSnapshot {
 
 describe('expert tool directory references', () => {
   it('keeps the catalog through equivalent snapshots and reloads it when global tool definitions change', async () => {
-    getTools.mockResolvedValue(privateToolCatalog('Reader', 'D:/reader/tools'))
+    getTools.mockResolvedValue(privateToolCatalog('reader', 'D:/reader/tools'))
     const content = (config: AppConfigSnapshot) => <ExpertSettings actionsTarget={null} sectionClass="settings-section" config={config} onConfigChange={vi.fn()} />
     const view = render(content(server))
-    await screen.findByText('Reader private tools')
+    await screen.findByText('reader private tools')
     expect(getTools).toHaveBeenCalledOnce()
     const sameContent = structuredClone(server)
     sameContent.settings.theme = 'dark'
@@ -321,7 +381,7 @@ describe('expert tool directory references', () => {
     const global = privateToolCatalog('Global', 'D:/global/tools').tools[0]
     view.rerender(content({ ...sameContent, customTools: [{ ...global, id: 'user:global_probe', rootId: 'user', rootName: 'User', source: 'user' }] }))
     await waitFor(() => expect(getTools).toHaveBeenCalledTimes(2))
-    await screen.findByText('Reader private tools')
+    await screen.findByText('reader private tools')
   })
 
   it('adds scoped tools without selecting them, saves a choice and removes its reference and choices', async () => {
@@ -333,15 +393,15 @@ describe('expert tool directory references', () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(screen.getByRole('button', { name: 'Add tool directory' }))
-    await screen.findByText('Reader private tools')
+    await screen.findByText('reader private tools')
     expect(server.experts?.[0]).toMatchObject({ toolDirectories: ['D:/private/tools'], capabilities: { customTools: { entries: [] } } })
-    expect(getTools).toHaveBeenLastCalledWith({ expertSources: [{ id: 'Reader', directories: ['D:/private/tools'] }] })
-    await user.click(screen.getByRole('button', { name: 'Select Reader_probe' }))
-    await waitFor(() => expect(server.experts?.[0].capabilities.customTools.entries).toEqual(['Reader-private-tools:probe']))
+    expect(getTools).toHaveBeenLastCalledWith({ expertSources: [{ id: 'reader', directories: ['D:/private/tools'] }] })
+    await user.click(screen.getByRole('button', { name: 'Select reader_probe' }))
+    await waitFor(() => expect(server.experts?.[0].capabilities.customTools.entries).toEqual(['reader-private-tools:probe']))
     await user.click(screen.getByRole('button', { name: 'Remove tool D:/private/tools' }))
     await waitFor(() => expect(server.experts?.[0]).toMatchObject({ toolDirectories: [], capabilities: { customTools: { entries: [] } } }))
-    expect(server.experts?.[1]).toEqual(entry('Writer'))
-    await waitFor(() => expect(screen.queryByText('Reader private tools')).not.toBeInTheDocument())
+    expect(server.experts?.[1]).toEqual(entry('writer'))
+    await waitFor(() => expect(screen.queryByText('reader private tools')).not.toBeInTheDocument())
   })
 
   it('does not save cancelled or duplicate tool directory references', async () => {
@@ -361,11 +421,11 @@ describe('expert tool directory references', () => {
     render(<Harness />)
     await user.click(screen.getByRole('button', { name: 'Add tool directory' }))
     await user.click(screen.getByRole('checkbox', { name: 'Memory' }))
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     await act(async () => release({ status: 'ok', value: ['D:/reader/tools'] }))
-    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'Reader', toolDirectories: ['D:/reader/tools'], capabilities: { memory: true } }))
-    expect(server.experts?.[1]).toEqual(entry('Writer'))
-    expect(nameInput()).toHaveValue('Writer')
+    await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', toolDirectories: ['D:/reader/tools'], capabilities: { memory: true } }))
+    expect(server.experts?.[1]).toEqual(entry('writer'))
+    expect(nameInput()).toHaveValue('writer')
   })
 
   it('does not show stale global or other expert tools while loading and supports retry', async () => {
@@ -373,17 +433,17 @@ describe('expert tool directory references', () => {
     server.customTools = privateToolCatalog('Global', 'D:/global/tools').tools
     getTools.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
       .mockRejectedValueOnce(new Error('Directory unavailable'))
-      .mockResolvedValue(privateToolCatalog('Writer', 'D:/writer/tools'))
+      .mockResolvedValue(privateToolCatalog('writer', 'D:/writer/tools'))
     const user = userEvent.setup()
     render(<Harness />)
     expect(screen.getByText('Tools loading')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Select Global_probe' })).not.toBeInTheDocument()
-    await user.click(await screen.findByRole('button', { name: /^Writer/, pressed: false }))
+    await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     await screen.findByRole('alert')
-    await act(async () => release(privateToolCatalog('Reader', 'D:/reader/tools')))
-    expect(screen.queryByText('Reader private tools')).not.toBeInTheDocument()
+    await act(async () => release(privateToolCatalog('reader', 'D:/reader/tools')))
+    expect(screen.queryByText('reader private tools')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'common.retry' }))
-    await screen.findByText('Writer private tools')
+    await screen.findByText('writer private tools')
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Tools loading')).not.toBeInTheDocument()
     expect(saveExpert).not.toHaveBeenCalled()
@@ -397,9 +457,9 @@ describe('expert tool directory references', () => {
     await user.click(screen.getByRole('button', { name: 'Add tool directory' }))
     await user.click(screen.getByRole('button', { name: 'expert.delete' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.delete' }))
-    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['Writer']))
+    await waitFor(() => expect(server.experts?.map(item => item.id)).toEqual(['writer']))
     await act(async () => release({ status: 'ok', value: ['D:/deleted/tools'] }))
-    expect(server.experts).toEqual([entry('Writer')])
+    expect(server.experts).toEqual([entry('writer')])
     expect(saveExpert).not.toHaveBeenCalled()
   })
 })

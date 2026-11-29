@@ -53,6 +53,66 @@ beforeEach(async () => {
 afterEach(async () => { vi.doUnmock('./config/dataDir'); vi.doUnmock('./atomicJson'); vi.doUnmock('node:fs/promises'); await rm(root, { recursive: true, force: true }) })
 
 describe('Agent directory packages', () => {
+  it('allocates default names around existing names and differently named package directories', async () => {
+    await packages.writeSubagentDefinition(join(root, 'subagents/custom-agent-1'), agentDefinition('research'))
+    await packages.writeSubagentDefinition(join(root, 'subagents/writer'), agentDefinition('custom-agent-2'))
+    expect(await packages.nextSubagentPackageName()).toBe('custom-agent-3')
+  })
+
+  it.each([false, true])('rejects occupied rename destinations and preserves both packages, external=%s', async external => {
+    const parent = join(root, external ? 'external' : 'subagents')
+    await packages.writeSubagentDefinition(join(parent, 'reporter'), agentDefinition('reporter'))
+    if (external) await packages.addExternalSubagentDirectory(parent)
+    await addResources(join(parent, 'reporter'))
+    if (!external) await packages.writeSubagentDefinition(join(parent, 'research'), agentDefinition('other'))
+    await text(join(parent, 'research/notes.txt'), 'Unrelated content')
+    const values = await packages.readSubagentPackages(root)
+    await expect(packages.writeSubagentPackages(values.map(agent => agent.id === 'reporter' ? { ...agent, name: 'research' } : agent), values)).rejects.toThrow('directory already exists')
+    expect(await packages.findSubagentPackage('reporter')).toMatchObject({ name: 'reporter', directory: join(parent, 'reporter') })
+    expect(await readFile(join(parent, 'research/notes.txt'), 'utf8')).toBe('Unrelated content')
+    expect(await readFile(join(parent, 'reporter/tools/query/report.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('rolls back a renamed package when its configuration commit fails and supports retry', async () => {
+    const original = await addAgent('reporter')
+    await addResources(original)
+    const values = await packages.readSubagentPackages(root)
+    const next = values.map(agent => agent.id === 'reporter' ? { ...agent, name: 'research' } : agent)
+    const atomic = await import('./atomicJson')
+    vi.doMock('./atomicJson', () => ({ ...atomic, writeJsonFileAtomic: async (...args: Parameters<typeof atomic.writeJsonFileAtomic>) => {
+      if (args[0] === join(root, 'config/subagents.json')) throw new Error('Commit failed')
+      await atomic.writeJsonFileAtomic(...args)
+    } }))
+    vi.resetModules(); packages = await import('./subagentPackages')
+    await expect(packages.writeSubagentPackages(next, values)).rejects.toThrow('Commit failed')
+    expect(await packages.findSubagentPackage('reporter')).toMatchObject({ name: 'reporter', directory: original })
+    expect(await readFile(join(original, 'tools/query/report.txt'), 'utf8')).toBe('keep')
+    expect(await packages.packageExists(join(root, 'subagents/research'))).toBe(false)
+    vi.doUnmock('./atomicJson'); vi.resetModules(); packages = await import('./subagentPackages')
+    await packages.writeSubagentPackages(next, values)
+    expect(await packages.findSubagentPackage('reporter')).toMatchObject({ name: 'research', directory: join(root, 'subagents/research') })
+  })
+
+  it.each([false, true])('recovers a renamed Agent package according to the durable commit, committed=%s', async committed => {
+    const original = await addAgent('reporter')
+    await addResources(original)
+    const target = join(root, 'subagents/research'), stage = join(root, 'subagents/.transaction'), config = join(root, 'config/subagents.json')
+    const before = await readFile(config, 'utf8'), after = JSON.stringify({ ...JSON.parse(before), revision: 'renamed' })
+    await mkdir(stage)
+    await cp(original, join(stage, 'incoming'), { recursive: true })
+    await packages.writeSubagentDefinition(join(stage, 'incoming'), { ...agentDefinition('reporter'), name: 'research' })
+    await rename(original, join(stage, 'previous'))
+    await rename(join(stage, 'incoming'), target)
+    await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, directory: 'research', previous_directory: 'reporter', hadPackage: true, remove: false, before, after }))
+    if (committed) await writeFile(config, after)
+    await packages.initializeSubagentPackages()
+    const expected = committed ? target : original
+    expect(await packages.findSubagentPackage('reporter')).toMatchObject({ name: committed ? 'research' : 'reporter', directory: expected })
+    expect(await readFile(join(expected, 'tools/query/report.txt'), 'utf8')).toBe('keep')
+    expect(await packages.packageExists(committed ? original : target)).toBe(false)
+    expect(await packages.packageExists(stage)).toBe(false)
+  })
+
   it('loads system definitions and keeps user identities, resources, switches and order when editing', async () => {
     expect((await packages.readSubagentPackages(root)).map(a => a.id)).toEqual(['general-purpose'])
     expect((await packages.readSubagentPackages(root)).every(a => a.directory === join(bundled, 'subagents', a.id!))).toBe(true)
@@ -66,10 +126,12 @@ describe('Agent directory packages', () => {
     agent.enabled = false
     await packages.writeSubagentPackages([agent, ...values.filter(a => a.id !== agent.id)])
     await packages.initializeSubagentPackages()
-    expect((await packages.readSubagentPackages(root))[0]).toMatchObject({ id: 'reporter', name: 'renamed', enabled: false, directory,
+    const renamed = join(root, 'subagents/renamed')
+    expect(await packages.packageExists(directory)).toBe(false)
+    expect((await packages.readSubagentPackages(root))[0]).toMatchObject({ id: 'reporter', name: 'renamed', enabled: false, directory: renamed,
       capabilities: { custom_tools: { package: { query: false } } }, system_prompt: 'Updated instructions.' })
-    expect(await readFile(join(directory, 'tools/query/report.txt'), 'utf8')).toBe('keep')
-    const saved = JSON.parse(await readFile(join(directory, 'AGENT.json'), 'utf8'))
+    expect(await readFile(join(renamed, 'tools/query/report.txt'), 'utf8')).toBe('keep')
+    const saved = JSON.parse(await readFile(join(renamed, 'AGENT.json'), 'utf8'))
     expect(saved).not.toHaveProperty('enabled')
     expect(saved.capabilities.custom_tools.package).toEqual({ query: false })
     const hostSettings = JSON.parse(await readFile(join(root, 'config/subagents.json'), 'utf8'))

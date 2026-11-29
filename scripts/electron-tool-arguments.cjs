@@ -395,7 +395,7 @@ async function verifyToolArguments(launchApplication) {
     await expect(page.locator('.agent-activity-process')).not.toHaveAttribute('open')
     if (process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT) await processSummary.screenshot({ path: process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT })
     const expertStarted = new Date().toISOString()
-    const expertCall = { id: 'expert-load', name: 'load_expert', args: { ids: ['research', 'docs'], summary: 'research, docs' } }
+    const expertCall = { id: 'expert-load', name: 'load_expert', args: { names: ['research', 'docs'], summary: 'research, docs' } }
     const expertEvent = { ...common, call: expertCall, sequence: 8, startedAt: expertStarted }
     await send({ ...expertEvent, type: 'tool_started' })
     await expect(processSummary).toContainText('Load expert')

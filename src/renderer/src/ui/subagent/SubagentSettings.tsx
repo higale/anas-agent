@@ -49,6 +49,7 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   const busyRef = useRef(false)
   const requestRef = useRef(0)
   const agents = config?.subagents ?? []
+  const packageDirectories = JSON.stringify(agents.map(agent => [agent.id, agent.directory]))
   const selected = selection?.kind === 'agent' ? agents.find(agent => agent.index === editingIndex) : undefined
   const root = selection?.kind === 'root' ? roots.find(root => root.id === selection.id) : undefined
   const external = roots.filter(root => root.kind === 'external')
@@ -74,6 +75,11 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   }, [config?.subagents, revision])
 
   useEffect(() => () => { requestRef.current++ }, [])
+  useEffect(() => {
+    requestRef.current++
+    setChildren({}); setPreview(undefined)
+    setSelection(current => current?.kind === 'file' ? { kind: 'agent' } : current)
+  }, [packageDirectories])
 
   // Match Skills: selecting an item from the overview reveals its source in the tree.
   useEffect(() => {

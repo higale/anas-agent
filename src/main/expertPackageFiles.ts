@@ -17,7 +17,7 @@ export async function saveExpertFile(id: string, path: string, update: PackageFi
     const canonical = relative(expert.directory!, current.resolvedPath).replaceAll('\\', '/')
     if (canonical === 'EXPERT.json') {
       const raw = JSON.parse(update.content)
-      if (raw.version !== 0 || raw.id !== expert.id) throw new Error('Expert package identity cannot be changed.')
+      if (raw.version !== 0 || raw.id !== expert.id || raw.name !== expert.name) throw new Error('Edit the Expert name in its settings; package identity cannot be changed.')
       const next = normalizeExpertDefinition({ ...raw, enabled: expert.enabled }, true)
       validateExpert(catalog.map(item => item.id === id ? next : item))
     } else if (/^skills\/[^/]+\/SKILL\.md$/.test(canonical)) {

@@ -2,17 +2,18 @@ import { join } from 'node:path'
 import { handleMainIpc } from './ipcSecurity'
 import { showModalOpenDialog, dialogParentFromEvent } from './modalDialog'
 import { getAppConfigSnapshot } from './config/appConfig'
-import { addExternalExpertDirectory, updateExternalExpertDirectory, importExpertPackages, listExpertRoots, findExpertPackage, saveExpertPackage, deleteExpertPackage, moveExpertPackage } from './expertPackages'
+import { addExternalExpertDirectory, updateExternalExpertDirectory, importExpertPackages, listExpertRoots, findExpertPackage, saveExpertPackage, deleteExpertPackage, moveExpertPackage, nextExpertPackageName } from './expertPackages'
 import { listExpertFiles, readExpertFile, saveExpertFile } from './expertPackageFiles'
 import { listSkillSnapshot } from './skillsStore'
 import { listToolSnapshot } from './toolsStore'
-import type { Expert } from '@shared/expert'
+import type { Expert, ExpertSave } from '@shared/expert'
 import type { ExpertDirectoryUpdate } from '@shared/expertPackages'
 import type { PackageFileUpdate } from '@shared/packageFiles'
 
 export function registerExpertIpc() {
   handleMainIpc('experts:roots', () => listExpertRoots())
-  handleMainIpc('experts:save', async (_event, expert: Expert, expected: Expert | null) => { await saveExpertPackage(expert, expected); return getAppConfigSnapshot() })
+  handleMainIpc('experts:nextName', () => nextExpertPackageName())
+  handleMainIpc('experts:save', async (_event, expert: ExpertSave, expected: Expert | null) => { await saveExpertPackage(expert, expected); return getAppConfigSnapshot() })
   handleMainIpc('experts:delete', async (_event, id: string) => { await deleteExpertPackage(id); return getAppConfigSnapshot() })
   handleMainIpc('experts:move', async (_event, id: string, direction: -1 | 1) => { await moveExpertPackage(id, direction); return getAppConfigSnapshot() })
   handleMainIpc('experts:addDirectory', async event => {

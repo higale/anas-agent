@@ -188,6 +188,7 @@ const api: GaleApi = {
     chooseToolDirectories: (): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseToolDirectories')
   },
   experts: {
+    nextName: () => ipcRenderer.invoke('experts:nextName'),
     save: (expert, expected) => ipcRenderer.invoke('experts:save', expert, expected),
     delete: id => ipcRenderer.invoke('experts:delete', id),
     move: (id, direction) => ipcRenderer.invoke('experts:move', id, direction),
@@ -214,6 +215,7 @@ const api: GaleApi = {
     deleteCustomTool: (id: string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteCustomTool', id),
     moveCustomTool: (id: string, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveCustomTool', id, direction),
     listSubagentRoots: () => ipcRenderer.invoke('subagents:roots'),
+    nextSubagentName: () => ipcRenderer.invoke('subagents:nextName'),
     addSubagentDirectory: () => ipcRenderer.invoke('subagents:addDirectory'),
     updateSubagentDirectory: (id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => ipcRenderer.invoke('subagents:updateDirectory', id, update),
     importSubagentPackage: () => ipcRenderer.invoke('subagents:import'),

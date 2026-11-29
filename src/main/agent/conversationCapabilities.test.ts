@@ -80,7 +80,7 @@ describe('native capability snapshots', () => {
   it.each([false, true])('freezes the child’s own expert catalog, retaining a saved legacy ceiling only when present (%s)', async legacy => {
     const snapshot = previewConfig()
     snapshot.subagents.push({ ...snapshot.subagents[0], name: 'outside' })
-    snapshot.experts = [{ id: 'reader', name: 'Reader', description: 'Frozen reader description', enabled: true,
+    snapshot.experts = [{ id: 'reader', name: 'reader', description: 'Frozen reader description', enabled: true,
       capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], subagents: { mode: 'default', names: [] } } }]
     const project = { ...defaultWorkspaceProject(), expert: { mode: 'off', ids: [] }, capabilities: { ...emptyExpertCapabilities(),
       tools: ['list_directory'], subagents: { mode: 'custom', names: ['general-purpose'] } } }

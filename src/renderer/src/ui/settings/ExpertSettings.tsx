@@ -1,12 +1,14 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { UserRound } from 'lucide-react'
+import { ListTree } from 'lucide-react'
+import { ExpertIcon } from '../ExpertIcon'
 import { isExpertSaveConflict, type ExpertRootSummary } from '@shared/expertPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
 import { PackageActions } from './PackageActions'
-import { PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey } from './PackageTree'
+import { PackageList, PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey } from './PackageTree'
 import { useTranslation } from 'react-i18next'
 import type { AppConfigSnapshot, McpToolStatus, RuntimeToolStatus, SkillSnapshot } from '@shared/types'
-import { emptyExpertCapabilities, expertLoadId, expertLoadIdPattern, type Expert } from '@shared/expert'
+import { emptyExpertCapabilities, type Expert } from '@shared/expert'
+import { isAgentPackageName } from '@shared/agentPackageNames'
 import { CapabilityEditor } from '../CapabilityEditor'
 import { CheckboxButton } from '../CheckboxButton'
 import { CommitTextInput, CommitTextarea } from '../CommitTextField'
@@ -19,6 +21,8 @@ import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
 import { unwrapProjectResult } from '@shared/projectOperation'
 import type { ToolSnapshot } from '@shared/toolPackages'
 
+type Selection = { kind: 'all' } | { kind: 'expert' | 'root'; id: string } | { kind: 'file'; id: string; file: PackageFileNode }
+
 export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mcpStatus, runtimeToolStatus, onConfigChange }: {
   actionsTarget: HTMLDivElement | null
   sectionClass: string
@@ -26,10 +30,8 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   onConfigChange(config: AppConfigSnapshot): void
 }) {
   const { t } = useTranslation()
-  const [selectedId, setSelectedId] = useState(config.experts?.[0]?.id)
+  const [selection, setSelection] = useState<Selection>(() => config.experts?.[0] ? { kind: 'expert', id: config.experts[0].id } : { kind: 'all' })
   const [roots, setRoots] = useState<ExpertRootSummary[]>([])
-  const [rootId, setRootId] = useState<string>()
-  const [fileSelection, setFileSelection] = useState<{ id: string; file: PackageFileNode }>()
   const [preview, setPreview] = useState<PackageFilePreview>()
   const [children, setChildren] = useState<Record<string, PackageFileNode[]>>({})
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['root:user']))
@@ -74,15 +76,22 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     }
   })
   const saved = config.experts ?? []
+  const packageDirectories = JSON.stringify(saved.map(item => [item.id, item.directory]))
   const entries = [...saved.map(item => edits.draft?.[item.id] ?? item), ...Object.values(edits.draft ?? {}).filter(item => !saved.some(entry => entry.id === item.id))]
   entriesRef.current = entries
-  const selected = entries.find(item => item.id === selectedId) ?? entries[0]
+  const selected = selection.kind === 'expert' ? entries.find(item => item.id === selection.id) ?? entries[0] : undefined
+  const rootId = selection.kind === 'root' ? selection.id : undefined
+  const fileSelection = selection.kind === 'file' ? selection : undefined
   const currentRoot = roots.find(root => root.id === rootId)
   const selectedRoot = roots.find(root => selected && root.expertIds.includes(selected.id))
+  const selectedRootId = selectedRoot?.id
   const siblings = entries.filter(item => selectedRoot?.expertIds.includes(item.id))
   const selectedIndex = siblings.findIndex(item => item.id === selected?.id)
   const externalRoots = roots.filter(root => root.kind === 'external')
   const rootIndex = externalRoots.findIndex(root => root.id === rootId)
+  const rootLabel = (root: ExpertRootSummary) => root.kind === 'user' ? t('settings.skill_group_user') : root.name
+  const sortedEntries = [...entries].sort((a, b) => roots.findIndex(root => root.expertIds.includes(a.id)) - roots.findIndex(root => root.expertIds.includes(b.id)))
+  const groupEntries = selection.kind === 'all' ? sortedEntries : currentRoot ? entries.filter(item => currentRoot.expertIds.includes(item.id)) : undefined
   useEffect(() => {
     let active = true
     void window.gale.experts.roots().then(items => { if (active) setRoots(items) }).catch(reason => {
@@ -91,8 +100,18 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     return () => { active = false }
   }, [config.experts])
   useEffect(() => () => { fileRequest.current++ }, [])
+  useEffect(() => {
+    fileRequest.current++
+    setChildren({}); setPreview(undefined)
+    setSelection(current => current.kind === 'file' ? { kind: 'expert', id: current.id } : current)
+  }, [packageDirectories])
+  useEffect(() => {
+    if (!selectedRootId) return
+    setExpanded(current => current.has('all') ? current : new Set([...current, `root:${selectedRootId}`]))
+  }, [selected?.id, selectedRootId])
   const toggle = (key: string) => setExpanded(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next })
-  function selectExpert(id: string) { fileRequest.current++; setSelectedId(id); setRootId(undefined); setFileSelection(undefined); setPreview(undefined) }
+  function select(next: Selection) { fileRequest.current++; setSelection(next); setPreview(undefined) }
+  function selectExpert(id: string) { select({ kind: 'expert', id }) }
   async function expandFiles(id: string, path = '') {
     try {
       const key = packageNodeKey(id, path)
@@ -104,7 +123,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   async function selectFile(id: string, file: PackageFileNode) {
     if (file.kind === 'directory' || file.linkDirectory) { await expandFiles(id, file.relativePath); return }
     const request = ++fileRequest.current
-    setRootId(undefined); setFileSelection({ id, file }); setPreview(undefined)
+    setSelection({ kind: 'file', id, file }); setPreview(undefined)
     try {
       const result = await window.gale.experts.readFile(id, file.relativePath)
       if (request === fileRequest.current) setPreview(result)
@@ -118,14 +137,14 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
       if (failed.current) return
       await action()
       onConfigChange(await window.gale.config.get())
-      setRoots(await window.gale.experts.roots()); setChildren({}); setExpanded(new Set(['root:user']))
+      setRoots(await window.gale.experts.roots()); setChildren({}); setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))))
       setSkillCatalogRevision(value => value + 1); setToolCatalogRevision(value => value + 1)
     } catch (reason) { report(reason) }
     finally { busyRef.current = false; setBusy(false) }
   }
-  const skillCatalogKey = selected ? JSON.stringify([selected.id, selected.skillDirectories ?? []]) : ''
+  const skillCatalogKey = selected ? JSON.stringify([selected.id, selected.skillDirectories ?? [], selected.directory]) : ''
   const selectedSkills = skillCatalog?.key === skillCatalogKey ? skillCatalog.value : undefined
-  const toolCatalogKey = selected ? JSON.stringify([selected.id, selected.toolDirectories ?? []]) : ''
+  const toolCatalogKey = selected ? JSON.stringify([selected.id, selected.toolDirectories ?? [], selected.directory]) : ''
   const globalToolsKey = JSON.stringify(config.customTools)
   const selectedTools = toolCatalog?.key === toolCatalogKey ? toolCatalog.value : undefined
   useEffect(() => {
@@ -160,23 +179,22 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     const current = entriesRef.current.find(item => item.id === id)
     if (!current) return
     const next = { ...current, ...values }
-    const error = next.loadId !== undefined && !expertLoadIdPattern.test(next.loadId) ? t('expert.id_invalid')
-      : entriesRef.current.some(item => item.id !== id && expertLoadId(item) === expertLoadId(next)) ? t('expert.duplicate_id')
-      : !next.name.trim() ? t('expert.name_required') : !next.description.trim() ? t('expert.description_required')
-      : entriesRef.current.some(item => item.id !== id && item.name.toLowerCase() === next.name.toLowerCase()) ? t('expert.duplicate_name') : undefined
+    const error = !isAgentPackageName(next.name) ? t('expert.name_invalid')
+      : !next.description.trim() ? t('expert.description_required')
+      : entriesRef.current.some(item => item.id !== id && item.name === next.name) ? t('expert.duplicate_name') : undefined
     if (error) { notice.error(error, { id: noticeId }); return }
     save(next)
   }
   function add() {
-    const current = entriesRef.current
-    if (current.length >= 100) return
-    let index = 1
-    while (current.some(item => item.name.toLowerCase() === t('expert.new_name', { index }).toLowerCase())) index++
-    let idIndex = 1
-    while (current.some(item => expertLoadId(item) === `expert_${idIndex}`)) idIndex++
-    const item: Expert = { id: crypto.randomUUID(), loadId: `expert_${idIndex}`, name: t('expert.new_name', { index }), description: t('expert.new_description'),
-      enabled: false, skillDirectories: [], toolDirectories: [], capabilities: emptyExpertCapabilities() }
-    save(item); selectExpert(item.id)
+    void mutate(async () => {
+      const current = entriesRef.current
+      if (current.length >= 100) return
+      const name = await window.gale.experts.nextName()
+      const result = await window.gale.experts.save({ name, description: t('expert.new_description'),
+        enabled: false, skillDirectories: [], toolDirectories: [], capabilities: emptyExpertCapabilities() }, null)
+      const created = result.experts?.find(item => item.name === name)
+      if (created) selectExpert(created.id)
+    })
   }
   function move(direction: -1 | 1) {
     if (currentRoot?.kind === 'external') void mutate(() => window.gale.experts.updateDirectory(currentRoot.id, { direction }))
@@ -226,6 +244,18 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     } catch { notice.error(t('expert.refresh_failed'), { id: noticeId }) }
   }
 
+  function renderExpert(item: Expert, showSource = false) {
+    const source = roots.find(root => root.expertIds.includes(item.id))
+    const isExpanded = expanded.has(`files:${packageNodeKey(item.id)}`)
+    return <PackageTreeItem key={item.id} name={item.name} depth={1} icon={<ExpertIcon size={14} />} selected={selected?.id === item.id}
+      status={<SettingsAvailabilityBadge disabled={!item.enabled} />} tooltip={item.description} badge={showSource && source ? rootLabel(source) : undefined}
+      expanded={isExpanded} expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: item.name })}
+      onSelect={() => selectExpert(item.id)} onExpand={() => void expandFiles(item.id)}>
+      <PackageFileTree packageId={item.id} childrenByKey={children} expanded={expanded} depth={2}
+        selectedPath={fileSelection?.id === item.id ? fileSelection.file.relativePath : undefined} onSelect={file => void selectFile(item.id, file)} />
+    </PackageTreeItem>
+  }
+
   return <section className={sectionClass} aria-label={t('expert.title')}>
     <PackageActions resource="expert" destination={t('settings.skill_group_user')} target={actionsTarget} disabled={busy}
       create={{ label: t('expert.new'), onClick: add }} importLabel={t('expert.import')} onImport={() => void mutate(() => window.gale.experts.import())}
@@ -236,21 +266,19 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
         onMoveUp={(rootId ? rootIndex > 0 : !fileSelection && selectedIndex > 0) ? () => move(-1) : undefined}
         onMoveDown={(rootId ? rootIndex >= 0 && rootIndex < externalRoots.length - 1 : !fileSelection && selectedIndex >= 0 && selectedIndex < siblings.length - 1) ? () => move(1) : undefined}
         onDelete={currentRoot?.kind === 'external' ? () => setRemovingRoot(currentRoot) : !rootId && !fileSelection && selected ? () => setRemoving(selected) : undefined} />
-      <div className="ui-scroll-list ui-list">
-        {!entries.length && <div className="ui-empty-state ui-empty-state-compact">{t('expert.empty')}</div>}
-        {roots.map(root => <PackageTreeRoot key={root.id} source={root.kind} name={root.kind === 'user' ? t('settings.skill_group_user') : root.name}
+      <div className="ui-scroll-list settings-skill-tree">
+        <PackageTreeRoot name={t('expert.group_all')} count={entries.length} icon={<ListTree size={15} />}
+          expanded={expanded.has('all')} selected={selection.kind === 'all'}
+          expandLabel={t(expanded.has('all') ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: t('expert.group_all') })}
+          onExpand={() => toggle('all')} onSelect={() => select({ kind: 'all' })}>
+          {sortedEntries.map(item => renderExpert(item, true))}
+        </PackageTreeRoot>
+        {roots.map(root => <PackageTreeRoot key={root.id} source={root.kind} name={rootLabel(root)}
+          icon={!root.available || root.errors.length ? <SettingsAvailabilityBadge disabled={false} error /> : undefined}
           count={root.expertIds.length} expanded={expanded.has(`root:${root.id}`)} selected={rootId === root.id}
-          expandLabel={t(expanded.has(`root:${root.id}`) ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: root.name })}
-          onExpand={() => toggle(`root:${root.id}`)} onSelect={() => { fileRequest.current++; setRootId(root.id); setFileSelection(undefined) }}>
-          {entries.filter(item => root.expertIds.includes(item.id)).map(item => <PackageTreeItem key={item.id} name={item.name} depth={1}
-            icon={<UserRound size={14} />} selected={!rootId && !fileSelection && selected?.id === item.id}
-            status={<SettingsAvailabilityBadge disabled={!item.enabled} />} tooltip={item.description}
-            expanded={expanded.has(`files:${packageNodeKey(item.id)}`)}
-            expandLabel={t(expanded.has(`files:${packageNodeKey(item.id)}`) ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: item.name })}
-            onSelect={() => selectExpert(item.id)} onExpand={() => void expandFiles(item.id)}>
-            <PackageFileTree packageId={item.id} childrenByKey={children} expanded={expanded} depth={2}
-              selectedPath={fileSelection?.id === item.id ? fileSelection.file.relativePath : undefined} onSelect={file => void selectFile(item.id, file)} />
-          </PackageTreeItem>)}
+          expandLabel={t(expanded.has(`root:${root.id}`) ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: rootLabel(root) })}
+          onExpand={() => toggle(`root:${root.id}`)} onSelect={() => select({ kind: 'root', id: root.id })}>
+          {entries.filter(item => root.expertIds.includes(item.id)).map(item => renderExpert(item))}
         </PackageTreeRoot>)}
       </div>
     </div>
@@ -262,25 +290,30 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
         const result = await window.gale.experts.saveFile(target.id, target.file.relativePath, update)
         if (request === fileRequest.current) setPreview(result)
         onConfigChange(await window.gale.config.get()); setSkillCatalogRevision(value => value + 1); setToolCatalogRevision(value => value + 1)
-      }} /> : currentRoot ? <div className="ui-form-section">
-        <strong>{currentRoot.kind === 'user' ? t('settings.skill_group_user') : currentRoot.name}</strong><button type="button" className="ui-link-button" onClick={() => void window.gale.files.showItemInFolder(currentRoot.path)}>{currentRoot.path}</button>
-        {currentRoot.kind === 'external' && <label className="ui-field-stack"><span>{t('expert.directory_name')}</span><CommitTextInput value={currentRoot.name}
-          onCommit={name => void mutate(() => window.gale.experts.updateDirectory(currentRoot.id, { name }))} /></label>}
-        {currentRoot.errors.map((error, index) => <p key={index} role="alert">{error.path}: {error.message}</p>)}
-        {entries.filter(item => currentRoot.expertIds.includes(item.id)).map(item => <button key={item.id} className="ui-list-item" type="button" onClick={() => selectExpert(item.id)}>{item.name}</button>)}
-      </div> : !selected ? <div className="ui-empty-state">{t('expert.empty')}</div> : <div key={selected.id} className="ui-form-section">
+      }} /> : groupEntries ? <>
+        <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
+          <div>{currentRoot ? <><button type="button" className="ui-link-button" disabled={!currentRoot.available} data-tooltip={t('chat.show_in_folder')}
+            onClick={() => void window.gale.files.showItemInFolder(currentRoot.path)}>{rootLabel(currentRoot)}</button><small>{currentRoot.path}</small></> : <strong>{t('expert.group_all')}</strong>}</div>
+        </div>
+        {currentRoot?.kind === 'external' && <div className="settings-skill-root-editor">
+          <label className="ui-form-row ui-form-row-wide"><span>{t('expert.directory_name')}</span>
+            <CommitTextInput key={currentRoot.id} preserveDirtyDraft className="ui-input" maxLength={100} value={currentRoot.name} disabled={busy}
+              onCommit={name => void mutate(() => window.gale.experts.updateDirectory(currentRoot.id, { name }))} /></label>
+        </div>}
+        {currentRoot?.issue && <div role="alert" className="ui-note ui-note-danger">{t(`settings.skill_root_${currentRoot.issue}`)}</div>}
+        {currentRoot?.errors.map((error, index) => <div key={index} role="alert" className="ui-note ui-note-danger">{error.path}: {error.message}</div>)}
+        <PackageList label={t('expert.title')} emptyLabel={t('expert.group_empty')} onSelect={selectExpert}
+          items={groupEntries.map(item => ({ id: item.id, name: item.name, description: item.description,
+            detail: selection.kind === 'all' ? item.directory : undefined, status: <SettingsAvailabilityBadge disabled={!item.enabled} /> }))} />
+      </> : !selected ? <div className="ui-empty-state">{t('expert.empty')}</div> : <div key={selected.id} className="ui-form-section">
         <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
           <strong className="ui-truncate" title={selected.name}>{selected.name}</strong>
           <CheckboxButton label={t('settings.enabled')} checked={selected.enabled} onChange={enabled => update(selected.id, { enabled })} />
         </div>
-        <div className="ui-grid-2">
-          <label className="ui-field-stack"><span className="ui-field-label">{t('expert.name')}</span>
-            <CommitTextInput value={selected.name} maxLength={100} onCommit={name => update(selected.id, { name: name.trim() })} /></label>
-          <label className="ui-field-stack"><span className="ui-field-label">{t('expert.id')}</span>
-            <CommitTextInput value={expertLoadId(selected)} maxLength={64} onCommit={loadId => update(selected.id, { loadId: loadId.trim() })} />
-          </label>
-        </div>
-        <small className="ui-field-hint">{t('expert.id_hint')}</small>
+        <label className="ui-field-stack"><span className="ui-field-label">{t('expert.name')}</span>
+          <CommitTextInput value={selected.name} maxLength={64} onCommit={name => update(selected.id, { name: name.trim() })} />
+        </label>
+        <small className="ui-field-hint">{t('expert.name_hint')}</small>
         <label className="ui-field-stack"><span className="ui-field-label">{t('expert.description')}</span>
           <CommitTextarea className="ui-autosize-textarea" data-max-height="none" rows={UI_TEXTAREA_ROWS_COMPACT} maxLength={2000}
             value={selected.description} onCommit={description => update(selected.id, { description: description.trim() })} /></label>
@@ -298,7 +331,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
       </div>}
     </div>
     <ConfirmDialog request={removingRoot ? { title: t('settings.remove_skill_directory'), description: t('expert.remove_directory_hint'), variant: 'danger',
-      confirmText: t('common.remove'), onConfirm: () => mutate(async () => { await window.gale.experts.updateDirectory(removingRoot.id, { remove: true }); setRootId(undefined) }) } : undefined} onClose={() => setRemovingRoot(undefined)} />
+      confirmText: t('common.remove'), onConfirm: () => mutate(async () => { await window.gale.experts.updateDirectory(removingRoot.id, { remove: true }); selectExpert('') }) } : undefined} onClose={() => setRemovingRoot(undefined)} />
     <ConfirmDialog request={removing ? { title: t('expert.delete'), description: t('expert.delete_hint', { name: removing.name }), variant: 'danger',
       confirmText: t('common.delete'), onConfirm: () => mutate(async () => { await window.gale.experts.delete(removing.id); selectExpert('') }) } : undefined} onClose={() => setRemoving(undefined)} />
     <ConfirmDialog request={discardingEdits ? { title: t('common.refresh'), description: t('expert.discard_edits'),
