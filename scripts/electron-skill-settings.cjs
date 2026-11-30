@@ -67,7 +67,7 @@ async function verifySkillSettings(launchApplication) {
     if (process.env.ANAS_E2E_SKILL_SETTINGS_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_SKILL_SETTINGS_SCREENSHOT })
     await model.press('Space')
     await expect.poll(current).toEqual({ model: false, shortcut: true })
-    await page.locator('.settings-skill-tree-root').filter({ hasText: /^User/ }).locator('.settings-skill-tree-toggle').click()
+    await page.locator('.ui-list-pane').getByRole('button', { name: 'Expand group “User”', exact: true }).click()
     await page.locator('.settings-skill-tree-select').filter({ hasText: /^long-description$/ }).click()
     await expect(viewer.getByRole('img', { name: /description exceeds/ })).toBeVisible()
     await expect(viewer.getByRole('img', { name: /description exceeds/ })).toHaveAttribute('data-tooltip', new RegExp(`currently ${longDescription.length}`))

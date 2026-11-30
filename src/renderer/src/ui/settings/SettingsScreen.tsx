@@ -1,6 +1,6 @@
 import { ExpertSettings } from './ExpertSettings'
 import { useState, type DragEvent, type FormEvent, type RefObject } from 'react'
-import { PanelLeftOpen, Plus } from 'lucide-react'
+import { PanelLeftOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type {
   AppAvatarImage,
@@ -34,7 +34,6 @@ import { ModelPicker } from '../model/ModelPicker'
 import { PanelViewState } from '../agent/PanelViewState'
 import { formatDateTime } from '../formatDateTime'
 import { SkillsSettings } from './SkillsSettings'
-import { PackageActions } from './PackageActions'
 import type { SubagentDraft } from '../subagent/subagentDraft'
 import { SubagentSettings } from '../subagent/SubagentSettings'
 import { settingsTabs, type SettingsTab } from './settingsTabs'
@@ -85,8 +84,8 @@ interface SettingsScreenProps {
   systemLanguage: string
   storageUsageLoading: boolean
   onAddMcpServer: () => void | Promise<void>
-  onRefreshSubagents: (importPackage?: boolean) => Promise<void>
-  onAddSubagent: () => void | Promise<void>
+  onRefreshSubagents: (importRootId?: string) => Promise<void>
+  onAddSubagent: (rootId: string) => void | Promise<void>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
   onAvatarDragEnter: (event: DragEvent<HTMLButtonElement>) => void
   onAvatarDragLeave: (event: DragEvent<HTMLButtonElement>) => void
@@ -102,7 +101,7 @@ interface SettingsScreenProps {
   onDeleteModel: () => void | Promise<void>
   onDeleteProviderModel: () => boolean | void | Promise<boolean | void>
   onAddSkillDirectory: () => void | Promise<void>
-  onImportSkills: () => Promise<string | undefined>
+  onImportSkills: (rootId: string) => Promise<string | undefined>
   onEditMcpServer: (index: number) => void | Promise<void>
   onEditSubagent: (index: number) => void
   onEditModel: (index: number) => void | Promise<void>
@@ -118,6 +117,7 @@ interface SettingsScreenProps {
   onOpenLogDirectory: () => void | Promise<void>
   onOpenRuntimeLogViewer: () => void | Promise<void>
   onRefreshModelCandidates: () => void | Promise<void>
+  onRefreshModels: () => Promise<void>
   onReloadFailedMcpServers: () => void | Promise<void>
   onRestoreDataDirectory: () => void | Promise<void>
   onSaveLanguage: (language: string) => void | Promise<void>
@@ -216,6 +216,7 @@ export function SettingsScreen({
   onOpenLogDirectory,
   onOpenRuntimeLogViewer,
   onRefreshModelCandidates,
+  onRefreshModels,
   onReloadFailedMcpServers,
   onRestoreDataDirectory,
   onSaveLanguage,
@@ -265,7 +266,7 @@ export function SettingsScreen({
       </header>
       <div className="settings-content workspace-content-scroll ui-content ui-content-scroll ui-layer-content" ref={settingsContentRef}>
           <header className="settings-page-header">
-            <div className="ui-copy-stack">
+            <div className="ui-row ui-row-lg ui-row-baseline">
               <h1 className="settings-page-title">{activeTabDefinition ? t(activeTabDefinition.labelKey) : ''}</h1>
               {pageDescription && <div className="ui-field-hint">{pageDescription}</div>}
             </div>
@@ -280,21 +281,7 @@ export function SettingsScreen({
                 onClear={() => void onSaveSettings({ memoryModelId: null })}
                 onSelect={memoryModelId => onSaveSettings({ memoryModelId })} />
             </div>}
-            {(activeTab === 'subagents' || activeTab === 'tools' || activeTab === 'expert') && <div className="ui-toolbar" ref={setPackageActionsTarget} />}
-            {activeTab === 'mcp' && <div className="ui-toolbar">
-              <button className="ui-button" type="button" disabled={!config}
-                data-tooltip={t('settings.new_mcp_server')} onClick={() => void onAddMcpServer()}>
-                <Plus size={14} aria-hidden="true" />{t('settings.new_mcp_server')}
-              </button>
-            </div>}
-            {activeTab === 'skills' && <div className="ui-toolbar">
-              <PackageActions resource="skill" destination={t('settings.skill_group_user')} disabled={!skills}
-                addDirectory={{ label: t('settings.add_skill_directory'), onClick: () => void onAddSkillDirectory() }}
-                importLabel={t('settings.import_skill')} onImport={async () => {
-                  const importedId = await onImportSkills()
-                  if (importedId) setSkillToReveal(importedId)
-                }} />
-            </div>}
+            {(activeTab === 'subagents' || activeTab === 'tools' || activeTab === 'expert' || activeTab === 'skills') && <div className="ui-toolbar" ref={setPackageActionsTarget} />}
           </header>
           {error && <div className="settings-error" role="alert">{error}</div>}
           {activeTab === 'general' && (
@@ -420,6 +407,7 @@ export function SettingsScreen({
               onMoveProviderModel={onMoveProviderModel}
               onSelectProviderModel={onSelectProviderModel}
               onRefreshCandidates={onRefreshModelCandidates}
+              onRefresh={onRefreshModels}
               onUpdateDraft={onUpdateModelDraft}
               onSaveDetails={onSaveModelDetails}
             />
@@ -431,6 +419,7 @@ export function SettingsScreen({
               editingIndex={editingMcpIndex}
               listRef={mcpListRef}
               mcpDraft={mcpDraft}
+              onAddServer={onAddMcpServer}
               reloadingFailed={mcpReloadingFailed}
               runtimeEnabled={mcpRuntimeEnabled}
               sectionClass={sectionClass('mcp', 'settings-workbench ui-workbench ui-grid-sidebar')}
@@ -466,6 +455,9 @@ export function SettingsScreen({
 
           {activeTab === 'skills' && (
             <SkillsSettings
+              actionsTarget={packageActionsTarget}
+              onAddDirectory={onAddSkillDirectory}
+              onImport={async rootId => { const id = await onImportSkills(rootId); if (id) setSkillToReveal(id) }}
               sectionClass={sectionClass('skills', 'settings-workbench ui-workbench ui-grid-sidebar')}
               skills={skills}
               revealSkillId={skillToReveal}

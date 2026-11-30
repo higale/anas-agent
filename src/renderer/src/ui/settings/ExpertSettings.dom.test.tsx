@@ -138,7 +138,7 @@ describe('expert settings autosave', () => {
     expect(saveExpert).not.toHaveBeenCalled()
   })
 
-  it('uses page actions and saves text on blur and switches immediately without a save form', async () => {
+  it('creates from the list toolbar and saves text on blur and switches immediately without a save form', async () => {
     const user = userEvent.setup()
     render(<Harness />)
     expect(screen.queryByRole('button', { name: 'common.save' })).not.toBeInTheDocument()
@@ -149,8 +149,8 @@ describe('expert settings autosave', () => {
     await waitFor(() => expect(server.experts?.[0]).toMatchObject({ name: 'research', enabled: true }))
     await user.click(await screen.findByRole('button', { name: /^writer/, pressed: false }))
     expect(nameInput()).toHaveValue('writer')
-    const header = document.querySelector('header')!
-    await user.click(within(header).getByRole('button', { name: 'expert.new' }))
+    const toolbar = document.querySelector<HTMLElement>('.ui-list-pane-header')!
+    await user.click(within(toolbar).getByRole('button', { name: 'expert.new' }))
     await waitFor(() => expect(server.experts).toHaveLength(3))
     expect(server.experts?.[2]).toMatchObject({ name: 'custom-expert-1', enabled: false })
     expect(nameInput()).toHaveValue('custom-expert-1')

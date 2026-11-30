@@ -61,7 +61,7 @@ const snapshot: SkillSnapshot = {
 
 function renderSkills(skills = snapshot, onMoveDirectory = vi.fn(), onRemoveDirectory = vi.fn()): void {
   render(
-    <SkillsSettings
+    <SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()}
       sectionClass="settings-section"
       skills={skills}
       onMoveDirectory={onMoveDirectory}
@@ -81,11 +81,48 @@ async function openGroup(button: HTMLElement): Promise<void> {
 }
 
 describe('Skills settings tree', () => {
+  it('creates and imports only in the selected writable source, inheriting the source of package files', async () => {
+    const onImport = vi.fn().mockResolvedValue(undefined), onAddDirectory = vi.fn()
+    const newDraft = vi.fn(() => new Promise(() => {}))
+    Object.assign(window.gale.skills, { newDraft })
+    const skills: SkillSnapshot = { roots: [...snapshot.roots,
+      { id: 'library', kind: 'external', name: 'Library', shortcutAlias: 'library', path: '/library', removable: true, available: true },
+      { id: 'offline', kind: 'external', name: 'Offline', shortcutAlias: 'offline', path: '/offline', removable: true, available: false, issue: 'not_found' },
+      { id: 'plugin:example', kind: 'plugin', name: 'Plugin', shortcutAlias: 'plugin:example', path: '/plugin', removable: false, available: true }
+    ], skills: [{ ...snapshot.skills[0], id: 'library:config', rootId: 'library', source: 'external', rootName: 'Library', dirPath: '/library/config' }] }
+    readFile.mockResolvedValue({ name: 'SKILL.md', path: '/library/config/SKILL.md', relativePath: 'SKILL.md',
+      resolvedPath: '/library/config/SKILL.md', kind: 'text', content: '# Instructions', size: 14, editable: true, revision: 'original' })
+    const view = render(<SkillsSettings actionsTarget={document.body} onAddDirectory={onAddDirectory} onImport={onImport}
+      sectionClass="settings" skills={skills} onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()}
+      onUpdateDirectory={vi.fn()} onUpdateAvailability={updateAvailability} />)
+    const tree = within(view.container.querySelector('.ui-list-pane')!)
+    const create = tree.getByRole('button', { name: 'settings.new_skill' })
+    const importButton = screen.getByRole('button', { name: 'settings.import_skill' })
+    expect(create).toBeDisabled(); expect(importButton).toBeDisabled()
+    for (const name of [/^settings.skill_group_all/, /^settings.skill_group_system/, /^Plugin/, /^Offline/]) {
+      await userEvent.click(tree.getByRole('button', { name }))
+      expect(create).toBeDisabled(); expect(importButton).toBeDisabled()
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'settings.add_skill_directory' }))
+    expect(onAddDirectory).toHaveBeenCalledOnce()
+    await userEvent.click(tree.getByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(importButton)
+    expect(onImport).toHaveBeenLastCalledWith('user')
+    await openGroup(tree.getByRole('button', { name: /^Library/ }))
+    await userEvent.click(tree.getByRole('button', { name: /^config/ }))
+    await userEvent.click(tree.getByRole('button', { name: 'settings.skill_expand:config' }))
+    await userEvent.click(await tree.findByRole('button', { name: 'SKILL.md' }))
+    await userEvent.click(importButton)
+    expect(onImport).toHaveBeenLastCalledWith('library')
+    await userEvent.click(create)
+    expect(newDraft).toHaveBeenCalledExactlyOnceWith('library')
+  })
+
   it('previews disabled plugin skills with read-only uses and opens their plugin settings', async () => {
     const openPlugin = vi.fn()
     readFile.mockResolvedValue({ skillId: 'example:skill:config', name: 'SKILL.md', path: '/plugins/example/SKILL.md',
       relativePath: 'SKILL.md', resolvedPath: '/plugins/example/SKILL.md', kind: 'text', content: '# Plugin skill body', size: 19 })
-    render(<SkillsSettings sectionClass="settings-section" skills={{ ...snapshot, skills: [{ ...snapshot.skills[0],
+    render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, skills: [{ ...snapshot.skills[0],
       id: 'example:skill:config', rootId: 'plugin:example', source: 'plugin', modelAvailable: false, userAvailable: false,
       configuredAvailability: { modelAvailable: true, userAvailable: false } }], roots: [{
       id: 'plugin:example', kind: 'plugin', name: 'Example', shortcutAlias: 'plugin:example', path: '/plugins/example', removable: false, available: true
@@ -144,7 +181,7 @@ describe('Skills settings tree', () => {
     let finish!: () => void
     const pending = new Promise<void>(resolve => { finish = resolve })
     const update = vi.fn(() => pending)
-    render(<SkillsSettings sectionClass="settings-section" skills={{ ...snapshot, roots: [...snapshot.roots, root] }}
+    render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, roots: [...snapshot.roots, root] }}
       onMoveDirectory={vi.fn()} onRefresh={vi.fn()}
       onRemoveDirectory={vi.fn()} onUpdateDirectory={update} onUpdateAvailability={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: /^Shared/ }))
@@ -235,11 +272,11 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn() }
-    const view = render(<SkillsSettings {...props} />)
+    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     const group = screen.getByRole('button', { name: /^settings.skill_group_user/ })
     await userEvent.click(group)
     expect(screen.getByText('settings.skill_group_empty')).toBeVisible()
-    view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: [...snapshot.skills, {
+    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, {
       ...snapshot.skills[0], id: 'user:broken', rootId: 'user', name: 'broken', loadError: { code: 'missing_frontmatter' }
     }] }} />)
     const list = screen.getByRole('list', { name: 'settings.skills' })
@@ -363,13 +400,13 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn(), onSkillRevealed }
-    const view = render(<SkillsSettings {...props} />)
+    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     await openGroup(screen.getByRole('button', { name: /^settings.skill_group_all/ }))
     await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
     await userEvent.click(await screen.findByRole('button', { name: 'SKILL.md' }))
     const imported = { ...snapshot.skills[0], id: 'user:config', source: 'user' as const, rootId: 'user',
       rootName: 'User', shortcutAlias: 'user', dirPath: '/skills/user/config', description: 'Imported user skill' }
-    view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} revealSkillId={imported.id} />)
+    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} revealSkillId={imported.id} />)
     expect(screen.getByRole('button', { name: 'settings.package_group_collapse:settings.skill_group_user' })).toHaveAttribute('aria-expanded', 'true')
     const selected = within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'config', pressed: true })
     expect(scroll.mock.instances).toContain(selected)
@@ -379,7 +416,7 @@ describe('Skills settings tree', () => {
     await act(async () => resolvePreview({ skillId: 'system:config', name: 'SKILL.md', path: '/old/SKILL.md',
       relativePath: 'SKILL.md', resolvedPath: '/old/SKILL.md', size: 3, kind: 'text', content: 'Late old preview' }))
     expect(screen.queryByText('Late old preview')).not.toBeInTheDocument()
-    view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
+    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
     await userEvent.click(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
     expect(screen.getByRole('list', { name: 'settings.skills' })).toBeVisible()
     expect(onSkillRevealed).toHaveBeenCalledOnce()
@@ -391,10 +428,10 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn(), revealSkillId: 'user:new', onSkillRevealed }
-    const view = render(<SkillsSettings {...props} />)
+    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     expect(onSkillRevealed).not.toHaveBeenCalled()
     const imported = { ...snapshot.skills[0], id: 'user:new', source: 'user' as const, rootId: 'user', name: 'new' }
-    view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
+    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
     expect(within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'new', pressed: true })).toBeVisible()
     expect(onSkillRevealed).toHaveBeenCalledOnce()
   })
@@ -474,12 +511,12 @@ describe('Skills settings tree', () => {
 it('preserves the open file when the same catalog refreshes its metadata', async () => {
   readFile.mockResolvedValue({skillId:'system:config',name:'SKILL.md',path:'/skills/system/config/SKILL.md',relativePath:'SKILL.md',resolvedPath:'/skills/system/config/SKILL.md',kind:'text',content:'Keep this preview',size:17})
   const props = {sectionClass:'settings-section',skills:snapshot,onMoveDirectory:vi.fn(),onRefresh:vi.fn(),onUpdateDirectory:vi.fn(),onRemoveDirectory:vi.fn(),onUpdateAvailability:vi.fn()}
-  const view=render(<SkillsSettings {...props} />)
+  const view=render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
   await openGroup(screen.getByRole('button',{name:/^settings\.skill_group_all/}))
   await userEvent.click(screen.getByRole('button',{name:'settings.skill_expand:config'}))
   await userEvent.click(screen.getByRole('button',{name:'SKILL.md'}))
   expect(await screen.findByText('Keep this preview')).toBeInTheDocument()
-  view.rerender(<SkillsSettings {...props} skills={{...snapshot, skills:snapshot.skills.map(skill=>({...skill,description:'Refreshed'}))}} />)
+  view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{...snapshot, skills:snapshot.skills.map(skill=>({...skill,description:'Refreshed'}))}} />)
   expect(screen.getByText('Keep this preview')).toBeInTheDocument()
   expect(within(view.container.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'SKILL.md' })).toBeInTheDocument()
 })

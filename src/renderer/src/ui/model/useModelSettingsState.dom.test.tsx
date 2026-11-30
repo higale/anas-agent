@@ -1,6 +1,7 @@
 import { diffViewSettingsFixture } from '../../../../test/diffViewSettingsFixture'
 import { environmentContextFixture } from '../../../../test/environmentContextFixture'
 import { act, renderHook, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import type { TFunction } from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot } from '@shared/types'
@@ -74,6 +75,89 @@ const config = { customTools: [],
 afterEach(() => {
   vi.clearAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe('model settings refresh', () => {
+  function mount(initial: AppConfigSnapshot = config) {
+    return renderHook(() => {
+      const [current, setConfig] = useState(initial)
+      return useModelSettingsState({ config: current, setConfig, openConfirmDialog: vi.fn(), setError: vi.fn(),
+        settingsOpen: false, settingsTab: 'model', t: ((key: string) => key) as TFunction })
+    })
+  }
+
+  it('reloads provider and model fields while preserving selection by ID across reordered lists', async () => {
+    const updated = structuredClone(config)
+    updated.providers[0].name = 'Updated provider'
+    updated.providers[0].index = 1
+    updated.providers[0].models.reverse().forEach((model, index) => { model.index = index; model.displayName = 'Updated model' })
+    updated.providers.unshift({ ...updated.providers[0], id: 'other', index: 0, models: [] })
+    vi.stubGlobal('gale', { config: { get: vi.fn().mockResolvedValue(updated) } })
+    const { result } = mount()
+    await act(async () => { await result.current.selectProviderModel(1) })
+    await act(async () => { await result.current.refreshModels() })
+    expect(result.current.editingProvider?.id).toBe('provider-1')
+    expect(result.current.editingModelIndex).toBe(1)
+    expect(result.current.editingProviderModelIndex).toBe(0)
+    expect(result.current.modelDraft).toMatchObject({ name: 'Updated provider', modelConfigId: 'model-2', displayName: 'Updated model' })
+  })
+
+  it('waits for pending saves before loading the latest configuration', async () => {
+    const saved = structuredClone(config); saved.providers[0].name = 'Saved provider'
+    let complete!: (value: AppConfigSnapshot) => void
+    const saveModelProvider = vi.fn(() => new Promise<AppConfigSnapshot>(resolve => { complete = resolve }))
+    const get = vi.fn().mockResolvedValue(saved)
+    vi.stubGlobal('gale', { config: { get, saveModelProvider } })
+    const { result } = mount()
+    act(() => result.current.updateModelDraft({ name: 'Saved provider' }))
+    await waitFor(() => expect(saveModelProvider).toHaveBeenCalledOnce())
+    let refreshing!: Promise<void>
+    act(() => { refreshing = result.current.refreshModels() })
+    expect(get).not.toHaveBeenCalled()
+    await act(async () => { complete(saved); await refreshing })
+    expect(get).toHaveBeenCalledOnce()
+    expect(result.current.modelDraft.name).toBe('Saved provider')
+  })
+
+  it.each(['failed', 'invalid'])('preserves a %s provider draft instead of replacing it on refresh', async kind => {
+    const get = vi.fn().mockResolvedValue(config)
+    vi.stubGlobal('gale', { config: { get, saveModelProvider: vi.fn().mockRejectedValue(new Error('disk unavailable')) } })
+    const { result } = mount()
+    const update = kind === 'failed' ? { name: 'Unsaved name' } : { providerParametersJson: '{invalid' }
+    act(() => result.current.updateModelDraft(update))
+    await act(async () => { await result.current.refreshModels() })
+    expect(get).not.toHaveBeenCalled()
+    expect(result.current.modelDraft).toMatchObject(update)
+    expect(notice.error).toHaveBeenCalled()
+  })
+
+  it('keeps the current editor after read failure and clears it when retry loads an empty list', async () => {
+    const get = vi.fn().mockRejectedValueOnce(new Error('read failed')).mockResolvedValue({ ...config, providers: [] })
+    vi.stubGlobal('gale', { config: { get } })
+    const { result } = mount()
+    await act(async () => { await result.current.refreshModels() })
+    expect(result.current.modelDraft.providerId).toBe('provider-1')
+    expect(notice.error).toHaveBeenCalledWith('settings.failed_refresh_models', expect.anything())
+    await act(async () => { await result.current.refreshModels() })
+    expect(result.current.editingProvider).toBeUndefined()
+    expect(result.current.modelDraft.providerId).toBeUndefined()
+  })
+
+  it('ignores a delayed refresh after the user switches providers', async () => {
+    const initial = structuredClone(config)
+    initial.providers.push({ ...initial.providers[0], id: 'other', index: 1, models: [] })
+    let complete!: (value: AppConfigSnapshot) => void
+    const get = vi.fn(() => new Promise<AppConfigSnapshot>(resolve => { complete = resolve }))
+    vi.stubGlobal('gale', { config: { get } })
+    const { result } = mount(initial)
+    let refreshing!: Promise<void>
+    act(() => { refreshing = result.current.refreshModels() })
+    await waitFor(() => expect(get).toHaveBeenCalledOnce())
+    await act(async () => { await result.current.editModel(1) })
+    await act(async () => { complete(config); await refreshing })
+    expect(result.current.editingProvider?.id).toBe('other')
+    expect(result.current.modelDraft.providerId).toBe('other')
+  })
 })
 
 describe('model settings state', () => {

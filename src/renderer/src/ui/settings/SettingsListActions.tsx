@@ -84,6 +84,8 @@ export function SettingsListActions({
 }
 
 interface SettingsSelectionButtonsProps {
+  create?: { label: string; tooltip?: string; disabled?: boolean; onClick(): void }
+  createControl?: ReactNode
   moveUpLabel: string
   moveDownLabel: string
   deleteLabel: string
@@ -94,26 +96,26 @@ interface SettingsSelectionButtonsProps {
   onDelete?: () => void
 }
 
-export function SettingsSelectionButtons({ moveUpLabel, moveDownLabel, deleteLabel, targetName, disabled, onMoveUp, onMoveDown, onDelete }: SettingsSelectionButtonsProps) {
+export function SettingsSelectionButtons({ create, createControl, moveUpLabel, moveDownLabel, deleteLabel, targetName, disabled, onMoveUp, onMoveDown, onDelete }: SettingsSelectionButtonsProps) {
   const { t } = useTranslation()
   const tooltip = (action: string) => targetName ? t('settings.package_action_target', { action, name: targetName }) : action
   return <div className="ui-row">
+    {createControl ?? (create && <button className="ui-icon-button" type="button" disabled={disabled || create.disabled} aria-label={create.label} data-tooltip={create.tooltip ?? create.label} onClick={create.onClick}><Plus size={14} aria-hidden="true" /></button>)}
     <button className="ui-icon-button" type="button" disabled={disabled || !onMoveUp} aria-label={moveUpLabel} data-tooltip={tooltip(moveUpLabel)} onClick={onMoveUp}><ArrowUp size={14} /></button>
     <button className="ui-icon-button" type="button" disabled={disabled || !onMoveDown} aria-label={moveDownLabel} data-tooltip={tooltip(moveDownLabel)} onClick={onMoveDown}><ArrowDown size={14} /></button>
     <button className="ui-icon-button ui-button-danger" type="button" disabled={disabled || !onDelete} aria-label={deleteLabel} data-tooltip={tooltip(deleteLabel)} onClick={onDelete}><Trash2 size={14} /></button>
   </div>
 }
 
-export function SettingsSelectionActions({ leading, refreshLabel, refreshTooltip, refreshDisabled, onRefresh, ...selection }: SettingsSelectionButtonsProps & {
-  leading?: ReactNode
+export function SettingsSelectionActions({ refreshLabel, refreshTooltip, refreshDisabled, onRefresh, ...selection }: SettingsSelectionButtonsProps & {
   refreshLabel?: string
   refreshTooltip?: string
   refreshDisabled?: boolean
   onRefresh?: () => void
 }) {
   return <div className="ui-list-pane-header">
-    <div className="ui-toolbar ui-toolbar-between">
-      {leading ?? (onRefresh && <button className="ui-icon-button" type="button" disabled={selection.disabled || refreshDisabled} aria-label={refreshLabel} data-tooltip={refreshTooltip ?? refreshLabel} onClick={onRefresh}><RefreshCw size={14} /></button>)}
+    <div className={onRefresh ? 'ui-toolbar ui-toolbar-between' : 'ui-toolbar'}>
+      {onRefresh && <button className="ui-icon-button" type="button" disabled={selection.disabled || refreshDisabled} aria-label={refreshLabel} data-tooltip={refreshTooltip ?? refreshLabel} onClick={onRefresh}><RefreshCw size={14} /></button>}
       <SettingsSelectionButtons {...selection} />
     </div>
   </div>

@@ -686,7 +686,7 @@ export async function moveProviderModel(
   })
 }
 
-export async function saveSubagent(subagent: SubagentConfigSave): Promise<AppConfigSnapshot> {
+export async function saveSubagent(subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const subagents = Array.isArray(raw.subagents) ? [...raw.subagents] : []
@@ -704,7 +704,7 @@ export async function saveSubagent(subagent: SubagentConfigSave): Promise<AppCon
       subagents[subagent.index] = rawSubagentFromSave(subagent, subagents[subagent.index])
     }
     assertUniqueSubagentNames(subagents)
-    await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [])
+    await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [], createRootId)
     return getAppConfigSnapshot()
   })
 }

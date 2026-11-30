@@ -84,6 +84,8 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   const fileSelection = selection.kind === 'file' ? selection : undefined
   const currentRoot = roots.find(root => root.id === rootId)
   const selectedRoot = roots.find(root => selected && root.expertIds.includes(selected.id))
+  const actionSource = currentRoot ?? roots.find(root => (selection.kind === 'expert' || selection.kind === 'file') && root.expertIds.includes(selection.id))
+  const actionRoot = actionSource?.available ? actionSource : undefined
   const selectedRootId = selectedRoot?.id
   const siblings = entries.filter(item => selectedRoot?.expertIds.includes(item.id))
   const selectedIndex = siblings.findIndex(item => item.id === selected?.id)
@@ -186,12 +188,14 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     save(next)
   }
   function add() {
+    const rootId = actionRoot?.id
+    if (!rootId) return
     void mutate(async () => {
       const current = entriesRef.current
       if (current.length >= 100) return
-      const name = await window.gale.experts.nextName()
+      const name = await window.gale.experts.nextName(rootId)
       const result = await window.gale.experts.save({ name, description: t('expert.new_description'),
-        enabled: false, skillDirectories: [], toolDirectories: [], capabilities: emptyExpertCapabilities() }, null)
+        enabled: false, skillDirectories: [], toolDirectories: [], capabilities: emptyExpertCapabilities() }, null, rootId)
       const created = result.experts?.find(item => item.name === name)
       if (created) selectExpert(created.id)
     })
@@ -257,11 +261,13 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   }
 
   return <section className={sectionClass} aria-label={t('expert.title')}>
-    <PackageActions resource="expert" destination={t('settings.skill_group_user')} target={actionsTarget} disabled={busy}
-      create={{ label: t('expert.new'), onClick: add }} importLabel={t('expert.import')} onImport={() => void mutate(() => window.gale.experts.import())}
+    <PackageActions resource="expert" destination={actionRoot ? rootLabel(actionRoot) : undefined} target={actionsTarget} disabled={busy}
+      importLabel={t('expert.import')} onImport={() => { const rootId = actionRoot?.id; if (rootId) void mutate(() => window.gale.experts.import(rootId)) }}
       addDirectory={{ label: t('settings.add_skill_directory'), onClick: () => void mutate(() => window.gale.experts.addDirectory()) }} />
     <div className="ui-list-pane">
       <SettingsSelectionActions disabled={busy} refreshLabel={t('common.refresh')} onRefresh={() => void refresh()}
+        create={{ label: t('expert.new'), onClick: add, disabled: !actionRoot,
+          tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_expert'), destination: rootLabel(actionRoot) }) : t('settings.package_select_directory') }}
         moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')} deleteLabel={rootId ? t('settings.remove_skill_directory') : t('expert.delete')} targetName={currentRoot?.name ?? selected?.name}
         onMoveUp={(rootId ? rootIndex > 0 : !fileSelection && selectedIndex > 0) ? () => move(-1) : undefined}
         onMoveDown={(rootId ? rootIndex >= 0 && rootIndex < externalRoots.length - 1 : !fileSelection && selectedIndex >= 0 && selectedIndex < siblings.length - 1) ? () => move(1) : undefined}

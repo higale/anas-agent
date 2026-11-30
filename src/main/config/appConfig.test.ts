@@ -1243,7 +1243,7 @@ describe('subagent configuration', () => {
     raw.subagents = [{ ...builtIn }]
     const { appConfig } = await loadAppConfig(raw)
     const agent = (await appConfig.getAppConfigSnapshot()).subagents[0]
-    const snapshot = await appConfig.saveSubagent({ ...agent, enabled: false })
+    const snapshot = await appConfig.saveSubagent({ ...agent, enabled: false }, 'user')
     expect(snapshot.subagents[0]).toEqual({ ...agent, enabled: false })
     expect(raw.subagents).toEqual([{ ...builtIn, enabled: false, expert: { mode: 'off', ids: [] } }])
   })
@@ -1260,7 +1260,7 @@ describe('subagent configuration', () => {
       enabled: false,
       description: '',
       systemPrompt: '',
-    })).rejects.toThrow(/already used/)
+    }, 'user')).rejects.toThrow(/already used/)
     expect(writeRawSubagentsConfig).not.toHaveBeenCalled()
   })
 })

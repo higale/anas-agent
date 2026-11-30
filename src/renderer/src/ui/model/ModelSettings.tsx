@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import { useRef, useState, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AppConfigSnapshot, ModelProviderConfigDetail } from '@shared/types'
 import { ModelEditor } from './ModelEditor'
@@ -24,6 +24,7 @@ interface ModelSettingsProps {
   onMoveProviderModel: (direction: -1 | 1) => void | Promise<void>
   onSelectProviderModel: (index: number) => boolean | void | Promise<boolean | void>
   onRefreshCandidates: () => void | Promise<void>
+  onRefresh: () => Promise<void>
   onUpdateDraft: (update: Partial<ModelDraft>) => void
   onSaveDetails: (draft: ModelDraft) => Promise<void>
 }
@@ -47,15 +48,26 @@ export function ModelSettings({
   onMoveProviderModel,
   onSelectProviderModel,
   onRefreshCandidates,
+  onRefresh,
   onUpdateDraft,
   onSaveDetails
 }: ModelSettingsProps) {
   const { t } = useTranslation()
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshPending = useRef(false)
+  async function refresh() {
+    if (refreshPending.current) return
+    refreshPending.current = true; setRefreshing(true)
+    try { await onRefresh() }
+    finally { refreshPending.current = false; setRefreshing(false) }
+  }
 
   return (
-    <section className={sectionClass}>
+    <section className={sectionClass} inert={refreshing} aria-busy={refreshing}>
       <ModelListPane
         config={config}
+        disabled={refreshing}
+        onRefresh={refresh}
         editingModelIndex={editingModelIndex}
         listRef={listRef}
         onCreateModel={onCreateModel}

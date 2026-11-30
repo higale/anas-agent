@@ -5,7 +5,7 @@ import { listPackageFiles, readPackageFile, savePackageFile } from './packageFil
 import { writeJsonFileAtomic } from './atomicJson'
 import { assertUserResourceDirectory, validateBundledDirectories } from './bundledDirectories'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, stat } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises'
 import { shell } from 'electron'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -14,6 +14,7 @@ import { renameExclusive } from './renameExclusive'
 import { copyPackageContents } from './copyPackageContents'
 import { runtimeLog } from './runtimeLogger'
 import { inspectSkillText } from './skillDefinition'
+import { nextAvailableAgentPackageName, selectWritablePackageRoot } from './packageDirectory'
 import { pluginRuntime, pluginToolMapping } from './plugins/pluginRuntime'
 import { pluginToolId } from '@shared/pluginTools'
 import { SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_PATTERN } from '@shared/types'
@@ -700,14 +701,56 @@ async function inspectSkillImportSource(sourcePath: string, name = basename(reso
   return { name, path: canonicalPath }
 }
 
-async function importSkillDirectoriesExclusive(sourcePaths: readonly string[]): Promise<SkillImportBatch> {
+async function skillCreationRoot(rootId: string): Promise<string> {
+  const root = await selectWritablePackageRoot(rootId, await resolveSkillRoots())
+  if (!(await stat(root.path)).isDirectory()) throw new Error('Package directory is unavailable.')
+  return realpath(root.path)
+}
+
+export async function newSkillDraft(rootId: string): Promise<import('@shared/packageFiles').PackageFilePreview> {
+  const destination = await skillCreationRoot(rootId)
+  const name = await nextAvailableAgentPackageName(destination, [], 'custom-skill')
+  const content = `---\nname: ${name}\ndescription: Describe when this skill should be used.\n---\n\n# ${name}\n\nDescribe the steps to follow for this skill.\n`
+  return { name: 'SKILL.md', relativePath: 'SKILL.md', path: join(destination, name, 'SKILL.md'), resolvedPath: destination, kind: 'text', size: Buffer.byteLength(content), content, editable: true }
+}
+
+export function createSkillPackage(rootId: string, content: string): Promise<string> {
+  const result = skillImportTail.then(async () => {
+    if (typeof content !== 'string' || Buffer.byteLength(content) > maxPreviewBytes) throw new Error('Invalid Skill content.')
+    const definition = inspectSkillText(content)
+    if ('code' in definition) throw new SkillImportFailure('invalid_skill', `Invalid Skill definition: ${definition.code}`, undefined, definition)
+    const destination = await skillCreationRoot(rootId)
+    const identity = await importDirectoryIdentity(destination)
+    if ((await readdir(destination)).filter(name => isVisibleSkillEntry(name, rootId === 'user')).length >= maxSkillDirectoriesPerRoot) throw new Error('Skill directory is full.')
+    const name = definition.name
+    if (await entryExists(join(destination, name))) throw new Error(`Skill already exists: ${name}`)
+    const stage = await mkdtemp(join(destination, '.create-'))
+    const stageId = await importDirectoryIdentity(stage)
+    try {
+      await writeFile(join(stage, 'SKILL.md'), content.replace(/\r\n?/g, '\n'), { flag: 'wx' })
+      if (await skillCreationRoot(rootId) !== destination) throw new Error('Skill directory changed during creation.')
+      await checkImportDirectory(destination, identity)
+      await checkImportDirectory(stage, stageId)
+      renameExclusive(stage, join(destination, name))
+    } catch (error) {
+      try {
+        await checkImportDirectory(destination, identity)
+        await checkImportDirectory(stage, stageId)
+        await shell.trashItem(stage)
+      } catch (cleanup) { throw new Error(`${String(error)}; retained incomplete Skill at ${stage}: ${String(cleanup)}`) }
+      throw error
+    }
+    return `${rootId}:${name}`
+  })
+  skillImportTail = result.then(() => undefined, () => undefined)
+  return result
+}
+
+async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], rootId: string): Promise<SkillImportBatch> {
   if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) {
     throw new SkillImportFailure('invalid_directory', 'At least one Skill directory is required.')
   }
-  const userRoot = getSkillsDir()
-  await assertUserResourceDirectory(userRoot)
-  await initializeSkillsStore()
-  const destination = await realpath(userRoot)
+  const destination = await skillCreationRoot(rootId)
   const destinationId = await importDirectoryIdentity(destination)
   const verifyRoot = async () => {
     await assertUserResourceDirectory(destination)
@@ -715,7 +758,7 @@ async function importSkillDirectoriesExclusive(sourcePaths: readonly string[]): 
   }
   const verifyDestination = async () => {
     await verifyRoot()
-    if (await realpath(userRoot) !== destination) throw new Error('User Skill directory changed during import.')
+    if (await skillCreationRoot(rootId) !== destination) throw new Error('Skill directory changed during import.')
   }
   const sources = await Promise.all(sourcePaths.map(path => inspectSkillImportSource(path)))
   const selected = new Set<string>()
@@ -728,9 +771,9 @@ async function importSkillDirectoriesExclusive(sourcePaths: readonly string[]): 
     }
     selected.add(source.name)
   }
-  const existing = (await readdir(destination)).filter(name => isVisibleSkillEntry(name, true))
+  const existing = (await readdir(destination)).filter(name => isVisibleSkillEntry(name, rootId === 'user'))
   if (existing.length + selected.size > maxSkillDirectoriesPerRoot) {
-    throw new Error(`User Skill directory would exceed ${maxSkillDirectoriesPerRoot} entries.`)
+    throw new Error(`Skill directory would exceed ${maxSkillDirectoriesPerRoot} entries.`)
   }
 
   const result: SkillImportBatch = { names: [], failures: [] }
@@ -777,8 +820,8 @@ async function importSkillDirectoriesExclusive(sourcePaths: readonly string[]): 
   return result
 }
 
-export function importSkillDirectories(sourcePaths: readonly string[]): Promise<SkillImportBatch> {
-  const result = skillImportTail.then(() => importSkillDirectoriesExclusive(sourcePaths))
+export function importSkillDirectories(sourcePaths: readonly string[], rootId: string): Promise<SkillImportBatch> {
+  const result = skillImportTail.then(() => importSkillDirectoriesExclusive(sourcePaths, rootId))
   skillImportTail = result.then(() => undefined, () => undefined)
   return result
 }

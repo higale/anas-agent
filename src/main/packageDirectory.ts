@@ -1,6 +1,16 @@
 import { lstat, rename } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { nextAgentPackageName } from '@shared/agentPackageNames'
+import { assertUserResourceDirectory } from './bundledDirectories'
+
+/** Keep catalog identity and validated availability with the selected destination. */
+export async function selectWritablePackageRoot<T extends { id: string; path: string; kind: string; available: boolean }>(rootId: string | undefined, roots: readonly T[]): Promise<T> {
+  const root = roots.find(item => item.id === rootId)
+  if (!root || (root.kind !== 'user' && root.kind !== 'external')) throw new Error('Select an editable package directory.')
+  if (!root.available) throw new Error('Package directory is unavailable; refresh before saving.')
+  await assertUserResourceDirectory(root.path)
+  return root
+}
 
 async function exists(path: string): Promise<boolean> {
   try { await lstat(path); return true }

@@ -93,10 +93,10 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
     }
   }
 
-  async function importDirectories(): Promise<string | undefined> {
+  async function importDirectories(rootId: string): Promise<string | undefined> {
     try {
       await edits.waitForIdle()
-      const result = await window.gale.skills.importDirectories()
+      const result = await window.gale.skills.importDirectories(rootId)
       if (result.status === 'cancelled') return
       if (result.status === 'error') {
         notice.error(skillImportErrorText(t, result.error), { id: noticeId })
@@ -117,7 +117,7 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
       }
       void refreshSkills()
       const first = result.names[0]
-      return first ? `user:${first}` : undefined
+      return first ? `${rootId}:${first}` : undefined
     } catch {
       notice.error(t('settings.failed_import_skill'), { id: noticeId })
     }

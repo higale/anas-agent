@@ -1,5 +1,5 @@
 import { copyPackageContents } from './copyPackageContents'
-import { assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
+import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -63,10 +63,12 @@ export async function writeExpertDefinition(directory: string, expert: Expert): 
 export function initializeExpertPackages(): Promise<void> { return serializeExpertPackages(initializeExclusive) }
 export function readExpertPackages(root: string): Promise<Expert[]> { return serializeExpertPackages(() => readPackagesExclusive(root)) }
 
-export function nextExpertPackageName(): Promise<string> {
+export function nextExpertPackageName(rootId: string): Promise<string> {
   return serializeExpertPackages(async () => {
     await initializeExclusive()
-    return nextAvailableAgentPackageName(join(getDataDir(), 'experts'), await readPackagesExclusive(getDataDir()), 'custom-expert')
+    const catalog = await readCatalogExclusive(getDataDir())
+    const targetRoot = await selectWritablePackageRoot(rootId, catalog.roots)
+    return nextAvailableAgentPackageName(targetRoot.path, catalog.experts, 'custom-expert')
   })
 }
 
@@ -299,6 +301,7 @@ async function readCatalogExclusive(root: string) {
       if (!info) continue
       if (!info.isDirectory() || info.isSymbolicLink()) { source.issue = 'not_directory'; throw new Error('Expert root must be a regular directory.') }
       const canonical = await realpath(source.path)
+      if (source.kind === 'external' && canonical !== source.path) throw new Error('Expert directory changed; remove and add this source again.')
       if (source.kind === 'external' && paths.some(path => pathsOverlap(path, canonical))) throw new Error('Expert directory overlaps another source.')
       paths.push(canonical)
       const entries = await readdir(source.path, { withFileTypes: true })
@@ -368,11 +371,11 @@ export function updateExternalExpertDirectory(id: string, update: ExpertDirector
 }
 
 /** A single manifest mutation commits with its host settings and preserves package contents. */
-async function writePackagesExclusive(experts: Expert[], expected: readonly Expert[]): Promise<void> {
+async function writePackagesExclusive(experts: Expert[], expected: readonly Expert[], createRootId?: string): Promise<void> {
   await initializeExclusive()
   const root = getDataDir()
   // Catalog choices, the next document and the commit baseline must share one read.
-  const { experts: existing, settings, content: before } = await readCatalogExclusive(root)
+  const { experts: existing, roots, settings, content: before } = await readCatalogExclusive(root)
   if (before === undefined || JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error(expertSaveConflict)
   const next = experts
   const shape = (expert: Expert) => {
@@ -395,11 +398,12 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
   }
   const old = existing.find(a => a.id === expert.id)
   const folder = old ? basename(old.directory!) : requireExpertPackageId(expert.name)
-  const target = old?.directory ?? join(root, 'experts', folder)
+  const targetRoot = await selectWritablePackageRoot(old ? roots.find(source => source.expertIds.includes(old.id))?.id : createRootId, roots)
+  const target = old?.directory ?? join(targetRoot.path, folder)
   const renamedDirectory = old && !removed.length && old.name !== expert.name ? join(dirname(target), expert.name) : undefined
-  const external = settings.external_directories.find(item => item.path === dirname(target))
-  if (old && dirname(target) !== join(root, 'experts') && !external) throw new Error('Expert source changed; refresh before saving.')
+  const external = targetRoot.kind === 'external' ? targetRoot : undefined
   if (!old && await packageExists(target)) throw new Error('Expert directory already exists.')
+  if (!old && (await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Expert directory cannot exceed ${maxSourceEntries} entries.`)
   if (renamedDirectory) await assertPackageDirectoryAvailable(target, renamedDirectory)
   const stage = join(root, 'experts', '.transaction')
   assertToolDirectoryTreeIdle(target)
@@ -448,13 +452,13 @@ export async function findExpertPackage(id: string): Promise<Expert> {
   return expert
 }
 
-export async function importExpertPackages(sourcePaths: readonly string[]): Promise<void> {
+export async function importExpertPackages(sourcePaths: readonly string[], rootId: string): Promise<void> {
   return serializeExpertPackages(async () => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) throw new Error('Select at least one Expert package directory.')
     await initializeExclusive()
-    const destination = resolve(getDataDir(), 'experts')
+    const { experts: current, roots } = await readCatalogExclusive(getDataDir())
+    const destination = (await selectWritablePackageRoot(rootId, roots)).path
     if ((await readdir(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Expert directory entries.`)
-    const current = await readPackagesExclusive(getDataDir())
     const ids = new Set(current.map(expert => expert.id)), names = new Set(current.map(expert => expert.name))
     const definitions = [...current]
     const sources: { path: string; id: string; name: string; target: string }[] = []
@@ -517,7 +521,7 @@ export function withExpertPackage<T>(id: string, operation: (expert: Expert, cat
   })
 }
 
-export function saveExpertPackage(value: ExpertSave, expected: Expert | null): Promise<void> {
+export function saveExpertPackage(value: ExpertSave, expected: Expert | null, createRootId?: string): Promise<void> {
   return serializeExpertPackages(async () => {
     await initializeExclusive()
     const entries = await readPackagesExclusive(getDataDir())
@@ -527,7 +531,7 @@ export function saveExpertPackage(value: ExpertSave, expected: Expert | null): P
     const before = [...entries]
     if (index < 0) entries.push(next)
     else entries[index] = { ...next, directory: entries[index].directory }
-    await writePackagesExclusive(entries, before)
+    await writePackagesExclusive(entries, before, createRootId)
   })
 }
 

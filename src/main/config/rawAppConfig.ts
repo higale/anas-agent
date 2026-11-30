@@ -321,8 +321,8 @@ export async function writeRawModelsConfig(config: RawAppConfig): Promise<void> 
   } satisfies RawModelsConfigFile)
 }
 
-export async function writeRawSubagentsConfig(config: RawAppConfig, expected: readonly RawSubagentConfig[]): Promise<void> {
-  await writeSubagentPackages(config.subagents ?? [], expected)
+export async function writeRawSubagentsConfig(config: RawAppConfig, expected: readonly RawSubagentConfig[], createRootId?: string): Promise<void> {
+  await writeSubagentPackages(config.subagents ?? [], expected, createRootId)
 }
 
 export async function writeRawMcpServersConfig(config: RawAppConfig): Promise<void> {

@@ -150,13 +150,16 @@ describe('custom tool settings', () => {
   it('localizes source and import load errors through the same issue codes', async () => {
     const path = '/missing/tools'
     const issue: ToolLoadError = { code: 'path_not_found', path, detail: 'ENOENT: raw system error' }
-    const get = vi.fn(async () => ({ roots: [{ id: 'user', name: 'User', source: 'user', path, error: issue }], tools: [] }))
+    const get = vi.fn(async () => ({ roots: [{ id: 'missing', name: 'Missing', source: 'external', path, error: issue },
+      { id: 'user', name: 'User', source: 'user', path: '/tools' }], tools: [] }))
     const importDirectories = vi.fn(async () => ({ status: 'error', error: { code: 'invalid_tool', issue } }))
     vi.stubGlobal('gale', { tools: { ...toolApi, get, importDirectories } })
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
-    await userEvent.click(await screen.findByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(await screen.findByRole('button', { name: /^Missing/ }))
     expect(screen.getByRole('alert')).toHaveTextContent('custom_tools.load_error_path_not_found')
     expect(screen.getByRole('alert')).not.toHaveTextContent('ENOENT')
+    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: /^settings.skill_group_user/ }))
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.import' }))
     expect(notice.error).toHaveBeenCalledWith(`custom_tools.import_error_invalid_tool\ncustom_tools.load_error_path_not_found\n${path}`, { id: 'settings-tool-status' })
   })
@@ -464,7 +467,7 @@ describe('custom tool settings', () => {
     expect(screen.getByRole('checkbox', { name: 'settings.enabled' })).not.toBeChecked()
   })
 
-  it.each(['user', 'external'] as const)('keeps page creation and import actions visible while browsing (%s)', async source => {
+  it.each(['user', 'external'] as const)('keeps list creation and page import actions visible while browsing (%s)', async source => {
     const user = userEvent.setup()
     const tool = { ...toolPackageFixture(definition), source, rootId: source }
     const root = { id: source, source, name: 'Shared', path: '/tools' }
@@ -476,16 +479,15 @@ describe('custom tool settings', () => {
     const props = { tools: [tool], onConfigChange: vi.fn() }
     const view = render(<CustomToolsGroup {...props} />)
     function expectActions() {
-      for (const name of ['custom_tools.add', 'custom_tools.import']) {
-        expect(within(view.container.querySelector('header')!).getByRole('button', { name })).toBeVisible()
-      }
+      expect(within(view.container.querySelector('.ui-list-pane-header')!).getByRole('button', { name: 'custom_tools.add' })).toBeVisible()
+      expect(within(view.container.querySelector('header')!).getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
     }
     expectActions()
     const label = source === 'external' ? 'Shared' : `settings.skill_group_${source}`
     await openGroup(await screen.findByRole('button', { name: new RegExp(`^${label}`) }))
     expectActions()
     const header = within(view.container.querySelector('header') as HTMLElement)
-    expect(header.getByRole('button', { name: 'custom_tools.add' })).toBeVisible()
+    expect(header.queryByRole('button', { name: 'custom_tools.add' })).not.toBeInTheDocument()
     expect(header.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
     expect(within(view.container.querySelector('.settings-skill-tree') as HTMLElement).queryByRole('button', { name: 'custom_tools.add' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'submit_result' }))

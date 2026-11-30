@@ -55,7 +55,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
   const roots = [...(snapshot?.roots ?? [])].sort((a, b) => ({ system: -2, subagent: -1, user: 0, project: 1, external: 2, expert: 3 }[a.source] - { system: -2, subagent: -1, user: 0, project: 1, external: 2, expert: 3 }[b.source]))
   const rootLabel = (root: ToolRoot) => root.source === 'user' ? t('settings.skill_group_user') : root.source === 'system' ? t('settings.skill_group_system') : root.name
   const selectedRoot = !showingCatalog ? root ?? roots.find(item => item.id === selected?.rootId) : undefined
-  const actionRoot = selectedRoot?.source === 'user' || selectedRoot?.source === 'external' ? selectedRoot : roots.find(item => item.source === 'user')
+  const actionRoot = selectedRoot && !selectedRoot.error && (selectedRoot.source === 'user' || selectedRoot.source === 'external') ? selectedRoot : undefined
   const selectedTool = !showingCatalog && selection?.kind === 'tool' && (selected?.source === 'user' || selected?.source === 'external') ? selected : undefined
   const loadErrorText = (error: ToolLoadError) => [
     t(`custom_tools.load_error_${error.code}`), error.path,
@@ -238,13 +238,15 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
   }
 
   return <>
-    <PackageActions resource="tool" destination={actionRoot ? rootLabel(actionRoot) : t('settings.skill_group_user')}
-      target={actionsTarget} disabled={busy || !actionRoot}
+    <PackageActions resource="tool" destination={actionRoot ? rootLabel(actionRoot) : undefined}
+      target={actionsTarget} disabled={busy}
       addDirectory={{ label: t('custom_tools.add_directory'), onClick: () => void mutate(async () => (await window.gale.tools.addDirectory()).status !== 'cancelled') }}
-      create={{ label: t('custom_tools.add'), onClick: () => { if (actionRoot) setEditing({ rootId: actionRoot.id }) } }}
       importLabel={t('custom_tools.import')} onImport={() => { if (actionRoot) void mutate(() => importDirectories(actionRoot.id)) }} />
     <div className="ui-list-pane">
       <SettingsSelectionActions refreshLabel={t('common.refresh')} disabled={busy}
+        create={{ label: t('custom_tools.add'), disabled: !actionRoot,
+          tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_tool'), destination: rootLabel(actionRoot) }) : t('settings.package_select_directory'),
+          onClick: () => { if (actionRoot) setEditing({ rootId: actionRoot.id }) } }}
         moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')}
         deleteLabel={t(!showingCatalog && root?.source === 'external' ? 'custom_tools.remove_directory' : 'custom_tools.delete')}
         targetName={!showingCatalog ? root ? rootLabel(root) : selection?.kind === 'tool' ? selected?.name : undefined : undefined}

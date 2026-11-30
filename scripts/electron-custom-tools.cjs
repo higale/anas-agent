@@ -111,7 +111,7 @@ async function verifyCustomTools(launchApplication) {
     await customToolsGroup.click()
     if (await customToolsToggle.getAttribute('aria-expanded') === 'false') await customToolsToggle.click()
     await expect(importTools).toBeVisible()
-    await expect(page.getByRole('button', { name: 'New tool', exact: true })).toBeEnabled()
+    await expect(page.getByRole('button', { name: 'New tool', exact: true })).toBeDisabled()
     await page.getByRole('button', { name: /^User\s*0$/ }).click()
     await page.getByRole('button', { name: 'New tool', exact: true }).click()
     const editor = page.getByRole('dialog')

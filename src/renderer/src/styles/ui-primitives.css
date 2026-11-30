@@ -207,6 +207,7 @@ details[open] > .ui-disclosure-trigger .ui-disclosure-count > .ui-disclosure-che
 
 .ui-row-tight { --ui-row-gap: 2px; }
 .ui-row-center { justify-content: center; }
+.ui-row-baseline { align-items: baseline; }
 
 .ui-code-file-editor {
   height: clamp(300px, 55vh, 720px);

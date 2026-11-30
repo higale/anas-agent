@@ -60,6 +60,7 @@ describe('empty model settings', () => {
         onMoveProviderModel={vi.fn()}
         onSelectProviderModel={vi.fn()}
         onRefreshCandidates={vi.fn()}
+        onRefresh={vi.fn()}
         onUpdateDraft={vi.fn()}
         onSaveDetails={vi.fn()}
       />

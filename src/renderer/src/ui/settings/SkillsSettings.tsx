@@ -10,8 +10,14 @@ import { SegmentedMultiSelect } from '../SegmentedMultiSelect'
 import { CommitTextInput } from '../CommitTextField'
 import { notice } from '../notice'
 import { SkillDescriptionWarning } from '../SkillDescriptionWarning'
+import { PackageActions } from './PackageActions'
+import { PackageFileEditDialog } from './PackageFileEditDialog'
+import type { PackageFilePreview } from '@shared/packageFiles'
 
 interface Props {
+  actionsTarget: HTMLElement | null
+  onAddDirectory(): void | Promise<void>
+  onImport(rootId: string): void | Promise<void>
   sectionClass: string
   skills?: SkillSnapshot
   revealSkillId?: string
@@ -31,6 +37,9 @@ type Selection =
   | { kind: 'file'; skillId: string; relativePath: string }
 
 export function SkillsSettings({
+  actionsTarget,
+  onAddDirectory,
+  onImport,
   sectionClass,
   skills,
   revealSkillId,
@@ -48,6 +57,9 @@ export function SkillsSettings({
   const pendingRootUpdates = useRef(new Map<string, SkillRootUpdate>())
   const [selection, setSelection] = useState<Selection>()
   const [preview, setPreview] = useState<SkillFilePreview>()
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const [creating, setCreating] = useState<{ rootId: string; preview: PackageFilePreview }>()
   const previewRequestRef = useRef(0)
   const selectedSkillButtonRef = useRef<HTMLButtonElement>(null)
   const catalogIdentityRef = useRef('')
@@ -66,6 +78,8 @@ export function SkillsSettings({
   const groupSkills = selection?.kind === 'all' ? sortedSkills
     : selectedRoot ? sortedSkills.filter(skill => skill.rootId === selectedRoot.id) : undefined
   const selectedSkill = selection?.kind === 'skill' || selection?.kind === 'file' ? skillById.get(selection.skillId) : undefined
+  const actionSource = selectedRoot ?? (selectedSkill ? rootById.get(selectedSkill.rootId) : undefined)
+  const actionRoot = actionSource?.available && (actionSource.kind === 'user' || actionSource.kind === 'external') ? actionSource : undefined
   const selectedAvailability = selectedSkill?.configuredAvailability ?? selectedSkill
   const selectedSkillIssue = selectedSkill?.loadError
   const selectedSkillIssueText = selectedSkillIssue
@@ -234,8 +248,27 @@ export function SkillsSettings({
 
   return (
     <section className={sectionClass}>
+      <PackageActions resource="skill" destination={actionRoot ? rootLabel(actionRoot) : undefined} target={actionsTarget} disabled={busy || !skills}
+        addDirectory={{ label: t('settings.add_skill_directory'), onClick: () => void onAddDirectory() }}
+        importLabel={t('settings.import_skill')} onImport={() => {
+          const rootId = actionRoot?.id
+          if (!rootId || busyRef.current) return
+          busyRef.current = true; setBusy(true)
+          void Promise.resolve().then(() => onImport(rootId)).catch(reason => notice.error(`${t('settings.failed_import_skill')}: ${String(reason)}`))
+            .finally(() => { busyRef.current = false; setBusy(false) })
+        }} />
       <div className="ui-list-pane">
-        <SettingsSelectionActions refreshLabel={t('common.refresh')}
+        <SettingsSelectionActions refreshLabel={t('common.refresh')} disabled={busy}
+          create={{ label: t('settings.new_skill'), disabled: !actionRoot,
+            tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_skill'), destination: rootLabel(actionRoot) }) : t('settings.package_select_directory'),
+            onClick: () => {
+              const rootId = actionRoot?.id
+              if (!rootId || busyRef.current) return
+              busyRef.current = true; setBusy(true)
+              void window.gale.skills.newDraft(rootId).then(preview => setCreating({ rootId, preview }))
+                .catch(reason => notice.error(`${t('settings.failed_create_skill')}: ${String(reason)}`))
+                .finally(() => { busyRef.current = false; setBusy(false) })
+            } }}
           moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')}
           deleteLabel={t(selectedRoot?.removable ? 'settings.remove_skill_directory' : 'common.delete')}
           targetName={selectedRoot ? rootLabel(selectedRoot) : selection?.kind === 'skill' ? selectedSkill?.name : undefined}
@@ -347,6 +380,13 @@ export function SkillsSettings({
 
         {!selection && <div className="ui-empty-state">{t('settings.select_skill_tree_item')}</div>}
       </div>
+      {creating && <PackageFileEditDialog preview={creating.preview} savedContent="" onClose={() => setCreating(undefined)} onSave={async update => {
+        const id = await window.gale.skills.create(creating.rootId, update.content)
+        void Promise.resolve().then(onRefresh).catch(reason => notice.error(`${t('chat.failed_load_skill')}: ${String(reason)}`))
+        setSelection({ kind: 'skill', skillId: id })
+        setExpanded(current => new Set([...current, `root:${creating.rootId}`]))
+        clearPreview()
+      }} />}
     </section>
   )
 }

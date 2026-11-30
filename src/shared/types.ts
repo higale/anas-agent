@@ -769,14 +769,14 @@ export interface SkillInvocationResult {
 
 export interface GaleApi {
   experts: {
-    nextName(): Promise<string>
-    save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null): Promise<AppConfigSnapshot>
+    nextName(rootId: string): Promise<string>
+    save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null, createRootId?: string): Promise<AppConfigSnapshot>
     delete(id: string): Promise<AppConfigSnapshot>
     move(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
     roots(): Promise<import('./expertPackages').ExpertRootSummary[]>
     addDirectory(): Promise<boolean>
     updateDirectory(id: string, update: import('./expertPackages').ExpertDirectoryUpdate): Promise<void>
-    import(): Promise<AppConfigSnapshot | null>
+    import(rootId: string): Promise<AppConfigSnapshot | null>
     resources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
     listFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
@@ -818,15 +818,15 @@ export interface GaleApi {
     deleteCustomTool(id: string): Promise<AppConfigSnapshot>
     moveCustomTool(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
     listSubagentRoots(): Promise<import('./subagentPackages').SubagentRootSummary[]>
-    nextSubagentName(): Promise<string>
+    nextSubagentName(rootId: string): Promise<string>
     addSubagentDirectory(): Promise<boolean>
     updateSubagentDirectory(id: string, update: import('./subagentPackages').SubagentDirectoryUpdate): Promise<void>
-    importSubagentPackage(): Promise<AppConfigSnapshot | null>
+    importSubagentPackage(rootId: string): Promise<AppConfigSnapshot | null>
     subagentResources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
     listSubagentFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readSubagentFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
     saveSubagentFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
-    saveSubagent(subagent: SubagentConfigSave): Promise<AppConfigSnapshot>
+    saveSubagent(subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot>
     deleteSubagent(index: number | string): Promise<AppConfigSnapshot>
     moveSubagent(index: number | string, direction: -1 | 1): Promise<AppConfigSnapshot>
     getCachedModels(request: ModelListRequest): Promise<ModelListResponse | null>
@@ -845,7 +845,7 @@ export interface GaleApi {
     validateSchema(schema: unknown): Promise<void>
     get(input?: import('./toolPackages').ToolCatalogInput): Promise<import('./toolPackages').ToolSnapshot>
     refresh(): Promise<AppConfigSnapshot>
-    importDirectories(rootId?: string): Promise<ToolImportResult>
+    importDirectories(rootId: string): Promise<ToolImportResult>
     addDirectory(): Promise<{ status: 'added' | 'cancelled' }>
     updateDirectory(id: string, name: string): Promise<void>
     removeDirectory(id: string): Promise<void>
@@ -857,6 +857,8 @@ export interface GaleApi {
     saveFile(id: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFilePreview>
   }
   skills: {
+    newDraft(rootId: string): Promise<import('./packageFiles').PackageFilePreview>
+    create(rootId: string, content: string): Promise<string>
     get(input?: SkillCatalogInput): Promise<SkillSnapshot>
     listFiles(projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]>
     readFile(projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview>
@@ -864,7 +866,7 @@ export interface GaleApi {
     invoke(projectId: string | undefined, name: string, sourceAlias: string | undefined, args: string): Promise<SkillInvocationResult>
     updateAvailability(projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<SkillSnapshot>
     addDirectory(projectId?: string): Promise<SkillDirectoryAddResult>
-    importDirectories(): Promise<SkillImportResult>
+    importDirectories(rootId: string): Promise<SkillImportResult>
     updateDirectory(projectId: string | undefined, rootId: string, update: SkillRootUpdate): Promise<SkillSnapshot>
     removeDirectory(projectId: string | undefined, rootId: string): Promise<SkillSnapshot>
     moveDirectory(projectId: string | undefined, rootId: string, direction: -1 | 1): Promise<SkillSnapshot>

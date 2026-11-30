@@ -425,6 +425,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     moveEditingModel,
     moveSelectedProviderModel,
     refreshModelCandidates,
+    refreshModels,
     selectDefaultModel,
     selectProviderModel,
     updateModelDraft,
@@ -1301,6 +1302,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           onOpenLogDirectory={openLogDirectory}
           onOpenRuntimeLogViewer={openRuntimeLogViewer}
           onRefreshModelCandidates={refreshModelCandidates}
+          onRefreshModels={refreshModels}
           onRestoreDataDirectory={restoreDataDirectory}
           onSaveLanguage={saveLanguage}
           onSaveProfile={saveProfile}

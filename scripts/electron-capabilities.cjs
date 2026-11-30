@@ -295,6 +295,7 @@ async function verifyCapabilities(launchApplication) {
     await page.locator('.sidebar-settings').click()
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
     await page.locator('[data-settings-tab="subagents"]').click()
+    await page.locator('.ui-list-pane').getByRole('button', { name: /^(用户|User)\s*\d+$/ }).click()
     await page.getByRole('button', { name: 'New subagent', exact: true }).click()
     const agentEditor = page.locator('.settings-subagent-editor')
     await agentEditor.getByRole('button', { name: 'Enable all', exact: true }).click()

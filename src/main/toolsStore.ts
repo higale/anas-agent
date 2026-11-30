@@ -114,7 +114,7 @@ export function toToolImportError(reason: unknown): ToolImportError {
     : reason instanceof ToolLoadFailure ? { code: 'failed', issue: reason.issue } : { code: 'failed', detail: message(reason) }
 }
 
-export function importToolDirectories(sourcePaths: readonly string[], rootId = 'user'): Promise<{ ids: string[]; names: string[] }> {
+export function importToolDirectories(sourcePaths: readonly string[], rootId: string): Promise<{ ids: string[]; names: string[] }> {
   return mutate(async config => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.length > 128
       || sourcePaths.some(path => typeof path !== 'string' || !isAbsolute(path))) {
@@ -324,7 +324,7 @@ function assertDirectoryIdle(directory: string): void {
   if (activeDirectories.has(directory)) throw new Error('This tool directory is in use. Wait for its running tool calls to finish before renaming or deleting it.')
 }
 
-async function editableToolRoot(snapshot: ToolSnapshot, rootId: string): Promise<ToolRoot> {
+async function editableToolRoot(snapshot: ToolSnapshot, rootId: string | undefined): Promise<ToolRoot> {
   const root = snapshot.roots.find(root => root.id === rootId)
   if (!root || (root.source !== 'user' && root.source !== 'external')) throw new Error('Only user and added tool directories can be modified.')
   if (root.error) throw new ToolLoadFailure(root.error)
@@ -338,7 +338,7 @@ export async function saveToolPackage(input: CustomToolSave): Promise<void> {
     const existing = input.id === undefined ? undefined : catalog.tools.find(tool => tool.id === input.id)
     if (input.id !== undefined && (!existing || !existing.definition)) throw new Error('Only valid tools can be edited here.')
     if (existing && input.rootId !== undefined && input.rootId !== existing.rootId) throw new Error('Editing cannot move a tool to another source.')
-    const targetRoot = await editableToolRoot(catalog, existing?.rootId ?? (input.rootId === undefined ? 'user' : input.rootId))
+    const targetRoot = await editableToolRoot(catalog, existing?.rootId ?? input.rootId)
     if (existing) await assertUserResourceDirectory(existing.directory)
     const id = existing?.definition?.id.slice(targetRoot.id.length + 1) ?? randomUUID()
     const definition = validateCustomTool({ ...input, id, directory: undefined })

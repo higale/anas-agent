@@ -166,6 +166,37 @@ export function useModelSettingsState({
     else notice.dismiss(modelNoticeId)
   }
 
+  async function refreshModels(): Promise<void> {
+    await modelAutosave.waitForIdle()
+    const current = modelDraftRef.current
+    if (current.providerId && failedProviderDrafts.current.has(current.providerId)) {
+      showProviderSaveFailure(current.providerId)
+      return
+    }
+    const validationError = current.providerId && validateModelProviderDraft(current, t)
+    if (validationError) { notice.error(validationError, { id: modelNoticeId }); return }
+    try {
+      const nextConfig = await window.gale.config.get()
+      if (modelDraftRef.current !== current) return
+      const provider = nextConfig.providers.find(item => item.id === current.providerId)
+        ?? nextConfig.providers.find(item => item.models.some(model => model.id === nextConfig.defaultModelId))
+        ?? nextConfig.providers[0]
+      const model = provider?.models.find(item => item.id === current.modelConfigId) ?? provider?.models[0]
+      const draft = provider ? providerConfigToDraft(provider, model) : emptyModelDraft()
+      configRef.current = nextConfig
+      setConfig(nextConfig)
+      setEditingModelIndex(provider?.index)
+      setEditingProviderModelIndex(provider?.id === current.providerId && editingProviderModelIndex !== undefined ? model?.index : undefined)
+      modelDraftRef.current = draft
+      setModelDraft(draft)
+      setModelDirtyState(false)
+      if (provider && failedProviderDrafts.current.has(provider.id)) showProviderSaveFailure(provider.id)
+      else notice.dismiss(modelNoticeId)
+    } catch {
+      if (modelDraftRef.current === current) notice.error(t('settings.failed_refresh_models'), { id: modelNoticeId })
+    }
+  }
+
   async function selectProviderModel(index: number): Promise<boolean> {
     if (!(await ensureModelDraftCanLeave())) return false
     const provider = editingModelIndex === undefined ? undefined : configRef.current?.providers[editingModelIndex]
@@ -426,6 +457,7 @@ export function useModelSettingsState({
     modelListRef,
     moveEditingModel,
     moveSelectedProviderModel,
+    refreshModels,
     refreshModelCandidates,
     selectDefaultModel,
     selectProviderModel,

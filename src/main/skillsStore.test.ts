@@ -92,6 +92,55 @@ afterEach(async () => {
 })
 
 describe('skillsStore', () => {
+  it('prepares without writing and creates or imports only in the selected external root', async () => {
+    const { root, skillsDir, store } = await loadSkillsStore()
+    const library = join(root, 'library')
+    await mkdir(library)
+    const snapshot = await store.addExternalSkillDirectory(library)
+    const source = snapshot.roots.find(item => item.kind === 'external')!
+    const draft = await store.newSkillDraft(source.id)
+    expect(draft.content).toContain('name: custom-skill-1')
+    expect(await readdir(library)).toEqual([])
+    const id = await store.createSkillPackage(source.id, skillText('new-guide'))
+    expect(id).toBe(`${source.id}:new-guide`)
+    expect(await readFile(join(library, 'new-guide/SKILL.md'), 'utf8')).toBe(skillText('new-guide'))
+    expect(await readdir(skillsDir)).not.toContain('new-guide')
+    const imported = await writeSkill(join(root, 'import-source'), 'imported-guide')
+    expect(await store.importSkillDirectories([imported], source.id)).toMatchObject({ names: ['imported-guide'], failures: [] })
+    await expect(store.createSkillPackage(source.id, skillText('new-guide', 'Changed'))).rejects.toThrow('already exists')
+    expect(await readFile(join(library, 'new-guide/SKILL.md'), 'utf8')).toBe(skillText('new-guide'))
+    await expect(store.createSkillPackage(source.id, 'invalid')).rejects.toThrow('Invalid Skill definition')
+    for (const id of ['system', 'plugin:example', 'all', 'removed']) {
+      await expect(store.newSkillDraft(id)).rejects.toThrow('Select an editable')
+      await expect(store.createSkillPackage(id, skillText('invalid-root'))).rejects.toThrow('Select an editable')
+    }
+    await store.removeExternalSkillDirectory(source.id)
+    await expect(store.createSkillPackage(source.id, skillText('removed-root'))).rejects.toThrow('Select an editable')
+    expect(await readdir(skillsDir)).not.toContain('removed-root')
+  })
+
+  it('preserves the selected root and allows retry after a new Skill write fails', async () => {
+    const { root, skillsDir, store } = await loadSkillsStore()
+    const library = join(root, 'library')
+    await mkdir(library)
+    const source = (await store.addExternalSkillDirectory(library)).roots.find(item => item.kind === 'external')!
+    vi.doMock('node:fs/promises', async () => {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      return { ...actual, writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+        if (String(args[0]).includes('.create-')) throw new Error('Write failed')
+        return actual.writeFile(...args)
+      } }
+    })
+    vi.resetModules()
+    const failing = await import('./skillsStore')
+    await expect(failing.createSkillPackage(source.id, skillText('retry-guide'))).rejects.toThrow('Write failed')
+    expect(await readdir(library)).toEqual([])
+    expect(await readdir(skillsDir)).not.toContain('retry-guide')
+    vi.doUnmock('node:fs/promises'); vi.resetModules()
+    const retry = await import('./skillsStore')
+    expect(await retry.createSkillPackage(source.id, skillText('retry-guide'))).toBe(`${source.id}:retry-guide`)
+  })
+
   it('applies frozen model order without changing shortcut precedence or overriding global availability', async () => {
     const h = await loadSkillsStore()
     const system = await writeSkill(h.systemDir, 'shared'), user = await writeSkill(h.skillsDir, 'shared')
@@ -194,7 +243,7 @@ describe('skillsStore', () => {
     await expect(h.store.addExternalSkillDirectory(alias)).rejects.toThrow('already managed')
     await expect(h.store.addExternalSkillDirectory(dirname(h.systemDir))).rejects.toThrow('already managed')
     expect(await readFile(h.configFile, 'utf8')).toBe(saved)
-    await h.store.importSkillDirectories([join(h.examplesDir, 'example-guide')])
+    await h.store.importSkillDirectories([join(h.examplesDir, 'example-guide')], 'user')
     const user = (await h.store.listSkillSnapshot()).skills.find(item => item.source === 'user')!
     expect((await h.store.readSkillFile(undefined, user.id, 'SKILL.md')).editable).toBe(true)
   })
@@ -205,7 +254,7 @@ describe('skillsStore', () => {
     const source = join(h.root, 'import', 'long-description')
     const content = skillText('long-description', description)
     await writeText(join(source, 'SKILL.md'), content)
-    await h.store.importSkillDirectories([source])
+    await h.store.importSkillDirectories([source], 'user')
     const skill = (await h.store.listSkillSnapshot()).skills.find(item => item.name === 'long-description')!
     expect(skill).toMatchObject({ description, modelAvailable: true, userAvailable: true, shortcut: '/long-description' })
     expect(skill.loadError).toBeUndefined()
@@ -835,7 +884,7 @@ Body
     const second = await writeSkill(join(fixture.root, 'imports'), 'second-import')
     await writeText(join(second, 'references', 'guide.md'), 'Imported reference')
 
-    const result = await fixture.store.importSkillDirectories([first, second])
+    const result = await fixture.store.importSkillDirectories([first, second], 'user')
 
     expect(result.names).toEqual(['first-import', 'second-import'])
     expect(result.failures).toEqual([])
@@ -870,7 +919,7 @@ Body
     await writeFile(join(assets, 'helper.bin'), Buffer.from([0, 255, 1]))
     await chmod(join(assets, 'helper.bin'), 0o555)
     await chmod(join(assets, 'guide.md'), 0o444)
-    expect(await h.store.importSkillDirectories([source])).toEqual({ names: ['manual'], failures: [] })
+    expect(await h.store.importSkillDirectories([source], 'user')).toEqual({ names: ['manual'], failures: [] })
     const installed = join(h.skillsDir, 'manual')
     expect((await lstat(join(installed, 'SKILL.md'))).isFile()).toBe(true)
     expect((await lstat(join(installed, 'guides'))).isDirectory()).toBe(true)
@@ -894,7 +943,7 @@ Body
     const good = await writeSkill(h.examplesDir, 'good')
     const target = kind === 'circular' ? bad : kind === 'destination' ? h.skillsDir : join(h.root, 'missing')
     await symlink(target, join(bad, 'resource'), process.platform === 'win32' ? 'junction' : 'dir')
-    const result = await h.store.importSkillDirectories([bad, good])
+    const result = await h.store.importSkillDirectories([bad, good], 'user')
     expect(result).toMatchObject({ names: ['good'], failures: [{ name: 'incomplete', error: { code: 'failed' } }] })
     expect(await readdir(h.skillsDir)).toEqual(['good'])
   })
@@ -905,12 +954,12 @@ Body
     const linkType = process.platform === 'win32' ? 'junction' : 'dir'
     await rmdir(h.skillsDir)
     await symlink(h.bundledSystemDir, h.skillsDir, linkType)
-    await expect(h.store.importSkillDirectories([source])).rejects.toThrow()
+    await expect(h.store.importSkillDirectories([source], 'user')).rejects.toThrow()
     expect(await readdir(h.bundledSystemDir)).toEqual([])
 
     await unlink(h.skillsDir)
     await symlink(h.workspace, h.skillsDir, linkType)
-    const result = await h.store.importSkillDirectories([source])
+    const result = await h.store.importSkillDirectories([source], 'user')
     expect(result).toEqual({ names: ['example-guide'], failures: [] })
     expect(await readFile(join(h.workspace, 'example-guide/SKILL.md'), 'utf8')).toBe(skillText('example-guide'))
   })
@@ -930,7 +979,7 @@ Body
     await symlink(h.workspace, h.skillsDir, linkType)
     const first = await writeSkill(h.examplesDir, 'first-import')
     const second = await writeSkill(h.examplesDir, 'second-import')
-    expect(await h.store.importSkillDirectories([first, second])).toMatchObject({
+    expect(await h.store.importSkillDirectories([first, second], 'user')).toMatchObject({
       names: ['first-import'], failures: [{ name: 'second-import', error: { code: 'failed' } }]
     })
     expect(await readdir(h.bundledSystemDir)).toEqual([])
@@ -949,7 +998,7 @@ Body
     const h = await loadSkillsStore()
     const sources = await Promise.all(['first-import', 'second-import', 'third-import'].map(name => writeSkill(h.examplesDir, name)))
     await writeFile(join(sources[0], 'guide.bin'), Buffer.from([0, 1, 2, 3]))
-    expect(await h.store.importSkillDirectories(sources)).toEqual({
+    expect(await h.store.importSkillDirectories(sources, 'user')).toEqual({
       names: ['first-import', 'third-import'], failures: [{ name: 'second-import', error: { code: 'failed', detail: 'Disk full' } }]
     })
     expect(await readdir(h.skillsDir)).toEqual(['first-import', 'third-import'])
@@ -973,7 +1022,7 @@ Body
     } }))
     const h = await loadSkillsStore()
     const source = await writeSkill(h.examplesDir, 'only-skill')
-    const result = await h.store.importSkillDirectories([source])
+    const result = await h.store.importSkillDirectories([source], 'user')
     expect(result).toMatchObject({ names: [], failures: [{ name: 'only-skill', stagingPath: expect.any(String) }] })
     expect(await readFile(marker, 'utf8')).toBe('user content')
     expect(trashItem).not.toHaveBeenCalled()
@@ -995,7 +1044,7 @@ Body
     if (!available) trashItem.mockRejectedValue(new Error('Recycle bin unavailable'))
     const source = await writeSkill(h.examplesDir, 'partial')
     await writeText(join(source, 'references', 'guide.md'), 'original')
-    const result = await h.store.importSkillDirectories([source])
+    const result = await h.store.importSkillDirectories([source], 'user')
     expect(result).toEqual({ names: [], failures: [{ name: 'partial', error: { code: 'failed', detail: 'Copy interrupted' },
       ...(!available ? { stagingPath: stage } : {}) }] })
     expect(trashItem).toHaveBeenCalledWith(stage)
@@ -1015,7 +1064,7 @@ Body
     } }))
     const h = await loadSkillsStore()
     const sources = await Promise.all(['occupied', 'fresh'].map(name => writeSkill(h.examplesDir, name)))
-    expect(await h.store.importSkillDirectories(sources)).toEqual({
+    expect(await h.store.importSkillDirectories(sources, 'user')).toEqual({
       names: ['fresh'], failures: [{ name: 'occupied', error: { code: 'already_exists', name: 'occupied' } }]
     })
     expect(await readdir(join(h.skillsDir, 'occupied'))).toEqual(empty ? [] : ['notes.md'])
@@ -1029,8 +1078,8 @@ Body
     }
     await mkdir(join(h.skillsDir, '.import-previous'))
     const sources = await Promise.all(['first-import', 'second-import'].map(name => writeSkill(h.examplesDir, name)))
-    await expect(h.store.importSkillDirectories(sources)).rejects.toThrow('2048')
-    expect(await h.store.importSkillDirectories([sources[0]])).toEqual({ names: ['first-import'], failures: [] })
+    await expect(h.store.importSkillDirectories(sources, 'user')).rejects.toThrow('2048')
+    expect(await h.store.importSkillDirectories([sources[0]], 'user')).toEqual({ names: ['first-import'], failures: [] })
     expect((await h.store.listSkillSnapshot()).skills.map(skill => skill.name)).toContain('first-import')
   })
 
@@ -1040,7 +1089,7 @@ Body
     const fresh = await writeSkill(join(fixture.root, 'imports'), 'fresh')
     const existing = await writeSkill(join(fixture.root, 'imports'), 'existing')
 
-    const failure = await fixture.store.importSkillDirectories([fresh, existing]).catch((reason) => reason)
+    const failure = await fixture.store.importSkillDirectories([fresh, existing], 'user').catch((reason) => reason)
 
     expect(fixture.store.toSkillImportError(failure)).toEqual({ code: 'already_exists', name: 'existing' })
     await expect(readFile(join(fixture.skillsDir, 'fresh', 'SKILL.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })

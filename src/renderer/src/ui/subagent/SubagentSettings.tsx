@@ -25,8 +25,8 @@ interface SubagentSettingsProps {
   runtimeToolStatus: RuntimeToolStatus | undefined
   sectionClass: string
   skills: SkillSnapshot | undefined
-  onRefresh: (importPackage?: boolean) => Promise<void>
-  onAdd: () => void | Promise<void>
+  onRefresh: (importRootId?: string) => Promise<void>
+  onAdd: (rootId: string) => void | Promise<void>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
   onDelete: () => void | Promise<void>
   onEdit: (index: number) => void | Promise<void>
@@ -55,6 +55,8 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   const external = roots.filter(root => root.kind === 'external')
   const rootIndex = external.findIndex(item => item.id === root?.id)
   const selectedRoot = roots.find(item => selected?.id && item.agentIds.includes(selected.id))
+  const actionSource = root ?? roots.find(root => selection?.kind === 'file' ? root.agentIds.includes(selection.id) : selected?.id && root.agentIds.includes(selected.id))
+  const actionRoot = actionSource?.available && actionSource.kind !== 'system' ? actionSource : undefined
   const selectedRootId = selectedRoot?.id
   const siblings = agents.filter(agent => agent.id && selectedRoot?.agentIds.includes(agent.id))
   const siblingIndex = siblings.findIndex(agent => agent.id === selected?.id)
@@ -147,12 +149,14 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   const showFolder = async (path: string) => { await window.gale.files.showItemInFolder(path) }
 
   return <section className={sectionClass}>
-    <PackageActions resource="subagent" destination={t('settings.skill_group_user')} target={actionsTarget} disabled={busy || !config}
+    <PackageActions resource="subagent" destination={actionRoot ? label(actionRoot) : undefined} target={actionsTarget} disabled={busy || !config}
       addDirectory={{ label: t('settings.add_subagent_directory'), onClick: () => void mutate(() => window.gale.config.addSubagentDirectory()) }}
-      create={{ label: t('settings.subagent_new'), onClick: () => void mutate(async () => onAdd(), () => select({ kind: 'agent' })) }}
-      importLabel={t('settings.subagent_import_package')} onImport={() => void mutate(() => onRefresh(true), () => select({ kind: 'agent' }))} />
+      importLabel={t('settings.subagent_import_package')} onImport={() => { const rootId = actionRoot?.id; if (rootId) void mutate(() => onRefresh(rootId), () => select({ kind: 'agent' })) }} />
     <div className="ui-list-pane">
       <SettingsSelectionActions refreshLabel={t('common.refresh')}
+        create={{ label: t('settings.subagent_new'), disabled: !config || !actionRoot,
+          tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_subagent'), destination: label(actionRoot) }) : t('settings.package_select_directory'),
+          onClick: () => { const rootId = actionRoot?.id; if (rootId) void mutate(async () => onAdd(rootId), () => select({ kind: 'agent' })) } }}
         moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')} disabled={busy}
         deleteLabel={t(root?.kind === 'external' ? 'settings.remove_subagent_directory' : 'settings.subagent_delete')}
         targetName={root ? label(root) : selected?.name}

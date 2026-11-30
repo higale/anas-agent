@@ -1,15 +1,17 @@
-## Anas v5.2.32
+## Anas v5.2.33
 
 ### 中文
 
-- 专家标识与子 Agent 统一：可读 `name` 用于展示、调用和包目录，内部身份保持独立；`load_expert` 改用 `names` 参数，移除 `load_id`。本次不兼容或迁移原专家数据及旧调用参数，请按新格式重新创建专家；原文件不自动删除。
-- 专家和子 Agent 修改标识时同步重命名包目录，保留内部 ID、引用和包内资源；默认名称会避开实际磁盘上的占用项。
-- 修复专家改名失败后的冲突回滚和清单恢复：保留被重新创建的旧目录及并发文件，在新目录恢复已提交的缺失清单，并保留当前配置和恢复失败时的重试材料。
-- 专家设置增加“全部专家”分组，统一用户与外部目录的包列表，显示用途和停用状态；更新专家图标，并改善深浅主题与大字号下的显示。
+- 设置页的新建入口统一为列表工具栏中的“+”按钮；模型设置新增刷新按钮，重新读取配置并保留当前选择，未保存成功的修改不会被覆盖。
+- Skills 新增创建功能，通过编辑 `SKILL.md` 保存有效技能；技能、工具、子 Agent 和专家的新建与导入使用当前选中的用户或外部总目录，选中包内文件时使用所属总目录，全部、内置及不可用来源禁用这些操作。
+- MCP 服务数、工具数和检查时间紧随标题显示，并与标题底部对齐。
+- 修复外部专家、子 Agent 目录重定向后的写入和事务恢复问题，增加新建前的目录容量检查。
+- 恢复共享文件编辑器的查找、折叠、JSON 括号与引号补全、缩进和注释操作；查找栏打开时按 Esc 优先关闭查找，保留编辑弹窗。
 
 ### English
 
-- Aligned expert identifiers with subagents: the readable `name` is used for display, loading, and package directories while internal identity remains separate. `load_expert` now accepts `names`, and `load_id` has been removed. Existing expert data and old call arguments are not supported or migrated; recreate experts in the new format. Original files are not automatically deleted.
-- Renaming an expert or subagent now also renames its package directory while preserving internal IDs, references, and packaged resources. Default names avoid entries already present on disk.
-- Fixed conflict rollback and manifest recovery after expert renames. Recreated old directories and concurrent files are preserved, missing committed manifests are restored in the new directory, and current settings and retry material are retained when recovery writes fail.
-- Added an All Experts group and consistent package lists for user and external sources, including purposes and disabled status. Updated the expert icon and improved presentation in dark and light themes and at larger font sizes.
+- Standardized creation controls as + buttons in settings list toolbars. Model settings now has a refresh button that reloads configuration, preserves the current selection, and protects edits that failed to save.
+- Added Skill creation through a validated `SKILL.md` editor. Skills, tools, subagents, and experts are created or imported into the selected user or external root; selecting a package file uses its owning root. These actions are disabled for All, built-in, and unavailable sources.
+- MCP service/tool counts and check time now appear beside the title with aligned text baselines.
+- Fixed writes and transaction recovery when external expert or subagent directories are redirected, and added directory capacity checks before creation.
+- Restored shared editor search, folding, JSON bracket/quote completion, indentation, and comment commands. Escape closes an open search widget before dismissing the file editor.

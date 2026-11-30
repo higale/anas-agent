@@ -12,8 +12,8 @@ import type { PackageFileUpdate } from '@shared/packageFiles'
 
 export function registerExpertIpc() {
   handleMainIpc('experts:roots', () => listExpertRoots())
-  handleMainIpc('experts:nextName', () => nextExpertPackageName())
-  handleMainIpc('experts:save', async (_event, expert: ExpertSave, expected: Expert | null) => { await saveExpertPackage(expert, expected); return getAppConfigSnapshot() })
+  handleMainIpc('experts:nextName', (_event, rootId: string) => nextExpertPackageName(rootId))
+  handleMainIpc('experts:save', async (_event, expert: ExpertSave, expected: Expert | null, createRootId?: string) => { await saveExpertPackage(expert, expected, createRootId); return getAppConfigSnapshot() })
   handleMainIpc('experts:delete', async (_event, id: string) => { await deleteExpertPackage(id); return getAppConfigSnapshot() })
   handleMainIpc('experts:move', async (_event, id: string, direction: -1 | 1) => { await moveExpertPackage(id, direction); return getAppConfigSnapshot() })
   handleMainIpc('experts:addDirectory', async event => {
@@ -22,10 +22,10 @@ export function registerExpertIpc() {
     await addExternalExpertDirectory(result.filePaths[0]); return true
   })
   handleMainIpc('experts:updateDirectory', (_event, id: string, update: ExpertDirectoryUpdate) => updateExternalExpertDirectory(id, update))
-  handleMainIpc('experts:import', async event => {
+  handleMainIpc('experts:import', async (event, rootId: string) => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), { properties: ['openDirectory', 'multiSelections'] })
     if (result.canceled || !result.filePaths.length) return null
-    await importExpertPackages(result.filePaths); return getAppConfigSnapshot()
+    await importExpertPackages(result.filePaths, rootId); return getAppConfigSnapshot()
   })
   handleMainIpc('experts:resources', async (_event, id: string) => {
     const expert = await findExpertPackage(id)

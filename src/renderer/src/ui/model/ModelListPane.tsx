@@ -12,12 +12,14 @@ import { providerProtocolLabel } from './providerProtocol'
 
 interface ModelListPaneProps {
   config: AppConfigSnapshot | undefined
+  disabled?: boolean
   editingModelIndex?: number
   listRef: RefObject<HTMLDivElement | null>
   onCreateModel: (templateId?: string) => void | Promise<void>
   onDeleteModel: () => void | Promise<void>
   onEditModel: (index: number) => void | Promise<void>
   onMoveModel: (direction: -1 | 1) => void | Promise<void>
+  onRefresh: () => void | Promise<void>
 }
 
 interface ModelTemplateMenuNodesProps {
@@ -78,8 +80,8 @@ function ModelProviderCreateButton({ disabled, onCreateModel }: {
   return (
     <DropdownMenuRoot>
       <DropdownMenuTrigger asChild>
-        <button className="ui-button" type="button" disabled={disabled} aria-label={t('settings.new_provider')} data-tooltip={t('settings.new_provider')}>
-          <Plus size={14} aria-hidden="true" />{t('common.new')}
+        <button className="ui-icon-button" type="button" disabled={disabled} aria-label={t('settings.new_provider')} data-tooltip={t('settings.new_provider')}>
+          <Plus size={14} aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenu.Portal>
@@ -104,12 +106,14 @@ function ModelProviderCreateButton({ disabled, onCreateModel }: {
 
 export function ModelListPane({
   config,
+  disabled,
   editingModelIndex,
   listRef,
   onCreateModel,
   onDeleteModel,
   onEditModel,
-  onMoveModel
+  onMoveModel,
+  onRefresh
 }: ModelListPaneProps) {
   const { t } = useTranslation()
   const providers = config?.providers ?? []
@@ -119,7 +123,8 @@ export function ModelListPane({
   return (
     <div className="ui-list-pane">
       <SettingsSelectionActions
-        leading={<ModelProviderCreateButton disabled={!config} onCreateModel={onCreateModel} />}
+        disabled={disabled} refreshLabel={t('common.refresh')} onRefresh={() => void onRefresh()}
+        createControl={<ModelProviderCreateButton disabled={!config || disabled} onCreateModel={onCreateModel} />}
         moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')}
         deleteLabel={t('settings.delete_provider')} targetName={selectedProvider?.name || (selectedProvider ? t('settings.provider_fallback_name', { index: selectedProvider.index }) : undefined)}
         onMoveUp={selectedPosition > 0 ? () => void onMoveModel(-1) : undefined}

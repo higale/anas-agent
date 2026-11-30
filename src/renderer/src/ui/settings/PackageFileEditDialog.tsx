@@ -92,7 +92,11 @@ export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, 
     }}>
       <Dialog.Portal>
         <Dialog.Overlay className="ui-backdrop" />
-        <Dialog.Content className="ui-dialog ui-dialog-wide ui-dialog-centered ui-dialog-safe-area ui-dialog-resizable ui-popover settings-file-edit-dialog" data-maximized={maximized} onPointerDownOutside={event => event.preventDefault()}>{body}</Dialog.Content>
+        <Dialog.Content className="ui-dialog ui-dialog-wide ui-dialog-centered ui-dialog-safe-area ui-dialog-resizable ui-popover settings-file-edit-dialog" data-maximized={maximized} onPointerDownOutside={event => event.preventDefault()}
+          onEscapeKeyDown={event => {
+            // Radix handles Escape in capture; let Monaco close its search before dismissing the editor.
+            if (event.target instanceof Element && event.target.closest('.monaco-editor')?.querySelector('.find-widget[aria-hidden="false"]')) event.preventDefault()
+          }}>{body}</Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>}
     <ConfirmDialog request={discard ? {

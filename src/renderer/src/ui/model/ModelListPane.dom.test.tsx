@@ -15,6 +15,7 @@ function renderModelListPane(onCreateModel: (templateId?: string) => void) {
       config={{ providers: [] } as unknown as AppConfigSnapshot}
       listRef={createRef<HTMLDivElement>()}
       onCreateModel={onCreateModel}
+      onRefresh={vi.fn()}
       onDeleteModel={vi.fn()}
       onEditModel={vi.fn()}
       onMoveModel={vi.fn()}

@@ -1,8 +1,8 @@
 import { copyPackageContents } from './copyPackageContents'
-import { assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
+import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { subagentPresetIds, normalizeSubagentDirectoryName, normalizeSubagentPackageSettings, requireSubagentPackageId, type SubagentPackageSettings, type SubagentRootSummary, type SubagentDirectoryUpdate } from '@shared/subagentPackages'
 import type { RawSubagentConfig } from './config/rawAppConfig'
 import { normalizeSubagent, rawSubagentFromSave } from './config/subagentConfigMapper'
@@ -48,11 +48,12 @@ export async function writeSubagentDefinition(directory: string, agent: RawSubag
 export function initializeSubagentPackages(): Promise<void> { return serializeSubagentPackages(initializeExclusive) }
 export function readSubagentPackages(root: string): Promise<RawSubagentConfig[]> { return serializeSubagentPackages(() => readPackagesExclusive(root)) }
 
-export function nextSubagentPackageName(): Promise<string> {
+export function nextSubagentPackageName(rootId: string): Promise<string> {
   return serializeSubagentPackages(async () => {
     await initializeExclusive()
-    const packages = await readPackagesExclusive(getDataDir())
-    return nextAvailableAgentPackageName(join(getDataDir(), 'subagents'), packages.map(agent => ({ name: agent.name!, directory: agent.directory })), 'custom-agent')
+    const catalog = await readCatalogExclusive(getDataDir())
+    const targetRoot = await selectWritablePackageRoot(rootId, catalog.roots)
+    return nextAvailableAgentPackageName(targetRoot.path, catalog.agents.map(agent => ({ name: agent.name!, directory: agent.directory })), 'custom-agent')
   })
 }
 
@@ -134,7 +135,7 @@ async function readPackagesExclusive(root: string): Promise<RawSubagentConfig[]>
   return (await readCatalogExclusive(root)).agents
 }
 
-async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagentConfig[]; roots: SubagentRootSummary[] }> {
+async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagentConfig[]; roots: SubagentRootSummary[]; settings: SubagentPackageSettings }> {
   await recover(root)
   const settings = await readSubagentSettings(root), directory = join(root, 'subagents')
   const result: RawSubagentConfig[] = []
@@ -158,6 +159,7 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
       if (!info) continue
       if (!info.isDirectory() || info.isSymbolicLink()) { source.issue = 'not_directory'; throw new Error('Agent root must be a regular directory.') }
       const canonical = await realpath(source.path)
+      if (source.kind === 'external' && canonical !== source.path) throw new Error('Agent directory changed; remove and add this source again.')
       if (source.kind === 'external' && paths.some(path => pathsOverlap(path, canonical))) throw new Error('Agent directory overlaps another source.')
       paths.push(canonical)
       const entries = await readdir(source.path, { withFileTypes: true })
@@ -190,7 +192,7 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
     }
   }
   const rank = (id: string) => { const i = settings.order.indexOf(id); return i < 0 ? settings.order.length : i }
-  return { agents: result.sort((a, b) => rank(a.id!) - rank(b.id!)), roots }
+  return { agents: result.sort((a, b) => rank(a.id!) - rank(b.id!)), roots, settings }
 }
 
 function pathsOverlap(a: string, b: string): boolean {
@@ -232,10 +234,11 @@ export function updateExternalSubagentDirectory(id: string, update: SubagentDire
 }
 
 /** Used by the existing config mutation queue; at most one package changes per operation. */
-export async function writeSubagentPackages(agents: RawSubagentConfig[], expected?: readonly RawSubagentConfig[]): Promise<void> {
+export async function writeSubagentPackages(agents: RawSubagentConfig[], expected?: readonly RawSubagentConfig[], createRootId?: string): Promise<void> {
   return serializeSubagentPackages(async () => {
     await initializeExclusive()
-    const root = getDataDir(), existing = await readPackagesExclusive(root), settings = await readSubagentSettings(root)
+    const root = getDataDir()
+    const { agents: existing, roots, settings } = await readCatalogExclusive(root)
     if (expected && JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error('Agent packages changed; refresh before saving.')
     const next = agents.map(agent => ({ ...agent, id: agent.id ?? randomUUID() }))
     if (new Set(next.map(a => a.id)).size !== next.length || new Set(next.map(a => a.name)).size !== next.length) throw new Error('Duplicate Agent package.')
@@ -264,10 +267,11 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
     const old = existing.find(a => a.id === agent.id)
     const original = old?.directory
     const folder = old && (removed.length || old.name === agent.name) ? basename(original!) : requireSubagentPackageId(agent.name)
-    const target = join(original ? dirname(original) : join(root, 'subagents'), folder)
-    const external = settings.external_directories.find(item => item.path === dirname(target))
-    if (old && dirname(target) !== join(root, 'subagents') && !external) throw new Error('Agent source changed; refresh before saving.')
+    const targetRoot = await selectWritablePackageRoot(old ? roots.find(source => source.agentIds.includes(old.id!))?.id : createRootId, roots)
+    const target = join(targetRoot.path, folder)
+    const external = targetRoot.kind === 'external' ? targetRoot : undefined
     if (!old && await packageExists(target)) throw new Error('Agent directory already exists.')
+    if (!old && (await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Agent directory cannot exceed ${maxSourceEntries} entries.`)
     if (original && original !== target) await assertPackageDirectoryAvailable(original, target)
     const stage = join(root, 'subagents', '.transaction')
     assertToolDirectoryTreeIdle(original ?? target)
@@ -312,13 +316,13 @@ export async function findSubagentPackage(id: string): Promise<RawSubagentConfig
   return agent
 }
 
-export async function importSubagentPackages(sourcePaths: readonly string[]): Promise<void> {
+export async function importSubagentPackages(sourcePaths: readonly string[], rootId: string): Promise<void> {
   return serializeSubagentPackages(async () => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) throw new Error('Select at least one Agent package directory.')
     await initializeExclusive()
-    const destination = resolve(getDataDir(), 'subagents')
+    const { agents: current, roots } = await readCatalogExclusive(getDataDir())
+    const destination = (await selectWritablePackageRoot(rootId, roots)).path
     if ((await readdir(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Agent directory entries.`)
-    const current = await readPackagesExclusive(getDataDir())
     const ids = new Set(current.map(agent => agent.id)), names = new Set(current.map(agent => agent.name))
     const sources: { path: string; id: string; name: string; target: string }[] = []
     for (const path of sourcePaths) {

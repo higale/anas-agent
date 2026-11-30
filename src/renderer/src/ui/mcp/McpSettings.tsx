@@ -13,6 +13,7 @@ interface McpSettingsProps {
   runtimeEnabled: boolean
   sectionClass: string
   status: McpToolStatus | undefined
+  onAddServer: () => void | Promise<void>
   onFlushDraft(): Promise<string>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
   onDeleteServer: () => void | Promise<void>
@@ -31,6 +32,7 @@ export function McpSettings({
   runtimeEnabled,
   sectionClass,
   status,
+  onAddServer,
   onFlushDraft,
   onAutosizeInput,
   onDeleteServer,
@@ -52,6 +54,7 @@ export function McpSettings({
         reloadingFailed={reloadingFailed}
         runtimeEnabled={runtimeEnabled}
         status={status}
+        onAddServer={onAddServer}
         onDeleteServer={onDeleteServer}
         onEditServer={onEditServer}
         onMoveServer={onMoveServer}

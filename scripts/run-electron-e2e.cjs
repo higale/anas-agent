@@ -26,6 +26,7 @@ const { verifyProjectPreviews } = require('./electron-project-previews.cjs')
 const { verifyProjectModelPicker } = require('./electron-project-model-picker.cjs')
 const { verifyProjectAppearance } = require('./electron-project-appearance.cjs')
 const { verifyExpert } = require('./electron-expert.cjs')
+const { verifyPackageCreation } = require('./electron-package-creation.cjs')
 const { verifyHelpDocuments } = require('./electron-help-documents.cjs')
 const { verifyWorkspaceTabs } = require('./electron-workspace-tabs.cjs')
 const { verifyMainWindowLifecycle } = require('./electron-main-window-lifecycle.cjs')
@@ -166,6 +167,7 @@ async function verifyApplication(electronApplication, verifyRestart = false) {
   await expect(page.getByRole('checkbox', { name: /^(后台工具|Background tools)$/ })).toHaveCount(0)
   await page.locator('[data-settings-tab="subagents"]').click()
   await expect(page.locator('.settings-subagent-editor')).toHaveCount(0)
+  await page.locator('.ui-list-pane').getByRole('button', { name: /^(用户|User)\s*\d+$/ }).click()
   await page.getByRole('button', { name: /^(新建子 Agent|New subagent)$/ }).click()
   const subagentCapabilities = page.locator('.settings-subagent-editor').getByRole('group', { name: /^(能力|Capabilities)$/ })
   await expect(subagentCapabilities.locator('.ui-section-title')).toHaveText(/^(能力|Capabilities)$/)
@@ -388,6 +390,7 @@ async function verifySkillSourceLayout(electronApplication) {
   await expect(systemRoot).toHaveClass(/active/)
   if (process.env.ANAS_E2E_SKILL_SOURCES_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_SKILL_SOURCES_SCREENSHOT })
   await page.locator('[data-settings-tab="subagents"]').click()
+  await page.locator('.ui-list-pane').getByRole('button', { name: /^(用户|User)\s*\d+$/ }).click()
   await page.getByRole('button', { name: /^(新建子 Agent|New subagent)$/ }).click()
   const editor = page.locator('.settings-subagent-editor')
   const skillsSection = editor.getByRole('region', { name: /^(技能|Skills)$/ })
@@ -455,6 +458,7 @@ async function verifyCapabilityToolListLayout(electronApplication) {
   await page.locator('.sidebar-footer button').click()
   await page.locator('.app-menu-item').first().click()
   await page.locator('[data-settings-tab="subagents"]').click()
+  await page.locator('.ui-list-pane').getByRole('button', { name: /^(用户|User)\s*\d+$/ }).click()
   await page.getByRole('button', { name: /^(新建子 Agent|New subagent)$/ }).click()
   await verifyLists(page.locator('.settings-subagent-editor'), 'subagent')
 }
@@ -1199,6 +1203,10 @@ async function main() {
     await verifyExpert(launchApplication)
     return
   }
+  if (process.argv.includes('--package-creation-only')) {
+    await verifyPackageCreation(launchApplication)
+    return
+  }
   if (process.argv.includes('--help-only')) {
     await verifyHelpDocuments(launchApplication)
     return
@@ -1271,6 +1279,7 @@ async function main() {
     await verifyAvatarCrop(launchApplication)
     await verifyControlLayout(launchApplication)
     await verifyCustomTools(launchApplication)
+    await verifyPackageCreation(launchApplication)
     await verifyMcp(launchApplication)
     await verifySkillSettings(launchApplication)
     await verifyHelpDocuments(launchApplication)

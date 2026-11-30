@@ -34,7 +34,7 @@ export function useSubagentSettingsState({
   const listRef = useRef<HTMLDivElement | null>(null)
   const autosave = useQueuedAutosave()
   const additions = useQueuedAutosave()
-  const creationRef = useRef<{ index?: number }>({})
+  const creationRef = useRef<{ index?: number; rootId?: string }>({})
   const saveFailed = useRef(false)
   const configRef = useRef(config)
   configRef.current = config
@@ -73,7 +73,7 @@ export function useSubagentSettingsState({
     await autosave.enqueue(revision, async (request) => {
       try {
         const nextConfig = await window.gale.config.saveSubagent(
-          subagentSavePayload({ ...nextDraft, index: nextDraft.index ?? creation.index })
+          subagentSavePayload({ ...nextDraft, index: nextDraft.index ?? creation.index }), creation.rootId
         )
         if (nextDraft.index === undefined) creation.index ??= nextConfig.subagents.at(-1)?.index
         if (!request.isCurrent()) return
@@ -126,13 +126,13 @@ export function useSubagentSettingsState({
     void saveImmediately(next)
   }
 
-  async function addSubagent(): Promise<void> {
+  async function addSubagent(rootId: string): Promise<void> {
     await additions.enqueue(additions.revise('add'), async () => {
       await autosave.waitForIdle()
       if (saveFailed.current) return
-      creationRef.current = {}
+      creationRef.current = { rootId }
       const next = createSubagentDraft(configRef.current, t)
-      try { next.name = await window.gale.config.nextSubagentName() }
+      try { next.name = await window.gale.config.nextSubagentName(rootId) }
       catch { notice.error(t('settings.subagent_failed_save'), { id: noticeId }); return }
       draftRef.current = next
       setCreating(true)
@@ -209,22 +209,22 @@ export function useSubagentSettingsState({
     }
   }
 
-  async function refreshSubagents(importPackage = false): Promise<void> {
+  async function refreshSubagents(importRootId?: string): Promise<void> {
     await additions.waitForIdle()
     await autosave.waitForIdle()
     if (saveFailed.current) throw new Error(t('settings.subagent_failed_save'))
     const currentId = draftRef.current.id
     const previousIds = new Set(configRef.current?.subagents.map(a => a.id))
-    const nextConfig = importPackage ? await window.gale.config.importSubagentPackage() : await window.gale.config.get()
+    const nextConfig = importRootId ? await window.gale.config.importSubagentPackage(importRootId) : await window.gale.config.get()
     if (!nextConfig) return
     configRef.current = nextConfig
     setConfig(nextConfig)
-    const selected = (importPackage ? nextConfig.subagents.find(a => !previousIds.has(a.id)) : undefined)
+    const selected = (importRootId ? nextConfig.subagents.find(a => !previousIds.has(a.id)) : undefined)
       ?? nextConfig.subagents.find(a => a.id === currentId) ?? nextConfig.subagents[0]
     setEditingIndex(selected?.index)
     draftRef.current = selected ? subagentToDraft(selected) : createSubagentDraft(nextConfig, t)
     setDraft(draftRef.current)
-    if (importPackage) notice.success(t('settings.subagents_imported', { count: nextConfig.subagents.filter(a => !previousIds.has(a.id)).length }), { id: noticeId })
+    if (importRootId) notice.success(t('settings.subagents_imported', { count: nextConfig.subagents.filter(a => !previousIds.has(a.id)).length }), { id: noticeId })
   }
 
   return {

@@ -580,7 +580,7 @@ describe('native capability snapshots', () => {
       await packages.writeSubagentPackages([...(await packages.readSubagentPackages(testPaths.root)), {
         id: original.id, name: original.name, description: original.description, enabled: true,
         system_prompt: original.systemPrompt, capabilities: serializeCapabilities(capabilities)
-      }])
+      }], undefined, 'user')
       const owner = configuredThread(database)
       const parent = createRun(database, owner.id, 'frozen-skill-recovery-parent', 'Review')
       const call = database.runs.createSubagentCall({
@@ -589,7 +589,7 @@ describe('native capability snapshots', () => {
         config: original, description: 'Review', childThread: { title: 'Frozen child', projectId: owner.projectId }
       })
       const configuration = { codingMode: false, customTools: [], capabilities }
-      await packages.writeSubagentPackages((await packages.readSubagentPackages(testPaths.root)).filter(agent => agent.id !== original.id))
+      await packages.writeSubagentPackages((await packages.readSubagentPackages(testPaths.root)).filter(agent => agent.id !== original.id), undefined, 'user')
       const snapshot = { ...previewConfig(), subagents: [] }
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const resources = await prepareAgentRuntimeResources(database.getThread(call.childThreadId)!, database.resources, snapshot,

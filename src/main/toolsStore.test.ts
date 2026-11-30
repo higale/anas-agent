@@ -148,7 +148,7 @@ describe('tool directory imports', () => {
     await expect(store.deleteToolPackage('saved-1:invalid:tools')).rejects.toThrow()
     expect(trashItem).not.toHaveBeenCalled()
     expect(await readFile(configPath, 'utf8')).toBe(saved)
-    const imported = await store.importToolDirectories([join(templates, 'python-tool')])
+    const imported = await store.importToolDirectories([join(templates, 'python-tool')], 'user')
     const preview = await store.readToolFile(imported.ids[0], 'TOOL.json')
     expect(preview.editable).toBe(true)
     const content = JSON.stringify({ ...JSON.parse(preview.content!), description: 'User copy' })
@@ -165,7 +165,7 @@ describe('tool directory imports', () => {
     expect(original.editable).toBe(false)
     await expect(store.createToolFile(id, 'new.py')).rejects.toThrow('read-only')
     await expect(store.deleteToolPackage(id)).rejects.toThrow()
-    const { ids: [copy] } = await store.importToolDirectories([bundled])
+    const { ids: [copy] } = await store.importToolDirectories([bundled], 'user')
     const file = await store.readToolFile(copy, 'entry.py')
     expect(file.editable).toBe(true)
     await store.saveToolFile(copy, 'entry.py', { resolvedPath: file.resolvedPath, revision: file.revision!, content: 'edited' })
@@ -190,7 +190,7 @@ describe('tool directory imports', () => {
 
   it.each(['_system', '_SYSTEM'])('allows the ordinary tool name %s when creating, renaming and importing packages', async name => {
     await store.initializeToolsStore()
-    await store.saveToolPackage({ ...customToolDefaults, name, description: 'An ordinary user tool.', inputSchema: { type: 'object' } })
+    await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name, description: 'An ordinary user tool.', inputSchema: { type: 'object' } })
     const created = (await store.listToolSnapshot()).tools[0]
     expect(created).toMatchObject({ name, source: 'user', definition: { name } })
     await store.saveToolPackage({ ...created.definition!, name: 'personal' })
@@ -199,7 +199,7 @@ describe('tool directory imports', () => {
     await store.saveToolPackage({ ...created.definition!, name: 'personal' })
     const source = join(root, 'incoming', name)
     await packageAt(source, 'incoming', name)
-    await expect(store.importToolDirectories([source])).resolves.toMatchObject({ ids: ['user:incoming'] })
+    await expect(store.importToolDirectories([source], 'user')).resolves.toMatchObject({ ids: ['user:incoming'] })
     await store.initializeToolsStore()
     expect((await store.listToolSnapshot()).tools).toEqual([
       expect.objectContaining({ id: created.id, name: 'personal', source: 'user' }),
@@ -233,7 +233,7 @@ describe('tool directory imports', () => {
     await packageAt(source, 'sample', 'sample')
     await writeFile(join(root, 'source.py'), 'original')
     await symlink(join(root, 'source.py'), join(source, 'linked.py'), 'file')
-    const { ids } = await store.importToolDirectories([source])
+    const { ids } = await store.importToolDirectories([source], 'user')
     await rename(join(root, 'source.py'), join(root, 'moved.py'))
     const preview = await store.readToolFile(ids[0], 'linked.py')
     expect(preview).toMatchObject({ content: 'original', editable: true })
@@ -243,7 +243,7 @@ describe('tool directory imports', () => {
   })
 
   it('loads the tool-manager template as an independent user package', async () => {
-    const result = await store.importToolDirectories([resolve('data/skills/tool-manager/assets/python-tool')])
+    const result = await store.importToolDirectories([resolve('data/skills/tool-manager/assets/python-tool')], 'user')
     expect(result.ids).toEqual(['user:normalize-text-example'])
     expect((await store.listToolSnapshot()).tools).toEqual([expect.objectContaining({
       id: 'user:normalize-text-example', name: 'normalize_text',
@@ -261,7 +261,7 @@ describe('tool directory imports', () => {
     const exampleNames = await readdir(examples)
     expect(exampleNames).toEqual(expect.arrayContaining(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format']))
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user')).toEqual([])
-    const result = await store.importToolDirectories(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format'].map(name => join(examples, name)))
+    const result = await store.importToolDirectories(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format'].map(name => join(examples, name)), 'user')
     expect(result.ids).toEqual(['user:example-read-text-raw', 'user:baidu-search', 'user:example-file-sha256', 'user:example-json-format'])
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user').map(tool => tool.name)).toEqual(['read_text_raw', 'baidu_search', 'file_sha256', 'json_format'])
     const hash = (await store.listToolSnapshot()).tools.find(tool => tool.name === 'file_sha256')!
@@ -330,7 +330,7 @@ describe('tool directory imports', () => {
     const second = join(root, 'sources', conflict === 'directory' ? 'existing' : 'conflict')
     await packageAt(first, 'fresh-id', 'fresh')
     await packageAt(second, conflict === 'id' ? 'existing-id' : 'new-id', conflict === 'name' ? 'existing' : 'different')
-    const failure = await store.importToolDirectories([first, second]).catch(reason => reason)
+    const failure = await store.importToolDirectories([first, second], 'user').catch(reason => reason)
     expect(store.toToolImportError(failure).code).toBe(conflict === 'id' ? 'duplicate_id' : 'already_exists')
     expect((await store.listToolSnapshot()).tools.map(tool => tool.name)).toEqual(['existing'])
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(['existing'].sort())
@@ -340,13 +340,13 @@ describe('tool directory imports', () => {
     await packageAt(first, 'first-id', 'first')
     await mkdir(second, { recursive: true })
     await writeFile(join(second, 'TOOL.json'), '{}')
-    const invalid = await store.importToolDirectories([first, second]).catch(reason => reason)
+    const invalid = await store.importToolDirectories([first, second], 'user').catch(reason => reason)
     expect(store.toToolImportError(invalid)).toMatchObject({ code: 'invalid_tool', name: 'second' })
     await packageAt(second, 'second-id', 'second')
     const large = join(second, 'large.bin')
     await writeFile(large, '')
     await truncate(large, 129 * 1024 * 1024)
-    const oversized = await store.importToolDirectories([first, second]).catch(reason => reason)
+    const oversized = await store.importToolDirectories([first, second], 'user').catch(reason => reason)
     expect(store.toToolImportError(oversized).code).toBe('too_large')
     expect(await readdir(join(root, 'tools'))).toEqual([])
   })
@@ -355,7 +355,7 @@ describe('tool directory imports', () => {
     await mkdir(directory, { recursive: true })
     const snapshot = await store.listToolSnapshot()
     expect(snapshot.tools[0].error).toMatchObject({ code: 'manifest_not_found', path: join(directory, 'TOOL.json') })
-    const failure = await store.importToolDirectories([directory]).catch(reason => reason)
+    const failure = await store.importToolDirectories([directory], 'user').catch(reason => reason)
     expect(store.toToolImportError(failure)).toMatchObject({ code: 'invalid_tool', name: '协作转出讲义优化',
       issue: { code: 'manifest_not_found', path: join(await realpath(directory), 'TOOL.json') } })
   })
@@ -378,7 +378,7 @@ describe('tool directory imports', () => {
     expect(snapshot.tools[0].definition).toBeUndefined()
   })
   it('rolls back published packages and ordering if a later directory cannot be installed', async () => {
-    await store.saveToolPackage({ ...customToolDefaults, name: 'existing', description: 'Existing.', inputSchema: { type: 'object' } })
+    await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'existing', description: 'Existing.', inputSchema: { type: 'object' } })
     const configPath = join(root, 'config/tools.json')
     const before = await readFile(configPath, 'utf8')
     const first = join(root, 'sources/first'), second = join(root, 'sources/second')
@@ -394,7 +394,7 @@ describe('tool directory imports', () => {
     })
     vi.resetModules()
     store = await import('./toolsStore')
-    await expect(store.importToolDirectories([first, second])).rejects.toThrow('Simulated rename failure')
+    await expect(store.importToolDirectories([first, second], 'user')).rejects.toThrow('Simulated rename failure')
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(['existing'].sort())
     expect(await readFile(configPath, 'utf8')).toBe(before)
     expect(await readFile(join(first, 'TOOL.json'), 'utf8')).toContain('first-id')
@@ -404,15 +404,22 @@ describe('tool directory imports', () => {
     await Promise.all(Array.from({ length: 2048 }, (_, index) => writeFile(join(root, 'tools', `item-${index}`), '')))
     const source = join(root, 'sources/sample')
     await packageAt(source)
-    const failure = await store.importToolDirectories([source]).catch(reason => reason)
+    const failure = await store.importToolDirectories([source], 'user').catch(reason => reason)
     expect(store.toToolImportError(failure).code).toBe('too_many_tools')
     expect((await store.listToolSnapshot()).roots[0].error).toBeUndefined()
   })
 })
 
 describe('directory tool packages', () => {
+  it('requires a selected editable root for creation instead of falling back to user', async () => {
+    const draft = { ...customToolDefaults, name: 'new_tool', description: 'New tool.', inputSchema: { type: 'object' } }
+    for (const rootId of [undefined, 'system', 'all', 'removed']) {
+      await expect(store.saveToolPackage({ ...draft, rootId })).rejects.toThrow('Only user and added')
+    }
+    expect(await readdir(join(root, 'tools'))).toEqual([])
+  })
   it('saves definitions separately, keeps identity on rename, persists ordering and moves only owned packages to trash', async () => {
-    const draft = { ...customToolDefaults, name: 'first_tool', description: 'First.', inputSchema: { type: 'object' } }
+    const draft = { rootId: 'user', ...customToolDefaults, name: 'first_tool', description: 'First.', inputSchema: { type: 'object' } }
     await store.saveToolPackage(draft)
     await store.saveToolPackage({ ...draft, name: 'second_tool' })
     const first = (await store.listToolSnapshot()).tools[0]
@@ -487,7 +494,7 @@ describe('directory tool packages', () => {
     await expect(store.withToolPackageDirectory(definition, async () => undefined)).rejects.toThrow('unavailable')
   })
   it('runs a captured tool definition from the renamed package directory', async () => {
-    await store.saveToolPackage({ ...customToolDefaults, name: 'original', description: 'Read package data.', inputSchema: { type: 'object' },
+    await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'original', description: 'Read package data.', inputSchema: { type: 'object' },
       command: `"${process.platform === 'win32' ? process.env.npm_node_execpath : process.execPath}" script.cjs {{args}}` })
     const original = (await store.listToolSnapshot()).tools[0]
     await writeFile(join(original.directory, 'script.cjs'), 'process.stdout.write(require("node:fs").readFileSync("data.txt"))')
@@ -507,16 +514,16 @@ describe('directory tool packages', () => {
       return original(path, value)
     })
     try {
-      await expect(store.saveToolPackage({ ...customToolDefaults, name: 'new_tool', description: 'New.', inputSchema: { type: 'object' } })).rejects.toThrow('Disk full')
+      await expect(store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'new_tool', description: 'New.', inputSchema: { type: 'object' } })).rejects.toThrow('Disk full')
       expect((await store.listToolSnapshot()).tools).toEqual([])
     } finally { write.mockRestore() }
   })
   it('keeps the catalog available when creating a package would exceed the source entry budget', async () => {
     await store.listToolSnapshot()
     await Promise.all(Array.from({ length: 2047 }, (_, index) => writeFile(join(root, 'tools', `.entry-${index}`), '')))
-    await store.saveToolPackage({ ...customToolDefaults, name: 'last_tool', description: 'Last available entry.', inputSchema: { type: 'object' } })
+    await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'last_tool', description: 'Last available entry.', inputSchema: { type: 'object' } })
     const before = await readFile(join(root, 'config/tools.json'), 'utf8')
-    await expect(store.saveToolPackage({ ...customToolDefaults, name: 'overflow', description: 'One too many.', inputSchema: { type: 'object' } })).rejects.toThrow('2048')
+    await expect(store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'overflow', description: 'One too many.', inputSchema: { type: 'object' } })).rejects.toThrow('2048')
     expect(await readdir(join(root, 'tools'))).toHaveLength(2048)
     expect(await readFile(join(root, 'config/tools.json'), 'utf8')).toBe(before)
     const snapshot = await store.listToolSnapshot()
@@ -559,7 +566,7 @@ describe('directory tool packages', () => {
         timer = setTimeout(() => reject(new Error('Catalog scan blocked on the FIFO manifest.')), 2000)
       })])
       expect(snapshot.tools[0].error).toMatchObject({ code: 'not_file', path: manifest })
-      await store.saveToolPackage({ ...customToolDefaults, name: 'working_tool', description: 'Still usable.', inputSchema: { type: 'object' } })
+      await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'working_tool', description: 'Still usable.', inputSchema: { type: 'object' } })
       expect((await store.listToolSnapshot()).tools.find(tool => tool.name === 'working_tool')?.definition).toBeDefined()
     } finally {
       clearTimeout(timer)
@@ -730,7 +737,7 @@ describe('tool source settings', () => {
     await store.addExternalToolDirectory(external)
     await symlink(external, alias, 'dir')
     await expect(store.addExternalToolDirectory(alias)).rejects.toThrow('already managed')
-    await store.importToolDirectories([join(external, 'read')])
+    await store.importToolDirectories([join(external, 'read')], 'user')
     expect((await store.listToolSnapshot()).tools.map(t => t.source)).toEqual(['user', 'external'])
   })
 
@@ -785,7 +792,7 @@ describe('managing added tool directories', () => {
 
   it('creates, renames and deletes in the selected source while preserving IDs and other sources', async () => {
     const source = await addSource()
-    await store.saveToolPackage({ ...customToolDefaults, name: 'example', description: 'User.', inputSchema: { type: 'object' } })
+    await store.saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'example', description: 'User.', inputSchema: { type: 'object' } })
     await store.saveToolPackage({ ...customToolDefaults, rootId: source.id, name: 'example', description: 'Shared.', inputSchema: { type: 'object' } })
     const tool = (await store.listToolSnapshot()).tools.find(tool => tool.rootId === source.id)!
     expect(tool.directory).toBe(join(source.path, 'example'))
@@ -810,7 +817,7 @@ describe('managing added tool directories', () => {
     const original = join(root, 'incoming/example')
     await packageAt(original)
     await writeFile(join(original, 'script.py'), '# original')
-    await store.importToolDirectories([original])
+    await store.importToolDirectories([original], 'user')
     const result = await store.importToolDirectories([original], source.id)
     expect(result.ids).toEqual([`${source.id}:read-id`])
     expect(await readFile(join(source.path, 'example/script.py'), 'utf8')).toBe('# original')
@@ -830,7 +837,7 @@ describe('managing added tool directories', () => {
     const source = await addSource()
     const original = join(root, 'incoming/example')
     await packageAt(original)
-    const draft = { ...customToolDefaults, name: 'example', description: 'Example.', inputSchema: { type: 'object' } }
+    const draft = { rootId: 'user', ...customToolDefaults, name: 'example', description: 'Example.', inputSchema: { type: 'object' } }
     await store.removeExternalToolDirectory(source.id)
     for (const rootId of [source.id, 'missing', 'system']) {
       await expect(store.saveToolPackage({ ...draft, rootId })).rejects.toThrow()

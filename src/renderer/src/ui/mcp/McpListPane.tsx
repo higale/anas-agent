@@ -13,6 +13,7 @@ interface McpListPaneProps {
   reloadingFailed: boolean
   runtimeEnabled: boolean
   status: McpToolStatus | undefined
+  onAddServer: () => void | Promise<void>
   onDeleteServer: () => void | Promise<void>
   onEditServer: (index: number) => void | Promise<void>
   onMoveServer: (direction: -1 | 1) => void | Promise<void>
@@ -27,6 +28,7 @@ export function McpListPane({
   reloadingFailed,
   runtimeEnabled,
   status,
+  onAddServer,
   onDeleteServer,
   onEditServer,
   onMoveServer,
@@ -41,6 +43,7 @@ export function McpListPane({
   return (
     <div className="ui-list-pane">
       <SettingsSelectionActions
+        create={{ label: t('settings.new_mcp_server'), disabled: !config, onClick: () => void onAddServer() }}
         refreshLabel={t('settings.mcp_reload_failed_servers')}
         refreshTooltip={t('settings.mcp_reload_failed_servers_hint')}
         refreshDisabled={!runtimeEnabled || reloadingFailed}
