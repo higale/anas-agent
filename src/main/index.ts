@@ -127,7 +127,7 @@ function startApplication(): void {
     createMainWindow()
     windowReady = true
     void initializeCustomEnvironmentInformation()
-    void loadMcpRuntimeForCurrentConfig(false)
+    void loadMcpRuntimeForCurrentConfig()
 
   }).catch(async (reason) => {
     try {

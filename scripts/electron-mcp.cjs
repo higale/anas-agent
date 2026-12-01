@@ -9,7 +9,7 @@ const { observeStableControls, expectWarningColor } = require('./electron-plugin
 
 async function verifyMcp(launchApplication) {
   const home = await mkdtemp(join(tmpdir(), 'anas-mcp-'))
-  const requests = [], errors = []
+  const requests = [], errors = [], mcpMethods = []
   let application, page, mode = 'success', starts = 0, lists = 0, calls = 0, releaseList
   let listGate
   const tools = ['lookup', 'read'].map(name => ({ name, description: `Fixture ${name}.`, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } }))
@@ -20,6 +20,9 @@ async function verifyMcp(launchApplication) {
       for await (const chunk of request) body += chunk
       const input = JSON.parse(body)
       if (request.url === '/mcp') {
+        assert.equal(request.headers.authorization, 'Basic local-fixture==')
+        assert.equal(request.headers['x-api-key'], 'key=value==')
+        mcpMethods.push(input.method)
         if (input.id === undefined) { response.writeHead(202); response.end(); return }
         let result
         if (input.method === 'initialize') {
@@ -66,7 +69,7 @@ async function verifyMcp(launchApplication) {
     await page.evaluate(async ({ port, home }) => {
       const api = globalThis.gale
       await api.config.updateSettings({ language: 'en', theme: 'dark' })
-      await api.config.saveMcpServer({ id: 'fixture', name: 'MCP Fixture', enabled: false, type: 'http', url: `http://127.0.0.1:${port}/mcp`, timeoutMs: 5000, args: [], env: {} })
+      await api.config.saveMcpServer({ id: 'fixture', name: 'MCP Fixture', enabled: false, type: 'http', url: `http://127.0.0.1:${port}/mcp`, args: [], env: {} }, null)
       const saved = await api.config.saveModelProvider({ name: 'MCP test', protocol: 'openai_chat_completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: '', parameters: {} })
       const providerId = saved.providers.find(provider => provider.name === 'MCP test').id
       const config = await api.config.saveProviderModel({ providerId, displayName: 'MCP test', model: 'mcp-test', parameters: {}, parameterPresetMode: 'none', parameterPresets: [],
@@ -75,7 +78,7 @@ async function verifyMcp(launchApplication) {
       const base = (await api.projects.list()).find(project => project.id === 'default-workspace')
       const project = await api.projects.create({ ...base, name: 'MCP fixture', sourceFolders: [home], capabilities: { ...base.capabilities,
         toolMode: 'selected', tools: [], planning: false, environment: false, profile: false, workspace: false, memory: false, backgroundTools: false,
-        skills: { mode: 'off', project: false, entries: [] }, subagents: { mode: 'off', names: [] }, pluginGroupMode: 'off',
+        skills: { mode: 'off', project: false, entries: [] }, subagents: { mode: 'off', ids: [] }, pluginGroupMode: 'off',
         mcp: { mode: 'all', defaultMode: 'all', servers: [] } } })
       if (project.status !== 'ok') throw new Error(JSON.stringify(project))
       await api.agent.workspace.set({ mode: 'new_thread', projectId: project.value.id, modelParameterPresetId: null })
@@ -83,8 +86,26 @@ async function verifyMcp(launchApplication) {
     await page.reload()
     await page.locator('[data-agent-composer-input]').waitFor()
     await openSettings()
+    await expect(page.getByRole('spinbutton')).toHaveCount(0)
+    const headersInput = page.getByRole('textbox', { name: 'Headers', exact: true })
+    await expect(headersInput).toHaveValue('')
+    await expect(headersInput).toHaveAttribute('placeholder', 'Authorization=Bearer xxx')
+    assert.equal(await headersInput.evaluate(element => element.tagName), 'TEXTAREA')
+    await page.getByRole('button', { name: 'Add common header', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'Authorization', exact: true }).click()
+    await expect(headersInput).toHaveValue('Authorization=Bearer ')
+    await headersInput.fill('Authorization=Basic local-fixture==\nX-Api-Key=key=value==')
+    await headersInput.press('Tab')
+    await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].httpHeaders)
+      .toEqual({ authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' })
+    await expect(page.locator('.settings-page-header .ui-field-hint')).toHaveCount(0)
+    assert.deepEqual(await page.locator('.ui-list-pane-header:visible button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))),
+      ['Refresh', 'New MCP server', 'Move up', 'Move down', 'Delete MCP server'])
+    const refreshConfig = page.locator('.ui-list-pane-header:visible').getByRole('button', { name: 'Refresh', exact: true })
+    await refreshConfig.click()
+    await expect(refreshConfig).toBeEnabled()
     await expect(page.getByText('No tool catalog yet. Start the server to discover tools.')).toBeVisible()
-    assert.equal(starts, 0, 'Saving a server and opening settings must not connect it.')
+    assert.equal(starts, 0, 'Saving a server, opening settings, and refreshing configuration must not connect it.')
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).not.toBeChecked()
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeDisabled()
     await page.getByRole('button', { name: 'Start', exact: true }).click()
@@ -125,6 +146,7 @@ async function verifyMcp(launchApplication) {
     assert.equal(saved.version, 0)
     assert.equal(saved.mcp_servers[0].tool_catalog.tools.length, 2)
     assert.deepEqual(saved.mcp_servers[0].disabled_tools, ['mcp__fixture__read'])
+    assert.deepEqual(saved.mcp_servers[0].http_headers, { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' })
     await expect(page.getByRole('button', { name: 'lookup', exact: true })).toHaveCount(0)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-settings.png') })
@@ -182,8 +204,19 @@ async function verifyMcp(launchApplication) {
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeDisabled()
     await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].enabled).toBe(false)
     await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-empty-disabled.png') })
+    await page.getByRole('button', { name: 'New MCP server', exact: true }).click()
+    await expect(page.getByRole('textbox', { name: 'Headers', exact: true })).toHaveCount(0)
+    const argumentsInput = page.getByRole('textbox', { name: 'Arguments', exact: true })
+    assert.equal(await argumentsInput.evaluate(element => element.tagName), 'INPUT')
+    await argumentsInput.fill('-y server "C:\\My Files\\" ""')
+    await argumentsInput.press('Tab')
+    await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers.at(-1).args)
+      .toEqual(['-y', 'server', 'C:\\My Files\\', ''])
+    await expect(page.getByRole('spinbutton')).toHaveCount(0)
+    await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-single-line-arguments.png') })
     assert.deepEqual(errors, [])
-    console.log('MCP Electron E2E passed: manual controls, stable tool switches, persistence, restart without connection, lazy startup progress, startup failure, and empty catalog refresh within the same turn.')
+    assert.equal(mcpMethods.includes('ping'), false, 'MCP settings, calls and failures must not send health probes.')
+    console.log('MCP Electron E2E passed: manual controls without health checks, stable tool switches, persistence, restart without connection, lazy startup progress, startup failure, and empty catalog refresh within the same turn.')
   } finally {
     releaseList?.()
     await closeElectronTestApplication(application)

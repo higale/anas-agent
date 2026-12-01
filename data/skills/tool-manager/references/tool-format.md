@@ -4,9 +4,9 @@
 
 Each package is a directory with `TOOL.json` at its root and any scripts/resources beside it. User packages live under the application data directory's `tools/`; project packages live in tool roots explicitly added using the plus button beside the Capabilities > Custom tools heading. `.agents/tools/` under source folders is not scanned automatically. Added external directories are referenced in place. Bundled examples in the application package's `data/examples/tools/` (`out/examples/tools/` in development) must be imported into a user or external directory before use. Project packages do not appear in the global tool-management list.
 
-`config/tools.json` stores versioned source references and ordering, not tool definitions. Creating a package does not require adding its manifest there. Inspect names and IDs before choosing a destination; do not overwrite a conflicting package. Preserve the ID when updating or renaming. Use Anas's management UI to rename or delete installed user packages so selection, ordering, and active-directory checks remain consistent.
+`config/tools.json` stores versioned source references and ordering, not tool definitions. Creating a package does not require adding its manifest there. Inspect names before choosing a destination; do not overwrite a conflicting package. `name` is the single public name used for display, model calls and the package directory. Do not add a separate display name or manifest `id`. Configuration references combine the source directory ID with this name; renaming invalidates old references. Use Anas's management UI to rename or delete installed user packages so selection, ordering, and active-directory checks remain consistent.
 
-Among valid enabled tools with the same callable name, precedence is project tool-directory order, user tools, then added external-directory order. A file existing on disk does not establish which definition is selected.
+Among valid enabled tools with the same name, precedence is project tool-directory order, user tools, then added external-directory order. A file existing on disk does not establish which definition is selected.
 
 ## TOOL.json
 
@@ -15,8 +15,7 @@ Use these persisted field names:
 | Field | Contract |
 | --- | --- |
 | `version` | Required integer `0`, the current application tool format. |
-| `id` | Stable package identity: 1–100 letters, digits, underscores, or hyphens; unique within its source. Do not include catalog prefixes such as `user:`. |
-| `name` | Callable name: at most 64 characters; begins with a letter or underscore, then letters, digits, underscores, or hyphens. Avoid built-in/Shell tool names and reserved `mcp_`, `__`, `anas_`, and `code_review` prefixes. |
+| `name` | The single display and callable name: 1–64 letters, digits, underscores or hyphens, starting with a letter or underscore; unique within its source. Exclude Windows reserved directory names, built-in/Shell names and reserved `mcp_`, `__`, `anas_`, `code_review` prefixes. Do not include source prefixes such as `user:`. |
 | `description` | Nonempty operation and usage guidance, at most 8192 characters. |
 | `input_schema` | JSON Schema draft 2019-09, root `type: "object"`, serialized JSON at most 65536 characters. Omit `$schema` or declare `https://json-schema.org/draft/2019-09/schema`. Other drafts are rejected. |
 | `command` | Executable plus fixed arguments, with exactly one standalone `{{args}}` argument. |

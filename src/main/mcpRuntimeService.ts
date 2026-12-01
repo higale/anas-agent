@@ -1,5 +1,7 @@
 import stableStringify from 'fast-json-stable-stringify'
 import { BrowserWindow } from 'electron'
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { SseError } from '@modelcontextprotocol/sdk/client/sse.js'
 import type { McpCatalogTool, McpToolCatalog } from '@shared/mcpCatalog'
 import { mcpConfigKey } from './config/mcpServerConfigMapper'
 import type { ToolDefinition } from '../runtime/toolDefinition'
@@ -14,15 +16,14 @@ import {
 } from './mcpTools'
 import { runtimeChannelLog, runtimeLog } from './runtimeLogger'
 import { serializeToolDefinition } from './toolSchemaSerialization'
-import type { McpMaintenanceResult, McpToolStatus, McpServerType } from '@shared/types'
+import type { McpToolStatus, McpServerType } from '@shared/types'
 import { armCurrentAgentToolEffect } from './agent/toolEffectScope'
 import { currentToolExecution } from './agent/toolExecutionContext'
 import type { ManagedCallControl } from './agent/managedCallService'
 
-type McpRuntimeState = 'idle' | 'starting' | 'ready' | 'degraded' | 'recovering' | 'failed' | 'stopped'
+type McpRuntimeState = 'idle' | 'starting' | 'ready' | 'degraded' | 'failed' | 'stopped'
 type McpManagerLifecycle = 'open' | 'opening' | 'quiescing' | 'closed'
-type McpStartReason = 'tool_call' | 'config_changed' | 'manual_reload' | 'recovery' | 'tools_changed'
-type McpRecoverReason = 'startup_failed' | 'ping_failed' | 'tool_failed' | 'tools_changed' | 'connection_closed' | 'manual_maintenance'
+type McpStartReason = 'tool_call' | 'manual_start' | 'tools_changed'
 
 interface McpServerRuntimeStatus {
   id: string
@@ -33,18 +34,11 @@ interface McpServerRuntimeStatus {
   toolCount: number
   toolNames: string[]
   disabledTools?: string[]
-  lastCheckedAt?: string
   lastError?: string
   lastStartedAt?: string
-  nextRetryAt?: string
 }
 
-const mcpPingTimeoutMs = 5000
-const mcpHealthIntervalMs = 60_000
-const mcpHealthJitterMs = 20_000
 const mcpOperationWaitMaxMs = 10_000
-const mcpRecoveryBaseDelayMs = 2_000
-const mcpRecoveryMaxDelayMs = 60_000
 
 const runtimeKey = mcpConfigKey
 function serverId(server: Pick<McpServerConfig, 'id'>): string { return server.id }
@@ -89,14 +83,6 @@ function mcpToolEffectTarget(
   }
 }
 
-function isEmptyMcpStatus(status: McpToolStatus): boolean {
-  return status.servers.length === 0
-    && status.loaded.length === 0
-    && status.errors.length === 0
-    && status.tools.length === 0
-    && status.toolNames.length === 0
-}
-
 function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms)
@@ -119,9 +105,6 @@ function asMcpToolLoadResult(tools: ToolDefinition[], loaded: McpToolLoadResult[
     tools,
     loaded,
     errors,
-    ping: async () => {
-      await mcpRuntimeManager.pingReadyServers()
-    },
     close: async () => {
       await mcpRuntimeManager.shutdown()
     }
@@ -130,7 +113,7 @@ function asMcpToolLoadResult(tools: ToolDefinition[], loaded: McpToolLoadResult[
 
 function wrapMcpTool(
   tool: ToolDefinition,
-  onFailure: (error: unknown) => void,
+  httpHeaders: Record<string, string>,
   enter: () => () => void
 ): ToolDefinition {
   return { ...tool, async execute(args, context) {
@@ -142,7 +125,9 @@ function wrapMcpTool(
       if (error instanceof McpToolResultError) {
         currentToolExecution()?.setOutcome({ remote_failure_confirmed: true })
       }
-      if (!context.signal?.aborted) onFailure(error)
+      // Preserve the confirmed outcome before replacing an error for display.
+      const message = mcpErrorMessage(error, httpHeaders)
+      if (message !== mcpErrorMessage(error)) throw new Error(message)
       throw error
     } finally {
       leave()
@@ -156,21 +141,18 @@ class McpServerRuntime {
   private clientCloseOperations = new Map<McpRuntimeConnection, Promise<void>>()
   private configKey: string
   private generation = 0
-  private healthTimer?: ReturnType<typeof setTimeout>
-  private nextRetryAt?: string
   private latestOperation?: Promise<void>
   private operations = new Set<Promise<void>>()
-  private recoveryAttempt = 0
-  private recoveryTimer?: ReturnType<typeof setTimeout>
+  private refreshTimer?: ReturnType<typeof setTimeout>
   private state: McpRuntimeState = 'idle'
   private catalog?: McpToolCatalog
   private tools: ToolDefinition[] = []
   private toolNames: string[] = []
-  private lastCheckedAt?: string
   private lastError?: string
   private lastStartedAt?: string
   private activeInvocations = 0
-  private pendingRecoveryReason?: McpRecoverReason
+  private resumePendingStart?: () => void
+  private pendingToolsRefresh = false
   private stopping = false
 
   constructor(private server: McpServerConfig, private onStatusChanged: () => void, private canUse: () => boolean) {
@@ -180,10 +162,6 @@ class McpServerRuntime {
 
   get id(): string {
     return serverId(this.server)
-  }
-
-  get isBusy(): boolean {
-    return this.operations.size > 0
   }
 
   get isReady(): boolean {
@@ -258,47 +236,41 @@ class McpServerRuntime {
       toolCount: this.catalog?.tools.length ?? 0,
       toolNames: this.catalog?.tools.map(tool => tool.name) ?? [],
       disabledTools: this.server.disabledTools ?? [],
-      lastCheckedAt: this.lastCheckedAt,
       lastError: this.lastError,
-      lastStartedAt: this.lastStartedAt,
-      nextRetryAt: this.nextRetryAt
+      lastStartedAt: this.lastStartedAt
     }
   }
 
-  start(reason: McpStartReason, force = false): Promise<void> {
+  start(reason: McpStartReason): Promise<void> {
     if (!this.canUse() || this.stopping) return Promise.resolve()
-    if (this.latestOperation && !force) return this.latestOperation
-    const generation = this.nextGeneration()
-    return this.trackOperation(this.startNow(reason, generation))
+    if (this.latestOperation) return this.latestOperation
+    const generation = this.generation
+    const start = async () => {
+      // Replacing an expired session must not abort other calls still using it.
+      if (this.activeInvocations > 0) await new Promise<void>(resolve => { this.resumePendingStart = resolve })
+      if (!this.canUse() || this.stopping || this.generation !== generation) return
+      await this.startNow(reason, this.nextGeneration())
+    }
+    return this.trackOperation(start())
   }
 
   waitForCurrentOperation(): Promise<void> {
     if (this.operations.size === 0) return Promise.resolve()
     return Promise.race([
       this.drainOperations(),
-      delayMs(Math.min(Math.max(this.server.timeoutMs, 1000), mcpOperationWaitMaxMs))
+      delayMs(mcpOperationWaitMaxMs)
     ])
-  }
-
-  scheduleMaintenance(): boolean {
-    if (this.operations.size > 0) return false
-    if (this.state === 'ready') {
-      void this.checkHealth('manual_maintenance').catch(() => undefined)
-      return true
-    }
-    this.clearRecoveryTimer()
-    return this.scheduleRecovery('manual_maintenance', 0)
   }
 
   async stop(reason: 'disabled' | 'deleted' | 'shutdown' | 'config_changed' | 'manual'): Promise<void> {
     this.stopping = true
     try {
-      this.pendingRecoveryReason = undefined
+      this.pendingToolsRefresh = false
       this.nextGeneration()
-      this.clearHealthTimer()
-      this.clearRecoveryTimer()
+      this.resumePendingStart?.()
+      this.resumePendingStart = undefined
+      this.clearRefreshTimer()
       this.state = 'stopped'
-      this.nextRetryAt = undefined
       this.tools = []
       this.toolNames = []
       this.lastError = undefined
@@ -306,8 +278,7 @@ class McpServerRuntime {
       const hadPendingOperations = this.operations.size > 0
       const clientsToClose = new Set(this.clients)
       const firstCloseFailures = await this.closeClients(clientsToClose)
-      // Forced reloads may overlap. Drain the complete, stable operation set so
-      // an older start cannot publish a connection after shutdown has returned.
+      // Drain every start so late discovery cannot publish after shutdown.
       await this.drainOperations()
       for (const client of this.clients) clientsToClose.add(client)
       const closeFailures = hadPendingOperations || firstCloseFailures.length > 0
@@ -320,52 +291,10 @@ class McpServerRuntime {
     } finally { this.stopping = false }
   }
 
-  checkHealth(reason: McpRecoverReason | 'scheduled'): Promise<void> {
-    return this.trackOperation(this.ping(reason))
-  }
-
-  private async ping(reason: McpRecoverReason | 'scheduled'): Promise<void> {
-    // A server may serialize requests. A busy tool is not evidence of a dead
-    // connection, even when the server cannot answer ping until it completes.
-    if (this.activeInvocations > 0) {
-      this.scheduleHealthCheck()
-      return
-    }
-    if (this.state !== 'ready' || !this.client) {
-      this.scheduleRecovery(reason === 'scheduled' ? 'ping_failed' : reason)
-      return
-    }
-
-    const generation = this.generation
-    try {
-      await this.client.ping({ timeout: mcpPingTimeoutMs })
-      if (!this.isCurrentGeneration(generation)) return
-      this.lastCheckedAt = statusTime()
-      this.lastError = undefined
-      this.recoveryAttempt = 0
-      this.nextRetryAt = undefined
-      mcpServerLog('debug', this.server, 'MCP server ping succeeded.', { reason })
-      this.onStatusChanged()
-      this.scheduleHealthCheck()
-    } catch (error) {
-      if (!this.isCurrentGeneration(generation)) return
-      // A tool may have started after this probe was sent. Its work can delay
-      // the ping response, so the old probe cannot justify interrupting it.
-      if (this.activeInvocations > 0) {
-        this.scheduleHealthCheck()
-        return
-      }
-      this.markDegraded('MCP server ping failed.', error)
-      if (reason === 'manual_maintenance') this.scheduleRecovery('manual_maintenance', 0)
-    }
-  }
-
   private async startNow(reason: McpStartReason, generation: number): Promise<void> {
-    this.clearHealthTimer()
-    this.clearRecoveryTimer()
-    this.pendingRecoveryReason = undefined
-    this.state = reason === 'recovery' ? 'recovering' : 'starting'
-    this.nextRetryAt = undefined
+    this.clearRefreshTimer()
+    this.pendingToolsRefresh = false
+    this.state = 'starting'
     this.lastStartedAt = statusTime()
     this.onStatusChanged()
     mcpServerLog('info', this.server, 'Starting MCP server runtime.', { reason })
@@ -373,6 +302,7 @@ class McpServerRuntime {
     if (!this.isCurrentGeneration(generation)) return
 
     let client: McpRuntimeConnection | undefined
+    let connectionError: Error | undefined
     try {
       // Each invocation preserves its args object in the SDK progress closure.
       // Object identity keeps simultaneous identical calls separate without changing MCP.
@@ -382,13 +312,20 @@ class McpServerRuntime {
       const created = createMcpClientForServer(this.server, {
         onConnectionError: ({ serverName, error }) => {
           if (!this.isCurrentGeneration(generation)) return
-          mcpServerLog('debug', this.server, 'MCP protocol error.', { serverName, error: mcpErrorMessage(error, this.server.apiKey) })
-          if (this.state === 'ready') this.handleToolFailure(error, generation)
+          mcpServerLog('debug', this.server, 'MCP protocol error.', { serverName, error: mcpErrorMessage(error, this.server.httpHeaders) })
+          // HTTP 404 invalidates the MCP session without onclose. SSE likewise
+          // reports terminal HTTP responses with a status code; recoverable
+          // stream/network interruptions have no code and stay with the SDK.
+          const terminalSse = error instanceof SseError && error.code !== undefined
+          if (terminalSse || error instanceof StreamableHTTPError && error.code === 404) {
+            connectionError = error
+            if (this.state === 'ready') this.markDegraded(terminalSse ? 'MCP SSE stream closed.' : 'MCP session expired.', error)
+          }
         },
         onConnectionClosed: () => {
-          if (!this.isCurrentGeneration(generation) || this.state !== 'ready') return
-          this.markDegraded('MCP connection closed.', new Error('MCP server connection closed.'))
-          this.scheduleRecovery('connection_closed')
+          if (!this.isCurrentGeneration(generation)) return
+          connectionError = new Error('MCP server connection closed.')
+          if (this.state === 'ready') this.markDegraded('MCP connection closed.', connectionError)
         },
         onMessage: (message) => {
           mcpServerLog('debug', this.server, 'MCP server log message.', message)
@@ -404,7 +341,7 @@ class McpServerRuntime {
         onToolsListChanged: () => {
           if (!this.isCurrentGeneration(generation)) return
           mcpServerLog('info', this.server, 'MCP server tools changed; scheduling refresh.')
-          this.scheduleRecovery('tools_changed', 0)
+          this.scheduleToolsRefresh()
         },
         beforeToolCall: ({ name, args }) => {
           if (!this.isCurrentGeneration(generation) || this.state !== 'ready') {
@@ -424,7 +361,6 @@ class McpServerRuntime {
         afterToolCall: ({ name, args, failed }) => {
           if (args && typeof args === 'object') progressOwners.delete(args)
           if (!this.isCurrentGeneration(generation)) return
-          this.lastCheckedAt = statusTime()
           mcpServerLog('debug', this.server, failed ? 'MCP tool call failed.' : 'MCP tool call completed.', { tool: name })
         }
       })
@@ -437,29 +373,30 @@ class McpServerRuntime {
         await this.closeClient(client)
         return
       }
+      if (connectionError) throw connectionError
       const catalog = { connection_key: this.configKey, tools: tools.map(cachedTool) }
       if (!await saveMcpToolCatalog(this.server.id, catalog)) throw new Error('MCP configuration changed during discovery.')
       if (!this.isCurrentGeneration(generation)) return
+      if (connectionError) throw connectionError
       this.catalog = catalog
-      this.tools = tools.map((tool) => wrapMcpTool(tool,
-        (error) => this.handleToolFailure(error, generation),
+      this.tools = tools.map((tool) => wrapMcpTool(tool, this.server.httpHeaders,
         () => {
           this.activeInvocations += 1
           return () => {
             this.activeInvocations -= 1
-            if (this.activeInvocations === 0 && this.pendingRecoveryReason) {
-              const reason = this.pendingRecoveryReason
-              this.pendingRecoveryReason = undefined
-              this.scheduleRecovery(reason, 0)
+            if (this.activeInvocations === 0) {
+              this.resumePendingStart?.()
+              this.resumePendingStart = undefined
+              if (this.pendingToolsRefresh) {
+                this.pendingToolsRefresh = false
+                this.scheduleToolsRefresh()
+              }
             }
           }
         }))
       this.toolNames = this.tools.map((tool) => tool.name)
       this.state = 'ready'
       this.lastError = undefined
-      this.recoveryAttempt = 0
-      this.nextRetryAt = undefined
-      this.lastCheckedAt = statusTime()
       mcpServerLog('info', this.server, 'MCP server runtime ready.', {
         reason,
         toolCount: this.tools.length,
@@ -472,30 +409,16 @@ class McpServerRuntime {
         toolCount: this.tools.length
       })
       this.onStatusChanged()
-      this.scheduleHealthCheck()
     } catch (error) {
       if (client) await this.closeClient(client)
       if (!this.isCurrentGeneration(generation)) return
-      this.markFailed(error, 'startup_failed')
+      this.markFailed(error)
     }
-  }
-
-  private handleToolFailure(error: unknown, generation: number): void {
-    if (!this.isCurrentGeneration(generation)) return
-    mcpServerLog('debug', this.server, 'MCP tool failed; checking the connection before recovery.', {
-      error: mcpErrorMessage(error, this.server.apiKey)
-    })
-    queueMicrotask(() => {
-      if (this.isCurrentGeneration(generation) && this.operations.size === 0) {
-        void this.checkHealth('tool_failed').catch(() => undefined)
-      }
-    })
   }
 
   private markDegraded(message: string, error: unknown): void {
     this.state = 'degraded'
-    this.lastCheckedAt = statusTime()
-    this.lastError = mcpErrorMessage(error, this.server.apiKey)
+    this.lastError = mcpErrorMessage(error, this.server.httpHeaders)
     this.tools = []
     this.toolNames = []
     mcpServerLog('warn', this.server, message, { error: this.lastError })
@@ -507,64 +430,37 @@ class McpServerRuntime {
     this.onStatusChanged()
   }
 
-  private markFailed(error: unknown, recoverReason: McpRecoverReason): void {
+  private markFailed(error: unknown): void {
     this.state = 'failed'
-    this.lastCheckedAt = statusTime()
-    this.lastError = mcpErrorMessage(error, this.server.apiKey)
+    this.lastError = mcpErrorMessage(error, this.server.httpHeaders)
     this.tools = []
     this.toolNames = []
-    mcpServerLog('warn', this.server, 'MCP server runtime failed.', { error: this.lastError, recoverReason })
+    mcpServerLog('warn', this.server, 'MCP server runtime failed.', { error: this.lastError })
     runtimeLog('warn', 'mcp', 'MCP server runtime failed.', {
       id: this.server.id,
       name: this.server.name,
-      error: this.lastError,
-      recoverReason
+      error: this.lastError
     })
     this.onStatusChanged()
-    this.scheduleRecovery(recoverReason)
   }
 
-  private scheduleHealthCheck(): void {
-    this.clearHealthTimer()
-    if (this.state !== 'ready') return
-    const delay = mcpHealthIntervalMs + Math.floor(Math.random() * mcpHealthJitterMs)
-    this.healthTimer = setTimeout(() => {
-      this.healthTimer = undefined
-      void this.checkHealth('scheduled').catch(() => undefined)
-    }, delay)
-    unrefTimer(this.healthTimer)
-  }
-
-  private scheduleRecovery(reason: McpRecoverReason, overrideDelayMs?: number): boolean {
-    if (this.state === 'stopped' || this.recoveryTimer) return false
-    if (reason !== 'tools_changed' && reason !== 'manual_maintenance') return false
-    const waitForInvocations = reason === 'tools_changed'
-    if (waitForInvocations && this.activeInvocations > 0) {
-      this.pendingRecoveryReason = reason
-      return true
+  private scheduleToolsRefresh(): void {
+    if (this.state !== 'ready' || this.refreshTimer) return
+    if (this.activeInvocations > 0) {
+      this.pendingToolsRefresh = true
+      return
     }
-    if (this.operations.size > 0 && reason === 'tools_changed') return false
-    this.clearHealthTimer()
-    this.recoveryAttempt += 1
-    const delay = overrideDelayMs ?? Math.min(mcpRecoveryMaxDelayMs, mcpRecoveryBaseDelayMs * 2 ** Math.min(this.recoveryAttempt - 1, 5))
-    this.nextRetryAt = new Date(Date.now() + delay).toISOString()
-    mcpServerLog('info', this.server, 'MCP server recovery scheduled.', {
-      reason,
-      attempt: this.recoveryAttempt,
-      delayMs: delay,
-      nextRetryAt: this.nextRetryAt
-    })
-    this.onStatusChanged()
-    this.recoveryTimer = setTimeout(() => {
-      this.recoveryTimer = undefined
-      if (waitForInvocations && this.activeInvocations > 0) {
-        this.pendingRecoveryReason = reason
+    if (this.operations.size > 0) return
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined
+      if (this.state !== 'ready') return
+      if (this.activeInvocations > 0) {
+        this.pendingToolsRefresh = true
         return
       }
-      void this.start(reason === 'tools_changed' ? 'tools_changed' : 'recovery', true).catch(() => undefined)
-    }, delay)
-    unrefTimer(this.recoveryTimer)
-    return true
+      void this.start('tools_changed').catch(() => undefined)
+    }, 0)
+    unrefTimer(this.refreshTimer)
   }
 
   private nextGeneration(): number {
@@ -576,17 +472,10 @@ class McpServerRuntime {
     return this.generation === generation && this.state !== 'stopped'
   }
 
-  private clearHealthTimer(): void {
-    if (!this.healthTimer) return
-    clearTimeout(this.healthTimer)
-    this.healthTimer = undefined
-  }
-
-  private clearRecoveryTimer(): void {
-    if (!this.recoveryTimer) return
-    clearTimeout(this.recoveryTimer)
-    this.recoveryTimer = undefined
-    this.nextRetryAt = undefined
+  private clearRefreshTimer(): void {
+    if (!this.refreshTimer) return
+    clearTimeout(this.refreshTimer)
+    this.refreshTimer = undefined
   }
 
   private trackOperation(operation: Promise<void>): Promise<void> {
@@ -711,151 +600,52 @@ class McpRuntimeManager {
   async setServerRunning(id: string, running: boolean): Promise<McpToolStatus> {
     this.assertOpen()
     const runtime = await this.enqueueMutation(async () => {
-      await this.applyCurrentConfig(false, false)
+      await this.applyCurrentConfig()
       const config = await getMcpRuntimeConfigSnapshot()
       const server = config.servers.find(item => item.id === id)
       if (!server) throw new Error(`MCP server does not exist: ${id}`)
       const runtime = this.runtimes.get(id)
       if (!runtime) throw new Error('MCP runtime is unavailable.')
       if (running) {
-        if (!runtime.isReady) void runtime.start('manual_reload')
+        if (!runtime.isReady) void runtime.start('manual_start')
       } else await runtime.stop('manual')
-      this.broadcast(false)
+      this.broadcast()
       return runtime
     })
     // Start waits for discovery and persistence, but does not block Stop's queue.
     if (running) await runtime.waitForCurrentOperation()
-    return this.enqueueMutation(async () => this.broadcast(false))
-  }
-
-  async loadFromCurrentConfig(forceReload = false): Promise<McpToolStatus> {
-    this.assertOpen()
-    const application = await this.enqueueMutation(() => this.applyCurrentConfig(forceReload))
-    if (!forceReload || application.waitFor.length === 0) return application.status
-    await this.waitForRuntimes(application.waitFor)
     return this.enqueueMutation(async () => this.broadcast())
   }
 
-  async runtimeFromCurrentConfig(forceReload = false): Promise<McpToolLoadResult> {
+  async loadFromCurrentConfig(): Promise<McpToolStatus> {
     this.assertOpen()
-    const application = await this.enqueueMutation(() => this.applyCurrentConfig(forceReload, false))
-    // Chat preparation reads persisted definitions without opening connections.
-    if (forceReload) await this.waitForRuntimes(application.waitFor)
-    return this.enqueueMutation(async () => this.aggregate())
+    return this.enqueueMutation(() => this.applyCurrentConfig())
   }
 
-  async reloadServerIndex(index: number): Promise<McpToolStatus> {
-    this.assertOpen()
-    const application = await this.enqueueMutation(async () => {
-      const config = await getMcpRuntimeConfigSnapshot()
-      if (!config.enabled) {
-        await this.stopAll('disabled')
-        return { status: this.broadcast(), runtime: undefined }
-      }
-
-      await this.reconcileServers(config.servers)
-      const server = config.servers.find((item) => item.index === index)
-      if (!server) {
-        return { status: this.broadcast(), runtime: undefined }
-      }
-
-      const runtime = this.runtimes.get(serverId(server))
-      if (!runtime) return { status: this.broadcast(), runtime: undefined }
-      runtime.updateServer(server)
-      runtime.start('manual_reload', true)
-      return { status: this.broadcast(), runtime }
-    })
-    if (!application.runtime) return application.status
-    await this.waitForRuntimes([application.runtime])
-    return this.enqueueMutation(async () => this.broadcast())
-  }
-
-  async scheduleMaintenance(): Promise<McpMaintenanceResult> {
+  async runtimeFromCurrentConfig(): Promise<McpToolLoadResult> {
     this.assertOpen()
     return this.enqueueMutation(async () => {
-      const checkedAt = statusTime()
-      const config = await getMcpRuntimeConfigSnapshot()
-      if (!config.enabled) {
-        await this.stopAll('disabled')
-        this.broadcast()
-        return { checkedAt, scheduled: false, alreadyRunning: false, reason: 'disabled' }
-      }
-
-      if (config.servers.length === 0) {
-        await this.reconcileServers([])
-        this.broadcast()
-        return { checkedAt, scheduled: false, alreadyRunning: false, reason: 'no_servers' }
-      }
-
-      await this.reconcileServers(config.servers)
-      const scheduled: Array<{ id: string; name: string }> = []
-      const alreadyRunning: Array<{ id: string; name: string }> = []
-      for (const server of config.servers) {
-        const runtime = this.runtimes.get(serverId(server))
-        if (!runtime || ['idle', 'stopped'].includes(runtime.status().state)) continue
-        if (!runtime.matches(server)) {
-          runtime.updateServer(server)
-          void runtime.start('config_changed', true)
-          scheduled.push({ id: server.id, name: server.name })
-          continue
-        }
-        runtime.updateServer(server)
-        if (runtime.scheduleMaintenance()) {
-          scheduled.push({ id: server.id, name: server.name })
-        } else {
-          alreadyRunning.push({ id: server.id, name: server.name })
-        }
-      }
-
-      runtimeLog('info', 'mcp', 'MCP server maintenance operations scheduled.', {
-        scheduled,
-        alreadyRunning
-      })
-      this.broadcast(false)
-      return {
-        checkedAt,
-        scheduled: scheduled.length > 0,
-        alreadyRunning: scheduled.length === 0 && alreadyRunning.length > 0
-      }
+      // Chat preparation reads saved definitions without opening connections.
+      await this.applyCurrentConfig()
+      return this.aggregate()
     })
   }
 
-  async pingReadyServers(): Promise<void> {
-    if (this.lifecycle !== 'open') return
-    await Promise.all(Array.from(this.runtimes.values()).filter((runtime) => runtime.isReady).map((runtime) => runtime.checkHealth('scheduled')))
-  }
+  private async applyCurrentConfig(): Promise<McpToolStatus> {
+    const config = await getMcpRuntimeConfigSnapshot()
+    if (!config.enabled) {
+      await this.stopAll('disabled')
+      return this.broadcast()
+    }
 
-  private async ensureServers(
-    servers: McpServerConfig[],
-    forceReload: boolean
-  ): Promise<McpServerRuntime[]> {
-    await this.reconcileServers(servers)
-
-    const waitFor: McpServerRuntime[] = []
-    for (const server of servers) {
+    await this.reconcileServers(config.servers)
+    for (const server of config.servers) {
       const runtime = this.runtimes.get(serverId(server))
       if (!runtime) continue
       if (!runtime.matches(server)) await runtime.stop('config_changed')
       runtime.updateServer(server)
-      if (forceReload) {
-        runtime.start('manual_reload', true)
-        waitFor.push(runtime)
-      }
-
     }
-
-    return waitFor
-  }
-
-  private async applyCurrentConfig(forceReload: boolean, logStatus = true): Promise<{ status: McpToolStatus; waitFor: McpServerRuntime[] }> {
-    const config = await getMcpRuntimeConfigSnapshot()
-    if (!config.enabled) {
-      await this.stopAll('disabled')
-      return { status: this.broadcast(logStatus), waitFor: [] }
-    }
-
-    const waitFor = await this.ensureServers(config.servers, forceReload)
-    return { status: this.broadcast(logStatus), waitFor }
+    return this.broadcast()
   }
 
   private async reconcileServers(servers: McpServerConfig[]): Promise<void> {
@@ -869,7 +659,7 @@ class McpRuntimeManager {
     for (const server of servers) {
       let runtime = this.runtimes.get(serverId(server))
       if (!runtime) {
-        runtime = new McpServerRuntime(server, () => this.broadcast(false),
+        runtime = new McpServerRuntime(server, () => this.broadcast(),
           () => this.lifecycle === 'open' && this.runtimes.get(server.id) === runtime)
         this.runtimes.set(runtime.id, runtime)
       }
@@ -902,10 +692,6 @@ class McpRuntimeManager {
     }
   }
 
-  private async waitForRuntimes(runtimes: McpServerRuntime[]): Promise<void> {
-    await Promise.all(Array.from(new Set(runtimes)).map((runtime) => runtime.waitForCurrentOperation()))
-  }
-
   private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.mutationTail.then(operation, operation)
     this.mutationTail = result.then(() => undefined, () => undefined)
@@ -921,7 +707,6 @@ class McpRuntimeManager {
   private currentStatus(): McpToolStatus {
     const result = this.aggregate()
     return {
-      checkedAt: statusTime(),
       servers: Array.from(this.runtimes.values()).map((runtime) => runtime.status()),
       loaded: result.loaded,
       errors: result.errors,
@@ -930,16 +715,9 @@ class McpRuntimeManager {
     }
   }
 
-  private broadcast(logStatus = true): McpToolStatus {
+  private broadcast(): McpToolStatus {
     const status = this.currentStatus()
-    const previousStatus = this.cachedStatus
     this.cachedStatus = status
-    if (logStatus && !(previousStatus && isEmptyMcpStatus(previousStatus) && isEmptyMcpStatus(status))) {
-      runtimeLog(status.errors.length > 0 ? 'warn' : 'info', 'mcp', 'MCP runtime status updated.', {
-        servers: status.servers,
-        toolCount: status.toolNames.length
-      })
-    }
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send('mcp:status', status)
     }
@@ -957,8 +735,8 @@ export async function reopenCachedMcpRuntime(): Promise<void> {
   await mcpRuntimeManager.reopen()
 }
 
-export async function getCachedMcpRuntime(forceReload = false): Promise<McpToolLoadResult> {
-  return mcpRuntimeManager.runtimeFromCurrentConfig(forceReload)
+export async function getCachedMcpRuntime(): Promise<McpToolLoadResult> {
+  return mcpRuntimeManager.runtimeFromCurrentConfig()
 }
 
 /** Read available definitions without connecting, waiting, or changing servers. */
@@ -966,16 +744,8 @@ export function getLoadedMcpRuntime(): McpToolLoadResult {
   return mcpRuntimeManager.currentTools()
 }
 
-export async function loadMcpRuntimeForCurrentConfig(forceReload = false): Promise<McpToolStatus> {
-  return mcpRuntimeManager.loadFromCurrentConfig(forceReload)
-}
-
-export async function reloadMcpRuntimeForServer(index: number): Promise<McpToolStatus> {
-  return mcpRuntimeManager.reloadServerIndex(index)
-}
-
-export async function pingAndReloadFailedMcpServers(): Promise<McpMaintenanceResult> {
-  return mcpRuntimeManager.scheduleMaintenance()
+export async function loadMcpRuntimeForCurrentConfig(): Promise<McpToolStatus> {
+  return mcpRuntimeManager.loadFromCurrentConfig()
 }
 
 export function getCachedMcpStatus(): McpToolStatus | null {

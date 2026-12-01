@@ -16,9 +16,9 @@ it('edits global references, clears missing entries, without per-item modes', as
   const changed = vi.fn(), openDirectory = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('gale', { files: { openDirectory } })
   function Harness() {
-    const [value, setValue] = useState<SubagentSelection>({ mode: 'custom', names: ['missing', 'disabled'] })
+    const [value, setValue] = useState<SubagentSelection>({ mode: 'custom', ids: ['missing', 'disabled'] })
     return <SubagentSelectionEditor value={value} disabled={false}
-      definitions={[{ name: 'researcher', directory: '/agents/researcher', description: 'Research documents', systemPrompt: 'Research.', enabled: true }, { name: 'disabled', description: 'Custom use.', systemPrompt: 'Complete task.', enabled: false }]}
+      definitions={[{ id: 'researcher', name: 'researcher', directory: '/agents/researcher', description: 'Research documents', systemPrompt: 'Research.', enabled: true }, { id: 'disabled', name: 'disabled', description: 'Custom use.', systemPrompt: 'Complete task.', enabled: false }]}
       onChange={(next) => { setValue(next); changed(next) }} />
   }
   render(<Harness />)
@@ -40,6 +40,6 @@ it('edits global references, clears missing entries, without per-item modes', as
   expect(screen.queryByRole('checkbox', { name: 'missing' })).not.toBeInTheDocument()
   expect(screen.queryByRole('searchbox')).toBeNull()
   await user.click(toggle('researcher'))
-  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', names: ['disabled', 'researcher'] })
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', ids: ['disabled', 'researcher'] })
   expect(screen.getAllByRole('radiogroup')).toHaveLength(1)
 })

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   toolGroupOrder,
@@ -22,7 +22,7 @@ interface ToolsSettingsProps {
   plugins: PluginSummary[]
   pluginError?: string
   customTools: ToolPackage[]
-  onConfigChange(config: AppConfigSnapshot): void
+  onConfigChange: Dispatch<SetStateAction<AppConfigSnapshot | undefined>>
   mcpServers: McpServerConfigDetail[]
   mcpStatus: McpToolStatus | undefined
   runtimeToolStatus: RuntimeToolStatus | undefined

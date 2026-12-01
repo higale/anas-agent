@@ -17,7 +17,7 @@ Deliver a working tool package for the requested operation. This Skill targets A
 
 Read [references/tool-format.md](references/tool-format.md) before writing or changing a manifest or command. It describes package fields, argument handling, environment, results, and activation.
 
-For a simple Python tool, adapt [assets/python-tool/TOOL.json](assets/python-tool/TOOL.json) and [assets/python-tool/scripts/run.py](assets/python-tool/scripts/run.py). They form a runnable text-normalization example, not a required business design. Give a new tool its own stable ID, descriptive name, description, schema, and implementation. Use an existing interpreter or program when that better fits the operation.
+For a simple Python tool, adapt [assets/python-tool/TOOL.json](assets/python-tool/TOOL.json) and [assets/python-tool/scripts/run.py](assets/python-tool/scripts/run.py). They form a runnable text-normalization example, not a required business design. Give a new tool a unique callable name, description, schema, and implementation. Use an existing interpreter or program when that better fits the operation.
 
 Keep the schema and script consistent. Describe when the model should call the tool, what each argument means, and which paths must be absolute. Put complex logic in the script: `command` is literal argument syntax, not a Shell command line. Preserve exactly one standalone `{{args}}` argument.
 

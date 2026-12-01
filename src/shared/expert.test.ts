@@ -1,3 +1,4 @@
+import { directoryReference } from '../test/resourceFixtures'
 import { describe, expect, it } from 'vitest'
 import { emptyExpertCapabilities, expertSelection, expertSelected, validateExpert, serializeExpert, unionCapabilities, effectiveExpertConfiguration } from './expert'
 import { parseRunConfiguration, serializeRunConfiguration } from './agentCapabilities'
@@ -26,7 +27,7 @@ describe('expert configuration', () => {
     const entry = { id: 'reader', name: 'reader', description: 'Read sources', enabled: false, capabilities: emptyExpertCapabilities() }
     expect(validateExpert([entry])[0][field] ?? []).toEqual([])
     expect(serializeExpert([entry])[0]).not.toHaveProperty(storedField)
-    for (const directories of [[], ['/shared/resources', '/team/resources']]) {
+    for (const directories of [[], ['/shared/resources', '/team/resources'].map(directoryReference)]) {
       const item = { ...entry, [field]: directories }
       const [stored] = serializeExpert([item])
       expect(stored).toMatchObject({ [storedField]: directories })
@@ -35,12 +36,12 @@ describe('expert configuration', () => {
     }
     for (const directories of [null, 'resources', [''], [42]]) {
       expect(() => validateExpert([{ ...entry, [field]: directories }])).toThrow()
-      expect(() => validateExpert([{ ...serializeExpert([entry])[0], [storedField]: directories }], true)).toThrow()
+      expect(validateExpert([{ ...serializeExpert([entry])[0], [storedField]: directories }], true)[0][field]).toEqual([])
     }
   })
   it('preserves independent skill and tool references when serializing the same expert', () => {
     const entry = { id: 'reader', name: 'reader', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities(),
-      skillDirectories: ['/team/skills'], toolDirectories: ['/team/tools'] }
+      skillDirectories: [directoryReference('/team/skills')], toolDirectories: [directoryReference('/team/tools')] }
     expect(validateExpert(serializeExpert([entry]), true)).toEqual([entry])
     expect(validateExpert(serializeExpert([{ ...entry, toolDirectories: [] }]), true)[0]).toMatchObject({ skillDirectories: entry.skillDirectories, toolDirectories: [] })
   })
@@ -61,47 +62,45 @@ describe('expert configuration', () => {
   it('round trips frozen expert skill sources with optional defaults and rejects malformed scopes', () => {
     const base = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }
     expect(parseRunConfiguration(serializeRunConfiguration(base))).toEqual(base)
-    const configuration = { ...base, expertSkillSources: [{ id: 'reader', directories: ['/frozen/skills'] }] }
+    const configuration = { ...base, expertSkillSources: [{ id: 'reader', directories: [directoryReference('/frozen/skills')] }] }
     const stored = serializeRunConfiguration(configuration)
     expect(stored.expert_skill_sources).toEqual(configuration.expertSkillSources)
     expect(stored).not.toHaveProperty('expertSkillSources')
     expect(parseRunConfiguration(stored)).toEqual(configuration)
     expect(parseRunConfiguration(serializeRunConfiguration({ ...base, expertSkillSources: [] }))).toMatchObject({ expertSkillSources: [] })
     for (const expertSkillSources of [null, {}, [{ id: '', directories: [] }], [{ id: 'reader', directories: 'skills' }],
-      [{ id: 'reader', directories: [''] }], [{ id: 'reader', directories: [42] }], [{ id: 'reader', directories: [] }, { id: 'reader', directories: [] }]]) {
-      expect(() => serializeRunConfiguration({ ...base, expertSkillSources } as never)).toThrow(/expert skill sources/)
-      expect(() => parseRunConfiguration({ ...serializeRunConfiguration(base), expert_skill_sources: expertSkillSources })).toThrow(/expert skill sources/)
+      [{ id: 'reader', directories: [42] }], [{ id: 'reader', directories: [] }, { id: 'reader', directories: [] }]]) {
+      expect(() => serializeRunConfiguration({ ...base, expertSkillSources } as never)).toThrow()
+      if (Array.isArray(expertSkillSources) && expertSkillSources.length === 1 && expertSkillSources[0].id === 'reader') {
+        expect(parseRunConfiguration({ ...serializeRunConfiguration(base), expert_skill_sources: expertSkillSources }).expertSkillSources?.[0].directories).toEqual([])
+      } else expect(() => parseRunConfiguration({ ...serializeRunConfiguration(base), expert_skill_sources: expertSkillSources })).toThrow()
     }
   })
   it('activates only loaded skill sources in frozen catalog order and leaves source configurations unchanged', () => {
     const configuration = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }
     const base = { ...configuration, expert: [
       { id: 'reader', name: 'reader', description: 'Read files', configuration: { ...configuration,
-        expertSkillSources: [{ id: 'shared', directories: ['/first/skills', '/shared/skills'] }] } },
+        expertSkillSources: [{ id: 'shared', directories: [directoryReference('/first/skills'), directoryReference('/shared/skills')] }] } },
       { id: 'planner', name: 'planner', description: 'Plan work', configuration: { ...configuration,
-        expertSkillSources: [{ id: 'shared', directories: ['/shared/skills', '/second/skills'] }, { id: 'planner', directories: ['/planner/skills'] }] } }
+        expertSkillSources: [{ id: 'shared', directories: [directoryReference('/shared/skills'), directoryReference('/second/skills')] }, { id: 'planner', directories: [directoryReference('/planner/skills')] }] } }
     ] }
     const original = structuredClone(base)
     expect(effectiveExpertConfiguration(base, [])).not.toHaveProperty('expertSkillSources')
     const loaded = effectiveExpertConfiguration(base, ['planner', 'reader', 'planner'])
     expect(loaded.expertSkillSources).toEqual([
-      { id: 'shared', directories: ['/first/skills', '/shared/skills', '/second/skills'] }, { id: 'planner', directories: ['/planner/skills'] }
+      { id: 'shared', directories: [directoryReference('/first/skills'), directoryReference('/shared/skills'), directoryReference('/second/skills')] }, { id: 'planner', directories: [directoryReference('/planner/skills')] }
     ])
     expect(effectiveExpertConfiguration(base, ['reader', 'planner'])).toEqual(loaded)
     expect(base).toEqual(original)
   })
-  it('uses subagent name rules and rejects duplicate names independently of identities', () => {
-    const item = { id: 'internal-reader', name: 'research', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities() }
-    for (const name of ['', 'space name', '_leading', '-leading', '中文', 'Research', 'two--hyphens', 'trailing-', 'a'.repeat(65), null, 42]) {
-      expect(() => validateExpert([{ ...item, name }])).toThrow()
-    }
-    for (const name of ['0', 'research-v2', 'a'.repeat(64)]) expect(validateExpert([{ ...item, name }])[0].name).toBe(name)
-    const second = { ...item, id: 'another-reader' }
-    expect(() => validateExpert([item, second])).toThrow(/unique/)
+  it('uses public IDs for references and allows duplicate display names', () => {
+    const item = { id: 'research', name: '资料研究', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities() }
+    expect(validateExpert([item, { ...item, id: 'another' }])).toHaveLength(2)
+    expect(() => validateExpert([item, { ...item, id: 'RESEARCH' }])).toThrow(/unique/)
+    for (const name of ['', 'a'.repeat(101), null, 42]) expect(() => validateExpert([{ ...item, name }])).toThrow()
+    for (const id of ['space id', '../research', 'con', 'a'.repeat(65)]) expect(() => validateExpert([{ ...item, id }])).toThrow()
     const base = { capabilities: item.capabilities, customTools: [], codingMode: false }
-    const configuration = { ...base, expert: [item, second].map(({ capabilities: _capabilities, enabled: _enabled, ...entry }) => ({ ...entry, configuration: base })) }
-    expect(() => serializeRunConfiguration(configuration)).toThrow(/expert catalog/)
-    expect(() => serializeRunConfiguration({ ...base, expert: [{ ...configuration.expert[0], name: 'invalid name' }] })).toThrow(/expert catalog/)
+    expect(serializeRunConfiguration({ ...base, expert: [{ ...item, configuration: base }, { ...item, id: 'another', configuration: base }] }).expert).toHaveLength(2)
   })
   it('unions overlapping tools and MCP selections while preserving the baseline', () => {
     const base = emptyExpertCapabilities(), extra = emptyExpertCapabilities()
@@ -121,14 +120,14 @@ describe('expert configuration', () => {
   it('keeps baseline tool identity and resolves duplicate additions independently of parallel completion order', () => {
     const tool = (id: string, name: string) => ({ id, name, description: 'Tool', inputSchema: { type: 'object' }, command: 'node tool.js', timeoutSeconds: 15, interactive: false })
     const configuration = (customTools: ReturnType<typeof tool>[]) => ({ capabilities: { ...emptyExpertCapabilities(), customTools: { entries: customTools.map(item => item.id), project: false } }, customTools, codingMode: false })
-    const baseline = tool('baseline', 'existing'), first = tool('first', 'extra')
+    const baseline = tool('user:existing', 'existing'), first = tool('expert:first:tool:package:extra', 'extra')
     const base = { ...configuration([baseline]), expert: [
-      { id: 'first', name: 'first', description: 'First', configuration: configuration([first, tool('override', 'existing')]) },
-      { id: 'second', name: 'second', description: 'Second', configuration: configuration([tool('second', 'extra')]) }
+      { id: 'first', name: 'first', description: 'First', configuration: configuration([first, tool('expert:first:tool:package:existing', 'existing')]) },
+      { id: 'second', name: 'second', description: 'Second', configuration: configuration([tool('expert:second:tool:package:extra', 'extra')]) }
     ] }
     const forward = effectiveExpertConfiguration(base, ['first', 'second'])
     expect(forward.customTools).toEqual([baseline, first])
-    expect(forward.capabilities.customTools.entries).toEqual(['baseline', 'first'])
+    expect(forward.capabilities.customTools.entries).toEqual([baseline.id, first.id])
     expect(effectiveExpertConfiguration(base, ['second', 'first'])).toEqual(forward)
     expect(base.customTools).toEqual([baseline])
   })

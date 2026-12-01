@@ -1,3 +1,4 @@
+import { isResourceId } from '@shared/resourceIdentity'
 import { ToolInputError } from '../../runtime/errors'
 import { randomUUID } from 'node:crypto'
 import { defineContentTool, type ToolDefinition } from '../../runtime/toolDefinition'
@@ -172,9 +173,9 @@ export interface SubagentToolOptions {
 }
 
 export function subagentToolDefinitions(options: SubagentToolOptions): ToolDefinition[] {
-  const names = options.subagents.map((subagent) => subagent.name)
+  const names = options.subagents.map((subagent) => subagent.id)
   const choices = options.subagents
-    .map((subagent) => `- ${subagent.name}: ${subagent.description}`)
+    .map((subagent) => `- ${subagent.id} (${subagent.name}): ${subagent.description}`)
     .join('\n') || '- No subagents are currently configured for new launches.'
   const requireRuntime = (): SubagentToolRuntime => {
     if (!options.runtime) throw new Error('Subagent runtime is unavailable.')
@@ -187,15 +188,15 @@ export function subagentToolDefinitions(options: SubagentToolOptions): ToolDefin
       description: `Start one configured subagent in an independent background run and return its subagent_id immediately. Use wait_subagent when its result is required. Run subagents in parallel only for independent work; do not assign overlapping writes to the same files. Available subagents:\n${choices}`,
       inputSchema: z.object({
         agent: z.string().trim().regex(
-          /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-        ).max(64).describe(
-          `Configured subagent to start. Currently available: ${names.join(', ') || 'none'}.`
+          /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/
+        ).max(64).refine(isResourceId).describe(
+          `Public ID of the configured subagent to start. Currently available: ${names.join(', ') || 'none'}.`
         ),
         description: z.string().trim().min(1).describe('Complete, self-contained instruction for the subagent.')
       }),
       execute: async (input) => {
         const configured = options.subagents.find(
-          (subagent) => subagent.name === input.agent
+          (subagent) => subagent.id === input.agent
         )
         const identity = {
           subagentId: currentAgentToolEffectArtifactId('subagent') ?? randomUUID(),

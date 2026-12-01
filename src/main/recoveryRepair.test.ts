@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import settings from '../../data/config/settings.json'
 import subagents from '../../data/config/subagents.json'
 import models from '../../data/config/models.json'
+import tools from '../../data/config/tools.json'
 import capabilities from '../../data/config/capabilities.json'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
 import { resettableConfigFiles } from '@shared/recovery'
@@ -31,6 +32,27 @@ async function fixture() {
 }
 
 describe('field-level recovery', () => {
+  it('exposes damaged subagent transactions and preserves their files before clearing the startup blocker', async () => {
+    const { root, data } = await fixture()
+    const stage = join(data, 'subagents', '.transaction')
+    await mkdir(join(stage, 'previous'), { recursive: true })
+    await writeFile(join(stage, 'transaction.json'), '{damaged')
+    await writeFile(join(stage, 'previous', 'retained.txt'), 'retained Agent files')
+    const config = await readFile(join(data, 'config', 'subagents.json'), 'utf8')
+    const plan = await inspectRecoveryRepair(data)
+    expect(plan.files.find(file => file.name === 'subagents/.transaction')).toMatchObject({ path: stage, repairableFields: ['subagents/.transaction'] })
+    await expect(repairRecoveryData(data, 'subagents/.transaction', async () => { throw new Error('Preservation failed') })).rejects.toThrow('Preservation failed')
+    expect(await readFile(join(stage, 'previous', 'retained.txt'), 'utf8')).toBe('retained Agent files')
+    const result = await repairRecoveryData(data, 'subagents/.transaction', () => preserveRecoveryData(data, join(root, 'preserved')))
+    expect(result.readyToRestart).toBe(true)
+    expect(await readFile(join(result.preservationPath!, 'data/subagents/.transaction/previous/retained.txt'), 'utf8')).toBe('retained Agent files')
+    expect(await readFile(join(result.preservationPath!, 'data/subagents/.transaction/transaction.json'), 'utf8')).toBe('{damaged')
+    expect(await readFile(join(data, 'config', 'subagents.json'), 'utf8')).toBe(config)
+    expect((await inspectRecoveryRepair(data)).files.find(file => file.name === 'subagents/.transaction')?.repairableFields).toEqual([])
+    const { readSubagentPackages } = await import('./subagentPackages')
+    expect((await readSubagentPackages(data)).map(agent => agent.id)).toEqual(['general-purpose'])
+  })
+
   it('exposes damaged expert transactions and preserves them before clearing the startup blocker', async () => {
     const { root, data } = await fixture()
     const stage = join(data, 'experts', '.transaction')
@@ -52,6 +74,13 @@ describe('field-level recovery', () => {
     const repaired = repairDocument('experts.json', { version: 0, order: ['reader'], disabled: ['reader'], external_directories: 'invalid' })
     expect(repaired.value).toMatchObject({ version: 0, order: ['reader'], disabled: ['reader'], external_directories: [] })
     expect(repairDocument('experts.json', repaired.value).fields).toEqual([])
+  })
+  it.each(['subagents.json', 'experts.json', 'skills.json', 'tools.json'] as const)('does not require repair or rewrite for ignored old references in %s', file => {
+    const value = { ...(file === 'tools.json' ? tools : {}), version: file === 'subagents.json' ? 1 : 0, order: ['con', 'reader'], disabled: ['con', 'reader'], availability: {},
+      external_directories: [{ id: 'x'.repeat(65), name: 'Old source', path: '/unused' }] }
+    const result = repairDocument(file, value)
+    expect(result.fields).toEqual([])
+    expect(result.value).toEqual(value)
   })
   it('repairs an invalid project emoji without losing valid emoji or project settings', () => {
     const project = { id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Keep project', pinned: false, collapsed: true,
@@ -95,7 +124,7 @@ describe('field-level recovery', () => {
   it('salvages MCP discovery metadata without losing server connections or valid tool choices', () => {
     const tool = { name: 'mcp__alpha__lookup', description: 'Look up', input_schema: { type: 'object' } }
     const server = { id: 'alpha', name: 'Alpha', enabled: true, type: 'http', url: 'https://example.test/mcp',
-      timeout_ms: 30000, args: [], env: {}, disabled_tools: [tool.name, 'another', false, '', tool.name],
+      args: [], env: {}, disabled_tools: [tool.name, 'another', false, '', tool.name],
       tool_catalog: { connection_key: 'a'.repeat(64), tools: [null, tool, { ...tool, name: 'bad', input_schema: null }, tool] } }
     const original = { version: 0, mcp_servers: [server] }
     const repaired = repairDocument('mcp_servers.json', original)
@@ -109,6 +138,32 @@ describe('field-level recovery', () => {
       tool_catalog: { ...server.tool_catalog, connection_key: 'broken' } }] })
     expect((noIdentity.value.mcp_servers as Record<string, unknown>[])[0]).not.toHaveProperty('tool_catalog')
     expect((noIdentity.value.mcp_servers as Record<string, unknown>[])[0]).toMatchObject({ id: 'alpha', url: server.url, enabled: true })
+  })
+
+  it('repairs invalid MCP deadlines independently and leaves missing optional fields absent', () => {
+    const server = { id: 'alpha', type: 'stdio', command: 'node', enabled: false, args: [], env: {} }
+    const missing = { version: 0, mcp_servers: [server] }
+    expect(repairDocument('mcp_servers.json', missing)).toMatchObject({ value: missing, fields: [] })
+    const original = { ...missing, mcp_servers: [{ ...server, startup_timeout_sec: 0, tool_timeout_sec: 120 },
+      { ...server, id: 'beta', startup_timeout_sec: 0.5, tool_timeout_sec: 'bad' }] }
+    const repaired = repairDocument('mcp_servers.json', original)
+    expect(repaired.value.mcp_servers).toEqual([
+      { ...original.mcp_servers[0], startup_timeout_sec: 10 },
+      { ...original.mcp_servers[1], tool_timeout_sec: 60 }
+    ])
+    expect(repaired.fields).toHaveLength(2)
+    expect(original.mcp_servers[0].startup_timeout_sec).toBe(0)
+    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
+  })
+
+  it('salvages valid HTTP headers without guessing damaged credentials or rewriting valid configuration', () => {
+    const raw = { version: 0, mcp_servers: [{ id: 'alpha', type: 'http', url: 'https://example.test/mcp',
+      enabled: false, args: [], env: {}, http_headers: { Authorization: 'Bearer token==', 'X-Empty': '', 'Bad Name': 'bad', 'X-Number': 42 } }] }
+    const repaired = repairDocument('mcp_servers.json', raw)
+    expect(repaired.value.mcp_servers).toEqual([{ ...raw.mcp_servers[0], http_headers: { authorization: 'Bearer token==', 'x-empty': '' } }])
+    expect(repaired.fields).toEqual(['mcp_servers.json: mcp_servers[0].http_headers'])
+    expect(raw.mcp_servers[0].http_headers).toHaveProperty('Bad Name')
+    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
   })
 
   it.each([undefined, 1, 99])('rescues input history version %s without pruning, reordering, or changing pinned entries', async version => {
@@ -336,7 +391,7 @@ describe('field-level recovery', () => {
   it.each(['projects.json'])('preserves valid off choices and repairs only invalid capability fields in %s', (file) => {
     const selection = { ...structuredClone(capabilities),
       skills: { mode: 'off', project: true, entries: [{ id: 'user:kept', shortcut: false, model: true }] },
-      subagents: { mode: 'off', names: ['web-researcher'] }, workspace: false }
+      subagents: { mode: 'off', ids: ['web-researcher'] }, workspace: false }
     const project = { id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Keep project', pinned: false, collapsed: true,
       createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z', sourceFolders: ['/keep/path'],
       prompt: 'Keep prompt', coding_mode: true, advanced_settings: true, restrict_subagents: true, capabilities: selection }
@@ -386,14 +441,14 @@ describe('field-level recovery', () => {
   it('restores invalid selection lists to their defaults while preserving valid modes and other selections', () => {
     const raw: any = structuredClone(capabilities)
     raw.skills = { mode: 'off', project: true, entries: [{ id: 'broken', shortcut: false }] }
-    raw.subagents = { mode: 'custom', names: [42] }
+    raw.subagents = { mode: 'custom', ids: [42] }
     raw.custom_tools = { mode: 'custom', project: true, entries: ['user:keep'] }
     raw.tool_mode = 'selected'
     raw.tools = [null]
     const repaired = repairScope(raw)
     expect(repaired.value).toEqual({ ...raw, tools: [],
       skills: { ...raw.skills, entries: capabilities.skills.entries },
-      subagents: { ...raw.subagents, names: capabilities.subagents.names } })
+      subagents: { ...raw.subagents, ids: capabilities.subagents.ids } })
     expect(repaired.fields).toHaveLength(3)
   })
 

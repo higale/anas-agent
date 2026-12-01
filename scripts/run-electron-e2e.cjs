@@ -1,3 +1,4 @@
+const { verifyResourceIdentity } = require('./electron-resource-identity.cjs')
 const { verifyMcp } = require('./electron-mcp.cjs')
 const { panelPage } = require('./electron-panel-helpers.cjs')
 const { verifyBackgroundMemory } = require('./electron-memory.cjs')
@@ -362,13 +363,13 @@ async function verifyApplication(electronApplication, verifyRestart = false) {
 async function verifySkillSourceLayout(electronApplication) {
   await electronApplication.evaluate(({ ipcMain }) => {
     const roots = ['system', 'user', 'project'].map((kind) => ({
-      id: kind, kind, name: `${kind} directory`, shortcutAlias: kind,
+      id: kind, kind, name: `${kind} directory`,
       path: `/skills/${kind}`, removable: false, available: true
     }))
     const skills = roots.map((root) => ({
       id: `${root.id}:search`, rootId: root.id, name: `${root.id}-search`, description: 'Search skill',
       modelAvailable: true, userAvailable: true, linked: false, dirPath: `${root.path}/search`,
-      relativePath: 'search', source: root.kind, rootName: root.name, shortcutAlias: root.shortcutAlias
+      relativePath: 'search', source: root.kind, rootName: root.name
     }))
     ipcMain.removeHandler('skills:get')
     ipcMain.handle('skills:get', (_event, projectId) => ({
@@ -1197,6 +1198,10 @@ async function main() {
   }
   if (process.argv.includes('--project-appearance-only')) {
     await verifyProjectAppearance(launchApplication)
+    return
+  }
+  if (process.argv.includes('--resource-identity-only')) {
+    await verifyResourceIdentity(launchApplication)
     return
   }
   if (process.argv.includes('--expert-only')) {

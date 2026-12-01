@@ -1,7 +1,9 @@
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
+import { mcpTimeoutSeconds } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
+import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
 import { compressionPromptError } from '@shared/summaryPrompt'
 import { requireDataVersion } from '@shared/dataVersion'
 import { UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN } from '@shared/uiPreferences'
@@ -36,6 +38,7 @@ import { validateExecutionStorageDirectory } from './executionStorageValidation'
 import { normalizeExpertPackageSettings } from '@shared/expertPackages'
 import expertDefaults from '../../data/config/experts.json'
 import { packageExists, repairExpertTransaction } from './expertPackages'
+import { repairSubagentTransaction } from './subagentPackages'
 
 const { version: _projectDefaultsVersion, ...projectDefaults } = projectDefaultsDocument
 type RecordValue = Record<string, unknown>
@@ -138,10 +141,10 @@ class Repair {
 
 function validateConfig(file: string, value: RecordValue): void {
   requireDataVersion(value, file === 'subagents.json' ? 1 : 0, file)
-  if (file === 'subagents.json') { normalizeSubagentPackageSettings(value); return }
-  if (file === 'experts.json') { normalizeExpertPackageSettings(value); return }
-  if (file === 'skills.json') { normalizeSkillsConfig(value); return }
-  if (file === 'tools.json') { normalizeToolSettings(value); return }
+  if (file === 'subagents.json') { normalizeSubagentPackageSettings(value, true); return }
+  if (file === 'experts.json') { normalizeExpertPackageSettings(value, true); return }
+  if (file === 'skills.json') { normalizeSkillsConfig(value, true); return }
+  if (file === 'tools.json') { normalizeToolSettings(value, true); return }
   const raw: RawAppConfig = {
     settings: structuredClone(settingsDefaults) as RawAppConfig['settings'], providers: [], subagents: [], mcp_servers: []
   }
@@ -211,9 +214,9 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       repair.number(value.speech_reply as RecordValue, 'speed', 0.25, 4, settingsDefaults.speech_reply.speed, 'speech_reply', false)
     } else if (file === 'subagents.json') {
       if ('subagents' in value) throw new Error('Subagent array configuration is no longer supported. Create or import Agent packages; the original configuration is retained.')
-      repair.validated(value, templates[file] as RecordValue, normalizeSubagentPackageSettings)
+      repair.validated(value, templates[file] as RecordValue, value => normalizeSubagentPackageSettings(value, true))
     } else if (file === 'experts.json') {
-      repair.validated(value, expertDefaults, normalizeExpertPackageSettings)
+      repair.validated(value, expertDefaults, value => normalizeExpertPackageSettings(value, true))
     } else if (file === 'models.json') {
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
         const path = `providers[${index}]`
@@ -246,8 +249,21 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     } else if (file === 'mcp_servers.json') {
       for (const [index, server] of repair.list(value.mcp_servers, 'mcp_servers').entries()) {
         const path = `mcp_servers[${index}]`
-        repair.fill(server, { enabled: false, timeout_ms: 30000, args: [], env: {} }, path)
-        repair.number(server, 'timeout_ms', 0, Number.MAX_SAFE_INTEGER, 30000, path)
+        repair.fill(server, { enabled: false, args: [], env: {} }, path)
+        for (const field of ['startup_timeout_sec', 'tool_timeout_sec'] as const) {
+          try { mcpTimeoutSeconds(server[field], field) }
+          catch { repair.replace(server, field, mcpTimeoutSeconds(undefined, field), `${path}.${field}`) }
+        }
+        try { normalizeMcpHttpHeaders(server.http_headers) } catch {
+          const headers = new Map<string, string>()
+          for (const [name, value] of Object.entries(isObject(server.http_headers) ? server.http_headers : {})) {
+            try {
+              const [entry] = Object.entries(normalizeMcpHttpHeaders({ [name]: value }))
+              if (!headers.has(entry[0])) headers.set(...entry)
+            } catch { /* Preserve invalid entries in the recovery copy. */ }
+          }
+          repair.replace(server, 'http_headers', Object.fromEntries(headers), `${path}.http_headers`)
+        }
         try { parseMcpToolCatalog(server.tool_catalog) } catch {
           const raw = isObject(server.tool_catalog) ? server.tool_catalog : {}
           let catalog: ReturnType<typeof parseMcpToolCatalog>
@@ -330,15 +346,15 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
   const documents = new Map<string, RecordValue>()
   for (const file of [...resettableConfigFiles, 'projects.json', ...recoverableAuxiliaryFiles] as const) {
     const auxiliary = recoverableAuxiliaryFiles.includes(file as typeof recoverableAuxiliaryFiles[number])
-    const path = file === 'experts/.transaction' ? join(root, 'experts', '.transaction')
+    const path = file === 'experts/.transaction' || file === 'subagents/.transaction' ? join(root, file)
       : file === 'config/assets/avatar-transform.json' ? join(root, 'config', 'assets')
       : file === 'projects.json' ? getProjectStoreFile(root)
         : file === 'input_history.json' ? getInputHistoryFile(root) : join(root, 'config', file)
     const status: RecoveryFileStatus = { name: file, path, repairableFields: [] }
     plan.files.push(status)
     try {
-      if (file === 'experts/.transaction') {
-        if (await packageExists(path)) status.repairableFields = ['experts/.transaction']
+      if (file === 'experts/.transaction' || file === 'subagents/.transaction') {
+        if (await packageExists(path)) status.repairableFields = [file]
         continue
       }
       if (file === 'config/assets/avatar-transform.json') {
@@ -394,6 +410,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
 export async function repairRecoveryData(dataDir: string, file: RecoveryFile, preserve: () => Promise<string>): Promise<RecoveryRepairResult> {
   requireRecoveryFile(file)
   if (file === 'experts/.transaction') return repairExpertTransaction(await realpath(dataDir), preserve)
+  if (file === 'subagents/.transaction') return repairSubagentTransaction(await realpath(dataDir), preserve)
   if (file === 'config/assets/avatar-transform.json') return repairAvatarData(await realpath(dataDir), preserve)
   const plan = await inspectRecoveryRepair(dataDir)
   const candidates = plan.candidates.filter((candidate) => candidate.file === file)

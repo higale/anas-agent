@@ -33,7 +33,7 @@ function toolCall(id: string, name: string, args: Record<string, unknown>): Exec
 function child(generation = 'child-generation-1'): SubagentProcessSnapshot {
   return { call: { id: '11111111-1111-8111-8111-111111111111', ownerThreadId: 'parent', parentThreadId: 'parent', parentRunId: 'parent-run',
     childThreadId: 'child', childRunId: 'child-run', agentName: 'fixture', description: 'Child task', status: 'interrupted', createdAt: '', updatedAt: '',
-    config: { index: 0, name: 'fixture', enabled: true, builtIn: false, description: '', systemPrompt: '', capabilities: structuredClone(defaultCapabilities) } },
+    config: { index: 0, id: 'fixture', name: 'fixture', enabled: true, builtIn: false, description: '', systemPrompt: '', capabilities: structuredClone(defaultCapabilities) } },
     modelRounds: 1, toolCalls: 2, activeTools: [], approvalGeneration: generation,
     interrupts: ['write_file', 'delete_file'].map((name, index) => ({ id: `${generation}:${index}`, approvalGeneration: generation,
       value: { actionRequests: [{ name, args: { path: `file-${index}` }, description: `Approve ${name}` }],

@@ -83,7 +83,7 @@ export interface ContentServices {
   mcp: Pick<GaleApi['mcp'], 'status' | 'onStatus'>
   preferences: import('./preferenceMemory').PreferenceMemoryApi
   app: Pick<GaleApi['app'], 'readHelp' | 'openExternalUrl'>
-  files: Pick<GaleApi['files'], 'showItemInFolder' | 'readFileIcon' | 'readAttachmentPreview'>
+  files: Pick<GaleApi['files'], 'showItemInFolder' | 'readFileIcon' | 'readAttachmentPreview' | 'saveImage'>
   agent: Pick<AgentApi, 'changes' | 'activities' | 'processes' | 'onEvent'> & { threads: Pick<AgentApi['threads'], 'get'> }
 }
 export interface PanelContentState extends PanelWindowState {

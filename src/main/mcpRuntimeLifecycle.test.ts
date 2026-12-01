@@ -1,3 +1,5 @@
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { mcpConfigKey } from './config/mcpServerConfigMapper'
 import type { McpToolCatalog } from '@shared/mcpCatalog'
 import { defineContentTool } from '../runtime/toolDefinition'
@@ -7,8 +9,9 @@ import type { McpRuntimeConfigSnapshot, McpServerConfig } from './config/appConf
 const server: McpServerConfig = {
   index: 0,
   name: 'Alpha',
+  httpHeaders: {},
   enabled: true,
-  timeoutMs: 1000,
+  startupTimeoutSec: 1, toolTimeoutSec: 1,
   type: 'stdio',
   id: 'alpha',
   command: 'alpha-server',
@@ -47,15 +50,14 @@ interface Harness {
 let activeService: McpRuntimeService | undefined
 
 async function loadHarness(
-  initializeImplementation?: () => Promise<unknown[]>,
-  pingImplementation?: () => Promise<void>
+  initializeImplementation?: () => Promise<unknown[]>
 ): Promise<Harness> {
   vi.resetModules()
   executeMcpMock.mockReset().mockResolvedValue('pong')
   let config: McpRuntimeConfigSnapshot = { enabled: true, servers: [server] }
   const initialize = vi.fn(initializeImplementation ?? (async () => ([mcpTool])))
   const closeClient = vi.fn(async () => {})
-  const ping = vi.fn(pingImplementation ?? (async () => {}))
+  const ping = vi.fn(async () => {})
   const clients: Harness['clients'] = []
   let connectionSnapshotForServer: typeof import('./mcpTools').mcpConnectionSnapshotForServer | undefined
   const createClient = vi.fn((clientServer: McpServerConfig, _hooks: unknown) => {
@@ -92,8 +94,7 @@ async function loadHarness(
     connectionSnapshotForServer = actual.mcpConnectionSnapshotForServer
     return {
       ...actual,
-      createMcpClientForServer: createClient,
-      mcpErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error)
+      createMcpClientForServer: createClient
     }
   })
   vi.doMock('./runtimeLogger', () => ({
@@ -136,7 +137,201 @@ function withCatalog(): McpServerConfig {
     description: mcpTool.description, input_schema: mcpTool.inputSchema as Record<string, unknown> }] } }
 }
 
+async function startRuntime(harness: Harness) {
+  for (const server of harness.getConfig().servers) await harness.service.setMcpServerRunning(server.id, true)
+  return harness.service.getCachedMcpRuntime()
+}
+
 describe('MCP runtime lifecycle', () => {
+  it.each([404, 204, 200])('reconnects a terminal SSE stream response %s only on the next call without replay', async status => {
+    let stream: ServerResponse | undefined, session = '', starts = 0, unavailable = false, expireNextCall = false
+    const methods: string[] = []
+    const remote = createServer((request, response) => {
+      void (async () => {
+        if (request.method === 'GET') {
+          if (unavailable) { response.writeHead(status, { 'content-type': 'text/plain' }).end('Session expired'); return }
+          session = String(++starts)
+          stream = response
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.write(`retry: 10\nevent: endpoint\ndata: /messages?session=${session}\n\n`)
+          return
+        }
+        let body = ''
+        for await (const chunk of request) body += chunk
+        const message = JSON.parse(body)
+        methods.push(message.method)
+        if (message.method === 'tools/call' && expireNextCall) {
+          expireNextCall = false
+          unavailable = true
+          session = ''
+          response.writeHead(404).end('Session expired')
+          stream?.end()
+          return
+        }
+        if (!session || !request.url?.includes(`session=${session}`)) { response.writeHead(404).end('Session expired'); return }
+        response.writeHead(202).end()
+        if (message.id === undefined) return
+        const result = message.method === 'initialize'
+          ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'sse-fixture', version: '1' } }
+          : message.method === 'tools/list' ? { tools: [{ name: 'lookup', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: 'found' }] }
+        stream?.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n\n`)
+      })().catch(error => { response.writeHead(500).end(String(error)) })
+    })
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
+    const harness = await loadHarness()
+    try {
+      const actual = await vi.importActual<typeof import('./mcpTools')>('./mcpTools')
+      harness.createClient.mockImplementation(actual.createMcpClientForServer)
+      harness.setConfig({ enabled: true, servers: [{ ...server, type: 'sse', command: undefined,
+        url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/sse` }] })
+      const runtime = await startRuntime(harness)
+      expect(await runtime.tools[0].execute({}, {})).toMatchObject({ content: 'found' })
+      expireNextCall = true
+      await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('Session expired')
+      await vi.waitFor(() => expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded'))
+      expect(starts).toBe(1)
+      expect(methods.filter(method => method === 'tools/call')).toHaveLength(2)
+      unavailable = false
+      expect(await runtime.tools[0].execute({}, {})).toMatchObject({ content: 'found' })
+      expect(starts).toBe(2)
+      expect(methods.filter(method => method === 'initialize')).toHaveLength(2)
+      expect(methods.filter(method => method === 'tools/call')).toHaveLength(3)
+      expect(methods).not.toContain('ping')
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+    } finally {
+      await harness.service.closeCachedMcpRuntime()
+      remote.closeAllConnections()
+      await new Promise<void>(resolve => remote.close(() => resolve()))
+    }
+  })
+
+  it('leaves a recoverable SSE stream reconnect to the SDK without replacing the session', async () => {
+    let stream: ServerResponse | undefined, streams = 0
+    const methods: string[] = []
+    const remote = createServer((request, response) => {
+      void (async () => {
+        if (request.method === 'GET') {
+          streams += 1
+          stream = response
+          response.writeHead(200, { 'content-type': 'text/event-stream' })
+          response.write('retry: 10\nevent: endpoint\ndata: /messages?session=stable\n\n')
+          return
+        }
+        let body = ''
+        for await (const chunk of request) body += chunk
+        const message = JSON.parse(body)
+        methods.push(message.method)
+        response.writeHead(202).end()
+        if (message.id === undefined) return
+        const result = message.method === 'initialize'
+          ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'sse-fixture', version: '1' } }
+          : message.method === 'tools/list' ? { tools: [{ name: 'lookup', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: 'found' }] }
+        stream?.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: message.id, result })}\n\n`)
+      })().catch(error => { response.writeHead(500).end(String(error)) })
+    })
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
+    const harness = await loadHarness()
+    try {
+      const actual = await vi.importActual<typeof import('./mcpTools')>('./mcpTools')
+      harness.createClient.mockImplementation(actual.createMcpClientForServer)
+      harness.setConfig({ enabled: true, servers: [{ ...server, type: 'sse', command: undefined,
+        url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/sse` }] })
+      const runtime = await startRuntime(harness)
+      stream?.end()
+      await vi.waitFor(() => expect(streams).toBe(2))
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+      expect(await runtime.tools[0].execute({}, {})).toMatchObject({ content: 'found' })
+      expect(harness.createClient).toHaveBeenCalledOnce()
+      expect(methods.filter(method => method === 'initialize')).toHaveLength(1)
+      expect(methods.filter(method => method === 'tools/call')).toHaveLength(1)
+      expect(methods).not.toContain('ping')
+    } finally {
+      await harness.service.closeCachedMcpRuntime()
+      remote.closeAllConnections()
+      await new Promise<void>(resolve => remote.close(() => resolve()))
+    }
+  })
+
+  it('reconnects an expired HTTP session on the next call without probes or replaying the failed call', async () => {
+    let session = '', starts = 0
+    const methods: string[] = []
+    const remote = createServer((request, response) => {
+      void (async () => {
+        if (request.method !== 'POST') { response.writeHead(405).end(); return }
+        let body = ''
+        for await (const chunk of request) body += chunk
+        const input = JSON.parse(body)
+        methods.push(input.method)
+        if (input.id === undefined) { response.writeHead(202).end(); return }
+        let result: unknown
+        if (input.method === 'initialize') {
+          session = `session-${++starts}`
+          response.setHeader('mcp-session-id', session)
+          result = { protocolVersion: input.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+        } else if (!session || request.headers['mcp-session-id'] !== session) {
+          response.writeHead(404).end('MCP session expired')
+          return
+        } else if (input.method === 'tools/list') {
+          result = { tools: [{ name: 'lookup', inputSchema: { type: 'object', properties: {} } }] }
+        } else {
+          result = { content: [{ type: 'text', text: 'found' }] }
+        }
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: input.id, result }))
+      })().catch(error => { response.writeHead(500).end(String(error)) })
+    })
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
+    const harness = await loadHarness()
+    try {
+      const actual = await vi.importActual<typeof import('./mcpTools')>('./mcpTools')
+      harness.createClient.mockImplementation(actual.createMcpClientForServer)
+      harness.setConfig({ enabled: true, servers: [{ index: 0, id: 'alpha', name: 'Alpha', httpHeaders: {}, enabled: true, type: 'http',
+        args: [], env: {}, startupTimeoutSec: 1, toolTimeoutSec: 1, url: `http://127.0.0.1:${(remote.address() as AddressInfo).port}/mcp` }] })
+      const runtime = await startRuntime(harness)
+      session = ''
+      await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('MCP session expired')
+      expect(starts).toBe(1)
+      expect(methods.filter(method => method === 'tools/call')).toHaveLength(1)
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded')
+      const result = await runtime.tools[0].execute({}, {})
+      expect(JSON.stringify(result.content)).toContain('found')
+      expect(starts).toBe(2)
+      expect(methods.filter(method => method === 'tools/call')).toHaveLength(2)
+      expect(methods).not.toContain('ping')
+    } finally {
+      await harness.service.closeCachedMcpRuntime()
+      remote.closeAllConnections()
+      await new Promise<void>((resolve, reject) => remote.close(error => error ? reject(error) : resolve()))
+    }
+  })
+
+  it('coalesces SSE error and close signals and ignores stale callbacks after replacement or stop', async () => {
+    const harness = await loadHarness()
+    const runtime = await startRuntime(harness)
+    const { SseError } = await import('@modelcontextprotocol/sdk/client/sse.js')
+    const failure = { serverName: 'alpha', error: new SseError(404, 'Session expired', {} as ConstructorParameters<typeof SseError>[2]) }
+    type Hooks = { onConnectionError(event: typeof failure): void; onConnectionClosed(): void }
+    const old = harness.createClient.mock.calls[0][1] as Hooks
+    old.onConnectionError(failure)
+    old.onConnectionClosed()
+    expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded')
+    expect(harness.createClient).toHaveBeenCalledOnce()
+    await runtime.tools[0].execute({}, {})
+    expect(harness.createClient).toHaveBeenCalledTimes(2)
+    old.onConnectionError(failure)
+    old.onConnectionClosed()
+    expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+    const current = harness.createClient.mock.calls[1][1] as Hooks
+    await harness.service.setMcpServerRunning('alpha', false)
+    current.onConnectionError(failure)
+    current.onConnectionClosed()
+    expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('stopped')
+    expect(harness.createClient).toHaveBeenCalledTimes(2)
+    expect(executeMcpMock).toHaveBeenCalledOnce()
+  })
+
   it('hydrates saved tools without starting on application or conversation startup', async () => {
     const harness = await loadHarness()
     harness.setConfig({ enabled: true, servers: [withCatalog()] })
@@ -152,12 +347,74 @@ describe('MCP runtime lifecycle', () => {
     expect(executeMcpMock).toHaveBeenCalledOnce()
   })
 
+  it.each(['discovery', 'catalog_save'])('does not publish a ready connection closed during %s', async phase => {
+    const harness = await loadHarness()
+    harness.setConfig({ enabled: true, servers: [withCatalog()] })
+    const disconnect = () => {
+      const hooks = harness.createClient.mock.calls[0][1] as { onConnectionClosed(): void }
+      hooks.onConnectionClosed()
+    }
+    if (phase === 'discovery') harness.initialize.mockImplementationOnce(async () => { disconnect(); return [mcpTool] })
+    else harness.saveCatalog.mockImplementationOnce(async () => { disconnect(); return true })
+
+    const status = await harness.service.setMcpServerRunning('alpha', true)
+    expect(status.servers[0]).toMatchObject({ state: 'failed', lastError: 'MCP server connection closed.' })
+    expect(status.toolNames).toEqual([mcpTool.name])
+    expect(harness.closeClient).toHaveBeenCalledOnce()
+    expect(harness.initialize).toHaveBeenCalledOnce()
+    const runtime = await harness.service.getCachedMcpRuntime()
+    await runtime.tools[0].execute({}, {})
+    expect(harness.initialize).toHaveBeenCalledTimes(2)
+    expect(executeMcpMock).toHaveBeenCalledOnce()
+    expect(harness.ping).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('waits for in-flight calls before replacing an expired session and permits stopping (stop: %s)', async stop => {
+    const harness = await loadHarness()
+    const runtime = await startRuntime(harness)
+    const { StreamableHTTPError } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+    const hooks = harness.createClient.mock.calls[0][1] as { onConnectionError(failure: { serverName: string; error: Error }): void }
+    let finish!: (value: string) => void
+    executeMcpMock.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
+    const active = runtime.tools[0].execute({}, {})
+    await vi.waitFor(() => expect(executeMcpMock).toHaveBeenCalledOnce())
+    try {
+      executeMcpMock.mockImplementationOnce(async () => {
+        const error = new StreamableHTTPError(404, 'Session expired')
+        hooks.onConnectionError({ serverName: 'Alpha', error })
+        throw error
+      })
+      await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('Session expired')
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded')
+      const progress = vi.fn()
+      const { withToolExecution } = await import('./agent/toolExecutionContext')
+      const control = { callId: 'expired-session-retry', signal: new AbortController().signal, markRunning: vi.fn(), markLocalCommit: vi.fn(),
+        markUncertain: vi.fn(), progress: vi.fn(), output: progress, setOutcome: vi.fn() }
+      const retry = withToolExecution(control, false, () => runtime.tools[0].execute({}, {}))
+      const result = stop ? expect(retry).rejects.toThrow('MCP 启动失败') : expect(retry).resolves.toMatchObject({ content: 'pong' })
+      await vi.waitFor(() => expect(progress).toHaveBeenCalled())
+      expect(harness.closeClient).not.toHaveBeenCalled()
+      expect(harness.initialize).toHaveBeenCalledOnce()
+      if (stop) {
+        await harness.service.setMcpServerRunning('alpha', false)
+        await result
+        expect(harness.initialize).toHaveBeenCalledOnce()
+      }
+      finish('first call completed')
+      expect(await active).toMatchObject({ content: 'first call completed' })
+      await result
+      expect(harness.initialize).toHaveBeenCalledTimes(stop ? 1 : 2)
+      expect(executeMcpMock).toHaveBeenCalledTimes(stop ? 2 : 3)
+      expect(harness.ping).not.toHaveBeenCalled()
+    } finally { finish('done'); await active }
+  })
+
   it('reopens restored data with saved definitions and no automatic connections', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     await harness.service.closeCachedMcpRuntime()
     await harness.service.reopenCachedMcpRuntime()
-    const status = await harness.service.loadMcpRuntimeForCurrentConfig(false)
+    const status = await harness.service.loadMcpRuntimeForCurrentConfig()
     expect(status.servers[0]).toMatchObject({ state: 'idle', toolCount: 1 })
     expect(harness.createClient).toHaveBeenCalledOnce()
     expect((await harness.service.getCachedMcpRuntime()).tools).toHaveLength(1)
@@ -244,14 +501,14 @@ describe('MCP runtime lifecycle', () => {
     expect(harness.closeClient).not.toHaveBeenCalled()
     await harness.service.setMcpServerRunning('alpha', false)
     expect(harness.service.getCachedMcpStatus()?.servers[0]).toMatchObject({ state: 'stopped', toolCount: 1 })
-    await harness.service.reloadMcpRuntimeForServer(0)
+    await harness.service.setMcpServerRunning('alpha', true)
     expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
     expect(harness.saveCatalog).toHaveBeenCalledTimes(2)
   })
 
   it('changes model availability without changing the connection when a running server is disabled or enabled', async () => {
     const harness = await loadHarness()
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
     harness.setConfig({ enabled: true, servers: [{ ...harness.getConfig().servers[0], enabled: false }] })
     expect((await harness.service.getCachedMcpRuntime()).tools).toEqual([])
     await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('disabled')
@@ -283,7 +540,7 @@ describe('MCP runtime lifecycle', () => {
 
   it('does not reconnect or invalidate the catalog for rename and reorder', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     harness.setConfig({ enabled: true, servers: [{ ...harness.getConfig().servers[0], name: 'Renamed', index: 2 }] })
     const status = await harness.service.loadMcpRuntimeForCurrentConfig()
     expect(status.servers[0]).toMatchObject({ id: 'alpha', name: 'Renamed', index: 2, state: 'ready', toolCount: 1 })
@@ -333,7 +590,7 @@ describe('MCP runtime lifecycle', () => {
 
   it('blocks new effects after disconnect and replaces the session without replaying a tool', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     const hooks = harness.createClient.mock.calls[0][1] as {
       onConnectionClosed(): void
       beforeToolCall(info: { name: string; args: object }): void
@@ -344,7 +601,8 @@ describe('MCP runtime lifecycle', () => {
     expect(() => harness.toolEffectScope.runWithCurrentAgentToolEffect({ arm }, () =>
       hooks.beforeToolCall({ name: 'publish', args: {} }))).toThrow('runtime changed')
     expect(arm).not.toHaveBeenCalled()
-    await harness.service.loadMcpRuntimeForCurrentConfig(true)
+    await harness.service.setMcpServerRunning('alpha', false)
+    await startRuntime(harness)
     expect(harness.createClient).toHaveBeenCalledTimes(2)
     expect(harness.clients[0].close).toHaveBeenCalledOnce()
     expect(executeMcpMock.mock.calls.length).toBe(callsBefore)
@@ -353,7 +611,7 @@ describe('MCP runtime lifecycle', () => {
 
   it('routes equal-argument progress to the invocation that owns the exact args object', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     const { withToolExecution } = await import('./agent/toolExecutionContext')
     const hooks = harness.createClient.mock.calls[0][1] as {
       beforeToolCall(info: { name: string; args: object }): void
@@ -379,7 +637,7 @@ describe('MCP runtime lifecycle', () => {
 
   it('distinguishes a confirmed MCP isError result from a transport failure', async () => {
     const harness = await loadHarness()
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
     const { withToolExecution } = await import('./agent/toolExecutionContext')
     const control = { callId: 'mcp-error-fixture', signal: new AbortController().signal, markRunning: vi.fn(), markLocalCommit: vi.fn(), markUncertain: vi.fn(),
       progress: vi.fn(), output: vi.fn(), setOutcome: vi.fn() }
@@ -391,9 +649,41 @@ describe('MCP runtime lifecycle', () => {
     expect(harness.closeClient).not.toHaveBeenCalled()
   })
 
+  it.each(['server', 'transport'] as const)('redacts %s errors without changing whether remote failure is confirmed', async source => {
+    const harness = await loadHarness()
+    const { mcpToolDefinitions } = await vi.importActual<typeof import('./mcpTools')>('./mcpTools')
+    const credential = 'mcp-header-canary'
+    const message = `Request failed for ${credential}`
+    const callTool = vi.fn(async () => {
+      if (source === 'transport') throw new Error(message)
+      return { isError: true, content: [{ type: 'text', text: message }] }
+    })
+    const client = { callTool, readResource: vi.fn() } as unknown as Parameters<typeof mcpToolDefinitions>[1]
+    const httpHeaders = { authorization: `Bearer ${credential}` }
+    const native = mcpToolDefinitions('alpha', client, [{ name: 'ping', inputSchema: { type: 'object' } }])
+    harness.initialize.mockResolvedValue(native)
+    harness.setConfig({ enabled: true, servers: [{ ...server, type: 'http', url: 'https://example.test/mcp', httpHeaders }] })
+    const runtime = await startRuntime(harness)
+    const { withToolExecution } = await import('./agent/toolExecutionContext')
+    const control = { callId: 'mcp-redaction-fixture', signal: new AbortController().signal, markRunning: vi.fn(), markLocalCommit: vi.fn(), markUncertain: vi.fn(),
+      progress: vi.fn(), output: vi.fn(), setOutcome: vi.fn() }
+    const error = await Promise.resolve(withToolExecution(control, false, () => runtime.tools[0].execute({}, {}))).catch(error => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toContain('Request failed for [credential]')
+    expect(error.stack).not.toContain(credential)
+    expect(JSON.stringify(error)).not.toContain(credential)
+    expect(callTool).toHaveBeenCalledOnce()
+    if (source === 'server') expect(control.setOutcome).toHaveBeenCalledExactlyOnceWith({ remote_failure_confirmed: true })
+    else expect(control.setOutcome).not.toHaveBeenCalled()
+    expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+    const original = new Error('Unrelated connection failure')
+    callTool.mockRejectedValueOnce(original)
+    await expect(runtime.tools[0].execute({}, {})).rejects.toBe(original)
+  })
+
   it('does not reconnect for a normal tool error on a healthy connection', async () => {
     const harness = await loadHarness()
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
     executeMcpMock.mockRejectedValueOnce(new Error('application error'))
     await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('application error')
     await harness.service.getCachedMcpRuntime()
@@ -402,15 +692,14 @@ describe('MCP runtime lifecycle', () => {
     expect(harness.clients).toHaveLength(1)
   })
 
-  it('does not probe a busy connection or reconnect when its tool is cancelled', async () => {
+  it('does not reconnect when a tool is cancelled', async () => {
     const harness = await loadHarness()
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
     let finish!: (value: string) => void
     const done = new Promise<string>((resolve) => { finish = resolve })
     executeMcpMock.mockImplementationOnce(() => done)
     const active = runtime.tools[0].execute({}, {})
-      await vi.waitFor(() => expect(executeMcpMock).toHaveBeenCalled())
-    await runtime.ping()
+    await vi.waitFor(() => expect(executeMcpMock).toHaveBeenCalled())
     expect(harness.ping).not.toHaveBeenCalled()
     expect(harness.closeClient).not.toHaveBeenCalled()
     finish('done')
@@ -426,7 +715,7 @@ describe('MCP runtime lifecycle', () => {
     vi.useFakeTimers()
     try {
       const harness = await loadHarness()
-      const runtime = await harness.service.getCachedMcpRuntime(true)
+      const runtime = await startRuntime(harness)
       const hooks = harness.createClient.mock.calls[0][1] as { onToolsListChanged(): void }
       let finish!: (value: string) => void
       const done = new Promise<string>((resolve) => { finish = resolve })
@@ -444,71 +733,55 @@ describe('MCP runtime lifecycle', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('does not degrade a connection when a tool starts while an earlier ping is pending', async () => {
+  it('does not probe idle, busy or failed calls, and reconnects a closed connection only on demand', async () => {
     vi.useFakeTimers()
-    let finish!: (value: string) => void
+    let finish: ((value: string) => void) | undefined
     try {
-      let rejectPing!: (reason: Error) => void
-      const ping = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectPing = reject }))
-      const harness = await loadHarness(undefined, ping)
-      const runtime = await harness.service.getCachedMcpRuntime(true)
-      const probing = runtime.ping()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(ping).toHaveBeenCalledOnce()
-
-      executeMcpMock.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve }))
+      const harness = await loadHarness()
+      const runtime = await startRuntime(harness)
+      const hooks = harness.createClient.mock.calls[0][1] as {
+        onConnectionClosed(): void
+        onConnectionError(failure: { serverName: string; error: Error }): void
+      }
+      await vi.advanceTimersByTimeAsync(300_000)
+      executeMcpMock.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve }))
       const active = runtime.tools[0].execute({}, {})
-      await vi.waitFor(() => expect(executeMcpMock).toHaveBeenCalled())
-      rejectPing(new Error('Ping timed out while a tool was running'))
-      await probing
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+      await vi.waitFor(() => expect(executeMcpMock).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(300_000)
       expect(harness.closeClient).not.toHaveBeenCalled()
-
-      finish('done')
+      finish?.('done')
       await active
-      ping.mockImplementationOnce(async () => {})
-      await runtime.ping()
+      executeMcpMock.mockRejectedValueOnce(new Error('application error'))
+      await expect(runtime.tools[0].execute({}, {})).rejects.toThrow('application error')
+      hooks.onConnectionError({ serverName: 'Alpha', error: new Error('Protocol error') })
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('ready')
+      expect(harness.ping).not.toHaveBeenCalled()
       expect(harness.clients).toHaveLength(1)
+      expect(harness.initialize).toHaveBeenCalledOnce()
+
+      hooks.onConnectionClosed()
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded')
+      expect((await harness.service.getCachedMcpRuntime()).tools).toHaveLength(1)
+      expect(harness.clients).toHaveLength(1)
+      expect(harness.ping).not.toHaveBeenCalled()
+      expect(executeMcpMock).toHaveBeenCalledTimes(2)
+      await runtime.tools[0].execute({}, {})
+      expect(harness.clients).toHaveLength(2)
+      expect(executeMcpMock).toHaveBeenCalledTimes(3)
     } finally {
       finish?.('done')
       vi.useRealTimers()
     }
   })
 
-  it('keeps the catalog after a failed health check and reconnects only on demand', async () => {
-    const harness = await loadHarness(undefined, async () => { throw new Error('Temporary ping failure') })
-    const runtime = await harness.service.getCachedMcpRuntime(true)
-    await runtime.ping()
-    expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('degraded')
-    expect((await harness.service.getCachedMcpRuntime()).tools).toHaveLength(1)
-    expect(harness.clients).toHaveLength(1)
-    await runtime.tools[0].execute({}, {})
-    expect(harness.clients).toHaveLength(2)
-  })
-
-  it('reconnects an unreachable running server after one manual refresh, but does not retry a failed restart automatically', async () => {
-    vi.useFakeTimers()
-    try {
-      const harness = await loadHarness(undefined, async () => { throw new Error('Ping failed') })
-      await harness.service.setMcpServerRunning('alpha', true)
-      harness.initialize.mockRejectedValueOnce(new Error('Restart failed'))
-      expect(await harness.service.pingAndReloadFailedMcpServers()).toMatchObject({ scheduled: true })
-      await vi.advanceTimersByTimeAsync(10)
-      expect(harness.initialize).toHaveBeenCalledTimes(2)
-      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('failed')
-      expect(harness.service.getCachedMcpStatus()?.tools).toHaveLength(1)
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(harness.initialize).toHaveBeenCalledTimes(2)
-    } finally { vi.useRealTimers() }
-  })
-
-  it('still closes an explicitly disabled server while automatic recovery is waiting for a call', async () => {
+  it('still closes a disabled runtime while a tools-list refresh waits for a call', async () => {
     vi.useFakeTimers()
     let finish!: (value: string) => void
     try {
       const harness = await loadHarness()
-      const runtime = await harness.service.getCachedMcpRuntime(true)
+      const runtime = await startRuntime(harness)
       const hooks = harness.createClient.mock.calls[0][1] as { onToolsListChanged(): void }
       executeMcpMock.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve }))
       const active = runtime.tools[0].execute({}, {})
@@ -516,7 +789,7 @@ describe('MCP runtime lifecycle', () => {
       hooks.onToolsListChanged()
 
       harness.setConfig({ enabled: false, servers: [] })
-      await harness.service.loadMcpRuntimeForCurrentConfig(false)
+      await harness.service.loadMcpRuntimeForCurrentConfig()
       expect(harness.closeClient).toHaveBeenCalledOnce()
       finish('done')
       await active
@@ -532,7 +805,7 @@ describe('MCP runtime lifecycle', () => {
     const harness = await loadHarness()
     harness.setConfig({ enabled: false, servers: [] })
 
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
 
     expect(runtime.tools).toEqual([])
     expect(runtime.loaded).toEqual([])
@@ -540,26 +813,25 @@ describe('MCP runtime lifecycle', () => {
     expect(harness.service.getCachedMcpStatus()?.servers).toEqual([])
   })
 
-  it('does not repeat logs for an unchanged empty status', async () => {
+  it.each([false, true])('reads cached status without logging a routine snapshot (catalog: %s)', async (hasCatalog) => {
     const harness = await loadHarness()
-    harness.setConfig({ enabled: true, servers: [] })
+    harness.setConfig({ enabled: true, servers: hasCatalog ? [withCatalog()] : [] })
 
-    await harness.service.loadMcpRuntimeForCurrentConfig(false)
-    await harness.service.loadMcpRuntimeForCurrentConfig(false)
+    await harness.service.loadMcpRuntimeForCurrentConfig()
+    const status = await harness.service.loadMcpRuntimeForCurrentConfig()
+    const runtime = await harness.service.getCachedMcpRuntime()
 
-    expect(harness.runtimeLog).toHaveBeenCalledTimes(1)
-    expect(harness.runtimeLog).toHaveBeenCalledWith(
-      'info',
-      'mcp',
-      'MCP runtime status updated.',
-      { servers: [], toolCount: 0 }
-    )
+    expect(status.toolNames).toEqual(hasCatalog ? [mcpTool.name] : [])
+    expect(harness.service.getCachedMcpStatus()).toEqual(status)
+    expect(runtime.tools).toHaveLength(hasCatalog ? 1 : 0)
+    expect(harness.createClient).not.toHaveBeenCalled()
+    expect(harness.runtimeLog).not.toHaveBeenCalled()
   })
 
   it('loads tools from the current atomic configuration snapshot', async () => {
     const harness = await loadHarness()
 
-    const runtime = await harness.service.getCachedMcpRuntime(true)
+    const runtime = await startRuntime(harness)
 
     expect(runtime.errors).toEqual([])
     expect(runtime.tools.map((tool) => tool.name)).toEqual(['mcp_alpha_ping'])
@@ -570,7 +842,7 @@ describe('MCP runtime lifecycle', () => {
 
   it('arms the journal from the MCP hook immediately before a remote tool call', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     const hooks = harness.createClient.mock.calls[0]?.[1] as {
       beforeToolCall(input: { name: string; args: Record<string, unknown> }): void
     }
@@ -627,8 +899,8 @@ describe('MCP runtime lifecycle', () => {
         url: 'https://first.example.test/mcp'
       }]
     })
-    await harness.service.loadMcpRuntimeForCurrentConfig(false)
-    await harness.service.getCachedMcpRuntime(true)
+    await harness.service.loadMcpRuntimeForCurrentConfig()
+    await startRuntime(harness)
     invokeHook(0)
 
     harness.setConfig({
@@ -640,8 +912,8 @@ describe('MCP runtime lifecycle', () => {
         url: 'https://second.example.test/mcp'
       }]
     })
-    await harness.service.loadMcpRuntimeForCurrentConfig(false)
-    await harness.service.getCachedMcpRuntime(true)
+    await harness.service.loadMcpRuntimeForCurrentConfig()
+    await startRuntime(harness)
     invokeHook(1)
 
     expect(effects).toHaveLength(2)
@@ -671,14 +943,15 @@ describe('MCP runtime lifecycle', () => {
         }))
       }
 
-      await harness.service.getCachedMcpRuntime(true)
+      await startRuntime(harness)
       const firstHooks = harness.createClient.mock.calls[0]?.[1] as {
         beforeToolCall(input: { name: string; args: Record<string, unknown> }): void
       }
       invokeHook(firstHooks)
 
       process.env[inheritedEnvKey] = 'second-runtime'
-      await harness.service.loadMcpRuntimeForCurrentConfig(true)
+      await harness.service.setMcpServerRunning('alpha', false)
+      await startRuntime(harness)
       const secondHooks = harness.createClient.mock.calls[1]?.[1] as {
         beforeToolCall(input: { name: string; args: Record<string, unknown> }): void
       }
@@ -699,8 +972,8 @@ describe('MCP runtime lifecycle', () => {
   it('reconciles an unchanged configuration without restarting its client', async () => {
     const harness = await loadHarness()
 
-    await harness.service.getCachedMcpRuntime(true)
-    await harness.service.loadMcpRuntimeForCurrentConfig(false)
+    await startRuntime(harness)
+    await harness.service.loadMcpRuntimeForCurrentConfig()
 
     expect(harness.createClient).toHaveBeenCalledTimes(1)
     expect(harness.initialize).toHaveBeenCalledTimes(1)
@@ -710,7 +983,7 @@ describe('MCP runtime lifecycle', () => {
     let release!: (tools: unknown[]) => void
     const pending = new Promise<unknown[]>(resolve => { release = resolve })
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     harness.initialize.mockImplementationOnce(() => pending)
     harness.setConfig({ enabled: true, servers: [harness.getConfig().servers[0], { ...server, id: 'beta', index: 1, name: 'Beta' }] })
     try {
@@ -734,14 +1007,14 @@ describe('MCP runtime lifecycle', () => {
     let release!: (tools: unknown[]) => void
     const pending = new Promise<unknown[]>(resolve => { release = resolve })
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     harness.initialize.mockImplementationOnce(() => pending)
     const hooks = harness.createClient.mock.calls[0][1] as { onConnectionClosed(): void }
     try {
       hooks.onConnectionClosed()
-      await harness.service.pingAndReloadFailedMcpServers()
+      void harness.service.setMcpServerRunning('alpha', true)
       await vi.waitFor(() => expect(harness.initialize).toHaveBeenCalledTimes(2))
-      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('recovering')
+      expect(harness.service.getCachedMcpStatus()?.servers[0].state).toBe('starting')
       const reading = harness.service.getCachedMcpRuntime()
       let returned = false
       void reading.then(() => { returned = true })
@@ -760,12 +1033,12 @@ describe('MCP runtime lifecycle', () => {
     })
     const harness = await loadHarness(() => initialization)
 
-    const loading = harness.service.getCachedMcpRuntime(true)
+    const loading = startRuntime(harness)
     await vi.waitFor(() => expect(harness.initialize).toHaveBeenCalledTimes(1))
 
     try {
       harness.setConfig({ enabled: false, servers: [] })
-      const disabling = harness.service.loadMcpRuntimeForCurrentConfig(false)
+      const disabling = harness.service.loadMcpRuntimeForCurrentConfig()
       let disabled = false
       void disabling.then(() => { disabled = true })
       await vi.waitFor(() => expect(harness.closeClient).toHaveBeenCalled())
@@ -784,72 +1057,39 @@ describe('MCP runtime lifecycle', () => {
     }
   })
 
-  it('drains every overlapping forced start before shutdown completes', async () => {
-    const resolvers: Array<(value: unknown[]) => void> = []
-    const harness = await loadHarness(() => new Promise((resolve) => {
-      resolvers.push(resolve)
-    }))
-
-    const firstLoad = harness.service.getCachedMcpRuntime(true)
-    await vi.waitFor(() => expect(harness.initialize).toHaveBeenCalledTimes(1))
-    const forcedLoad = harness.service.loadMcpRuntimeForCurrentConfig(true)
-    await vi.waitFor(() => expect(harness.initialize).toHaveBeenCalledTimes(2))
-
+  it('drains a shared manual start before shutdown completes', async () => {
+    let release!: (value: unknown[]) => void
+    const harness = await loadHarness(() => new Promise(resolve => { release = resolve }))
+    const first = harness.service.setMcpServerRunning('alpha', true)
+    await vi.waitFor(() => expect(harness.initialize).toHaveBeenCalledOnce())
+    const second = harness.service.setMcpServerRunning('alpha', true)
     let stopped = false
-    const shutdown = harness.service.closeCachedMcpRuntime().then(() => {
-      stopped = true
-    })
+    const shutdown = harness.service.closeCachedMcpRuntime().then(() => { stopped = true })
     await vi.waitFor(() => expect(harness.closeClient).toHaveBeenCalled())
-
-    resolvers[1]?.([mcpTool])
-    await Promise.resolve()
     expect(stopped).toBe(false)
-
-    resolvers[0]?.([mcpTool])
-    await Promise.all([firstLoad, forcedLoad, shutdown])
-    expect(stopped).toBe(true)
+    release([mcpTool])
+    await Promise.all([first, second, shutdown])
+    expect(harness.initialize).toHaveBeenCalledOnce()
     expect(harness.service.getCachedMcpStatus()?.servers).toEqual([])
-  })
-
-  it('tracks an in-flight health probe as shutdown work and closes its session again afterwards', async () => {
-    let releaseHealthCheck: (() => void) | undefined
-    const harness = await loadHarness(undefined, () => new Promise((resolve) => {
-      releaseHealthCheck = resolve
-    }))
-    const runtime = await harness.service.getCachedMcpRuntime(true)
-
-    const healthCheck = runtime.ping()
-    await vi.waitFor(() => expect(harness.ping).toHaveBeenCalledTimes(1))
-    let stopped = false
-    const shutdown = harness.service.closeCachedMcpRuntime().then(() => {
-      stopped = true
-    })
-    await vi.waitFor(() => expect(harness.closeClient).toHaveBeenCalledTimes(1))
-    expect(stopped).toBe(false)
-
-    releaseHealthCheck?.()
-    await Promise.all([healthCheck, shutdown])
-    expect(stopped).toBe(true)
-    expect(harness.closeClient.mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 
   it('does not let an older reopen race reopen a newer shutdown', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     await harness.service.closeCachedMcpRuntime()
 
     const reopening = harness.service.reopenCachedMcpRuntime()
     const closing = harness.service.closeCachedMcpRuntime()
     await Promise.all([reopening, closing])
 
-    await expect(harness.service.loadMcpRuntimeForCurrentConfig(false)).rejects.toThrow(
+    await expect(harness.service.loadMcpRuntimeForCurrentConfig()).rejects.toThrow(
       'MCP runtime is unavailable'
     )
   })
 
   it('retains a client whose close failed so shutdown can be retried', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     harness.closeClient
       .mockRejectedValueOnce(new Error('first close failed'))
       .mockRejectedValueOnce(new Error('retry within stop failed'))
@@ -861,14 +1101,16 @@ describe('MCP runtime lifecycle', () => {
     expect(harness.service.getCachedMcpStatus()?.servers).toEqual([])
   })
 
-  it('retains a stale client whose close failed during a forced reload', async () => {
+  it('retains a stale client whose close failed during a tools-list refresh', async () => {
     const harness = await loadHarness()
-    await harness.service.getCachedMcpRuntime(true)
+    await startRuntime(harness)
     const staleClient = harness.clients[0]
     expect(staleClient).toBeDefined()
     staleClient!.close.mockRejectedValueOnce(new Error('reload close failed'))
 
-    await harness.service.loadMcpRuntimeForCurrentConfig(true)
+    const hooks = harness.createClient.mock.calls[0][1] as { onToolsListChanged(): void }
+    hooks.onToolsListChanged()
+    await vi.waitFor(() => expect(harness.clients).toHaveLength(2))
     expect(harness.clients).toHaveLength(2)
     expect(staleClient!.close).toHaveBeenCalledTimes(1)
 

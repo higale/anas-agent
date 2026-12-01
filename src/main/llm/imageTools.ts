@@ -42,7 +42,7 @@ async function readImage(path: string, signal?: AbortSignal) {
 }
 
 export function imageToolDefinitions(options: { primaryFolder: string; signal?: AbortSignal }): ToolDefinition[] {
-  const read = async (paths: string[]): Promise<ToolResult> => {
+  const read = async (paths: string[], labelImages: boolean): Promise<ToolResult> => {
     const signal = currentToolExecution()?.signal ?? options.signal
     const content: ImageToolContent[] = []
     let total = 0
@@ -52,15 +52,15 @@ export function imageToolDefinitions(options: { primaryFolder: string; signal?: 
       let path = requestedPath
       try {
         path = resolveWorkspacePath(requestedPath, options.primaryFolder)
-        const { bytes, ...info } = await readImage(path, signal)
+        const { bytes, mimeType } = await readImage(path, signal)
         if (total + bytes.length > maxBatchBytes) throw new Error('batch image data exceeds 16 MiB; request fewer images')
         total += bytes.length
-        content.push({ type: 'text', text: JSON.stringify({ ok: true, path, ...info }) },
-          { type: 'image', mimeType: info.mimeType, data: bytes.toString('base64') })
+        if (labelImages) content.push({ type: 'text', text: path })
+        content.push({ type: 'image', mimeType, data: bytes.toString('base64') })
       } catch (error) {
         signal?.throwIfAborted()
         failed = true
-        content.push({ type: 'text', text: JSON.stringify({ ok: false, path, error: error instanceof Error ? error.message : String(error) }) })
+        content.push({ type: 'text', text: `${path}: ${error instanceof Error ? error.message : String(error)}` })
       }
     }
     return { content, status: failed ? 'error' : 'success' }
@@ -70,8 +70,8 @@ export function imageToolDefinitions(options: { primaryFolder: string; signal?: 
   const limits = 'Supports PNG, JPEG and WebP. Requires a vision-capable model. Maximum 8 MiB per image. Returns the original image as image content without resizing or re-encoding.'
   return [
     defineTool({ name: 'view_image', description: `View one local image. ${usage} ${limits}`,
-      inputSchema: z.object({ summary: toolSummarySchema, path }).strict(), execute: input => read([input.path]) }),
+      inputSchema: z.object({ summary: toolSummarySchema, path }).strict(), execute: input => read([input.path], false) }),
     defineTool({ name: 'view_multiple_images', description: `View up to 10 local images in input order. ${usage} Each image is preceded by its path; failed files return individual errors without discarding successful images. Maximum 16 MiB total output image data before base64 encoding. ${limits}`,
-      inputSchema: z.object({ summary: toolSummarySchema, paths: z.array(path).min(1).max(maxImages) }).strict(), execute: input => read(input.paths) })
+      inputSchema: z.object({ summary: toolSummarySchema, paths: z.array(path).min(1).max(maxImages) }).strict(), execute: input => read(input.paths, true) })
   ]
 }

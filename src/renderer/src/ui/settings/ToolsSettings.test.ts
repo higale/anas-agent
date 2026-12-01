@@ -63,7 +63,6 @@ describe('individual tool state', () => {
 describe('MCP tool source groups', () => {
   it('uses each loaded server tool list and preserves unmatched tools', () => {
     const groups = mcpToolDisplayGroups({
-      checkedAt: '2026-07-28T00:00:00.000Z',
       servers: [
         {
           id: 'alpha',

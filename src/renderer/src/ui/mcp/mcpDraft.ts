@@ -1,14 +1,16 @@
 import type { TFunction } from 'i18next'
+import { formatCommandArguments, literalCommandTokens } from '@shared/commandArguments'
+import { parseMcpHttpHeaders } from '@shared/mcpHeaders'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType, McpToolStatus } from '@shared/types'
 
 export interface McpDraft {
   index?: number
+  originalId?: string
   name: string
   enabled: boolean
-  timeoutMs: number
   type: McpServerType
   url: string
-  apiKey: string
+  headersText: string
   id: string
   command: string
   argsText: string
@@ -20,10 +22,9 @@ export function emptyMcpDraft(t: TFunction): McpDraft {
   return {
     name: t('settings.new_mcp_server'),
     enabled: false,
-    timeoutMs: 30000,
     type: 'stdio',
     url: '',
-    apiKey: '',
+    headersText: '',
     id: 'mcp_server',
     command: '',
     argsText: '',
@@ -35,15 +36,15 @@ export function emptyMcpDraft(t: TFunction): McpDraft {
 export function mcpDetailToDraft(server: McpServerConfigDetail): McpDraft {
   return {
     index: server.index,
+    originalId: server.id,
     name: server.name,
     enabled: server.enabled,
-    timeoutMs: server.timeoutMs,
     type: server.type,
     url: server.url,
-    apiKey: server.apiKey ?? '',
+    headersText: Object.entries(server.httpHeaders).map(([key, value]) => `${key}=${value}`).join('\n'),
     id: server.id,
     command: server.command,
-    argsText: server.args.join('\n'),
+    argsText: formatCommandArguments(server.args),
     workingDir: server.workingDir,
     envText: Object.entries(server.env).map(([key, value]) => `${key}=${value}`).join('\n')
   }
@@ -64,29 +65,40 @@ function parseMcpEnv(text: string): Record<string, string> {
 
 export function buildMcpPayload(draft: McpDraft): McpServerConfigSave {
   return {
-    index: draft.index,
     name: draft.name,
     enabled: draft.enabled,
-    timeoutMs: draft.timeoutMs,
     type: draft.type,
     url: draft.url,
-    apiKey: draft.apiKey,
+    httpHeaders: draft.type === 'stdio' ? {} : parseMcpHttpHeaders(draft.headersText),
     id: draft.id,
     command: draft.command,
-    args: draft.argsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+    args: draft.type === 'stdio' ? literalCommandTokens(draft.argsText).map(token => token.value) : [],
     workingDir: draft.workingDir,
     env: parseMcpEnv(draft.envText)
   }
 }
 
 export function mcpDraftHasTools(draft: McpDraft, status: McpToolStatus | undefined): boolean {
-  return Boolean(status?.loaded.some(server => server.id === draft.id.trim() && server.index === draft.index && server.toolNames.length > 0))
+  return Boolean(status?.loaded.some(server => server.id === draft.id.trim() && server.toolNames.length > 0))
+}
+
+export function validateMcpDraftArguments(draft: McpDraft, t: TFunction): string | undefined {
+  if (draft.type !== 'stdio') return undefined
+  try { literalCommandTokens(draft.argsText) }
+  catch { return t('settings.mcp_arguments_invalid') }
+  return undefined
+}
+
+export function validateMcpDraftHeaders(draft: McpDraft, t: TFunction): string | undefined {
+  if (draft.type === 'stdio') return undefined
+  try { parseMcpHttpHeaders(draft.headersText) }
+  catch { return t('settings.mcp_headers_invalid') }
+  return undefined
 }
 
 export function validateMcpDraftForEnable(draft: McpDraft, t: TFunction, status: McpToolStatus | undefined): string | undefined {
   if (!draft.name.trim()) return t('settings.name_required_enable')
   if (!draft.id.trim()) return t('settings.mcp_server_id_required_enable')
-  if (!Number.isFinite(draft.timeoutMs) || draft.timeoutMs < 1000) return t('settings.timeout_required_enable')
   if (draft.type === 'stdio' && !draft.command.trim()) return t('settings.command_required_enable')
   if (draft.type !== 'stdio' && !draft.url.trim()) return t('settings.url_required_enable')
   if (!mcpDraftHasTools(draft, status)) return t('settings.mcp_tools_required_enable')
@@ -102,7 +114,7 @@ export function validateMcpDraftId(draft: McpDraft, t: TFunction): string | unde
 export function validateMcpDraftIdUnique(draft: McpDraft, servers: Array<{ id: string; index: number }> | undefined, t: TFunction): string | undefined {
   const id = draft.id.trim()
   if (!id) return undefined
-  return servers?.some((server) => server.index !== draft.index && server.id === id)
+  return servers?.some((server) => server.id !== draft.originalId && server.id === id)
     ? t('settings.mcp_server_id_duplicate')
     : undefined
 }
@@ -121,13 +133,13 @@ export function nextMcpServerId(servers: Array<{ id: string }> | undefined): str
 type McpServerRef = Pick<McpServerConfigDetail, 'id' | 'index'>
 
 export function mcpLoadedStatus(status: McpToolStatus | undefined, server: McpServerRef): { toolCount: number; toolNames: string[] } | undefined {
-  return status?.loaded.find((item) => item.index === server.index && item.id === server.id)
+  return status?.loaded.find((item) => item.id === server.id)
 }
 
 export function mcpServerRuntimeStatus(status: McpToolStatus | undefined, server: McpServerRef): McpToolStatus['servers'][number] | undefined {
-  return status?.servers.find((item) => item.index === server.index && item.id === server.id)
+  return status?.servers.find((item) => item.id === server.id)
 }
 
 export function mcpErrorStatus(status: McpToolStatus | undefined, server: McpServerRef): string | undefined {
-  return mcpServerRuntimeStatus(status, server)?.lastError ?? status?.errors.find((item) => item.index === server.index && item.id === server.id)?.error
+  return mcpServerRuntimeStatus(status, server)?.lastError ?? status?.errors.find((item) => item.id === server.id)?.error
 }

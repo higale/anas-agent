@@ -106,12 +106,12 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
       project.sourceFolders = [testPaths.root]
       project.capabilities = { ...structuredClone(defaultCapabilities), environment: false, memory: false,
         skills: { mode: 'off', project: false, entries: [] }, customTools: { mode: 'off', project: false, entries: [] },
-        subagents: { mode: 'default', names: [] }, toolMode: 'selected', tools: [], planning: false, backgroundTools: false }
-      snapshot.subagents = [{ name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate work',
+        subagents: { mode: 'default', ids: [] }, toolMode: 'selected', tools: [], planning: false, backgroundTools: false }
+      snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate work',
         systemPrompt: 'PRODUCT_CHILD_MARKER: complete only your assigned task.',
-        capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', names: [] } } }]
+        capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', ids: [] } } }]
       projectStoreMocks.getProject.mockImplementation(async id => id === 'conversation-project'
-        ? { ...project, id, capabilities: { ...project.capabilities, subagents: { mode: 'off', names: [] } } } : project)
+        ? { ...project, id, capabilities: { ...project.capabilities, subagents: { mode: 'off', ids: [] } } } : project)
       const root = join(testPaths.root, 'native-product-' + protocol), events: AgentRuntimeEvent[] = [], requests: Record<string, unknown>[] = []
       let mode: 'plain' | 'review' | 'delegate' = 'plain', parentRequests = 0, childRequests = 0, delegateRunId = ''
       const captured = { request: { kind: 'git' as const, projectId: project.id, sourceFolder: testPaths.root, scope: 'workspace' as const, version: 'a'.repeat(64) },
@@ -515,7 +515,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         const childRuntime = children.forRun(parent)
         for (const explicit of [false, true]) {
           const identity = { subagentId: randomUUID(), childThreadId: randomUUID(), childRunId: randomUUID() }
-          await childRuntime.start({ agentName: 'helper', config: { name: 'helper', index: 0, enabled: true, builtIn: false,
+          await childRuntime.start({ agentName: 'helper', config: { id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false,
             description: 'Delegate work', systemPrompt: 'Complete only the delegated task.', capabilities: structuredClone(project.capabilities),
             ...(explicit ? { modelConfigId: 'child-model' } : {}) } }, 'Independent child request', identity, () => {})
           await current.host.waitForIdle()
@@ -534,10 +534,10 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         expect(childRuntime.unresolvedForRun()).toEqual([])
         current.host.cancel(parent); await current.host.waitForIdle(); current.database.validate()
 
-        project.capabilities.subagents = { mode: 'default', names: [] }
-        snapshot.subagents = [{ name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate independent work',
+        project.capabilities.subagents = { mode: 'default', ids: [] }
+        snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate independent work',
           systemPrompt: 'CHILD_EXECUTOR_MARKER: complete only your assigned task.',
-          capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', names: [] } } }]
+          capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', ids: [] } } }]
         const toolParent = { threadId: 'thread', runId: 'delegated-tools' }
         current.owner.createRun({ ...toolParent, operation: 'agent', message: { id: 'delegated-tools:input', value: {
           id: 'delegated-tools:input', kind: 'user', content: 'Delegate work and collect its answer.', context: { runId: toolParent.runId } } } })
@@ -593,7 +593,7 @@ it('executes selected custom scripts through native state, corrects errors and p
   appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
   projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(), sourceFolders: [root],
     capabilities: { ...structuredClone(defaultCapabilities), customTools: selectedTools(['submit']), memory: false,
-      subagents: { mode: 'off' as const, names: [] }, skills: { mode: 'off', project: false, entries: [] } } })
+      subagents: { mode: 'off' as const, ids: [] }, skills: { mode: 'off', project: false, entries: [] } } })
   memoryStoreMocks.buildMemoryRulesPrompt.mockResolvedValue('')
   const global = new NativeDatabase(':memory:')
   const open = () => NativeConversationDatabase.open(join(root, 'agent.sqlite'), { attachmentRoot: join(root, 'attachments'),

@@ -2,8 +2,6 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AppSettings } from '@shared/types'
-import { McpEditor } from '../mcp/McpEditor'
-import { emptyMcpDraft } from '../mcp/mcpDraft'
 import { AttachmentSettings } from './AttachmentSettings'
 import { ChatModeSettings } from './ChatModeSettings'
 import { LogSettings } from './LogSettings'
@@ -38,21 +36,6 @@ describe('numeric settings', () => {
     await user.clear(input)
     await user.tab()
     expect(onChange).toHaveBeenLastCalledWith({ maxModelCallsPerRun: 0 })
-  })
-
-  it('saves MCP timeouts in milliseconds after stepping by one second', async () => {
-    const user = userEvent.setup()
-    const onUpdateDraft = vi.fn()
-    const t = ((key: string) => key) as Parameters<typeof emptyMcpDraft>[0]
-    render(<McpEditor mcpDraft={emptyMcpDraft(t)} onFlushDraft={async () => 'alpha'} status={undefined}
-      onAutosizeInput={vi.fn()} onUpdateDraft={onUpdateDraft} />)
-    const input = screen.getByRole('spinbutton', { name: 'settings.timeout_ms' })
-    expect(input).toHaveValue('30,000')
-    await user.clear(input)
-    await user.paste('60,000')
-    await user.keyboard('{ArrowDown}')
-    await user.tab()
-    expect(onUpdateDraft).toHaveBeenCalledExactlyOnceWith({ timeoutMs: 59000 })
   })
 
   it('preserves zero log retention while accepting grouped day counts', async () => {

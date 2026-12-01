@@ -12,9 +12,9 @@ describe('subagent draft configuration', () => {
     const config = { subagents: [
       { ...draft, index: 0, id: 'reader', name: 'research', directory: 'D:\\subagents\\custom-agent-1' },
       { ...draft, index: 1, id: 'writer', name: 'writing', directory: '/subagents/custom-agent-2' },
-      { ...draft, index: 2, id: 'third', name: 'custom-agent-3' }
+      { ...draft, index: 2, id: 'custom-agent-3', name: 'Third agent' }
     ] } as AppConfigSnapshot
-    expect(createSubagentDraft(config, t).name).toBe('custom-agent-4')
+    expect(createSubagentDraft(config, t).id).toBe('custom-agent-4')
   })
   it('saves a model and explicit empty preset, and clears both when following the parent', () => {
     const draft = { ...createSubagentDraft(undefined, t), modelConfigId: 'model-b', modelParameterPresetId: null }

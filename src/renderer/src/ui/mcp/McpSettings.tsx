@@ -9,7 +9,9 @@ interface McpSettingsProps {
   editingIndex?: number
   listRef: RefObject<HTMLDivElement | null>
   mcpDraft: McpDraft
-  reloadingFailed: boolean
+  draftSession?: number
+  pending?: boolean
+  onRefresh?(): Promise<void>
   runtimeEnabled: boolean
   sectionClass: string
   status: McpToolStatus | undefined
@@ -19,7 +21,6 @@ interface McpSettingsProps {
   onDeleteServer: () => void | Promise<void>
   onEditServer: (index: number) => void | Promise<void>
   onMoveServer: (direction: -1 | 1) => void | Promise<void>
-  onReloadFailedServers: () => void | Promise<void>
   onUpdateDraft: (update: Partial<McpDraft>) => void
 }
 
@@ -28,7 +29,9 @@ export function McpSettings({
   editingIndex,
   listRef,
   mcpDraft,
-  reloadingFailed,
+  draftSession,
+  pending = false,
+  onRefresh,
   runtimeEnabled,
   sectionClass,
   status,
@@ -38,7 +41,6 @@ export function McpSettings({
   onDeleteServer,
   onEditServer,
   onMoveServer,
-  onReloadFailedServers,
   onUpdateDraft
 }: McpSettingsProps) {
   const selectedServer = editingIndex === undefined
@@ -48,20 +50,22 @@ export function McpSettings({
   return (
     <section className={sectionClass}>
       <McpListPane
+        disabled={pending}
+        onRefresh={onRefresh}
         config={config}
         editingIndex={editingIndex}
         listRef={listRef}
-        reloadingFailed={reloadingFailed}
         runtimeEnabled={runtimeEnabled}
         status={status}
         onAddServer={onAddServer}
         onDeleteServer={onDeleteServer}
         onEditServer={onEditServer}
         onMoveServer={onMoveServer}
-        onReloadFailedServers={onReloadFailedServers}
       />
 
       <McpEditor
+        key={draftSession}
+        disabled={pending}
         mcpDraft={mcpDraft}
         onFlushDraft={onFlushDraft}
         selectedServer={selectedServer}

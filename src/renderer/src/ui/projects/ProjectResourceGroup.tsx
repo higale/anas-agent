@@ -4,12 +4,15 @@ import { useTranslation } from 'react-i18next'
 import { notice } from '../notice'
 import { UI_ICON_SIZE_NAV, UI_ICON_SIZE_SMALL } from '../uiConstants'
 import { CapabilityResourceGroup } from '../CapabilityResourceGroup'
+import { resourceLocalId, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
+import { ResourceIdentityFields } from '../ResourceIdentityFields'
 
 interface ResourceRoot { id: string; name: string; path: string; available: boolean; error?: string }
 export interface ProjectDirectoryControls {
   disabled?: boolean
   onAddDirectories(): void
   onRemoveDirectory(path: string): void
+  onUpdateDirectory?(path: string, update: ResourceDirectoryUpdate): void
 }
 
 export function ProjectDirectoryAddButton({ kind, disabled, onAddDirectories }: Pick<ProjectDirectoryControls, 'disabled' | 'onAddDirectories'> & { kind: 'skill' | 'tool' }) {
@@ -40,7 +43,7 @@ function ResourceFolder({ root, kind }: { root: ResourceRoot; kind: 'skill' | 't
 }
 
 /** Project references share directory actions; resource rows keep their own controls. */
-export function ProjectResourceGroup<T extends { rootId: string }>({ kind, source = 'project', roots, items, disabled, onRemoveDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
+export function ProjectResourceGroup<T extends { rootId: string }>({ kind, source = 'project', roots, items, disabled, onRemoveDirectory, onUpdateDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
   kind: 'skill' | 'tool'
   source?: 'project' | 'expert'
   roots: ResourceRoot[]
@@ -60,13 +63,15 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
       </button>
     </>
   }
-  return <>{roots.map((root, index) => <CapabilityResourceGroup key={root.id} divider={index === 0}
+  return <>{roots.map((root, index) => <CapabilityResourceGroup key={root.path} divider={index === 0}
     label={`${t(`settings.skill_group_${source}`)} - ${root.name}`} ariaLabel={root.path} tooltip={root.path}
     inactiveReason={root.error}
     allSelected={isAllSelected?.(items.filter(item => item.rootId === root.id))}
     onSelectionChange={onSelectionChange ? checked => onSelectionChange(items.filter(item => item.rootId === root.id), checked) : undefined}
     selectionDisabled={disabled || selectionDisabled || !items.some(item => item.rootId === root.id)}
     count={items.filter(item => item.rootId === root.id).length} actions={rootActions(root)}>
+    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} disabled={disabled}
+      onCommit={update => onUpdateDirectory(root.path, update)} />}
     <div className="ui-grid-auto">{items.filter(item => item.rootId === root.id).map(renderItem)}</div>
   </CapabilityResourceGroup>)}</>
 }

@@ -411,7 +411,7 @@ it('cleans idle native owners and hidden children while retaining pinned, active
   const parent = database.runs.store.load(owner.id)!
   const child = database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: owner.id, parentThreadId: owner.id, parentRunId: parent.runId,
     childThreadId: randomUUID(), childRunId: randomUUID(), childThread: {}, description: 'Hidden child',
-    config: { capabilities: structuredClone(defaultCapabilities), index: 0, name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
   const childOwner = { threadId: child.childThreadId, runId: child.childRunId }
   database.runs.requestCancellation(childOwner); database.runs.completeCancellation(childOwner)
   database.runs.reconcileSubagent(child.id, owner.id)

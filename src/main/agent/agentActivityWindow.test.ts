@@ -60,7 +60,7 @@ function fullSequences(activity: AgentRunActivity): number[] {
 
 function config(): SubagentConfig {
   return {
-    index: 0, name: 'reviewer', enabled: true, builtIn: false, description: 'Review a file.', systemPrompt: 'Review the assigned file.',
+    index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review a file.', systemPrompt: 'Review the assigned file.',
     capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true, memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } }
   }
 }
@@ -290,7 +290,7 @@ describe('run activity windows', () => {
     const h = fixture(), { database } = h
     try {
       const thread = database.createThread(), run = await createRun(database, thread.id, 'expert-caption')
-      const call = { id: 'load-call', name: 'load_expert', args: { names: ['read-files', 'plan-work', 'read-files'] } }
+      const call = { id: 'load-call', name: 'load_expert', args: { ids: ['read-files', 'plan-work', 'read-files'] } }
       database.messages.observations.recordTool(run.id, call, 'running')
       const input = { threadId: thread.id, runId: run.id, requestId: 'expert-caption' }, signal = new AbortController().signal
       const readTools = async (owner: NativeConversationDatabase) => {

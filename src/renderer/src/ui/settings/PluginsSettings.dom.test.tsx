@@ -18,7 +18,7 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
 const updateSkillAvailability = vi.fn()
 const skillSnapshot: SkillSnapshot = { roots: [], skills: [{ id: 'example:skill:guide', rootId: 'plugin:example', name: 'actual-skill-name', description: 'Skill summary',
   modelAvailable: false, userAvailable: false, configuredAvailability: { modelAvailable: true, userAvailable: true }, source: 'plugin',
-  rootName: 'Example', shortcutAlias: 'plugin:example', linked: false, dirPath: '/plugins/example/skills/guide', relativePath: 'guide' }] }
+  rootName: 'Example',  linked: false, dirPath: '/plugins/example/skills/guide', relativePath: 'guide' }] }
 const renderSettings = (plugins = [plugin]) => render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={plugins} onRefresh={vi.fn(async () => {})} />)
 beforeEach(() => {
   vi.clearAllMocks()

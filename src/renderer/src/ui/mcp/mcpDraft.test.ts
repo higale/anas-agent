@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateMcpDraftId, validateMcpDraftIdUnique, type McpDraft } from './mcpDraft'
+import { buildMcpPayload, mcpDetailToDraft, validateMcpDraftArguments, validateMcpDraftHeaders, validateMcpDraftId, validateMcpDraftIdUnique, type McpDraft } from './mcpDraft'
 
 const t = ((key: string) => key) as Parameters<typeof validateMcpDraftIdUnique>[2]
 
@@ -8,10 +8,9 @@ function draft(update: Partial<McpDraft> = {}): McpDraft {
     index: 1,
     name: 'Server',
     enabled: false,
-    timeoutMs: 30000,
     type: 'stdio',
     url: '',
-    apiKey: '',
+    headersText: '',
     id: 'server_two',
     command: 'node',
     argsText: '',
@@ -22,6 +21,40 @@ function draft(update: Partial<McpDraft> = {}): McpDraft {
 }
 
 describe('MCP draft validation', () => {
+  it.each(['http', 'sse'] as const)('round-trips %s headers and lets an empty field clear them', type => {
+    const value = draft({ type, headersText: 'Authorization=Basic token==\nX-Key=abc=def\nX-Empty=' })
+    const payload = buildMcpPayload(value)
+    expect(payload.httpHeaders).toEqual({ authorization: 'Basic token==', 'x-key': 'abc=def', 'x-empty': '' })
+    const detail = { ...payload, index: 0, url: '', command: '', workingDir: '', httpHeaders: payload.httpHeaders! }
+    expect(buildMcpPayload(mcpDetailToDraft(detail)).httpHeaders).toEqual(payload.httpHeaders)
+    expect(buildMcpPayload({ ...value, headersText: '' }).httpHeaders).toEqual({})
+    expect(validateMcpDraftHeaders({ ...value, headersText: 'X-Key=a\nx-key=b' }, t)).toBe('settings.mcp_headers_invalid')
+    expect(buildMcpPayload({ ...value, type: 'stdio', headersText: 'invalid' }).httpHeaders).toEqual({})
+  })
+
+  it('parses single-line arguments, preserving quoted Windows paths, empty values and literal special characters', () => {
+    const value = draft({ argsText: String.raw`-y server "C:\My Files\" --label='daily report' "" '$HOME & text'` })
+    expect(buildMcpPayload(value).args).toEqual(['-y', 'server', 'C:\\My Files\\', '--label=daily report', '', '$HOME & text'])
+    expect(validateMcpDraftArguments(value, t)).toBeUndefined()
+    expect(buildMcpPayload(draft()).args).toEqual([])
+  })
+
+  it('round-trips saved argument boundaries through the single-line editor', () => {
+    const args = ['plain', 'two words', 'C:\\Program Files\\', '', 'a\'b"c', 'literal $value & #comment', '--json={"a":true}']
+    const detail = { ...buildMcpPayload(draft()), index: 1, url: '', command: 'node', workingDir: '', httpHeaders: {}, args }
+    const edited = mcpDetailToDraft(detail)
+    expect(edited.argsText).not.toContain('\n')
+    expect(buildMcpPayload({ ...edited, name: 'Renamed' }).args).toEqual(args)
+  })
+
+  it('rejects incomplete quotes and shell syntax before saving a stdio draft', () => {
+    for (const argsText of ['"unfinished', "'unfinished", 'arg | other', 'arg $HOME']) {
+      expect(validateMcpDraftArguments(draft({ argsText }), t)).toBe('settings.mcp_arguments_invalid')
+      expect(() => buildMcpPayload(draft({ argsText }))).toThrow()
+    }
+    expect(buildMcpPayload(draft({ type: 'http', argsText: '"unfinished' })).args).toEqual([])
+  })
+
   it('rejects invalid and duplicate IDs without silently rewriting them', () => {
     expect(validateMcpDraftId(draft({ id: 'server two' }), t))
       .toBe('settings.mcp_server_id_invalid')
@@ -32,7 +65,7 @@ describe('MCP draft validation', () => {
   })
 
   it('allows the current server to keep its id', () => {
-    expect(validateMcpDraftIdUnique(draft(), [
+    expect(validateMcpDraftIdUnique(draft({ originalId: 'server_two' }), [
       { index: 1, id: 'server_two' }
     ], t)).toBeUndefined()
   })

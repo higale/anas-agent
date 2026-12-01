@@ -7,7 +7,7 @@ Only `general-purpose` is built in. These examples are not loaded automatically:
 - `web-researcher`: researches external information, verifies sources, and returns findings with links.
 - `project-analyst`: analyzes project files, code, configuration, and documents without modifying them.
 
-In **Settings > Subagents**, click **Import subagent** at the top right and select one or more example packages. Import copies them into the user's `subagents/` directory. Conflicting IDs or names and invalid packages stop the entire batch. Imported Agents can be edited, disabled, or deleted.
+In **Settings > Subagents**, select an available User or external directory, then click **Import subagent** at the top right and select one or more example packages. Import copies them into the selected directory without overwriting existing packages. Conflicting IDs, occupied destination directories, or invalid packages stop the entire batch. Display names may be duplicated. Imported Agents can be edited, disabled, or deleted.
 
 Each package contains `AGENT.json` (definition and capabilities) and `PROMPT.md` (prompt). You can add private `skills/` and `tools/`. Edit the prompt through the file tree in settings. Available capabilities remain subject to host and project settings.
 

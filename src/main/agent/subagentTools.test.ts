@@ -17,7 +17,7 @@ async function invokeContent(tool: ToolDefinition | undefined, input: unknown): 
 const reviewer: SubagentConfig = {
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true, memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } },
   index: 0,
-  name: 'reviewer',
+  id: 'reviewer', name: 'reviewer',
   enabled: true,
   builtIn: false,
   description: 'Review changes.',
@@ -71,6 +71,16 @@ function deferred<T>(): { promise: Promise<T>; resolve(value: T): void } {
 }
 
 describe('subagent tools', () => {
+  it('starts a public ID containing capitals and underscores independently of its display name', async () => {
+    const agent = { ...reviewer, id: 'Review_Helper', name: '审核助手' }
+    const service = runtime(snapshot({ config: agent }))
+    const start = subagentToolDefinitions({ runtime: service, subagents: [agent], requestApproval }).find(tool => tool.name === 'start_subagent')
+    await invokeContent(start, { agent: agent.id, description: 'Review changes.' })
+    expect(service.start).toHaveBeenCalledWith({ agentName: agent.id, config: agent }, 'Review changes.', expect.any(Object), expect.any(Function))
+    await invokeContent(start, { agent: 'reviewer', description: 'Old ID.' })
+    expect(service.start).toHaveBeenLastCalledWith({ agentName: 'reviewer' }, 'Old ID.', expect.any(Object), expect.any(Function))
+  })
+
   it('awaits the host approval service before resuming the same child generation', async () => {
     const pending = { ...snapshot({ status: 'interrupted' }), interrupts: [{ id: 'approval-native', approvalGeneration: 'generation-1',
       value: { actionRequests: [{ name: 'write_file', args: { path: 'result.txt' } }] } }] }

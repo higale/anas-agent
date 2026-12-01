@@ -6,6 +6,58 @@ import { mcpServerConfigDetail, normalizeMcpServer, rawMcpServerFromSave } from 
 import { createMcpClientForServer, mcpConnectionSnapshotForServer, mcpErrorMessage, mcpToolDefinitions } from './mcpTools'
 
 describe('native MCP capabilities', () => {
+  it.each([
+    { phase: 'initialize', startup: 0.3, tool: 2, initializeDelay: 500, listDelay: 0, callDelay: 0, failsAt: 'startup' },
+    { phase: 'tools/list', startup: 0.3, tool: 2, initializeDelay: 0, listDelay: 500, callDelay: 0, failsAt: 'startup' },
+    { phase: 'combined startup', startup: 0.6, tool: 2, initializeDelay: 400, listDelay: 400, callDelay: 0, failsAt: 'startup' },
+    { phase: 'tools/call', startup: 2, tool: 0.2, initializeDelay: 0, listDelay: 0, callDelay: 400, failsAt: 'call' },
+    { phase: 'call beyond startup deadline', startup: 0.3, tool: 2, initializeDelay: 0, listDelay: 0, callDelay: 600, failsAt: 'none' }
+  ])('enforces independent deadlines for $phase without replaying requests', async scenario => {
+    const methods: string[] = []
+    const remote = createServer((request, response) => {
+      if (request.method !== 'POST') { response.writeHead(405).end(); return }
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of request) chunks.push(Buffer.from(chunk))
+        const message = JSON.parse(Buffer.concat(chunks).toString())
+        methods.push(message.method)
+        if (message.id === undefined) { response.writeHead(202).end(); return }
+        const delay = message.method === 'initialize' ? scenario.initializeDelay
+          : message.method === 'tools/list' ? scenario.listDelay : scenario.callDelay
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+        if (response.destroyed) return
+        const result = message.method === 'initialize'
+          ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'timeouts', version: '1' } }
+          : message.method === 'tools/list' ? { tools: [{ name: 'wait', inputSchema: { type: 'object' } }] }
+            : { content: [{ type: 'text', text: 'done' }] }
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+      })().catch(() => { response.destroy() })
+    })
+    await new Promise<void>(resolve => remote.listen(0, '127.0.0.1', resolve))
+    const address = remote.address()
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address')
+    const server = normalizeMcpServer({ id: 'timeouts', type: 'http', url: `http://127.0.0.1:${address.port}/mcp`,
+      startup_timeout_sec: scenario.startup, tool_timeout_sec: scenario.tool }, 0)
+    const { client } = createMcpClientForServer(server)
+    try {
+      if (scenario.failsAt === 'startup') {
+        await expect(client.initialize()).rejects.toThrow(/timeout|timed out/i)
+        expect(methods.filter(method => method === 'tools/call')).toHaveLength(0)
+      } else {
+        const [tool] = await client.initialize()
+        const result = tool.execute({}, {})
+        if (scenario.failsAt === 'call') await expect(result).rejects.toThrow(/timeout|timed out/i)
+        else await expect(result).resolves.toMatchObject({ content: 'done' })
+        expect(methods.filter(method => method === 'tools/call')).toHaveLength(1)
+      }
+      expect(methods.filter(method => method === 'initialize')).toHaveLength(1)
+    } finally {
+      await client.close()
+      remote.closeAllConnections()
+      await new Promise<void>(resolve => remote.close(() => resolve()))
+    }
+  })
+
   it.each([undefined, 0, 250])('preserves the invocation timeout override %s and explicit result data', async timeoutMs => {
     const callTool = vi.fn(async () => ({ content: [{ type: 'text', text: 'done' }], structuredContent: { enabled: false, count: 0 } }))
     const client = { callTool, readResource: vi.fn() } as unknown as Parameters<typeof mcpToolDefinitions>[1]
@@ -35,8 +87,10 @@ describe('native MCP capabilities', () => {
 const stdioServer: McpServerConfig = {
   index: 0,
   name: 'Alpha',
+  httpHeaders: {},
   enabled: true,
-  timeoutMs: 1000,
+  startupTimeoutSec: 1,
+  toolTimeoutSec: 1,
   type: 'stdio',
   id: 'alpha',
   command: 'alpha-server',
@@ -104,9 +158,19 @@ describe('MCP connection snapshots', () => {
       cause: `remote response included ${credential}`
     })
 
-    const message = mcpErrorMessage(error, credential)
+    const message = mcpErrorMessage(error, { authorization: `Bearer ${credential}` })
     expect(message).not.toContain(credential)
-    expect(message).toBe('Request rejected for Bearer [credential] Cause: remote response included [credential]')
+    expect(message).toBe('Request rejected for [credential] Cause: remote response included [credential]')
+  })
+
+  it('redacts custom header values and bare authorization tokens from error details', () => {
+    const httpHeaders = { Authorization: 'Basic auth-token==', 'X-Api-Key': 'key-canary', 'X-Empty': '' }
+    expect(mcpErrorMessage(new Error('Failed auth-token==', { cause: 'key-canary' }), httpHeaders))
+      .toBe('Failed [credential] Cause: [credential]')
+    const quoted = 'secret"with\\escapes'
+    const serialized = mcpErrorMessage({ reason: quoted }, { 'X-Api-Key': quoted })
+    expect(serialized).toBe('{"reason":"[credential]"}')
+    expect(mcpErrorMessage(undefined, httpHeaders)).toBe('undefined')
   })
 
   it('derives a secret-safe identity from the same effective stdio environment passed to the client', () => {
@@ -141,17 +205,17 @@ describe('MCP connection snapshots', () => {
       type: 'http',
       command: undefined,
       url: 'https://example.test/mcp',
-      apiKey: 'first-api-key'
+      httpHeaders: { authorization: 'Bearer first-api-key' }
     })
     const second = mcpConnectionSnapshotForServer({
       ...stdioServer,
       type: 'http',
       command: undefined,
       url: 'https://example.test/mcp',
-      apiKey: 'second-api-key'
+      httpHeaders: { authorization: 'Bearer second-api-key' }
     })
 
-    expect((first?.connection as { headers?: Record<string, string> }).headers?.Authorization)
+    expect((first?.connection as { headers?: Record<string, string> }).headers?.authorization)
       .toBe('Bearer first-api-key')
     expect(first?.identity.fingerprint).not.toBe(second?.identity.fingerprint)
     expect(JSON.stringify(first?.identity)).not.toContain('first-api-key')
@@ -203,7 +267,7 @@ describe('MCP connection snapshots', () => {
     const first = mcpConnectionSnapshotForServer(stdioServer)
     const second = mcpConnectionSnapshotForServer({
       ...stdioServer,
-      timeoutMs: stdioServer.timeoutMs + 1
+      toolTimeoutSec: stdioServer.toolTimeoutSec + 1
     })
 
     expect(first?.identity.endpoint).toEqual(second?.identity.endpoint)

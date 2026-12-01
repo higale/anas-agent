@@ -1,3 +1,4 @@
+import { ResourceLabel } from '../ResourceLabel'
 import { Box, ChevronRight, File, FileCode2, Folder, Link2, Pencil, Puzzle, SquareChevronDown, SquareChevronRight, UserRound } from 'lucide-react'
 import { useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { PackageFileNode, PackageFilePreview, PackageFileUpdate } from '@shared/packageFiles'
@@ -12,16 +13,16 @@ import { localFilePathFromHref } from '../chat/localFileLinks'
 
 export function packageNodeKey(id: string, path = ''): string { return `${id}\0${path}` }
 
-export function PackageList({ items, label, emptyLabel, onSelect }: {
+export function PackageList({ items, label, emptyLabel, onSelect, disabled, pending }: {
   items: readonly { id: string; name: string; description?: string; detail?: string; status?: ReactNode }[]
-  label: string; emptyLabel: string; onSelect(id: string): void
+  label: string; emptyLabel: string; onSelect(id: string): void; disabled?: boolean; pending?: boolean
 }) {
   if (!items.length) return <div className="ui-empty-state ui-empty-state-compact">{emptyLabel}</div>
-  return <div className="ui-list ui-list-compact" role="list" aria-label={label}>
+  return <div className="ui-list ui-list-compact" role="list" aria-label={label} inert={pending} aria-busy={pending || undefined}>
     {items.map(item => <div role="listitem" key={item.id}>
-      <button className="ui-list-item ui-list-item-split" type="button" onClick={() => onSelect(item.id)}>
+      <button className="ui-list-item ui-list-item-split" type="button" disabled={disabled} onClick={() => { if (!pending) onSelect(item.id) }}>
         <span>
-          <strong>{item.name}</strong>
+          <strong><ResourceLabel name={item.name} id={item.id} /></strong>
           {item.description && <small>{item.description}</small>}
           {item.detail && <small>{item.detail}</small>}
         </span>
@@ -49,8 +50,8 @@ export function PackageTreeRoot({ name, count, expanded, selected, onSelect, onE
   </div>
 }
 
-export function PackageTreeItem({ name, icon, depth, selected, expanded, badge, status, linked, expandLabel, tooltip, onExpand, onSelect, onDoubleClick, buttonRef, children }: {
-  name: string; icon: ReactNode; depth: number; selected: boolean; expanded: boolean; badge?: string; status?: ReactNode; linked?: boolean
+export function PackageTreeItem({ name, identifier, icon, depth, selected, expanded, badge, status, linked, expandLabel, tooltip, onExpand, onSelect, onDoubleClick, buttonRef, children }: {
+  name: string; identifier?: string; icon: ReactNode; depth: number; selected: boolean; expanded: boolean; badge?: string; status?: ReactNode; linked?: boolean
   expandLabel: string; tooltip?: string; onExpand(): void; onSelect(): void; onDoubleClick?(): void; children?: ReactNode
   buttonRef?: Ref<HTMLButtonElement>
 }) {
@@ -60,14 +61,14 @@ export function PackageTreeItem({ name, icon, depth, selected, expanded, badge, 
       <button aria-expanded={expanded} aria-label={expandLabel} className="settings-skill-tree-toggle" type="button" onClick={onExpand}>
         {expanded ? <SquareChevronDown size={14} /> : <SquareChevronRight size={14} />}
       </button>
-      <button className="settings-skill-tree-select" type="button" aria-pressed={selected} data-tooltip={tooltip} ref={buttonRef}
-        aria-describedby={tooltip ? tooltipId : undefined} onClick={onSelect} onDoubleClick={onDoubleClick}>
+      <button className="settings-skill-tree-select" type="button" aria-pressed={selected} aria-label={identifier ? name : undefined} data-tooltip={tooltip} ref={buttonRef}
+        aria-describedby={tooltip || identifier ? tooltipId : undefined} onClick={onSelect} onDoubleClick={onDoubleClick}>
         {linked ? <Link2 size={14} /> : icon}<span className="settings-skill-tree-label">{name}</span>
         {badge && <em>{badge}</em>}
         {status}
       </button>
     </div>
-    {tooltip && <span id={tooltipId} hidden>{tooltip}</span>}
+    {(tooltip || identifier) && <span id={tooltipId} hidden>{[identifier, tooltip].filter(Boolean).join(' — ')}</span>}
     {expanded && children}
   </div>
 }
@@ -90,14 +91,15 @@ export function PackageFileTree({ packageId, parentPath, depth = 0, childrenByKe
   })
 }
 
-export function PackageFileViewer({ preview, file, onOpen, t, onSave, onEdit, emptyText, foldMetadata = true }: {
+export function PackageFileViewer({ preview, file, onOpen, t, onSave, onEdit, emptyText, foldMetadata = true, pending }: {
   preview?: PackageFilePreview; file?: PackageFileNode; onOpen?(path: string): void | Promise<void>; t(key: string): string
-  onEdit?(): void; emptyText?: string; foldMetadata?: boolean
+  onEdit?(): void; emptyText?: string; foldMetadata?: boolean; pending?: boolean
   onSave?(update: PackageFileUpdate): Promise<void>
 }) {
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState<{ preview: PackageFilePreview; onSave: NonNullable<typeof onSave> }>()
   const [source, setSource] = usePanelState('packageFileSource', false)
   const markdown = preview?.kind === 'text' && /\.(md|markdown)$/i.test(preview.name)
+  let content: ReactNode = null
   if (preview) {
     let body: ReactNode
     if (markdown && !source) {
@@ -108,23 +110,26 @@ export function PackageFileViewer({ preview, file, onOpen, t, onSave, onEdit, em
     } else {
       body = <div className="ui-empty-state">{t('settings.skill_binary_preview_unavailable')}</div>
     }
-    return <>
+    content = <>
       <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div>{onOpen ? <button className="ui-link-button" type="button" data-tooltip={t('chat.show_in_folder')} onClick={() => void onOpen(preview.path)}>{preview.relativePath}</button> : <strong>{preview.relativePath}</strong>}</div><div className="ui-row">
-        {preview.kind === 'text' && preview.editable && preview.revision && (onEdit || onSave) && <button className="ui-icon-button" type="button" aria-label={t('common.edit')} data-tooltip={t('common.edit')} onClick={onEdit ?? (() => setEditing(true))}><Pencil size={14} /></button>}
+        {preview.kind === 'text' && preview.editable && preview.revision && (onEdit || onSave) && <button className="ui-icon-button" type="button" aria-label={t('common.edit')} data-tooltip={t('common.edit')} onClick={onEdit ?? (() => { if (onSave) setEditing({ preview, onSave }) })}><Pencil size={14} /></button>}
         {markdown && <SegmentedControl ariaLabel={t('settings.file_view_mode')} value={source ? 'source' : 'preview'}
           options={[{ value: 'preview', label: t('settings.file_preview') }, { value: 'source', label: t('settings.file_source') }]}
           onChange={value => setSource(value === 'source')} />}
       </div></div>
       {preview.linkTarget && <div className="ui-note"><Link2 size={14} /> {preview.linkTarget} → {preview.resolvedPath}</div>}
       {body}
-      {editing && onSave && <PackageFileEditDialog preview={preview} onSave={onSave} onClose={() => setEditing(false)} />}
+    </>
+  } else if (file) {
+    content = <>
+      <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><button className="ui-link-button" type="button" data-tooltip={t('chat.show_in_folder')} disabled={!onOpen || file.kind === 'symlink' && !file.resolvedPath} onClick={() => void onOpen?.(file.path)}>{file.relativePath}</button></div></div>
+      {file.linkTarget && <div className="ui-note"><Link2 size={14} /> {file.linkTarget} → {file.resolvedPath ?? t('settings.skill_link_unavailable')}</div>}
+      <div className="ui-empty-state">{t(file.kind === 'directory' || file.linkDirectory ? 'settings.skill_directory_preview' : 'settings.skill_file_preview_unavailable')}</div>
     </>
   }
-  if (!file) return null
   return <>
-    <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><button className="ui-link-button" type="button" data-tooltip={t('chat.show_in_folder')} disabled={!onOpen || file.kind === 'symlink' && !file.resolvedPath} onClick={() => void onOpen?.(file.path)}>{file.relativePath}</button></div></div>
-    {file.linkTarget && <div className="ui-note"><Link2 size={14} /> {file.linkTarget} → {file.resolvedPath ?? t('settings.skill_link_unavailable')}</div>}
-    <div className="ui-empty-state">{t(file.kind === 'directory' || file.linkDirectory ? 'settings.skill_directory_preview' : 'settings.skill_file_preview_unavailable')}</div>
+    {content}
+    {editing && <PackageFileEditDialog preview={editing.preview} onSave={editing.onSave} onClose={() => setEditing(undefined)} pending={pending} />}
   </>
 }
 

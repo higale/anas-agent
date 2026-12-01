@@ -1,11 +1,11 @@
-import { relative } from 'node:path'
+import { parseResourceDirectories } from './resourceDirectories'
+import { join, relative } from 'node:path'
 import { listPackageFiles, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
 import { withExpertPackage, normalizeExpertDefinition } from './expertPackages'
 import { validateExpert } from '@shared/expert'
 import type { PackageFileUpdate } from '@shared/packageFiles'
-import { inspectSkillText } from './skillDefinition'
-import { parseCustomTools } from '@shared/customTools'
-import { assertToolDirectoryTreeIdle } from './toolsStore'
+import { validateSkillManifestFileEdit } from './skillsStore'
+import { assertToolDirectoryTreeIdle, validateToolManifestFileEdit } from './toolsStore'
 
 export const listExpertFiles = (id: string, path?: string) => withExpertPackage(id, expert => listPackageFiles(expert.directory!, path))
 export const readExpertFile = (id: string, path: string) => withExpertPackage(id, expert => readPackageFile(expert.directory!, path))
@@ -17,13 +17,14 @@ export async function saveExpertFile(id: string, path: string, update: PackageFi
     const canonical = relative(expert.directory!, current.resolvedPath).replaceAll('\\', '/')
     if (canonical === 'EXPERT.json') {
       const raw = JSON.parse(update.content)
-      if (raw.version !== 0 || raw.id !== expert.id || raw.name !== expert.name) throw new Error('Edit the Expert name in its settings; package identity cannot be changed.')
+      if (raw.version !== 0 || raw.id !== expert.id) throw new Error('Edit the Expert ID in its settings to rename the package directory.')
+      parseResourceDirectories(raw.skill_directories)
+      parseResourceDirectories(raw.tool_directories)
       const next = normalizeExpertDefinition({ ...raw, enabled: expert.enabled }, true)
       validateExpert(catalog.map(item => item.id === id ? next : item))
-    } else if (/^skills\/[^/]+\/SKILL\.md$/.test(canonical)) {
-      const result = inspectSkillText(update.content, canonical.split('/')[1])
-      if ('code' in result) throw new Error(`Invalid Skill: ${result.code}`)
-    } else if (/^tools\/[^/]+\/TOOL\.json$/.test(canonical)) parseCustomTools([JSON.parse(update.content)])
+    }
+    await validateSkillManifestFileEdit(join(expert.directory!, 'skills'), current.resolvedPath, update.content)
+    await validateToolManifestFileEdit(join(expert.directory!, 'tools'), current.resolvedPath, update.content, 'expert')
     return savePackageFile(expert.directory!, path, update)
   })
 }

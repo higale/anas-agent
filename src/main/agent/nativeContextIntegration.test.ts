@@ -116,7 +116,7 @@ function createRun(database: NativeConversationDatabase, threadId: string, runId
 function minimalProject() {
   return { ...defaultWorkspaceProject(), capabilities: {
     ...structuredClone(defaultCapabilities), profile: false, environment: false, workspace: false,
-    planning: false, toolMode: 'selected' as const, tools: [], subagents: { mode: 'off' as const, names: [] },
+    planning: false, toolMode: 'selected' as const, tools: [], subagents: { mode: 'off' as const, ids: [] },
     backgroundTools: false, memory: false, skills: { mode: 'off' as const, project: false, entries: [] }
   } }
 }
@@ -245,7 +245,7 @@ describe('native context integration', () => {
   it('recomputes the selected protocol without building a model, connecting MCP or changing history', async () => {
     const snapshot = previewConfig()
     snapshot.mcpServers = [{ id: 'preview-mcp', index: 0, name: 'Preview MCP', enabled: true,
-      type: 'stdio', command: 'must-not-start', args: [], env: {}, workingDir: '', timeoutMs: 1000, url: '' }]
+      type: 'stdio', command: 'must-not-start', args: [], env: {}, workingDir: '', url: '', httpHeaders: {} }]
     snapshot.providers[0].protocol = 'anthropic_messages'
     appConfigMocks.getAppConfigSnapshot.mockImplementation(async () => structuredClone(snapshot))
     const database = openDatabase(), thread = configuredThread(database)

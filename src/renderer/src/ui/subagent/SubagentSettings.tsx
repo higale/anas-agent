@@ -6,7 +6,7 @@ import type { AppConfigSnapshot, McpToolStatus, RuntimeToolStatus, SkillSnapshot
 import type { SubagentRootSummary, SubagentDirectoryUpdate } from '@shared/subagentPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
 import { notice } from '../notice'
-import { CommitTextInput } from '../CommitTextField'
+import { ResourceIdentityFields } from '../ResourceIdentityFields'
 import { CheckboxButton } from '../CheckboxButton'
 import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { PackageList, PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey } from '../settings/PackageTree'
@@ -19,23 +19,26 @@ interface SubagentSettingsProps {
   actionsTarget: HTMLDivElement | null
   config: AppConfigSnapshot | undefined
   draft: SubagentDraft
+  draftSession: number
   editingIndex?: number
+  identityPending: boolean
+  sourceRefreshPending?: boolean
   listRef: RefObject<HTMLDivElement | null>
   mcpStatus: McpToolStatus | undefined
   runtimeToolStatus: RuntimeToolStatus | undefined
   sectionClass: string
   skills: SkillSnapshot | undefined
-  onRefresh: (importRootId?: string) => Promise<void>
-  onAdd: (rootId: string) => void | Promise<void>
+  onRefresh: (importSource?: { id: string; path: string }) => Promise<void>
+  onAdd: (source: { id: string; path: string }) => void | Promise<void>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
   onDelete: () => void | Promise<void>
   onEdit: (index: number) => void | Promise<void>
   onMove: (direction: -1 | 1) => void | Promise<void>
-  onUpdate: (update: Partial<SubagentDraft>) => void
+  onUpdate: (update: Partial<SubagentDraft>) => void | Promise<void>
 }
-type Selection = { kind: 'all' | 'agent' } | { kind: 'root'; id: string } | { kind: 'file'; id: string; file: PackageFileNode }
+type Selection = { kind: 'all' | 'agent' } | { kind: 'root'; id: string } | { kind: 'file'; id: string; directory?: string; file: PackageFileNode }
 
-export function SubagentSettings({ actionsTarget, config, draft, editingIndex, listRef, mcpStatus, runtimeToolStatus, sectionClass,
+export function SubagentSettings({ actionsTarget, config, draft, draftSession, editingIndex, identityPending, sourceRefreshPending = false, listRef, mcpStatus, runtimeToolStatus, sectionClass,
   skills, onRefresh, onAdd, onAutosizeInput, onDelete, onEdit, onMove, onUpdate }: SubagentSettingsProps) {
   const { t } = useTranslation()
   const [roots, setRoots] = useState<SubagentRootSummary[]>([])
@@ -45,12 +48,20 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   const [children, setChildren] = useState<Record<string, PackageFileNode[]>>({})
   const [preview, setPreview] = useState<PackageFilePreview>()
   const [revision, setRevision] = useState(0)
-  const [busy, setBusy] = useState(false)
+  const [localWorking, setBusy] = useState(false)
+  const working = localWorking || sourceRefreshPending
+  const [savingDirectory, setSavingDirectory] = useState(false)
+  const busy = working || identityPending || savingDirectory
   const busyRef = useRef(false)
   const requestRef = useRef(0)
+  const treeRequest = useRef(0)
+  const catalogRequest = useRef(0)
   const agents = config?.subagents ?? []
   const packageDirectories = JSON.stringify(agents.map(agent => [agent.id, agent.directory]))
-  const selected = selection?.kind === 'agent' ? agents.find(agent => agent.index === editingIndex) : undefined
+  const fileDirectory = selection?.kind === 'file' ? agents.find(agent => agent.id === selection.id)?.directory : undefined
+  const selected = selection?.kind === 'agent' ? (draft.originalId
+    ? agents.find(agent => agent.id === draft.originalId) ?? { ...draft, index: draft.index ?? -1 }
+    : agents.find(agent => agent.index === editingIndex)) : undefined
   const root = selection?.kind === 'root' ? roots.find(root => root.id === selection.id) : undefined
   const external = roots.filter(root => root.kind === 'external')
   const rootIndex = external.findIndex(item => item.id === root?.id)
@@ -69,19 +80,27 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   function select(next?: Selection) { requestRef.current++; setPreview(undefined); setSelection(next) }
 
   useEffect(() => {
+    const request = ++catalogRequest.current
+    if (savingDirectory) return
     let active = true
     void window.gale.config.listSubagentRoots().then(items => {
-      if (active) setRoots(items)
-    }).catch(reason => { if (active) reportCatalogError(reason) })
+      if (active && request === catalogRequest.current) setRoots(items)
+    }).catch(reason => { if (active && request === catalogRequest.current) reportCatalogError(reason) })
     return () => { active = false }
-  }, [config?.subagents, revision])
+  }, [config?.subagents, revision, savingDirectory])
 
-  useEffect(() => () => { requestRef.current++ }, [])
+  useEffect(() => () => { requestRef.current++; catalogRequest.current++ }, [])
   useEffect(() => {
-    requestRef.current++
-    setChildren({}); setPreview(undefined)
-    setSelection(current => current?.kind === 'file' ? { kind: 'agent' } : current)
+    treeRequest.current++
+    setChildren({})
   }, [packageDirectories])
+  useEffect(() => {
+    if (selection?.kind !== 'file' || fileDirectory === selection.directory) return
+    requestRef.current++
+    setPreview(undefined)
+    // Only an acknowledged reload may discard the old file's editing session.
+    if (draft.originalId === selection.id && draft.directory !== selection.directory) setSelection({ kind: 'agent' })
+  }, [selection, fileDirectory, draft.originalId, draft.directory])
 
   // Match Skills: selecting an item from the overview reveals its source in the tree.
   useEffect(() => {
@@ -89,46 +108,78 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
     setExpanded(current => current.has('all') ? current : new Set([...current, `root:${selectedRootId}`]))
   }, [selection, selected?.id, selectedRootId])
 
+  async function refreshRoots() {
+    const request = ++catalogRequest.current
+    try {
+      const items = await window.gale.config.listSubagentRoots()
+      if (request === catalogRequest.current) setRoots(items)
+    } catch (reason) { if (request === catalogRequest.current) throw reason }
+  }
   // Mutations wait for any pending Agent autosave, and refresh both definition and source metadata.
-  async function mutate(action: () => Promise<unknown>, after?: () => void) {
-    if (busyRef.current) return
+  async function mutate(action: () => Promise<unknown>, after?: () => void, waitForIdentity = false) {
+    if (busyRef.current || identityPending && !waitForIdentity || sourceRefreshPending) return
+    requestRef.current++
     busyRef.current = true; setBusy(true)
     try {
       await onRefresh()
       await action()
       await onRefresh()
-      const items = await window.gale.config.listSubagentRoots()
-      setRoots(items); setChildren({}); setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:')))); setRevision(value => value + 1)
+      await refreshRoots()
+      setChildren({}); setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:')))); setRevision(value => value + 1)
       if (selection?.kind === 'file') select({ kind: 'all' })
       after?.()
     } catch (reason) { report(reason) }
     finally { busyRef.current = false; setBusy(false) }
   }
-  const updateRoot = (id: string, update: SubagentDirectoryUpdate) => mutate(() => window.gale.config.updateSubagentDirectory(id, update), () => {
-    if ('remove' in update) select()
-  })
+  async function updateRoot(id: string, update: SubagentDirectoryUpdate) {
+    if (!('id' in update)) return mutate(() => window.gale.config.updateSubagentDirectory(id, update), () => {
+      if ('remove' in update) select()
+    })
+    if (busyRef.current || identityPending || sourceRefreshPending) return
+    busyRef.current = true; setSavingDirectory(true); catalogRequest.current++
+    try {
+      await onRefresh()
+      await window.gale.config.updateSubagentDirectory(id, update)
+      setRoots(current => current.map(root => root.id === id ? { ...root, ...update } : root))
+      select({ kind: 'root', id: update.id })
+      setExpanded(current => new Set([...current].map(key => key === `root:${id}` ? `root:${update.id}` : key)))
+      try {
+        await onRefresh()
+        await refreshRoots()
+      } catch (reason) { report(reason) }
+    } finally { busyRef.current = false; setSavingDirectory(false) }
+  }
   async function selectAgent(agent: SubagentConfig) {
     const request = ++requestRef.current
     try {
       await onEdit(agent.index)
-      if (requestRef.current === request) { setPreview(undefined); setSelection({ kind: 'agent' }) }
+      if (requestRef.current === request) {
+        setPreview(undefined); setSelection({ kind: 'agent' })
+      }
     } catch (reason) { report(reason) }
   }
   async function expandFiles(id: string, path = '') {
     const key = packageNodeKey(id, path)
+    const request = requestRef.current
+    const tree = treeRequest.current
     try {
       if (!children[key]) {
         const files = await window.gale.config.listSubagentFiles(id, path)
+        if (request !== requestRef.current || tree !== treeRequest.current) return
         setChildren(current => ({ ...current, [key]: files }))
       }
       toggle(`files:${key}`)
-    } catch (reason) { report(reason) }
+    } catch (reason) { if (request === requestRef.current && tree === treeRequest.current) report(reason) }
   }
   async function selectFile(id: string, file: PackageFileNode) {
+    const owner = agents.find(agent => agent.id === id)
+    if (!owner) return
     const request = ++requestRef.current
-    setPreview(undefined); setSelection({ kind: 'file', id, file })
-    if (file.kind === 'directory' || file.linkDirectory) { await expandFiles(id, file.relativePath); return }
     try {
+      if (file.kind !== 'directory' && !file.linkDirectory) await onEdit(owner.index)
+      if (request !== requestRef.current) return
+      setPreview(undefined); setSelection({ kind: 'file', id, directory: owner.directory, file })
+      if (file.kind === 'directory' || file.linkDirectory) { await expandFiles(id, file.relativePath); return }
       const next = await window.gale.config.readSubagentFile(id, file.relativePath)
       if (requestRef.current === request) setPreview(next)
     } catch (reason) { if (requestRef.current === request) report(reason) }
@@ -136,7 +187,7 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   function renderAgent(agent: SubagentConfig, showSource = false) {
     const id = agent.id!
     const isExpanded = expanded.has(`files:${packageNodeKey(id)}`)
-    return <PackageTreeItem key={id} name={agent.name} depth={1} icon={<Bot size={14} />} expanded={isExpanded}
+    return <PackageTreeItem key={id} name={agent.name} identifier={agent.id} depth={1} icon={<Bot size={14} />} expanded={isExpanded}
       selected={selected?.id === id} badge={showSource ? (() => { const source = roots.find(root => root.agentIds.includes(id)); return source ? label(source) : undefined })() : undefined}
       status={<SettingsAvailabilityBadge disabled={!agent.enabled} />}
       expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: agent.name })}
@@ -149,25 +200,25 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
   const showFolder = async (path: string) => { await window.gale.files.showItemInFolder(path) }
 
   return <section className={sectionClass}>
-    <PackageActions resource="subagent" destination={actionRoot ? label(actionRoot) : undefined} target={actionsTarget} disabled={busy || !config}
+    <PackageActions resource="subagent" destination={actionRoot ? label(actionRoot) : undefined} target={actionsTarget} disabled={working || identityPending || !config} pending={savingDirectory}
       addDirectory={{ label: t('settings.add_subagent_directory'), onClick: () => void mutate(() => window.gale.config.addSubagentDirectory()) }}
-      importLabel={t('settings.subagent_import_package')} onImport={() => { const rootId = actionRoot?.id; if (rootId) void mutate(() => onRefresh(rootId), () => select({ kind: 'agent' })) }} />
+      importLabel={t('settings.subagent_import_package')} onImport={() => { const source = actionRoot; if (source) void mutate(() => onRefresh({ id: source.id, path: source.path }), () => select({ kind: 'agent' })) }} />
     <div className="ui-list-pane">
       <SettingsSelectionActions refreshLabel={t('common.refresh')}
         create={{ label: t('settings.subagent_new'), disabled: !config || !actionRoot,
           tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_subagent'), destination: label(actionRoot) }) : t('settings.package_select_directory'),
-          onClick: () => { const rootId = actionRoot?.id; if (rootId) void mutate(async () => onAdd(rootId), () => select({ kind: 'agent' })) } }}
-        moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')} disabled={busy}
+          onClick: () => { const source = actionRoot; if (source) void mutate(async () => onAdd({ id: source.id, path: source.path }), () => select({ kind: 'agent' })) } }}
+        moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')} disabled={working || identityPending} pending={savingDirectory}
         deleteLabel={t(root?.kind === 'external' ? 'settings.remove_subagent_directory' : 'settings.subagent_delete')}
         targetName={root ? label(root) : selected?.name}
-        onRefresh={() => void mutate(async () => {})}
+        refreshDisabled={working} onRefresh={() => void mutate(async () => {}, undefined, true)}
         onMoveUp={root && rootIndex > 0 ? () => void updateRoot(root.id, { direction: -1 })
           : selected && !selected.builtIn && siblingIndex > 0 ? () => void mutate(async () => onMove(-1)) : undefined}
         onMoveDown={root && rootIndex >= 0 && rootIndex < external.length - 1 ? () => void updateRoot(root.id, { direction: 1 })
           : selected && !selected.builtIn && siblingIndex >= 0 && siblingIndex < siblings.length - 1 ? () => void mutate(async () => onMove(1)) : undefined}
         onDelete={root?.kind === 'external' ? () => setRemovingRoot(root)
           : selected && !selected.builtIn ? () => void onDelete() : undefined} />
-      <div className="ui-scroll-list settings-skill-tree" ref={listRef}>
+      <div className="ui-scroll-list settings-skill-tree" ref={listRef} inert={busy}>
         <PackageTreeRoot name={t('settings.subagent_group_all')} count={agents.length} icon={<ListTree size={15} />}
           expanded={expanded.has('all')} selected={selection?.kind === 'all'}
           expandLabel={t(expanded.has('all') ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: t('settings.subagent_group_all') })}
@@ -183,20 +234,18 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
         </PackageTreeRoot>)}
       </div>
     </div>
-    <div className="ui-editor settings-skill-viewer">
+    <div className="ui-editor settings-skill-viewer" inert={working}>
       {groupAgents && <>
         <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
           <div>{root ? <><button type="button" className="ui-link-button" disabled={!root.available} onClick={() => void showFolder(root.path)}>{label(root)}</button><small>{root.path}</small></> : <strong>{t('settings.subagent_group_all')}</strong>}</div>
         </div>
         {root?.kind === 'external' && <div className="settings-skill-root-editor">
-          <label className="ui-form-row ui-form-row-wide"><span>{t('settings.skill_directory_display_name')}</span>
-            <CommitTextInput key={root.id} preserveDirtyDraft className="ui-input" maxLength={100} value={root.name} disabled={busy}
-              onCommit={name => { if (!name.trim()) { report(t('settings.subagent_directory_name_required')); return }; void updateRoot(root.id, { name }) }} /></label>
+          <ResourceIdentityFields key={root.path} value={root} disabled={working || identityPending} onCommit={value => updateRoot(root.id, value)} />
           <small>{t('settings.subagent_external_directory_hint')}</small>
         </div>}
         {root?.issue && <div className="ui-note ui-note-danger">{t(`settings.skill_root_${root.issue}`)}</div>}
         {root?.errors.map((error, index) => <div key={index} className="ui-note ui-note-danger">{error.path}: {error.message}</div>)}
-        <PackageList label={t('settings.subagents')} emptyLabel={t('settings.subagent_empty')}
+        <PackageList label={t('settings.subagents')} emptyLabel={t('settings.subagent_empty')} disabled={working || identityPending} pending={savingDirectory}
           onSelect={id => { const agent = agents.find(agent => agent.id === id); if (agent) void selectAgent(agent) }}
           items={groupAgents.map(agent => ({ id: agent.id!, name: agent.name, description: agent.description,
             detail: selection?.kind === 'all' ? agent.directory : undefined, status: <SettingsAvailabilityBadge disabled={!agent.enabled} /> }))} />
@@ -206,18 +255,19 @@ export function SubagentSettings({ actionsTarget, config, draft, editingIndex, l
           <button type="button" className="ui-link-button" onClick={() => { if (selected.directory) void showFolder(selected.directory) }}>{selected.name}</button>
           <CheckboxButton checked={draft.enabled} label={t('settings.enabled')} onChange={enabled => onUpdate({ enabled })} />
         </div>
-        <SubagentEditor key={`${draft.id}:${revision}`} config={config} customTools={config?.customTools} draft={draft} subagents={agents}
+        <SubagentEditor key={draftSession} config={config} customTools={config?.customTools} draft={draft} subagents={agents}
           mcpStatus={mcpStatus} mcpServers={config?.mcpServers} runtimeToolStatus={runtimeToolStatus} skills={skills}
           onAutosizeInput={onAutosizeInput} onUpdate={onUpdate} />
       </>}
       {selection?.kind === 'file' && <>
-        <PackageFileViewer key={`${selection.id}:${selection.file.relativePath}`} preview={preview} file={selection.file} t={t} onOpen={showFolder}
+        <PackageFileViewer key={`${selection.id}:${selection.file.relativePath}`} preview={preview} file={selection.file} t={t} onOpen={showFolder} pending={sourceRefreshPending}
         onSave={preview?.editable ? async update => {
           const id = selection.id, path = selection.file.relativePath
           await onRefresh()
           const saved = await window.gale.config.saveSubagentFile(id, path, update)
-          await onRefresh()
           setPreview(saved); setRevision(value => value + 1)
+          try { await onRefresh() }
+          catch (reason) { report(reason) }
         } : undefined} />
       </>}
       {!selection && <div className="ui-empty-state">{t('settings.select_subagent_tree_item')}</div>}

@@ -40,7 +40,7 @@ async function verifyModelRetry(launchApplication) {
     await mkdir(workspace)
     await writeFile(join(profile, 'config/settings.json'), JSON.stringify({ ...settingsDefaults, language: 'en' }))
     const capabilities = { ...structuredClone(capabilityDefaults), application_environment: false, background_tools: false,
-      subagents: { mode: 'off', names: [] }, planning: true, tool_mode: 'selected', tools: [],
+      subagents: { mode: 'off', ids: [] }, planning: true, tool_mode: 'selected', tools: [],
       profile: false, environment: false, workspace: false, memory: false,
       skills: { mode: 'off', project: false, entries: [] }, mcp: { default_mode: 'selected', servers: [] } }
     const timestamp = new Date().toISOString()

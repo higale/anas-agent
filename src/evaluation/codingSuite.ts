@@ -195,14 +195,14 @@ export async function defineCodingSuite(options: CodingSuiteOptions): Promise<vo
       const capabilities = (tools: string[], subagents = false) => ({
         ...structuredClone(defaultCapabilities), profile: false, environment: false,
         applicationEnvironment: false, memory: false, backgroundTools: false,
-        subagents: { mode: subagents ? 'default' as const : 'off' as const, names: [] }, planning: false, skills: { mode: 'off' as const, project: false, entries: [] },
+        subagents: { mode: subagents ? 'default' as const : 'off' as const, ids: [] }, planning: false, skills: { mode: 'off' as const, project: false, entries: [] },
         toolMode: 'selected' as const, tools
       })
       if (task.subagent) await saveSubagent({
-        name: task.subagent.name, enabled: true, description: 'Isolated file capability evaluation.',
+        id: task.subagent.name, name: task.subagent.name, enabled: true, description: 'Isolated file capability evaluation.',
         systemPrompt: 'Perform the assigned file operation using your available tools.',
         capabilities: capabilities(task.subagent.tools)
-      })
+      }, null, { id: 'user', path: join(getDataDir(), 'subagents') })
       const project = await createProject({
         name: 'Fixed coding evaluation', sourceFolders: [workspace],
         codingMode, prompt: '',

@@ -1,6 +1,7 @@
 import { contentServices } from '../panels/contentServices'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FolderOpen, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Download, FolderOpen, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { errorDetail } from '@shared/recovery'
 import { useTranslation } from 'react-i18next'
 import Lightbox from 'yet-another-react-lightbox'
 import LightboxZoom from 'yet-another-react-lightbox/plugins/zoom'
@@ -75,6 +76,8 @@ export function ImageLightbox({
 }) {
   const { t } = useTranslation()
   const zoomRef = useRef<ImageZoomRef | null>(null)
+  const savingRef = useRef(false)
+  const [saving, setSaving] = useState(false)
   const [zoomControls, setZoomControls] = useState<ImageZoomControlsState>(defaultZoomControlsState)
   const updateZoomControls = useCallback((next: ImageZoomControlsState) => {
     setZoomControls((current) => (
@@ -92,6 +95,7 @@ export function ImageLightbox({
   }, [open])
 
   const activeSlide = slides[index]
+  const canSave = Boolean(activeSlide && !activeSlide.path && /^data:image\/[^,]+;base64,/i.test(activeSlide.src))
   const zoomInDisabled = zoomControls.disabled || zoomControls.zoom >= zoomControls.maxZoom - zoomStateEpsilon
   const zoomOutDisabled = zoomControls.disabled || zoomControls.zoom <= zoomControls.minZoom + zoomStateEpsilon
   const actualSizeDisabled = zoomControls.disabled || zoomControls.zoom >= zoomControls.maxZoom - zoomStateEpsilon
@@ -103,6 +107,18 @@ export function ImageLightbox({
     } catch {
       notice.error(t('chat.failed_open_attachment'))
     }
+  }
+
+  async function saveImage(): Promise<void> {
+    if (!canSave || savingRef.current) return
+    const src = activeSlide.src
+    savingRef.current = true; setSaving(true)
+    try {
+      const saved = await contentServices().files.saveImage(src)
+      if (saved) notice.success(t('chat.image_saved'))
+    } catch (reason) {
+      notice.error(t('chat.failed_save_image'), { description: errorDetail(reason) })
+    } finally { savingRef.current = false; setSaving(false) }
   }
 
   return (
@@ -161,6 +177,11 @@ export function ImageLightbox({
               >
                 <span className="attachment-lightbox-actual-size-label">1:1</span>
               </NoFocusButton>
+              {canSave && <NoFocusButton className="yarl__button attachment-lightbox-save-button" type="button"
+                aria-label={t('chat.save_image')} data-tooltip={t('chat.save_image')} disabled={saving}
+                onClick={() => void saveImage()}>
+                <Download size={20} />
+              </NoFocusButton>}
               {activeSlide?.path && (
                 <NoFocusButton
                   className="yarl__button attachment-lightbox-folder-button"

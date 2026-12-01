@@ -1,18 +1,28 @@
+import { newResourceDirectoryId } from './resourceDirectories'
+import { normalizeResourceDirectory, requireResourceName, isResourceId } from '@shared/resourceIdentity'
 import { copyPackageContents } from './copyPackageContents'
-import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
+import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { subagentPresetIds, normalizeSubagentDirectoryName, normalizeSubagentPackageSettings, requireSubagentPackageId, type SubagentPackageSettings, type SubagentRootSummary, type SubagentDirectoryUpdate } from '@shared/subagentPackages'
+import { subagentPresetIds, subagentSaveConflict, normalizeSubagentPackageSettings, requireSubagentPackageId, type SubagentPackageSettings, type SubagentRootSummary, type SubagentDirectoryUpdate } from '@shared/subagentPackages'
 import type { RawSubagentConfig } from './config/rawAppConfig'
 import { normalizeSubagent, rawSubagentFromSave } from './config/subagentConfigMapper'
 import { getBundledDataDir, getDataDir } from './config/dataDir'
 import { writeJsonFileAtomic } from './atomicJson'
 import { assertToolDirectoryTreeIdle } from './toolsStore'
 import { assertUserResourceDirectory } from './bundledDirectories'
+import { runtimeLog } from './runtimeLogger'
+import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
+import { samePath } from './pathContainment'
+import { readPackageFile, savePackageFile } from './packageFiles'
 
 const configPath = (root: string) => join(root, 'config', 'subagents.json')
 const maxSourceEntries = 2048
+async function sourceEntries(directory: string) {
+  return (await readdir(directory, { withFileTypes: true }))
+    .filter(entry => !/^\.recovery-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.name))
+}
 let tail: Promise<unknown> = Promise.resolve()
 export function serializeSubagentPackages<T>(operation: () => Promise<T>): Promise<T> {
   const next = tail.then(operation); tail = next.catch(() => undefined); return next
@@ -53,7 +63,7 @@ export function nextSubagentPackageName(rootId: string): Promise<string> {
     await initializeExclusive()
     const catalog = await readCatalogExclusive(getDataDir())
     const targetRoot = await selectWritablePackageRoot(rootId, catalog.roots)
-    return nextAvailableAgentPackageName(targetRoot.path, catalog.agents.map(agent => ({ name: agent.name!, directory: agent.directory })), 'custom-agent')
+    return nextAvailableAgentPackageName(targetRoot.path, catalog.agents.map(agent => ({ name: agent.id!, directory: agent.directory })), 'custom-agent')
   })
 }
 
@@ -62,7 +72,56 @@ export function listSubagentRoots(): Promise<SubagentRootSummary[]> {
 }
 
 export async function readSubagentSettings(root = getDataDir()): Promise<SubagentPackageSettings> {
-  return normalizeSubagentPackageSettings(JSON.parse(await readFile(configPath(root), 'utf8')))
+  return normalizeSubagentPackageSettings(JSON.parse(await readFile(configPath(root), 'utf8')), true)
+}
+
+interface SubagentTransactionRecord {
+  version: number; directory: string; hadPackage: boolean; remove: boolean; before: string; after: string
+  externalRootId?: string; stageId?: string; previous_directory?: string
+  definition_only?: boolean; prepared?: boolean
+}
+
+function externalTransactionSource(record: Partial<SubagentTransactionRecord> | undefined) {
+  if (!record || typeof record.before !== 'string' || typeof record.externalRootId !== 'string') return undefined
+  try { return normalizeSubagentPackageSettings(JSON.parse(record.before), true).external_directories.find(item => item.id === record.externalRootId) }
+  catch { return undefined }
+}
+
+async function readSubagentTransaction(root: string, repairing = false) {
+  const stage = join(root, 'subagents', '.transaction')
+  if (!(await lstat(stage)).isDirectory() || (await lstat(stage)).isSymbolicLink()) throw new Error('Invalid Agent transaction directory.')
+  const record = await readFile(join(stage, 'transaction.json'), 'utf8').then(text => {
+    const value = JSON.parse(text)
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as SubagentTransactionRecord : {} as SubagentTransactionRecord
+  }).catch(error => {
+    if (!repairing) throw error
+    return {} as SubagentTransactionRecord
+  })
+  if (!repairing && (record.version !== 0 || !isResourceId(record.directory)
+    || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
+    || typeof record.before !== 'string' || typeof record.after !== 'string'
+    || record.definition_only !== undefined && (record.definition_only !== true || !record.hadPackage || record.remove || typeof record.prepared !== 'boolean')
+    || record.previous_directory !== undefined && (!record.hadPackage || record.remove || !isResourceId(record.previous_directory)))) throw new Error('Invalid Agent transaction.')
+  let parent = join(root, 'subagents'), payload = stage
+  if (record.externalRootId !== undefined) {
+    if (resolve(root) !== resolve(getDataDir())) throw new Error('Recover external Agent transactions in the original data directory before backup or restore.')
+    requireSubagentPackageId(record.externalRootId)
+    requireSubagentPackageId(record.stageId)
+    const source = externalTransactionSource(record)
+    if (!source || !isAbsolute(source.path)) throw new Error('Invalid external Agent transaction source.')
+    parent = source.path
+    // Require the original volume/directory before touching retained transaction files.
+    if (await realpath(parent) !== parent) throw new Error('External Agent transaction directory changed.')
+    payload = join(parent, `.anas-subagent-${record.stageId}`)
+  }
+  if (!repairing && await packageExists(payload)) {
+    const info = await lstat(payload)
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Invalid Agent recovery payload directory.')
+  }
+  const target = isResourceId(record.directory) ? join(parent, record.directory) : undefined
+  const originalName = isResourceId(record.previous_directory) ? record.previous_directory : record.directory
+  const original = isResourceId(originalName) ? join(parent, originalName) : undefined
+  return { stage, record, parent, payload, target, original, previous: join(payload, 'previous'), incoming: join(payload, 'incoming') }
 }
 
 /** The config file is the commit marker. A retained transaction rolls back before any catalog read. */
@@ -74,45 +133,238 @@ async function recover(root: string): Promise<void> {
     if (await packageExists(join(stage, 'previous'))) throw new Error('Agent recovery record is missing; retained files need repair.')
     await rm(stage, { recursive: true }); return
   }
-  const record = JSON.parse(await readFile(join(stage, 'transaction.json'), 'utf8')) as {
-    version: number; directory: string; hadPackage: boolean; remove: boolean; before: string; after: string; externalRootId?: string; stageId?: string; previous_directory?: string
+  const transaction = await readSubagentTransaction(root)
+  const { record, parent, payload, previous, incoming } = transaction
+  const target = transaction.target!, original = transaction.original!
+  // No active files are touched until both definition snapshots are complete.
+  if (record.definition_only && !record.prepared) {
+    if (payload !== stage) await rm(payload, { recursive: true, force: true })
+    await rm(stage, { recursive: true }); return
   }
-  if (record.version !== 0 || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(record.directory)
-    || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
-    || typeof record.before !== 'string' || typeof record.after !== 'string'
-    || record.previous_directory !== undefined && (!record.hadPackage || record.remove || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(record.previous_directory))) throw new Error('Invalid Agent transaction.')
   const current = await readFile(configPath(root), 'utf8')
   if (current !== record.before && current !== record.after) throw new Error('Agent settings changed during transaction recovery.')
-  let parent = join(root, 'subagents'), payload = stage
-  if (record.externalRootId !== undefined) {
-    if (resolve(root) !== resolve(getDataDir())) throw new Error('Recover external Agent transactions in the original data directory before backup or restore.')
-    requireSubagentPackageId(record.externalRootId)
-    requireSubagentPackageId(record.stageId)
-    const source = normalizeSubagentPackageSettings(JSON.parse(record.before)).external_directories.find(item => item.id === record.externalRootId)
-    if (!source || !isAbsolute(source.path)) throw new Error('Invalid external Agent transaction source.')
-    parent = source.path
-    // Require the original volume/directory before touching retained transaction files.
-    if (await realpath(parent) !== parent) throw new Error('External Agent transaction directory changed.')
-    payload = join(parent, `.anas-subagent-${record.stageId}`)
+  const retainPublished = async () => {
+    // Published packages can acquire edits from external editors or directory sync.
+    // Move the complete package outside disposable staging before rolling back.
+    const retained = join(parent, `.recovery-${randomUUID()}`)
+    await rename(target, retained)
+    runtimeLog('warn', 'recovery', 'Rolled back an uncommitted Agent package; published files retained.', { path: target, retained })
   }
-  const target = join(parent, record.directory), previous = join(payload, 'previous'), incoming = join(payload, 'incoming')
-  const original = join(parent, record.previous_directory ?? record.directory)
-  if (current === record.after && !record.remove && !await packageExists(target)) throw new Error('Committed Agent package is missing; recovery files retained.')
+  const verifyActivePackage = async (directory: string, label: string, excluded = [directory]) => {
+    if (!await packageExists(directory)) throw new Error(`${label} Agent package is missing; recovery files retained.`)
+    const agent = await recoverableSubagentPackage(directory)
+    if (!agent) throw new Error(`${label} Agent package is invalid; recovery files retained.`)
+    const occupiedIds = await otherSubagentIds(root, parent, excluded)
+    if (occupiedIds.has(agent.id!.toLowerCase())) throw new Error(`${label} Agent ID is duplicated; recovery files retained.`)
+  }
+  if (current === record.after && !record.remove) {
+    await verifyActivePackage(target, 'Committed')
+  } else if (current === record.after && await packageExists(target)) {
+    await verifyActivePackage(target, 'Recreated')
+  }
   if (current !== record.after) {
-    // The old directory is never deleted before the settings commit.
-    if (await packageExists(previous)) {
-      if (original !== target && await packageExists(original)) throw new Error('Original Agent directory is occupied; recovery files retained.')
-      if (await packageExists(target)) {
-        if (await packageExists(incoming)) throw new Error('Conflicting Agent recovery directories.')
-        await rename(target, incoming)
+    if (record.definition_only) {
+      await restoreSubagentDefinitions(root, transaction, false)
+    } else {
+      // The old directory is never deleted before the settings commit.
+      if (await packageExists(previous)) {
+        await verifyActivePackage(previous, 'Retained', [target])
+        // Case-only renames can address the same directory through both spellings.
+        if (original !== target) await assertPackageDirectoryAvailable(target, original)
+        if (await packageExists(target)) {
+          if (await packageExists(incoming)) throw new Error('Conflicting Agent recovery directories.')
+          await retainPublished()
+        }
+        await rename(previous, original)
+      } else if (record.hadPackage) {
+        await verifyActivePackage(original, 'Original')
+      } else if (!record.hadPackage && !await packageExists(incoming) && await packageExists(target)) {
+        await retainPublished()
       }
-      await rename(previous, original)
-    } else if (!record.hadPackage && !await packageExists(incoming) && await packageExists(target)) {
-      await rename(target, incoming)
     }
   }
   if (payload !== stage) await rm(payload, { recursive: true, force: true })
   await rm(stage, { recursive: true })
+}
+
+const subagentDefinitionFiles = ['AGENT.json', 'PROMPT.md'] as const
+class SubagentDefinitionRecoveryConflict extends Error {}
+
+/** Replace definitions only; package resources always stay in their original directory. */
+async function restoreSubagentDefinitions(root: string, transaction: Awaited<ReturnType<typeof readSubagentTransaction>>, committed: boolean, repairing = false): Promise<void> {
+  const { previous, incoming, original, target, parent } = transaction
+  const conflict = (message: string): never => { throw new SubagentDefinitionRecoveryConflict(message) }
+  if (!original || !target) conflict('Invalid Agent definition recovery paths.')
+  const prior = await recoverableSubagentPackage(previous), published = await recoverableSubagentPackage(incoming)
+  if (!prior || !published) conflict('Retained Agent definitions are incomplete; recovery files retained.')
+  const originalExists = await packageExists(original!), targetExists = await packageExists(target!)
+  if (!samePath(original!, target!) && originalExists && targetExists) conflict('Conflicting Agent recovery directories.')
+  const active = committed ? target! : targetExists ? target! : original!
+  if (!await packageExists(active)) conflict('Original Agent resources are missing; recovery files retained.')
+  const info = await lstat(active)
+  if (!info.isDirectory() || info.isSymbolicLink()) conflict('Invalid Agent recovery directory.')
+  const desired = committed ? incoming : previous, desiredAgent = committed ? published! : prior!
+  const occupied = await otherSubagentIds(root, parent, [original!, target!])
+  if (occupied.has(desiredAgent.id!.toLowerCase())) conflict('Restored Agent ID is duplicated; recovery files retained.')
+  const repairDamaged = repairing && !await recoverableSubagentPackage(active)
+  // Check both files before replacing either. An external valid edit remains authoritative.
+  const files = await Promise.all(subagentDefinitionFiles.map(async file => {
+    const before = await readFile(join(previous, file), 'utf8'), after = await readFile(join(incoming, file), 'utf8')
+    const exists = await packageExists(join(active, file))
+    if (!exists) {
+      if (!repairDamaged) conflict('Agent definition is missing; recovery files retained.')
+      return { file, content: committed ? after : before, current: undefined }
+    }
+    const info = await lstat(join(active, file))
+    if (!info.isFile() || info.isSymbolicLink()) conflict('Invalid Agent recovery definition file.')
+    const current = await readPackageFile(active, file)
+    if (current.kind !== 'text' || !samePath(current.resolvedPath, join(active, file))) conflict('Invalid Agent recovery definition file.')
+    if (!repairDamaged && current.content !== before && current.content !== after) conflict('Agent definition changed during recovery; files retained.')
+    return { file, content: committed ? after : before, current }
+  }))
+  for (const { file, content, current } of files) {
+    if (!current) await cp(join(desired, file), join(active, file), { errorOnExist: true, force: false })
+    else if (current.content !== content) await savePackageFile(active, file, { content, revision: current.revision!, resolvedPath: current.resolvedPath })
+  }
+  if (!committed && active !== original) {
+    await assertPackageDirectoryAvailable(active, original!)
+    await rename(active, original!)
+  }
+}
+
+async function recoverableSubagentPackage(directory: string): Promise<RawSubagentConfig | undefined> {
+  try {
+    const info = await lstat(directory)
+    if (!info.isDirectory() || info.isSymbolicLink()) return undefined
+    const agent = await readSubagentPackage(directory)
+    return agent.preset ? undefined : agent
+  } catch { return undefined }
+}
+
+async function otherSubagentIds(root: string, parent: string, excluded: readonly string[]): Promise<Set<string>> {
+  const ids = new Set<string>()
+  const system = join(getBundledDataDir(), 'subagents')
+  for (const entry of await readdir(system, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || !entry.isDirectory()) continue
+    const agent = await readSubagentPackage(join(system, entry.name))
+    ids.add(agent.id!.toLowerCase())
+  }
+  for (const entry of await sourceEntries(parent)) {
+    const path = join(parent, entry.name)
+    if (!isResourceId(entry.name) || samePath(parent, join(root, 'subagents')) && entry.name === '_system'
+      || excluded.some(candidate => samePath(candidate, path))) continue
+    const agent = await recoverableSubagentPackage(path)
+    if (agent) ids.add(agent.id!.toLowerCase())
+  }
+  return ids
+}
+
+/** Manual recovery preserves first, salvages whole packages, then isolates the blocking journal. */
+export function repairSubagentTransaction(root: string, preserve: () => Promise<string>): Promise<RecoveryRepairResult> {
+  return serializeSubagentPackages(async () => {
+    const parent = join(root, 'subagents'), stage = join(parent, '.transaction')
+    if (!await packageExists(stage)) return { repaired: [], unresolved: [] }
+    if (!samePath(await realpath(parent), parent)) throw new Error('Cannot repair Agent transactions through a linked directory.')
+    const preservationPath = await preserve()
+    const repaired: string[] = [], unresolved: string[] = []
+    let transaction: Awaited<ReturnType<typeof readSubagentTransaction>> | undefined
+    try { transaction = await readSubagentTransaction(root, true) }
+    catch (error) { unresolved.push(errorDetail(error)) }
+    try {
+      if (transaction && await packageExists(transaction.payload)) {
+        const info = await lstat(transaction.payload)
+        if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Invalid Agent recovery payload directory.')
+      }
+      if (transaction && !transaction.record.definition_only && await packageExists(transaction.previous) && !await recoverableSubagentPackage(transaction.previous)) {
+        throw new Error('Retained Agent package is incomplete; preserved files need manual inspection.')
+      }
+      await recover(root)
+      repaired.push('subagents/.transaction')
+    } catch (error) {
+      const detail = errorDetail(error)
+      if (!unresolved.includes(detail)) unresolved.push(detail)
+      const retain = async (path: string, directory: string) => {
+        const retained = join(directory, `.recovery-${randomUUID()}`)
+        await rename(path, retained)
+        repaired.push(`${path} → ${retained}`)
+        runtimeLog('warn', 'recovery', 'Agent recovery files retained for manual inspection.', { path, retained })
+      }
+      if (transaction) {
+        const { record, payload, previous, target } = transaction
+        const payloadInfo = await lstat(payload).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
+        const previousPackage = payloadInfo?.isDirectory() && !payloadInfo.isSymbolicLink() ? await recoverableSubagentPackage(previous) : undefined
+        const original = transaction.original ?? (previousPackage ? join(transaction.parent, previousPackage.id!) : undefined)
+        const before = await readFile(configPath(root), 'utf8')
+        const current = normalizeSubagentPackageSettings(JSON.parse(before), true)
+        const committed = typeof record.after === 'string' && before === record.after
+        if (record.definition_only && record.prepared) {
+          try {
+            await restoreSubagentDefinitions(root, transaction, committed, true)
+            repaired.push(committed ? target! : original!)
+          } catch (reason) {
+            // Failed writes remain retryable. Unverifiable content is retained and
+            // isolated by the existing recovery path instead of overwriting it.
+            if (!(reason instanceof SubagentDefinitionRecoveryConflict)) throw reason
+            unresolved.push(errorDetail(reason))
+          }
+        }
+        const involved = (committed ? [target, original] : [original, target]).filter((path): path is string => !!path)
+          .filter((path, index, paths) => !paths.slice(0, index).some(previous => samePath(previous, path)))
+        const seen = await otherSubagentIds(root, transaction.parent, involved)
+        let keptCommittedTarget = false
+        for (const path of involved) {
+          if (!await packageExists(path)) continue
+          const agent = await recoverableSubagentPackage(path)
+          if (!agent || seen.has(agent.id!.toLowerCase())) await retain(path, transaction.parent)
+          else {
+            seen.add(agent.id!.toLowerCase())
+            if (committed && target && samePath(path, target)) keptCommittedTarget = true
+          }
+        }
+        if (!record.definition_only && !(committed && record.remove === true) && !keptCommittedTarget && previousPackage && original
+          && !await packageExists(original) && !seen.has(previousPackage.id!.toLowerCase())) {
+          const prior = (() => { try { return normalizeSubagentPackageSettings(JSON.parse(record.before), true) } catch { return undefined } })()
+          if (prior?.disabled.includes(previousPackage.id!) && !current.order.includes(previousPackage.id!) && !current.disabled.includes(previousPackage.id!)) {
+            await writeJsonFileAtomic(configPath(root), { ...current, disabled: [...current.disabled, previousPackage.id!] }, async () => {
+              if (await readFile(configPath(root), 'utf8') !== before) throw new Error('Agent settings changed during repair.')
+            })
+          }
+          await rename(previous, original)
+          repaired.push(original)
+        }
+        // Keep external recovery material on its own volume, outside the source entry limit.
+        if (payload !== stage && await packageExists(payload)) await retain(payload, transaction.parent)
+      } else {
+        // A damaged record never authorizes touching an external payload. Remove only
+        // an unavailable source that still matches the safely identifiable old reference.
+        const info = await lstat(stage)
+        const raw = info.isSymbolicLink() ? undefined : await readFile(join(stage, 'transaction.json'), 'utf8')
+          .then(text => JSON.parse(text) as Partial<SubagentTransactionRecord>).catch(() => undefined)
+        const source = externalTransactionSource(raw)
+        if (source) {
+          const available = await Promise.all([realpath(source.path), lstat(source.path)])
+            .then(([path, info]) => path === source.path && info.isDirectory() && !info.isSymbolicLink()).catch(() => false)
+          if (!available) {
+            const before = await readFile(configPath(root), 'utf8'), current = normalizeSubagentPackageSettings(JSON.parse(before), true)
+            if (current.external_directories.some(item => item.id === source.id && item.path === source.path)) {
+              await writeJsonFileAtomic(configPath(root), { ...current, external_directories: current.external_directories.filter(item => item.id !== source.id || item.path !== source.path) }, async () => {
+                if (await readFile(configPath(root), 'utf8') !== before) throw new Error('Agent settings changed during repair.')
+              })
+              unresolved.push(`External Agent reference removed; source and recovery files retained: ${source.path}`)
+            }
+          }
+        }
+      }
+      if (await packageExists(stage)) await retain(stage, parent)
+    }
+    try {
+      await readCatalogExclusive(root)
+      return { preservationPath, repaired, unresolved, readyToRestart: true }
+    } catch (error) {
+      unresolved.push(errorDetail(error))
+      return { preservationPath, repaired, unresolved, readyToRestart: false }
+    }
+  })
 }
 
 async function initializeExclusive(): Promise<void> {
@@ -139,7 +391,7 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
   await recover(root)
   const settings = await readSubagentSettings(root), directory = join(root, 'subagents')
   const result: RawSubagentConfig[] = []
-  const ids = new Set<string>(), names = new Set<string>()
+  const ids = new Set<string>()
   const roots: SubagentRootSummary[] = [
     { id: 'system', name: 'System', path: join(getBundledDataDir(), 'subagents'), kind: 'system', available: true, agentIds: [], errors: [] },
     ...(resolve(root) === resolve(getBundledDataDir()) ? [] : [
@@ -162,7 +414,7 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
       if (source.kind === 'external' && canonical !== source.path) throw new Error('Agent directory changed; remove and add this source again.')
       if (source.kind === 'external' && paths.some(path => pathsOverlap(path, canonical))) throw new Error('Agent directory overlaps another source.')
       paths.push(canonical)
-      const entries = await readdir(source.path, { withFileTypes: true })
+      const entries = await sourceEntries(source.path)
       if (entries.length > maxSourceEntries) throw new Error('Too many Agent packages.')
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name.startsWith('.') || source.kind === 'user' && entry.name === '_system') continue
@@ -174,13 +426,16 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
           const agent = await readSubagentPackage(join(canonical, entry.name)), id = agent.id!
           if (source.kind === 'system') validateSystemAgent(agent, entry.name)
           else if (agent.preset) throw new Error('User packages cannot declare a built-in Agent preset.')
-          if (ids.has(id) || names.has(agent.name!)) throw new Error(`Duplicate Agent ID or name: ${id} / ${agent.name}`)
+          if (ids.has(id.toLowerCase())) throw new Error(`Duplicate Agent ID: ${id}`)
           const configured = { ...agent, enabled: !settings.disabled.includes(id) }
           normalizeSubagent(configured, result.length)
-          ids.add(id); names.add(agent.name!); source.agentIds.push(id)
+          ids.add(id.toLowerCase()); source.agentIds.push(id)
           result.push(configured)
         } catch (error) {
-          if (source.kind !== 'external') throw error
+          // Invalid user packages stay visible as source errors; filesystem failures
+          // and bundled definitions still retain their existing failure boundary.
+          const code = (error as NodeJS.ErrnoException).code
+          if (source.kind === 'system' || source.kind === 'user' && code && code !== 'ENOENT') throw error
           source.errors.push({ path: join(source.path, entry.name), message: String(error) })
         }
       }
@@ -212,8 +467,8 @@ export function addExternalSubagentDirectory(path: string): Promise<void> {
     for (const existing of paths) {
       if (pathsOverlap(await realpath(existing).catch(() => resolve(existing)), canonical)) throw new Error('Agent directory is already managed or overlaps another source.')
     }
-    settings.external_directories.push({ id: randomUUID(), name: normalizeSubagentDirectoryName(basename(canonical)), path: canonical })
-    await writeJsonFileAtomic(configPath(getDataDir()), settings)
+    settings.external_directories.push({ id: newResourceDirectoryId(settings.external_directories), name: requireResourceName(basename(canonical)), path: canonical })
+    await writeJsonFileAtomic(configPath(getDataDir()), normalizeSubagentPackageSettings(settings))
   })
 }
 
@@ -223,35 +478,37 @@ export function updateExternalSubagentDirectory(id: string, update: SubagentDire
     const settings = await readSubagentSettings(), items = settings.external_directories
     const index = items.findIndex(item => item.id === id)
     if (index < 0) throw new Error('External Agent directory was not found.')
-    if ('name' in update) items[index].name = normalizeSubagentDirectoryName(update.name)
+    if ('name' in update) items[index] = normalizeResourceDirectory({ ...items[index], ...update })
     else if ('remove' in update && update.remove === true) items.splice(index, 1)
     else if ('direction' in update && (update.direction === -1 || update.direction === 1)) {
       const next = index + update.direction
       if (next >= 0 && next < items.length) items.splice(next, 0, ...items.splice(index, 1))
     } else throw new Error('Invalid Agent directory update.')
-    await writeJsonFileAtomic(configPath(getDataDir()), settings)
+    await writeJsonFileAtomic(configPath(getDataDir()), normalizeSubagentPackageSettings(settings))
   })
 }
 
 /** Used by the existing config mutation queue; at most one package changes per operation. */
-export async function writeSubagentPackages(agents: RawSubagentConfig[], expected?: readonly RawSubagentConfig[], createRootId?: string): Promise<void> {
+export async function writeSubagentPackages(agents: RawSubagentConfig[], expected?: readonly RawSubagentConfig[], createSource?: { id: string; path: string }): Promise<RawSubagentConfig[]> {
   return serializeSubagentPackages(async () => {
     await initializeExclusive()
     const root = getDataDir()
+    const before = await readFile(configPath(root), 'utf8')
     const { agents: existing, roots, settings } = await readCatalogExclusive(root)
-    if (expected && JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error('Agent packages changed; refresh before saving.')
-    const next = agents.map(agent => ({ ...agent, id: agent.id ?? randomUUID() }))
-    if (new Set(next.map(a => a.id)).size !== next.length || new Set(next.map(a => a.name)).size !== next.length) throw new Error('Duplicate Agent package.')
+    if (expected && JSON.stringify(existing) !== JSON.stringify(expected)) throw new Error(subagentSaveConflict)
+    const next = agents.map(agent => ({ ...agent, id: requireSubagentPackageId(agent.id) }))
+    if (new Set(next.map(a => a.id.toLowerCase())).size !== next.length) throw new Error('Duplicate Agent package.')
     const shape = (agent: RawSubagentConfig) => {
       const { directory: _path, enabled: _enabled, ...value } = agent
       return JSON.stringify(value)
     }
-    const removed = existing.filter(a => !next.some(b => b.id === a.id))
-    const changed = next.filter(a => { const old = existing.find(b => b.id === a.id); return !old || shape(old) !== shape(a) })
+    const samePackage = (a: RawSubagentConfig, b: RawSubagentConfig) => a.id === b.id || Boolean(a.directory && a.directory === b.directory)
+    const removed = existing.filter(a => !next.some(b => samePackage(a, b)))
+    const changed = next.filter(a => { const old = existing.find(b => samePackage(a, b)); return !old || shape(old) !== shape(a) })
     if (removed.length + changed.length > 1) throw new Error('Change one Agent package at a time.')
     if (removed.some(a => a.preset)) throw new Error('Built-in subagents cannot be deleted.')
     for (const agent of next) {
-      const old = existing.find(a => a.id === agent.id)
+      const old = existing.find(a => samePackage(a, agent))
       if (old?.preset) {
         if (shape(old) !== shape(agent)) throw new Error('Built-in Agent definitions are read-only.')
         normalizeSubagent(agent, 0)
@@ -263,43 +520,72 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
       disabled: [...next.filter(a => !a.enabled).map(a => a.id!), ...settings.disabled.filter(unseen)] }
     normalizeSubagentPackageSettings(updated)
     const agent = removed[0] ?? changed[0]
-    if (!agent || agent.preset) { await writeJsonFileAtomic(configPath(root), updated); return }
-    const old = existing.find(a => a.id === agent.id)
+    if (!agent || agent.preset) {
+      await writeJsonFileAtomic(configPath(root), updated, async () => {
+        if (await readFile(configPath(root), 'utf8') !== before) throw new Error(subagentSaveConflict)
+      })
+      return next
+    }
+    const old = existing.find(a => samePackage(a, agent))
     const original = old?.directory
-    const folder = old && (removed.length || old.name === agent.name) ? basename(original!) : requireSubagentPackageId(agent.name)
-    const targetRoot = await selectWritablePackageRoot(old ? roots.find(source => source.agentIds.includes(old.id!))?.id : createRootId, roots)
+    const folder = old && (removed.length || old.id === agent.id) ? basename(original!) : requireSubagentPackageId(agent.id)
+    const targetRoot = await selectWritablePackageRoot(old ? roots.find(source => source.agentIds.includes(old.id!))?.id : createSource?.id, roots)
+    if (!old && (!createSource || typeof createSource.path !== 'string' || !samePath(createSource.path, targetRoot.path))) throw new Error(subagentSaveConflict)
     const target = join(targetRoot.path, folder)
     const external = targetRoot.kind === 'external' ? targetRoot : undefined
     if (!old && await packageExists(target)) throw new Error('Agent directory already exists.')
-    if (!old && (await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Agent directory cannot exceed ${maxSourceEntries} entries.`)
+    if (!old && (await sourceEntries(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Agent directory cannot exceed ${maxSourceEntries} entries.`)
     if (original && original !== target) await assertPackageDirectoryAvailable(original, target)
     const stage = join(root, 'subagents', '.transaction')
     assertToolDirectoryTreeIdle(original ?? target)
     await mkdir(stage)
     const stageId = external ? randomUUID() : undefined
     const payload = external ? join(external.path, `.anas-subagent-${stageId}`) : stage
-    const before = await readFile(configPath(root), 'utf8')
     // A unique commit ID distinguishes a definition-only edit from an uncommitted transaction.
     const document = { ...updated, revision: randomUUID() }
     const after = `${JSON.stringify(document, null, 2)}\n`
+    const definitionOnly = !!old && !removed.length
+    const record: SubagentTransactionRecord = { version: 0, directory: folder, hadPackage: !!old, remove: !!removed.length, before, after,
+      ...(original && original !== target ? { previous_directory: basename(original) } : {}),
+      ...(external ? { externalRootId: external.id, stageId } : {}),
+      ...(definitionOnly ? { definition_only: true, prepared: false } : {}) }
     try {
       // Write recovery metadata before creating a staging directory on the external volume.
-      await writeJsonFileAtomic(join(stage, 'transaction.json'), { version: 0, directory: folder, hadPackage: !!old, remove: !!removed.length, before, after,
-        ...(original && original !== target ? { previous_directory: basename(original) } : {}),
-        ...(external ? { externalRootId: external.id, stageId } : {}) })
+      await writeJsonFileAtomic(join(stage, 'transaction.json'), record)
       if (external) await mkdir(payload)
+      const originals = definitionOnly ? await Promise.all(subagentDefinitionFiles.map(file => readPackageFile(original!, file))) : []
+      if (originals.some(file => file.kind !== 'text' || !samePath(file.resolvedPath, join(original!, file.name)))) throw new Error(subagentSaveConflict)
       if (!removed.length) {
-        if (old) await cp(original!, join(payload, 'incoming'), { recursive: true, dereference: false, verbatimSymlinks: true })
         await writeSubagentDefinition(join(payload, 'incoming'), agent)
+        if (definitionOnly) {
+          await mkdir(join(payload, 'previous'))
+          for (const file of originals) await writeFile(join(payload, 'previous', file.name), file.content!)
+        }
       }
-      if (await readFile(configPath(root), 'utf8') !== before) throw new Error('Agent settings changed during save.')
-      if (old && shape(await readSubagentPackage(original!)) !== shape(old)) throw new Error('Agent files changed during save; refresh before saving.')
+      if (await readFile(configPath(root), 'utf8') !== before) throw new Error(subagentSaveConflict)
+      if (old && shape(await readSubagentPackage(original!)) !== shape(old)) throw new Error(subagentSaveConflict)
       assertToolDirectoryTreeIdle(original ?? target)
-      if (old) await rename(original!, join(payload, 'previous'))
-      const commit = () => writeJsonFileAtomic(configPath(root), document)
-      if (!removed.length) await renamePackageDirectory(join(payload, 'incoming'), target, commit)
-      else await commit()
+      if (definitionOnly) {
+        await writeJsonFileAtomic(join(stage, 'transaction.json'), { ...record, prepared: true })
+        for (const file of originals) await savePackageFile(original!, file.name, {
+          content: await readFile(join(payload, 'incoming', file.name), 'utf8'), revision: file.revision!, resolvedPath: file.resolvedPath
+        })
+        if (original !== target) {
+          await assertPackageDirectoryAvailable(original!, target)
+          await rename(original!, target)
+        }
+      } else {
+        if (old) await rename(original!, join(payload, 'previous'))
+        if (!removed.length) {
+          await assertPackageDirectoryAvailable(join(payload, 'incoming'), target)
+          await rename(join(payload, 'incoming'), target)
+        }
+      }
+      await writeJsonFileAtomic(configPath(root), document, async () => {
+        if (await readFile(configPath(root), 'utf8') !== before) throw new Error(subagentSaveConflict)
+      })
       await recover(root)
+      return next.map(item => item === agent ? { ...item, directory: target } : item)
     } catch (error) {
       if (await packageExists(join(stage, 'transaction.json'))) await recover(root)
       else await rm(stage, { recursive: true })
@@ -316,14 +602,15 @@ export async function findSubagentPackage(id: string): Promise<RawSubagentConfig
   return agent
 }
 
-export async function importSubagentPackages(sourcePaths: readonly string[], rootId: string): Promise<void> {
+export async function importSubagentPackages(sourcePaths: readonly string[], source: { id: string; path: string }): Promise<string[]> {
   return serializeSubagentPackages(async () => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) throw new Error('Select at least one Agent package directory.')
     await initializeExclusive()
     const { agents: current, roots } = await readCatalogExclusive(getDataDir())
-    const destination = (await selectWritablePackageRoot(rootId, roots)).path
-    if ((await readdir(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Agent directory entries.`)
-    const ids = new Set(current.map(agent => agent.id)), names = new Set(current.map(agent => agent.name))
+    const destination = (await selectWritablePackageRoot(source?.id, roots)).path
+    if (typeof source?.path !== 'string' || !samePath(source.path, destination)) throw new Error(subagentSaveConflict)
+    if ((await sourceEntries(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Agent directory entries.`)
+    const ids = new Set(current.map(agent => agent.id!.toLowerCase()))
     const sources: { path: string; id: string; name: string; target: string }[] = []
     for (const path of sourcePaths) {
       try {
@@ -332,11 +619,12 @@ export async function importSubagentPackages(sourcePaths: readonly string[], roo
         if (!overlap || overlap !== '..' && !overlap.startsWith(`..${sep}`) && !isAbsolute(overlap)) throw new Error('Import an Agent package, not its destination or an ancestor.')
         const agent = await readSubagentPackage(canonical, true)
         if (agent.preset) throw new Error('Imported Agent packages cannot replace a built-in Agent.')
-        const name = requireSubagentPackageId(agent.name)
-        if (ids.has(agent.id) || names.has(name)) throw new Error(`Agent ID or name already exists: ${name}`)
-        const target = join(destination, name)
+        const name = agent.name!
+        const id = agent.id!
+        if (ids.has(id.toLowerCase())) throw new Error(`Agent ID already exists: ${id}`)
+        const target = join(destination, id)
         if (await packageExists(target)) throw new Error(`Agent directory already exists: ${target}`)
-        ids.add(agent.id); names.add(name)
+        ids.add(id.toLowerCase())
         sources.push({ path: canonical, id: agent.id!, name, target })
       } catch (error) { throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
     }
@@ -347,7 +635,7 @@ export async function importSubagentPackages(sourcePaths: readonly string[], roo
       // Prepare the complete Agent batch before publishing.
       for (const source of sources) {
         let bytes = 0, count = 0
-        const incoming = join(stage, source.name)
+        const incoming = join(stage, source.id)
         try {
           await mkdir(incoming)
           await copyPackageContents(source.path, incoming, ({ info, depth }) => {
@@ -361,13 +649,14 @@ export async function importSubagentPackages(sourcePaths: readonly string[], roo
       }
       for (const source of sources) {
         if (await packageExists(source.target)) throw new Error(`Agent directory already exists: ${source.target}`)
-        await rename(join(stage, source.name), source.target)
+        await rename(join(stage, source.id), source.target)
         installed.push(source.target)
       }
     } catch (error) {
       await Promise.all(installed.map(path => rm(path, { recursive: true, force: true })))
       throw error
     } finally { await rm(stage, { recursive: true, force: true }) }
+    return sources.map(source => source.id)
   })
 }
 

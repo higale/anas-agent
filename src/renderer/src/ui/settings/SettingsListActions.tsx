@@ -91,19 +91,20 @@ interface SettingsSelectionButtonsProps {
   deleteLabel: string
   targetName?: string
   disabled?: boolean
+  pending?: boolean
   onMoveUp?: () => void
   onMoveDown?: () => void
   onDelete?: () => void
 }
 
-export function SettingsSelectionButtons({ create, createControl, moveUpLabel, moveDownLabel, deleteLabel, targetName, disabled, onMoveUp, onMoveDown, onDelete }: SettingsSelectionButtonsProps) {
+export function SettingsSelectionButtons({ create, createControl, moveUpLabel, moveDownLabel, deleteLabel, targetName, disabled, pending, onMoveUp, onMoveDown, onDelete }: SettingsSelectionButtonsProps) {
   const { t } = useTranslation()
   const tooltip = (action: string) => targetName ? t('settings.package_action_target', { action, name: targetName }) : action
-  return <div className="ui-row">
-    {createControl ?? (create && <button className="ui-icon-button" type="button" disabled={disabled || create.disabled} aria-label={create.label} data-tooltip={create.tooltip ?? create.label} onClick={create.onClick}><Plus size={14} aria-hidden="true" /></button>)}
-    <button className="ui-icon-button" type="button" disabled={disabled || !onMoveUp} aria-label={moveUpLabel} data-tooltip={tooltip(moveUpLabel)} onClick={onMoveUp}><ArrowUp size={14} /></button>
-    <button className="ui-icon-button" type="button" disabled={disabled || !onMoveDown} aria-label={moveDownLabel} data-tooltip={tooltip(moveDownLabel)} onClick={onMoveDown}><ArrowDown size={14} /></button>
-    <button className="ui-icon-button ui-button-danger" type="button" disabled={disabled || !onDelete} aria-label={deleteLabel} data-tooltip={tooltip(deleteLabel)} onClick={onDelete}><Trash2 size={14} /></button>
+  return <div className="ui-row" inert={pending} aria-busy={pending || undefined}>
+    {createControl ?? (create && <button className="ui-icon-button" type="button" disabled={disabled || create.disabled} aria-label={create.label} data-tooltip={create.tooltip ?? create.label} onClick={pending ? undefined : create.onClick}><Plus size={14} aria-hidden="true" /></button>)}
+    <button className="ui-icon-button" type="button" disabled={disabled || !onMoveUp} aria-label={moveUpLabel} data-tooltip={tooltip(moveUpLabel)} onClick={pending ? undefined : onMoveUp}><ArrowUp size={14} /></button>
+    <button className="ui-icon-button" type="button" disabled={disabled || !onMoveDown} aria-label={moveDownLabel} data-tooltip={tooltip(moveDownLabel)} onClick={pending ? undefined : onMoveDown}><ArrowDown size={14} /></button>
+    <button className="ui-icon-button ui-button-danger" type="button" disabled={disabled || !onDelete} aria-label={deleteLabel} data-tooltip={tooltip(deleteLabel)} onClick={pending ? undefined : onDelete}><Trash2 size={14} /></button>
   </div>
 }
 
@@ -113,9 +114,9 @@ export function SettingsSelectionActions({ refreshLabel, refreshTooltip, refresh
   refreshDisabled?: boolean
   onRefresh?: () => void
 }) {
-  return <div className="ui-list-pane-header">
+  return <div className="ui-list-pane-header" inert={selection.pending} aria-busy={selection.pending || undefined}>
     <div className={onRefresh ? 'ui-toolbar ui-toolbar-between' : 'ui-toolbar'}>
-      {onRefresh && <button className="ui-icon-button" type="button" disabled={selection.disabled || refreshDisabled} aria-label={refreshLabel} data-tooltip={refreshTooltip ?? refreshLabel} onClick={onRefresh}><RefreshCw size={14} /></button>}
+      {onRefresh && <button className="ui-icon-button" type="button" disabled={refreshDisabled ?? selection.disabled} aria-label={refreshLabel} data-tooltip={refreshTooltip ?? refreshLabel} onClick={selection.pending ? undefined : onRefresh}><RefreshCw size={14} /></button>}
       <SettingsSelectionButtons {...selection} />
     </div>
   </div>

@@ -4,7 +4,7 @@ import { normalizeSubagent, rawSubagentFromSave } from './subagentConfigMapper'
 
 describe('subagent configuration mapping', () => {
   it.each([undefined, { mode: 'off' as const, ids: ['reader'] }, { mode: 'all' as const, ids: [] }, { mode: 'custom' as const, ids: ['reader', 'missing'] }])('round trips independent expert choices %j and defaults missing fields to off', expert => {
-    const input = { name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities), expert }
+    const input = { id: 'delegate', name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities), expert }
     const raw = rawSubagentFromSave(input)
     expect(raw.expert).toEqual(expert ?? { mode: 'off', ids: [] })
     expect(normalizeSubagent(raw, 0).expert).toEqual(raw.expert)
@@ -12,7 +12,7 @@ describe('subagent configuration mapping', () => {
     expect(() => normalizeSubagent({ ...raw, expert: { mode: 'custom', ids: [42] } }, 0)).toThrow('expert')
   })
   it.each([undefined, null, 'precise'])('round trips independent model selection and preset %s', (modelParameterPresetId) => {
-    const config = { name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.',
+    const config = { id: 'delegate', name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.',
       capabilities: structuredClone(defaultCapabilities), modelConfigId: 'model-b', modelParameterPresetId }
     const raw = rawSubagentFromSave(config)
     expect(raw.model_config_id).toBe('model-b')
@@ -25,20 +25,20 @@ describe('subagent configuration mapping', () => {
   })
 
   it('rejects malformed model references and presets without a model', () => {
-    const config = { name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { id: 'delegate', name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities) }
     expect(() => rawSubagentFromSave({ ...config, modelConfigId: '' })).toThrow('model configuration ID')
     expect(() => rawSubagentFromSave({ ...config, modelParameterPresetId: 'precise' })).toThrow('requires a model')
     expect(() => rawSubagentFromSave({ ...config, modelConfigId: 'model-b', modelParameterPresetId: '' })).toThrow('parameter preset ID')
     expect(normalizeSubagent(rawSubagentFromSave(config), 0)).not.toHaveProperty('modelConfigId')
   })
   it('round trips delegation choices independently of the global default switch', () => {
-    const config = { name: 'delegate', enabled: false, description: 'Delegate work.', systemPrompt: 'Complete work.',
-      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['reviewer', 'missing'] } } }
+    const config = { id: 'delegate', name: 'delegate', enabled: false, description: 'Delegate work.', systemPrompt: 'Complete work.',
+      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, ids: ['reviewer', 'missing'] } } }
     const raw = rawSubagentFromSave(config)
     expect(raw.capabilities).toMatchObject({ subagents: config.capabilities.subagents })
     expect(raw).not.toHaveProperty('subagentSelection')
     expect(normalizeSubagent(raw, 0)).toMatchObject(config)
-    expect(() => rawSubagentFromSave({ ...config, capabilities: { ...config.capabilities, subagents: { mode: 'custom', names: ['bad name'] } } })).toThrow()
+    expect(() => rawSubagentFromSave({ ...config, capabilities: { ...config.capabilities, subagents: { mode: 'custom', ids: ['bad name'] } } })).toThrow()
   })
 
   it('derives built-in status from a known preset and normalizes scoped capabilities', () => {
@@ -46,7 +46,7 @@ describe('subagent configuration mapping', () => {
  capabilities: serializeCapabilities({ ...structuredClone(defaultCapabilities), profile: false, workspace: false,
         memory: false, toolMode: 'selected', tools: ['http_request', 'http_request'], skills: { mode: 'custom' as const, project: false, entries: (['baidu-search'] as string[]).map(id => ({ id, shortcut: false, model: true })) } }),
       preset: 'web-researcher',
-      name: 'web-researcher',
+      id: 'web-researcher', name: 'web-researcher',
       enabled: true,
       description: 'Research current information.',
       system_prompt: 'Verify sources.',
@@ -57,7 +57,7 @@ describe('subagent configuration mapping', () => {
       preset: 'web-researcher',
       builtIn: true,
       expert: { mode: 'off', ids: [] },
-      name: 'web-researcher',
+      id: 'web-researcher', name: 'web-researcher',
       enabled: true,
       description: 'Research current information.',
       systemPrompt: 'Verify sources.',
@@ -73,7 +73,7 @@ describe('subagent configuration mapping', () => {
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true,
         memory: true, toolMode: 'all', tools: [], skills: { mode: 'default' as const, project: false, entries: [] } },
       index: 0,
-      name: 'general-purpose',
+      id: 'general-purpose', name: 'general-purpose',
       enabled: true,
       description: 'General work.',
       systemPrompt: 'Complete the task.',
@@ -85,17 +85,17 @@ describe('subagent configuration mapping', () => {
     expect(() => rawSubagentFromSave({
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: false,
         memory: false, toolMode: 'selected', tools: [], skills: { mode: 'custom' as const, project: false, entries: [] } },
-      name: 'Invalid Agent',
+      id: 'Invalid Agent', name: 'Invalid Agent',
       enabled: false,
       description: '',
       systemPrompt: '',
-    })).toThrow(/Subagent names/)
+    })).toThrow(/resource ID/)
 
     expect(() => rawSubagentFromSave({
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true,
         memory: true, toolMode: 'all', tools: [], skills: { mode: 'default' as const, project: false, entries: [] } },
       index: 0,
-      name: 'renamed-agent',
+      id: 'renamed-agent', name: 'renamed-agent',
       enabled: true,
       description: 'General work.',
       systemPrompt: 'Complete the task.',
@@ -106,7 +106,7 @@ describe('subagent configuration mapping', () => {
     const disabled = {
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: false,
         memory: false, toolMode: 'selected' as const, tools: [], skills: { mode: 'custom' as const, project: false, entries: [] } },
-      name: 'draft-agent',
+      id: 'draft-agent', name: 'draft-agent',
       enabled: false,
       description: '',
       systemPrompt: '',

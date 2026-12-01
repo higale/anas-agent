@@ -130,7 +130,7 @@ describe('tool catalog', () => {
     fireEvent.click(screen.getByRole('button', { name: /^settings\.mcp\s*0$/ }))
     expect(screen.getByRole('button', { name: /^custom_tools\.all\s*0$/ })).toBeVisible()
     expect(screen.getByText('settings.tools_mcp_empty')).toBeVisible()
-    view.rerender(<ToolsSettings {...props} mcpStatus={{ checkedAt: '',
+    view.rerender(<ToolsSettings {...props} mcpStatus={{
       servers: [{ id: 'empty', index: 0, name: 'Empty MCP', type: 'http', state: 'stopped', toolCount: 0, toolNames: [] }],
       loaded: [], tools: [], toolNames: [], errors: []
     }} />)
@@ -229,9 +229,8 @@ describe('tool catalog', () => {
     expect(screen.queryByText('plugins.tools_catalog_empty')).not.toBeInTheDocument()
   })
 
-  it.each(['stopped', 'failed', 'recovering', 'ready'] as const)('keeps MCP definitions inspectable when the source is %s', async (state) => {
+  it.each(['stopped', 'failed', 'starting', 'ready'] as const)('keeps MCP definitions inspectable when the source is %s', async (state) => {
     const status: McpToolStatus = {
-      checkedAt: '',
       servers: [{ id: 'source', index: 0, name: 'Source', type: 'http', state, toolCount: 1, toolNames: ['lookup'] }],
       loaded: [{ id: 'source', index: 0, name: 'Source', toolCount: 1, toolNames: ['lookup'] }],
       tools: [{ name: 'lookup', description: 'Look up a record.', parameters: [] }],
@@ -242,7 +241,6 @@ describe('tool catalog', () => {
     const button = screen.getByRole('button', { name: 'lookup: settings.tools_view_details' })
     expect(button).toBeEnabled()
     expect(screen.queryByText('settings.load_failed')).not.toBeInTheDocument()
-    expect(screen.queryByText('settings.mcp_state_recovering')).not.toBeInTheDocument()
     await userEvent.click(button)
     expect(screen.getByRole('dialog')).toHaveTextContent('Look up a record.')
     view.rerender(<ToolsSettings {...props} mcpStatus={{ ...status, tools: [] }} />)

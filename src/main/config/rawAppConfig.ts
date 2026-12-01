@@ -150,10 +150,11 @@ export interface RawMcpServer {
   disabled_tools?: unknown
   name?: string
   enabled?: boolean
-  timeout_ms?: number
+  startup_timeout_sec?: number
+  tool_timeout_sec?: number
   type?: string
   url?: string
-  api_key?: string
+  http_headers?: unknown
   id?: string
   command?: string
   args?: unknown[]
@@ -321,8 +322,8 @@ export async function writeRawModelsConfig(config: RawAppConfig): Promise<void> 
   } satisfies RawModelsConfigFile)
 }
 
-export async function writeRawSubagentsConfig(config: RawAppConfig, expected: readonly RawSubagentConfig[], createRootId?: string): Promise<void> {
-  await writeSubagentPackages(config.subagents ?? [], expected, createRootId)
+export function writeRawSubagentsConfig(config: RawAppConfig, expected: readonly RawSubagentConfig[], createSource?: { id: string; path: string }): Promise<RawSubagentConfig[]> {
+  return writeSubagentPackages(config.subagents ?? [], expected, createSource)
 }
 
 export async function writeRawMcpServersConfig(config: RawAppConfig): Promise<void> {

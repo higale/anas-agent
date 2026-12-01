@@ -120,7 +120,7 @@ describe('NativeAgentRuntime system prompt preview', () => {
         command: '',
         args: [],
         workingDir: '',
-        timeoutMs: 30_000,
+        httpHeaders: {},
         env: {}
       }],
       settings: {

@@ -7,7 +7,7 @@ import type { RawSubagentConfig } from './rawAppConfig'
 import { normalizeCapabilityChoices, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { subagentExpertSelection, validateSubagentModelSelection } from '@shared/subagentConfig'
 import { subagentPresetIds } from '@shared/subagentPackages'
-import { isAgentPackageName } from '@shared/agentPackageNames'
+import { requireResourceId, requireResourceName } from '@shared/resourceIdentity'
 
 const presets = new Set<SubagentPreset>(subagentPresetIds)
 
@@ -17,14 +17,6 @@ function preset(value: unknown, path: string): SubagentPreset | undefined {
     return value as SubagentPreset
   }
   throw new Error(`Config value ${path} has unknown preset "${String(value)}".`)
-}
-
-function requireName(value: unknown): string {
-  const name = typeof value === 'string' ? value.trim() : ''
-  if (!isAgentPackageName(name)) {
-    throw new Error('Subagent names must use 1-64 lowercase letters, numbers, or single hyphens.')
-  }
-  return name
 }
 
 function text(value: unknown, path: string): string {
@@ -46,9 +38,9 @@ export function normalizeSubagent(raw: RawSubagentConfig, index: number): Subage
   const normalizedPreset = preset(raw.preset, `${path}.preset`)
   return {
     index,
-    ...(raw.id ? { id: raw.id } : {}),
+    id: requireResourceId(raw.id),
     ...(raw.directory ? { directory: raw.directory } : {}),
-    name: requireName(raw.name),
+    name: requireResourceName(raw.name),
     enabled: boolean(raw.enabled, `${path}.enabled`),
     preset: normalizedPreset,
     builtIn: normalizedPreset !== undefined,
@@ -64,9 +56,9 @@ export function rawSubagentFromSave(
   subagent: SubagentConfigSave,
   existing?: RawSubagentConfig
 ): RawSubagentConfig {
-  const name = requireName(subagent.name)
+  const name = requireResourceName(subagent.name)
   const existingPreset = preset(existing?.preset, 'subagent.preset')
-  if (existingPreset && name !== requireName(existing?.name)) {
+  if (existingPreset && name !== requireResourceName(existing?.name)) {
     throw new Error('Built-in subagent names cannot be changed.')
   }
   const description = text(subagent.description, 'subagent.description')
@@ -78,7 +70,7 @@ export function rawSubagentFromSave(
     requireEnabledText(systemPrompt, 'system prompt')
   }
   return {
-    ...(existing?.id || subagent.id ? { id: existing?.id ?? subagent.id } : {}),
+    id: requireResourceId(subagent.id),
     ...(existing?.directory ? { directory: existing.directory } : {}),
     ...(existingPreset ? { preset: existingPreset } : {}),
     name,

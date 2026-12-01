@@ -3,6 +3,26 @@ import { describe, expect, it, vi } from 'vitest'
 import { CommitTextarea, CommitTextInput } from './CommitTextField'
 
 describe('CommitTextInput', () => {
+  it('normalizes commits while preserving newer typing through a queued acknowledgement', async () => {
+    const onCommit = vi.fn()
+    const normalize = (value: string) => value.trim()
+    const view = render(<CommitTextInput preserveDirtyDraft normalize={normalize} value="Original" onCommit={onCommit} />)
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: ' First edit ' } })
+    fireEvent.blur(input)
+    expect(input).toHaveValue('First edit')
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith('First edit')
+    await act(async () => {})
+    fireEvent.change(input, { target: { value: ' Newer draft ' } })
+    view.rerender(<CommitTextInput preserveDirtyDraft normalize={normalize} value="First edit" onCommit={onCommit} />)
+    expect(input).toHaveValue(' Newer draft ')
+    fireEvent.blur(input)
+    expect(onCommit).toHaveBeenLastCalledWith('Newer draft')
+    view.rerender(<CommitTextInput preserveDirtyDraft normalize={normalize} value="Newer draft" onCommit={onCommit} />)
+    view.rerender(<CommitTextInput preserveDirtyDraft normalize={normalize} value="External update" onCommit={onCommit} />)
+    expect(input).toHaveValue('External update')
+  })
+
   it('preserves newer typing across a delayed save acknowledgement', async () => {
     let finish!: () => void
     const onCommit = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))

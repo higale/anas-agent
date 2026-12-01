@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import { EOL, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { customToolDefaults, maxCustomToolOutputChars, parseCustomTools, validateCustomTool, type CustomToolDefinition } from '@shared/customTools'
+import { customToolDefaults, maxCustomToolOutputChars, parseToolManifest, validateCustomTool, type CustomToolDefinition } from '@shared/customTools'
 import { customToolDefinitions } from './customToolRuntime'
 import { validateCapabilityInput } from '../../runtime/toolInput'
 import { classifyAgentToolEffect } from './toolEffectClassification'
@@ -66,7 +66,7 @@ describe('custom command tools', () => {
     const { directory } = await fixture('')
     const packageDirectory = join(directory, '百度 search tool')
     await cp(resolve('data/examples/tools/baidu-search'), packageDirectory, { recursive: true })
-    const [definition] = parseCustomTools([JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8'))])
+    const definition = parseToolManifest(JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8')))
     const [tool] = customToolDefinitions([{ ...definition, directory: packageDirectory }], {
       env: { ...process.env, BAIDU_SEARCH_API_KEY: '' }, backgroundTools: false
     })
@@ -84,7 +84,7 @@ describe('custom command tools', () => {
     const { directory } = await fixture('')
     const packageDirectory = join(directory, 'tool with spaces')
     await cp(resolve('data/skills/tool-manager/assets/python-tool'), packageDirectory, { recursive: true })
-    const [definition] = parseCustomTools([JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8'))])
+    const definition = parseToolManifest(JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8')))
     const [tool] = customToolDefinitions([{ ...definition, directory: packageDirectory }], { env: process.env, backgroundTools: false })
     const text = '中文🙂 "quote"\n$() & {{tool_dir}}'
     expect(JSON.parse(await invokeText(tool, { text: `  ${text}  ` }))).toEqual({ text, characters: Array.from(text).length })
@@ -133,7 +133,7 @@ describe('custom command tools', () => {
       ['examples/tools', 'read_text_raw'], ['examples/tools', 'file_sha256'], ['examples/tools', 'json_format']
     ].map(async ([source, name]) => {
       const packageDirectory = resolve('data', source, name)
-      return { ...parseCustomTools([JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8'))])[0], directory: packageDirectory }
+      return { ...parseToolManifest(JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8'))), directory: packageDirectory }
     }))
     const [raw, hash, format] = customToolDefinitions(definitions, { env: process.env, backgroundTools: false })
     const path = join(directory, '中文 text.txt')

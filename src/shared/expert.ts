@@ -1,11 +1,11 @@
 import { defaultCapabilities, parseCapabilities, serializeCapabilities, validateCapabilities, mcpServerSelection, type AgentCapabilities, type RunConfiguration } from './agentCapabilities'
 import { builtinToolCatalog } from './toolRegistry'
-import { isAgentPackageName } from './agentPackageNames'
+import { isResourceId, requireResourceName, normalizeResourceDirectories, readResourceDirectories } from './resourceIdentity'
 
-export interface Expert { directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: string[]; toolDirectories?: string[]; capabilities: AgentCapabilities }
-export type ExpertSave = Omit<Expert, 'id' | 'directory'> & { id?: string }
-export interface ExpertSkillSource { id: string; directories: string[]; packageDirectory?: string }
-export interface ExpertToolSource { id: string; directories: string[]; packageDirectory?: string }
+export interface Expert { directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; capabilities: AgentCapabilities }
+export type ExpertSave = Omit<Expert, 'directory'>
+export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
+export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
 export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
 export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { configuration: RunConfiguration }
 
@@ -25,18 +25,16 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
   const result = value.map((item): Expert => {
     const skillDirectories = item && (stored ? item.skill_directories : item.skillDirectories)
     const toolDirectories = item && (stored ? item.tool_directories : item.toolDirectories)
-    if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id)
-      || [skillDirectories, toolDirectories].some(directories => directories !== undefined
-        && (!Array.isArray(directories) || directories.some(path => typeof path !== 'string' || !path.trim())))
-      || typeof item.name !== 'string' || !isAgentPackageName(item.name.trim())
+    if (!item || !isResourceId(item.id)
+      || typeof item.name !== 'string'
       || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 2000
       || typeof item.enabled !== 'boolean') throw new Error('Invalid expert definition.')
-    return { id: item.id, ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: item.name.trim(), description: item.description.trim(), enabled: item.enabled,
-      ...(skillDirectories === undefined ? {} : { skillDirectories: [...skillDirectories] }),
-      ...(toolDirectories === undefined ? {} : { toolDirectories: [...toolDirectories] }),
+    return { id: item.id, ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: requireResourceName(item.name), description: item.description.trim(), enabled: item.enabled,
+      ...(skillDirectories === undefined ? {} : { skillDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(skillDirectories) }),
+      ...(toolDirectories === undefined ? {} : { toolDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(toolDirectories) }),
       capabilities: stored ? parseCapabilities(item.capabilities) : validateCapabilities(item.capabilities) }
   })
-  if (new Set(result.map(item => item.id)).size !== result.length || new Set(result.map(item => item.name)).size !== result.length) throw new Error('Expert IDs and names must be unique.')
+  if (new Set(result.map(item => item.id.toLowerCase())).size !== result.length) throw new Error('Expert IDs must be unique.')
   return result
 }
 export function serializeExpert(value: unknown) {
@@ -47,7 +45,7 @@ export function serializeExpert(value: unknown) {
 export function emptyExpertCapabilities(): AgentCapabilities {
   return { ...structuredClone(defaultCapabilities), profile: false, environment: false, workspace: false, memory: false,
     applicationEnvironment: false, backgroundTools: false, planning: false, toolMode: 'selected', tools: [],
-    subagents: { mode: 'off', names: [] }, skills: { mode: 'off', project: false, entries: [] },
+    subagents: { mode: 'off', ids: [] }, skills: { mode: 'off', project: false, entries: [] },
     pluginMode: 'off', pluginGroupMode: 'off', plugins: [], pluginTools: [], pluginPrompts: [],
     customTools: { mode: 'off', project: false, entries: [] }, mcp: { mode: 'off', defaultMode: 'selected', servers: [] } }
 }
@@ -74,7 +72,7 @@ export function unionCapabilities(a: AgentCapabilities, b: AgentCapabilities): A
   return { ...a, profile: a.profile || b.profile, environment: a.environment || b.environment, workspace: a.workspace || b.workspace,
     memory: a.memory || b.memory, applicationEnvironment: a.applicationEnvironment || b.applicationEnvironment,
     backgroundTools: a.backgroundTools || b.backgroundTools, planning: a.planning || b.planning,
-    toolMode: 'selected', tools, subagents: { mode: 'custom', names: union(a.subagents.names, b.subagents.names) },
+    toolMode: 'selected', tools, subagents: { mode: 'custom', ids: union(a.subagents.ids, b.subagents.ids) },
     skills: { mode: 'custom', project: false, entries: [...skills.values()] }, pluginMode: 'custom', pluginGroupMode: 'custom', plugins: [],
     pluginTools: union(a.pluginTools, b.pluginTools), pluginPrompts: union(a.pluginPrompts, b.pluginPrompts),
     customTools: { project: false, entries: union(a.customTools.entries, b.customTools.entries) },
@@ -90,7 +88,7 @@ export function effectiveExpertConfiguration(base: RunConfiguration, loaded: rea
       const sources = new Map((result.expertSkillSources ?? []).map(source => [source.id, source]))
       for (const source of extra.expertSkillSources) {
         const previous = sources.get(source.id)
-        sources.set(source.id, { ...source, directories: [...new Set([...(previous?.directories ?? []), ...source.directories])] })
+        sources.set(source.id, { ...source, directories: [...new Map([...(previous?.directories ?? []), ...source.directories].map(item => [item.id, item])).values()] })
       }
       result.expertSkillSources = [...sources.values()]
     }

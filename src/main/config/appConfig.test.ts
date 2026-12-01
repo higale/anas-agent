@@ -1,10 +1,30 @@
-vi.mock('../toolsStore', () => ({ listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })) }))
+vi.mock('../toolsStore', () => ({ listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })), saveToolPackage: vi.fn(), moveToolPackage: vi.fn() }))
 import { diffViewSettingsFixture } from '../../test/diffViewSettingsFixture'
 import { defaultCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { RawAppConfig } from './rawAppConfig'
+import type { RawAppConfig, RawMcpServer } from './rawAppConfig'
+import { customToolDefaults } from '@shared/customTools'
 
-function rawConfig(): RawAppConfig {
+it('acknowledges a committed tool form without requiring an unrelated configuration read', async () => {
+  const { appConfig, readRawConfig } = await loadAppConfig(rawConfig())
+  const { saveToolPackage } = await import('../toolsStore')
+  readRawConfig.mockRejectedValue(new Error('Configuration unavailable after commit'))
+  const input = { ...customToolDefaults, rootId: 'user', expected: { rootPath: '/tools' }, name: 'new_tool', description: 'Created.', inputSchema: { type: 'object' } }
+  await expect(appConfig.saveCustomTool(input)).resolves.toBeUndefined()
+  expect(saveToolPackage).toHaveBeenCalledExactlyOnceWith(input)
+  expect(readRawConfig).not.toHaveBeenCalled()
+})
+
+it('acknowledges a committed tool reorder without requiring an unrelated configuration read', async () => {
+  const { appConfig, readRawConfig } = await loadAppConfig(rawConfig())
+  const { moveToolPackage } = await import('../toolsStore')
+  readRawConfig.mockRejectedValue(new Error('Configuration unavailable after commit'))
+  await expect(appConfig.moveCustomTool('user:guide', -1)).resolves.toBeUndefined()
+  expect(moveToolPackage).toHaveBeenCalledExactlyOnceWith('user:guide', -1)
+  expect(readRawConfig).not.toHaveBeenCalled()
+})
+
+function rawConfig(): Omit<RawAppConfig, 'mcp_servers'> & { mcp_servers: RawMcpServer[] } {
   return {
     providers: [rawProvider('first', 'First')],
     settings: {
@@ -125,7 +145,7 @@ async function loadAppConfig(raw: RawAppConfig, bundled: RawAppConfig = raw) {
   const readBundledRawConfig = vi.fn(async () => bundled)
   const writeRawSettingsConfig = vi.fn()
   const writeRawModelsConfig = vi.fn()
-  const writeRawSubagentsConfig = vi.fn(async (next: RawAppConfig) => { raw.subagents = next.subagents })
+  const writeRawSubagentsConfig = vi.fn(async (next: RawAppConfig) => { raw.subagents = next.subagents; return next.subagents ?? [] })
   const writeRawMcpServersConfig = vi.fn(async (next: RawAppConfig) => { raw.mcp_servers = next.mcp_servers })
   const userSettingsConfigExists = vi.fn(async () => true)
   const runtimeLog = vi.fn()
@@ -299,6 +319,108 @@ describe('profile initialization', () => {
 })
 
 describe('MCP runtime configuration snapshot', () => {
+  it('keeps a server with an empty display name saveable after a reorder', async () => {
+    const raw = rawConfig(), { appConfig } = await loadAppConfig(raw)
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    const unnamed = await appConfig.saveMcpServer({ ...selected, name: '' }, selected)
+    await appConfig.moveMcpServer(unnamed.id, 1)
+    await expect(appConfig.saveMcpServer({ ...unnamed, command: 'next-command' }, unnamed))
+      .resolves.toMatchObject({ id: unnamed.id, command: 'next-command' })
+    expect(raw.mcp_servers.map(server => server.id)).toEqual(['disabled', unnamed.id])
+  })
+
+  it('deletes the selected server after an external reorder instead of deleting the new occupant of its index', async () => {
+    const raw = rawConfig()
+    const { appConfig } = await loadAppConfig(raw)
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    raw.mcp_servers!.reverse()
+    await appConfig.deleteMcpServer(selected.id, selected)
+    expect(raw.mcp_servers!.map(server => server.id)).toEqual(['disabled'])
+  })
+
+  it('saves the selected server after an external reorder and returns only its committed definition', async () => {
+    const raw = rawConfig(), { appConfig } = await loadAppConfig(raw)
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    raw.mcp_servers!.reverse()
+    const saved = await appConfig.saveMcpServer({ ...selected, id: 'renamed', name: 'Renamed' }, selected)
+    expect(saved).toEqual({ ...selected, index: 1, id: 'renamed', name: 'Renamed' })
+    expect(raw.mcp_servers!.map(server => server.id)).toEqual(['disabled', 'renamed'])
+    expect(raw.mcp_servers![0]).toMatchObject({ name: 'Disabled', command: 'disabled-server' })
+  })
+
+  it.each(['save', 'delete'] as const)('rejects stale %s after the same public ID is replaced', async operation => {
+    const raw = rawConfig(), { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    raw.mcp_servers![0] = { ...raw.mcp_servers![0], command: 'replacement-server' }
+    const before = structuredClone(raw.mcp_servers)
+    const attempt = operation === 'save'
+      ? appConfig.saveMcpServer({ ...selected, name: 'Old draft' }, selected)
+      : appConfig.deleteMcpServer(selected.id, selected)
+    await expect(attempt).rejects.toThrow('changed while it was being edited')
+    expect(raw.mcp_servers).toEqual(before)
+    expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
+  })
+
+  it.each(['save', 'delete', 'update', 'move'] as const)('acknowledges committed %s without an unrelated configuration reread', async operation => {
+    const raw = rawConfig(), { appConfig, readRawConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    readRawConfig.mockClear()
+    writeRawMcpServersConfig.mockImplementationOnce(async next => {
+      raw.mcp_servers = next.mcp_servers as RawMcpServer[]
+      readRawConfig.mockRejectedValue(new Error('Configuration unavailable after commit'))
+    })
+    if (operation === 'save') {
+      await expect(appConfig.saveMcpServer({ ...selected, name: 'Saved' }, selected)).resolves.toEqual({ ...selected, name: 'Saved' })
+      expect(raw.mcp_servers![0].name).toBe('Saved')
+    } else if (operation === 'delete') {
+      await expect(appConfig.deleteMcpServer(selected.id, selected)).resolves.toBeUndefined()
+      expect(raw.mcp_servers!.map(server => server.id)).toEqual(['disabled'])
+    } else if (operation === 'update') {
+      await expect(appConfig.updateMcpServer(selected.id, { enabled: false })).resolves.toEqual({ ...selected, enabled: false })
+      expect(raw.mcp_servers![0].enabled).toBe(false)
+    } else {
+      await expect(appConfig.moveMcpServer(selected.id, 1)).resolves.toEqual(['disabled', 'enabled'])
+      expect(raw.mcp_servers!.map(server => server.id)).toEqual(['disabled', 'enabled'])
+    }
+    expect(readRawConfig).toHaveBeenCalledTimes(1)
+    expect(writeRawMcpServersConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses public IDs for toggles and reorders after indices change, and never redirects an obsolete ID', async () => {
+    const raw = rawConfig(), { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
+    raw.mcp_servers!.reverse()
+    await expect(appConfig.updateMcpServer('enabled', { enabled: false })).resolves.toMatchObject({ id: 'enabled', index: 1, enabled: false })
+    expect(raw.mcp_servers![0]).toMatchObject({ id: 'disabled', enabled: false })
+    await expect(appConfig.moveMcpServer('enabled', -1)).resolves.toEqual(['enabled', 'disabled'])
+    const selected = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    await appConfig.saveMcpServer({ ...selected, id: 'renamed' }, selected)
+    writeRawMcpServersConfig.mockClear()
+    await expect(appConfig.updateMcpServer('enabled', { enabled: false })).rejects.toThrow('changed while it was being edited')
+    await expect(appConfig.moveMcpServer('enabled', -1)).rejects.toThrow('changed while it was being edited')
+    await expect(appConfig.saveMcpServer(selected, selected)).rejects.toThrow('changed while it was being edited')
+    await expect(appConfig.deleteMcpServer(selected.id, selected)).rejects.toThrow('changed while it was being edited')
+    expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
+    expect(raw.mcp_servers!.map(server => server.id)).toEqual(['renamed', 'disabled'])
+  })
+
+  it('preserves file-only deadlines when stale UI details are saved and enabled state changes', async () => {
+    const raw = rawConfig()
+    const { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
+    const detail = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0])
+      .toMatchObject({ startupTimeoutSec: 10, toolTimeoutSec: 60 })
+    expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
+    Object.assign(raw.mcp_servers![0] as object, { startup_timeout_sec: 25, tool_timeout_sec: 180 })
+    await appConfig.saveMcpServer({ ...detail, name: 'Renamed' }, detail)
+    await appConfig.updateMcpServer(detail.id, { enabled: false })
+    expect(raw.mcp_servers![0]).toMatchObject({ name: 'Renamed', enabled: false, startup_timeout_sec: 25, tool_timeout_sec: 180 })
+    expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0])
+      .toMatchObject({ startupTimeoutSec: 25, toolTimeoutSec: 180 })
+    await appConfig.saveMcpServer({ ...detail, id: 'new', enabled: false }, null)
+    const created = (await appConfig.getMcpRuntimeConfigSnapshot()).servers.at(-1)
+    expect(created).toMatchObject({ startupTimeoutSec: 10, toolTimeoutSec: 60 })
+  })
+
   it.each(['missing', 'empty', 'stale'])('rejects enabling a server with a %s tool catalog through either save path', async catalogState => {
     const raw = rawConfig()
     const { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
@@ -307,14 +429,14 @@ describe('MCP runtime configuration snapshot', () => {
     if (catalogState !== 'missing') {
       await appConfig.saveMcpToolCatalog(server.id, { connection_key: mcpConfigKey(server), tools: catalogState === 'empty' ? []
         : [{ name: 'mcp__disabled__lookup', description: 'Look up', input_schema: { type: 'object' } }] })
-      if (catalogState === 'stale') await appConfig.updateMcpServer(1, { timeoutMs: 5000 })
+      if (catalogState === 'stale') Object.assign(raw.mcp_servers![1] as object, { startup_timeout_sec: 5 })
     }
     const detail = (await appConfig.getAppConfigSnapshot()).mcpServers[1]
     const before = JSON.stringify(raw)
     writeRawMcpServersConfig.mockClear()
-    await expect(appConfig.updateMcpServer(1, { enabled: true })).rejects.toThrow('discover tools before enabling')
-    await expect(appConfig.saveMcpServer({ ...detail, enabled: true })).rejects.toThrow('discover tools before enabling')
-    await expect(appConfig.saveMcpServer({ ...detail, index: undefined, id: 'new-server', enabled: true })).rejects.toThrow('discover tools before enabling')
+    await expect(appConfig.updateMcpServer(detail.id, { enabled: true })).rejects.toThrow('discover tools before enabling')
+    await expect(appConfig.saveMcpServer({ ...detail, enabled: true }, detail)).rejects.toThrow('discover tools before enabling')
+    await expect(appConfig.saveMcpServer({ ...detail, id: 'new-server', enabled: true }, null)).rejects.toThrow('discover tools before enabling')
     expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
     expect(JSON.stringify(raw)).toBe(before)
   })
@@ -322,17 +444,15 @@ describe('MCP runtime configuration snapshot', () => {
   it('allows enabling after discovery even when individual tools are deselected, and lets an existing enabled server without tools be turned off', async () => {
     const { appConfig } = await loadAppConfig(rawConfig())
     const { mcpConfigKey } = await import('./mcpServerConfigMapper')
-    await expect(appConfig.updateMcpServer(0, { enabled: false })).resolves.toMatchObject({ mcpServers: [
-      expect.objectContaining({ enabled: false }), expect.anything()
-    ] })
+    await expect(appConfig.updateMcpServer('enabled', { enabled: false })).resolves.toMatchObject({ id: 'enabled', enabled: false })
     const server = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[1]
     const name = 'mcp__disabled__lookup'
     await appConfig.saveMcpToolCatalog(server.id, { connection_key: mcpConfigKey(server),
       tools: [{ name, description: 'Look up', input_schema: { type: 'object' } }] })
     await appConfig.setMcpToolEnabled(server.id, [name], false)
-    expect((await appConfig.updateMcpServer(1, { enabled: true })).mcpServers[1].enabled).toBe(true)
-    const disabled = await appConfig.updateMcpServer(1, { enabled: false })
-    expect((await appConfig.saveMcpServer({ ...disabled.mcpServers[1], enabled: true })).mcpServers[1].enabled).toBe(true)
+    expect((await appConfig.updateMcpServer(server.id, { enabled: true })).enabled).toBe(true)
+    const disabled = await appConfig.updateMcpServer(server.id, { enabled: false })
+    expect((await appConfig.saveMcpServer({ ...disabled, enabled: true }, disabled)).enabled).toBe(true)
   })
 
   it('persists discovery and disabled names and removes names when enabled again', async () => {
@@ -350,7 +470,7 @@ describe('MCP runtime configuration snapshot', () => {
     let saved = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
     expect(saved.toolCatalog).toEqual(catalog)
     expect(saved.disabledTools).toEqual(['mcp__enabled__lookup'])
-    await appConfig.updateMcpServer(0, { enabled: false })
+    await appConfig.updateMcpServer(initial.id, { enabled: false })
     saved = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
     expect(saved.toolCatalog).toEqual(catalog)
     expect(saved.disabledTools).toEqual(['mcp__enabled__lookup'])
@@ -384,11 +504,11 @@ describe('MCP runtime configuration snapshot', () => {
     const { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
     const { mcpConfigKey } = await import('./mcpServerConfigMapper')
     const original = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
-    await appConfig.updateMcpServer(0, { timeoutMs: 12345 })
+    Object.assign(raw.mcp_servers![0] as object, { tool_timeout_sec: 123.45 })
     writeRawMcpServersConfig.mockClear()
     await expect(appConfig.saveMcpToolCatalog(original.id, { connection_key: mcpConfigKey(original), tools: [] })).resolves.toBe(false)
     expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
-    expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0].timeoutMs).toBe(12345)
+    expect((await appConfig.getMcpRuntimeConfigSnapshot()).servers[0].toolTimeoutSec).toBe(123.45)
   })
 
   it('includes disabled server catalogs for inspection in one read', async () => {
@@ -1209,7 +1329,7 @@ describe('subagent configuration', () => {
  capabilities: serializeCapabilities({ ...structuredClone(defaultCapabilities), profile: false, workspace: true,
       memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } }),
     preset: 'general-purpose',
-    name: 'general-purpose',
+    id: 'general-purpose', name: 'general-purpose',
     enabled: true,
     description: 'General work.',
     system_prompt: 'Complete the task.',
@@ -1217,7 +1337,7 @@ describe('subagent configuration', () => {
   const custom = {
  capabilities: serializeCapabilities({ ...structuredClone(defaultCapabilities), profile: false, workspace: true,
       memory: false, toolMode: 'selected', tools: ['read_file'], skills: { mode: 'custom', project: false, entries: [] } }),
-    name: 'custom-agent',
+    id: 'custom-agent', name: 'custom-agent',
     enabled: false,
     description: 'Custom work.',
     system_prompt: 'Complete custom work.',
@@ -1228,10 +1348,11 @@ describe('subagent configuration', () => {
     raw.subagents = [{ ...builtIn }, { ...custom }]
     const { appConfig, writeRawSubagentsConfig } = await loadAppConfig(raw)
 
-    await expect(appConfig.deleteSubagent(0)).rejects.toThrow(/Built-in/)
+    const snapshot = await appConfig.getAppConfigSnapshot()
+    await expect(appConfig.deleteSubagent(snapshot.subagents[0].id, snapshot.subagents[0])).rejects.toThrow(/Built-in/)
     expect(writeRawSubagentsConfig).not.toHaveBeenCalled()
 
-    await appConfig.deleteSubagent(1)
+    await appConfig.deleteSubagent(snapshot.subagents[1].id, snapshot.subagents[1])
     expect(raw.subagents).toEqual([expect.objectContaining({
       preset: 'general-purpose',
       name: 'general-purpose'
@@ -1243,8 +1364,8 @@ describe('subagent configuration', () => {
     raw.subagents = [{ ...builtIn }]
     const { appConfig } = await loadAppConfig(raw)
     const agent = (await appConfig.getAppConfigSnapshot()).subagents[0]
-    const snapshot = await appConfig.saveSubagent({ ...agent, enabled: false }, 'user')
-    expect(snapshot.subagents[0]).toEqual({ ...agent, enabled: false })
+    const saved = await appConfig.saveSubagent({ ...agent, originalId: agent.id, enabled: false }, agent)
+    expect(saved).toEqual({ ...agent, enabled: false })
     expect(raw.subagents).toEqual([{ ...builtIn, enabled: false, expert: { mode: 'off', ids: [] } }])
   })
 
@@ -1256,11 +1377,11 @@ describe('subagent configuration', () => {
     await expect(appConfig.saveSubagent({
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: false,
         memory: false, toolMode: 'selected', tools: [], skills: { mode: 'custom', project: false, entries: [] } },
-      name: 'custom-agent',
+      id: 'custom-agent', name: 'custom-agent',
       enabled: false,
       description: '',
       systemPrompt: '',
-    }, 'user')).rejects.toThrow(/already used/)
+    }, null, { id: 'user', path: '/fixture/subagents' })).rejects.toThrow(/already used/)
     expect(writeRawSubagentsConfig).not.toHaveBeenCalled()
   })
 })
@@ -1272,9 +1393,9 @@ describe('subagent source ordering', () => {
       ['first', '/external/first'], ['local', '/data/subagents/local'], ['second', '/external/second']
     ].map(([id, directory]) => ({ id, directory, name: id, enabled: true, description: 'Task', system_prompt: 'Complete the task', capabilities: serializeCapabilities(defaultCapabilities) }))
     const { appConfig, writeRawSubagentsConfig } = await loadAppConfig(raw)
-    expect((await appConfig.moveSubagent('second', -1)).subagents.map(agent => agent.id)).toEqual(['second', 'local', 'first'])
+    expect((await appConfig.moveSubagent('second', -1)).map(agent => agent.id)).toEqual(['second', 'local', 'first'])
     expect(writeRawSubagentsConfig).toHaveBeenCalledTimes(1)
-    expect((await appConfig.moveSubagent('local', 1)).subagents.map(agent => agent.id)).toEqual(['second', 'local', 'first'])
+    expect((await appConfig.moveSubagent('local', 1)).map(agent => agent.id)).toEqual(['second', 'local', 'first'])
     expect(writeRawSubagentsConfig).toHaveBeenCalledTimes(1)
   })
 })

@@ -13,7 +13,6 @@ export interface McpToolLoadResult {
   tools: ToolDefinition[]
   loaded: Array<{ id: string; index: number; name: string; toolCount: number; toolNames: string[] }>
   errors: Array<{ id: string; index: number; name: string; error: string }>
-  ping(): Promise<void>
   close(): Promise<void>
 }
 
@@ -44,7 +43,6 @@ export interface McpClientForServer {
 
 export interface McpRuntimeConnection {
   initialize(): Promise<ToolDefinition[]>
-  ping(options: { timeout: number }): Promise<unknown>
   close(): Promise<void>
 }
 
@@ -69,13 +67,6 @@ function processEnv(): Record<string, string> {
   )
 }
 
-function authHeaders(apiKey?: string): Record<string, string> | undefined {
-  if (!apiKey) return undefined
-  return {
-    Authorization: `Bearer ${apiKey}`
-  }
-}
-
 function canonicalJson(value: unknown): string {
   const serialized = JSON.stringify(value, (_key, item: unknown) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item
@@ -92,7 +83,7 @@ function connectionFingerprint(value: unknown): string {
     .digest('hex')
 }
 
-export function mcpErrorMessage(error: unknown, credential?: string): string {
+export function mcpErrorMessage(error: unknown, httpHeaders: Record<string, string> = {}): string {
   let message: string
   if (error instanceof Error) {
     const detail = 'cause' in error && error.cause ? ` Cause: ${String(error.cause)}` : ''
@@ -101,12 +92,18 @@ export function mcpErrorMessage(error: unknown, credential?: string): string {
     message = error
   } else {
     try {
-      message = JSON.stringify(error)
+      message = JSON.stringify(error) ?? String(error)
     } catch {
       message = String(error)
     }
   }
-  return credential ? message.replaceAll(credential, '[credential]') : message
+  const values = Object.entries(httpHeaders).flatMap(([name, value]) => {
+    const token = /^(?:proxy-)?authorization$/i.test(name) ? /^\S+\s+(.+)$/.exec(value)?.[1] : undefined
+    return token ? [value, token] : [value]
+  }).filter(Boolean).flatMap(value => [value, JSON.stringify(value).slice(1, -1)])
+    .sort((left, right) => right.length - left.length)
+  for (const value of new Set(values)) message = message.replaceAll(value, '[credential]')
+  return message
 }
 
 export function mcpConnectionSnapshotForServer(server: McpServerConfig): McpConnectionSnapshot | undefined {
@@ -138,7 +135,7 @@ export function mcpConnectionSnapshotForServer(server: McpServerConfig): McpConn
           arguments: connection.args,
           workingDirectory: connection.cwd,
           environment: connection.env,
-          defaultToolTimeout: server.timeoutMs
+          defaultToolTimeout: Math.round(server.toolTimeoutSec * 1000)
         })
       })
     })
@@ -148,7 +145,7 @@ export function mcpConnectionSnapshotForServer(server: McpServerConfig): McpConn
   const connection = {
     transport: server.type,
     url: server.url,
-    headers: authHeaders(server.apiKey)
+    headers: { ...server.httpHeaders }
   } satisfies McpConnection
   let endpoint: McpConnectionEndpoint
   try {
@@ -174,7 +171,7 @@ export function mcpConnectionSnapshotForServer(server: McpServerConfig): McpConn
         automaticSSEFallback: false,
         url: connection.url,
         headers: connection.headers ?? {},
-        defaultToolTimeout: server.timeoutMs
+        defaultToolTimeout: Math.round(server.toolTimeoutSec * 1000)
       })
     })
   })
@@ -195,10 +192,14 @@ export function createMcpClientForServer(server: McpServerConfig, hooks: McpClie
   return Object.freeze({
     client: {
       initialize: async () => {
-        await session.connect(server.timeoutMs)
-        return mcpToolDefinitions(server.id, session.client, await listMcpTools(session.client, server.timeoutMs), { ...hooks, timeoutMs: server.timeoutMs })
+        const startupTimeoutMs = Math.round(server.startupTimeoutSec * 1000)
+        const startupSignal = AbortSignal.timeout(startupTimeoutMs)
+        await session.connect(startupTimeoutMs)
+        const definitions = await listMcpTools(session.client, startupTimeoutMs, startupSignal)
+        return mcpToolDefinitions(server.id, session.client, definitions, {
+          ...hooks, timeoutMs: Math.round(server.toolTimeoutSec * 1000)
+        })
       },
-      ping: (options: { timeout: number }) => session.client.ping(options),
       close: () => session.close()
     },
     connectionIdentity: snapshot.identity

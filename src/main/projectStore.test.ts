@@ -1,3 +1,4 @@
+import { directoryReference } from '../test/resourceFixtures'
 import { defaultCapabilities } from '@shared/agentCapabilities'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -176,7 +177,7 @@ describe('project store', () => {
     const project = await store.createProject(request)
     const raw = JSON.parse(await readSnapshot())
     const saved = raw.projects.find((p: Project) => p.id === project.id)
-    delete saved[storedField]
+    saved[storedField] = ['D:/old-string-root']
     await writeSnapshot(JSON.stringify(raw))
     const before = await readSnapshot()
     expect(await store.getProject(project.id)).toMatchObject({ [field]: [] })
@@ -186,16 +187,16 @@ describe('project store', () => {
     const missing = join(tempDir, 'offline-skills')
     await mkdir(directory)
     await writeFile(join(directory, 'retained.txt'), 'Keep this file')
-    const draft = { ...request, [field]: [directory, directory, missing] }
-    expect(await store.prepareProjectPreview(draft)).toMatchObject({ [field]: [directory, missing] })
+    const draft = { ...request, [field]: [directory, directory, missing].map(directoryReference) }
+    expect(await store.prepareProjectPreview(draft)).toMatchObject({ [field]: [directory, missing].map(directoryReference) })
     expect(await store.getProject(project.id)).toMatchObject({ [field]: [] })
     await store.updateProject(project.id, draft)
-    expect(await store.getProject(project.id)).toMatchObject({ [field]: [directory, missing], sourceFolders: [tempDir] })
+    expect(await store.getProject(project.id)).toMatchObject({ [field]: [directory, missing].map(directoryReference), sourceFolders: [tempDir] })
     const updated = JSON.parse(await readSnapshot())
     expect(updated.version).toBe(0)
-    expect(updated.projects.find((p: Project) => p.id === project.id)).toMatchObject({ [storedField]: [directory, missing] })
+    expect(updated.projects.find((p: Project) => p.id === project.id)).toMatchObject({ [storedField]: [directory, missing].map(directoryReference) })
     expect(updated.projects.find((p: Project) => p.id === project.id)).not.toHaveProperty(field)
-    await expect(store.updateProject(project.id, { ...request, [field]: ['relative'] })).rejects.toThrow('absolute')
+    await expect(store.updateProject(project.id, { ...request, [field]: [directoryReference('relative')] })).rejects.toThrow('absolute')
     await store.updateProject(project.id, { ...request, [field]: [] })
     expect(await store.getProject(project.id)).toMatchObject({ [field]: [] })
     expect(await readFile(join(directory, 'retained.txt'), 'utf8')).toBe('Keep this file')
@@ -448,18 +449,18 @@ describe('project store', () => {
     const folder = join(tempDir, 'selection')
     await mkdir(folder)
     const request = { name: 'Selected agents', sourceFolders: [folder],
-      codingMode: false, prompt: '', capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['general-purpose', 'removed-agent'] } } }
+      codingMode: false, prompt: '', capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, ids: ['general-purpose', 'removed-agent'] } } }
     const created = await store.createProject(request)
     expect((await store.getProject(created.id))).toMatchObject({ capabilities: { subagents: request.capabilities.subagents } })
     const raw = JSON.parse(await readSnapshot()).projects.find((item: Project) => item.id === created.id)
     expect(raw.capabilities.subagents).toEqual(request.capabilities.subagents)
     expect(raw).not.toHaveProperty('subagentSelection')
-    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', names: [] } } })
-    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', names: [] } } })
-    await expect(store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', names: ['bad name'] } } })).rejects.toThrow()
-    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', names: [] } } })
-    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'off', names: request.capabilities.subagents.names } } })
-    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'off', names: request.capabilities.subagents.names } } })
+    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', ids: [] } } })
+    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', ids: [] } } })
+    await expect(store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'custom', ids: ['bad name'] } } })).rejects.toThrow()
+    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'custom', ids: [] } } })
+    await store.updateProject(created.id, { ...request, capabilities: { ...request.capabilities, subagents: { mode: 'off', ids: request.capabilities.subagents.ids } } })
+    expect(await store.getProject(created.id)).toMatchObject({ capabilities: { subagents: { mode: 'off', ids: request.capabilities.subagents.ids } } })
   })
 
   it('defaults coding mode off and round trips explicit choices', async () => {

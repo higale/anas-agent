@@ -16,7 +16,7 @@ describe('native MCP sessions', () => {
     const listTools = vi.fn().mockResolvedValueOnce({ tools: [{ name: 'first' }], nextCursor: 'next' })
       .mockResolvedValueOnce({ tools: [{ name: 'second' }] })
     expect(await listMcpTools({ listTools }, 1234)).toEqual([{ name: 'first' }, { name: 'second' }])
-    expect(listTools.mock.calls).toEqual([[{}, { timeout: 1234 }], [{ cursor: 'next' }, { timeout: 1234 }]])
+    expect(listTools.mock.calls).toEqual([[{}, { timeout: 1234, signal: undefined }], [{ cursor: 'next' }, { timeout: 1234, signal: undefined }]])
     listTools.mockReset().mockResolvedValue({ tools: [], nextCursor: 'again' })
     await expect(listMcpTools({ listTools })).rejects.toThrow('repeated page cursor')
     expect(listTools).toHaveBeenCalledTimes(2)
@@ -37,6 +37,16 @@ describe('native MCP sessions', () => {
       await expect(session.connect()).rejects.toThrow('closed')
       expect(onClose).not.toHaveBeenCalled()
     } finally { await session.close(); await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('does not request another catalog page after the shared startup deadline expires', async () => {
+    const controller = new AbortController()
+    const listTools = vi.fn(async () => {
+      controller.abort(new Error('Startup deadline exceeded'))
+      return { tools: [], nextCursor: 'next' }
+    })
+    await expect(listMcpTools({ listTools }, 1000, controller.signal)).rejects.toThrow('Startup deadline exceeded')
+    expect(listTools).toHaveBeenCalledOnce()
   })
 
   it.each(['http', 'sse'] as const)('bounds a stalled %s transport handshake by the configured timeout', async protocol => {
@@ -98,9 +108,9 @@ describe('native MCP sessions', () => {
       return { content: [{ type: 'text', text: 'cancelled fixture' }] }
     })
     let transport: SSEServerTransport | StreamableHTTPServerTransport | undefined
-    const headers: Array<string | undefined> = []
+    const headers: Array<{ authorization?: string; key?: string; tenant?: string }> = []
     const http = createServer((request, response) => {
-      headers.push(request.headers.authorization)
+      headers.push({ authorization: request.headers.authorization, key: request.headers['x-api-key'] as string, tenant: request.headers['x-tenant'] as string })
       if (protocol === 'sse' && request.method === 'GET') {
         transport = new SSEServerTransport('/messages', response)
         void remote.connect(transport)
@@ -116,7 +126,8 @@ describe('native MCP sessions', () => {
     const address = http.address()
     if (!address || typeof address === 'string') throw new Error('Missing local fixture address')
     const changed = vi.fn(), message = vi.fn(), progress = vi.fn()
-    const session = new McpSession({ transport: protocol, url: `http://127.0.0.1:${address.port}/mcp`, headers: { Authorization: 'Bearer local-fixture' } }, {
+    const session = new McpSession({ transport: protocol, url: `http://127.0.0.1:${address.port}/mcp`,
+      headers: { Authorization: 'Basic local-fixture==', 'X-Api-Key': 'key=value==', 'X-Tenant': 'alpha' } }, {
       onToolsChanged: changed, onMessage: message
     })
     const controller = new AbortController()
@@ -139,7 +150,7 @@ describe('native MCP sessions', () => {
       await expect(session.client.ping()).resolves.toBeDefined()
       expect(calls).toHaveLength(2)
       expect(headers.length).toBeGreaterThan(2)
-      expect(headers.every(value => value === 'Bearer local-fixture')).toBe(true)
+      expect(headers.every(value => value.authorization === 'Basic local-fixture==' && value.key === 'key=value==' && value.tenant === 'alpha')).toBe(true)
     } finally {
       controller.abort()
       await session.close()

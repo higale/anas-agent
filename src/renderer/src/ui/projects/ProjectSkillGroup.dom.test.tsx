@@ -11,8 +11,8 @@ describe('project Skill directory controls', () => {
   it('labels expert directories independently and keeps offline references removable', async () => {
     const remove = vi.fn()
     const roots: SkillSnapshot['roots'] = [
-      { id: 'project', kind: 'project', name: 'Project', path: '/project/skills', shortcutAlias: 'project', available: true, removable: true },
-      { id: 'expert', kind: 'expert', name: 'Private', path: '/expert/skills', shortcutAlias: 'expert', available: false, removable: true, issue: 'not_found' }
+      { id: 'project', kind: 'project', name: 'Project', path: '/project/skills',  available: true, removable: true },
+      { id: 'expert', kind: 'expert', name: 'Private', path: '/expert/skills',  available: false, removable: true, issue: 'not_found' }
     ]
     render(<ProjectSkillGroup source="expert" skills={{ roots, skills: [] }} onRemoveDirectory={remove} renderSkill={() => null} />)
     const section = screen.getByRole('region', { name: '/expert/skills' })
@@ -25,7 +25,7 @@ describe('project Skill directory controls', () => {
   })
 
   it('keeps directory management available at zero skills', () => {
-    const roots: SkillSnapshot['roots'] = [{ id: 'empty', kind: 'project', name: 'Empty', path: '/empty/.agents/skills', shortcutAlias: 'project', available: true, removable: true }]
+    const roots: SkillSnapshot['roots'] = [{ id: 'empty', kind: 'project', name: 'Empty', path: '/empty/.agents/skills',  available: true, removable: true }]
     const remove = vi.fn()
     const { rerender } = render(<ProjectSkillGroup renderSkill={skill => <span key={skill.id}>{skill.name}</span>} skills={{ roots, skills: [] }} onRemoveDirectory={vi.fn()} />)
     const section = screen.getByRole('region', { name: roots[0].path })
@@ -40,7 +40,7 @@ describe('project Skill directory controls', () => {
   it('keeps single-directory actions beside its prefixed title without an intermediate Project group', async () => {
     const openDirectory = vi.fn().mockResolvedValue(undefined), remove = vi.fn()
     Object.defineProperty(window, 'gale', { configurable: true, value: { files: { openDirectory } } as unknown as GaleApi })
-    const root: SkillSnapshot['roots'][number] = { id: 'custom', kind: 'project', name: 'Custom', path: '/custom/skills', shortcutAlias: 'project-custom', available: true, removable: true }
+    const root: SkillSnapshot['roots'][number] = { id: 'custom', kind: 'project', name: 'Custom', path: '/custom/skills',  available: true, removable: true }
     render(<ProjectSkillGroup skills={{ roots: [root], skills: [] }} onRemoveDirectory={remove} renderSkill={() => null} />)
     const section = screen.getByRole('region', { name: root.path })
     expect(within(section).getByText('settings.skill_group_project - Custom')).toBeVisible()
@@ -59,12 +59,12 @@ describe('project Skill directory controls', () => {
     Object.defineProperty(window, 'gale', { configurable: true, value: { files: { openDirectory } } as unknown as GaleApi })
     const remove = vi.fn()
     const roots: SkillSnapshot['roots'] = [
-      { id: 'local', kind: 'project', name: 'Workspace', path: '/workspace/.agents/skills', shortcutAlias: 'project', available: true, removable: true },
-      { id: 'custom', kind: 'project', name: 'Custom', path: '/extra/skills', shortcutAlias: 'project-extra', available: false, removable: true, issue: 'not_found' }
+      { id: 'local', kind: 'project', name: 'Workspace', path: '/workspace/.agents/skills',  available: true, removable: true },
+      { id: 'custom', kind: 'project', name: 'Custom', path: '/extra/skills',  available: false, removable: true, issue: 'not_found' }
     ]
     const skills: SkillSnapshot['skills'] = [{ id: 'local:guide', rootId: 'local', name: 'guide', description: 'Project guide',
       source: 'project', rootName: 'Workspace', dirPath: '/workspace/.agents/skills/guide', relativePath: 'guide',
-      shortcutAlias: 'project', modelAvailable: true, userAvailable: true, linked: false }]
+       modelAvailable: true, userAvailable: true, linked: false }]
     render(<ProjectSkillGroup renderSkill={skill => <span key={skill.id}>{skill.name}</span>} skills={{ roots, skills }} onRemoveDirectory={remove} />)
     const local = screen.getByRole('region', { name: roots[0].path })
     const custom = screen.getByRole('region', { name: roots[1].path })
@@ -84,9 +84,9 @@ describe('project Skill directory controls', () => {
 
   it.each([undefined, 'not_found'] as const)('retains empty and offline references (%s) alongside actual read errors', issue => {
     const roots: SkillSnapshot['roots'] = [
-      { id: 'empty', kind: 'project', name: 'Empty', path: '/empty/.agents/skills', shortcutAlias: 'project', available: !issue, removable: true, issue },
-      { id: 'custom', kind: 'project', name: 'Custom', path: '/custom/skills', shortcutAlias: 'project-custom', available: true, removable: true },
-      { id: 'broken', kind: 'project', name: 'Unreadable', path: '/unreadable/.agents/skills', shortcutAlias: 'project-broken', available: false, removable: true, issue: 'unreadable' }
+      { id: 'empty', kind: 'project', name: 'Empty', path: '/empty/.agents/skills',  available: !issue, removable: true, issue },
+      { id: 'custom', kind: 'project', name: 'Custom', path: '/custom/skills',  available: true, removable: true },
+      { id: 'broken', kind: 'project', name: 'Unreadable', path: '/unreadable/.agents/skills',  available: false, removable: true, issue: 'unreadable' }
     ]
     render(<ProjectSkillGroup renderSkill={skill => <span key={skill.id}>{skill.name}</span>} skills={{ roots, skills: [] }} onRemoveDirectory={vi.fn()} />)
     expect(screen.getByRole('region', { name: roots[0].path })).toBeVisible()

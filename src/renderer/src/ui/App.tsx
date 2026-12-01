@@ -64,12 +64,14 @@ import { useEnvSettingsState } from './settings/useEnvSettingsState'
 import { usePersonaAvatarState } from './settings/usePersonaAvatarState'
 import { useSettingsController } from './settings/useSettingsController'
 import { useSkillsSettingsState } from './settings/useSkillsSettingsState'
+import { useExpertSettingsState } from './settings/useExpertSettingsState'
 import { useSubagentSettingsState } from './subagent/useSubagentSettingsState'
 import { useAppChromeActions } from './useAppChromeActions'
 import { useAppLayoutEffects } from './useAppLayoutEffects'
 import { useSidebarPeek } from './useSidebarPeek'
 import { focusAfterRender } from './focusAfterRender'
 import { useAppLifecycle } from './useAppLifecycle'
+import { mergeModelConfig, mergeSavedSettings } from './appConfigState'
 import { GlobalTooltip } from './GlobalTooltip'
 import { ProjectDialog } from './projects/ProjectDialog'
 import { useAgentSpeech } from './speech/useAgentSpeech'
@@ -374,6 +376,9 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     refreshSkills,
     updateDirectory: updateSkillDirectory,
     removeDirectory: removeSkillDirectory,
+    deleteSkill,
+    deletingSkill,
+    saveFile: saveSkillFile,
     skills,
     updateAvailability: updateSkillAvailability
   } = useSkillsSettingsState({
@@ -387,23 +392,28 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     refreshSubagents,
     deleteSubagent,
     draft: subagentDraft,
+    draftSession: subagentDraftSession,
     editSubagent,
     editingIndex: editingSubagentIndex,
+    identityPending: subagentIdentityPending,
+    sourceRefreshPending: subagentSourceRefreshPending,
     listRef: subagentListRef,
     moveSubagent,
     updateDraft: updateSubagentDraft
   } = useSubagentSettingsState({ config, openConfirmDialog, setConfig, t })
+  const expertState = useExpertSettingsState({ config, setConfig, active: settingsOpen && settingsTab === 'expert' })
   const {
     addMcpServer,
     deleteEditingMcpServer,
     editMcpServer,
     editingMcpIndex,
     mcpDraft,
-    mcpReloadingFailed,
+    mcpDraftSession,
+    mcpPending,
+    refreshMcpServers,
     mcpRuntimeEnabled,
     mcpStatus,
     moveEditingMcpServer,
-    reloadFailedMcpServers,
     updateMcpDraft,
     flushMcpDraft
   } = useMcpSettingsState({ config, openConfirmDialog, setConfig, t })
@@ -795,11 +805,11 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           )
           let skillPromptText: string | undefined
           if (sourceMessage?.skillInvocation) {
-            const { name, sourceAlias, args } = sourceMessage.skillInvocation
+            const { name, sourceId, args } = sourceMessage.skillInvocation
             const invocation = await window.gale.skills.invoke(
               agent.activeThread?.projectId,
               name,
-              sourceAlias,
+              sourceId,
               args
             )
             if (!invocation.handled) {
@@ -812,10 +822,10 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
               }))
             }
             if (invocation.errorCode === 'source_not_found') {
-              throw new Error(t('chat.skill_source_not_found', { source: sourceAlias ?? '' }))
+              throw new Error(t('chat.skill_source_not_found', { source: sourceId ?? '' }))
             }
             if (invocation.errorCode === 'source_skill_not_found') {
-              throw new Error(t('chat.skill_not_found_in_source', { name, source: sourceAlias ?? '' }))
+              throw new Error(t('chat.skill_not_found_in_source', { name, source: sourceId ?? '' }))
             }
             if (!invocation.promptText) {
               throw new Error(t('chat.failed_regenerate_message'))
@@ -963,7 +973,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           [section]: !config.settings.sidebarCollapsedSections[section]
         }
       })
-      setConfig(nextConfig)
+      setConfig(current => mergeSavedSettings(current, nextConfig, { sidebarCollapsedSections: nextConfig.settings.sidebarCollapsedSections }))
     } catch {
       setAppError(t('project.failed_update_sidebar_sections'))
     } finally {
@@ -983,7 +993,8 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
   async function commitSidebarWidth(width: number): Promise<void> {
     if (!config || width === config.settings.sidebarWidth) return
     try {
-      setConfig(await window.gale.config.updateSettings({ sidebarWidth: width }))
+      const saved = await window.gale.config.updateSettings({ sidebarWidth: width })
+      setConfig(current => mergeSavedSettings(current, saved, { sidebarWidth: width }))
       setAppError(undefined)
     } catch (reason) {
       setAppError(t('chat.failed_update_sidebar_width'))
@@ -1055,7 +1066,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         const invocation = await window.gale.skills.invoke(
           agent.activeThread?.projectId ?? agent.draftProjectId,
           slashSkill.name,
-          slashSkill.sourceAlias,
+          slashSkill.sourceId,
           slashSkill.args
         )
         if (invocation.handled) {
@@ -1068,11 +1079,11 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
             return
           }
           if (invocation.errorCode === 'source_not_found') {
-            agent.setThreadError(threadId, t('chat.skill_source_not_found', { source: slashSkill.sourceAlias ?? '' }))
+            agent.setThreadError(threadId, t('chat.skill_source_not_found', { source: slashSkill.sourceId ?? '' }))
             return
           }
           if (invocation.errorCode === 'source_skill_not_found') {
-            agent.setThreadError(threadId, t('chat.skill_not_found_in_source', { name: slashSkill.name, source: slashSkill.sourceAlias ?? '' }))
+            agent.setThreadError(threadId, t('chat.skill_not_found_in_source', { name: slashSkill.name, source: slashSkill.sourceId ?? '' }))
             return
           }
           if (!invocation.promptText) {
@@ -1173,7 +1184,11 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         sidebarWidth={sidebarWidth}
         footer={<>
           <UsageMeter model={selectedModel} usage={config?.providers.find(provider => provider.id === selectedModel?.providerId)?.usage} active={!settingsOpen && sidebarVisible && initialAppReady} onSettings={() => { void openModelSettings() }}
-            onDisplayMode={async mode => { if (selectedModel) setConfig(await window.gale.usage.setDisplayMode(selectedModel.providerId, mode)) }} />
+            onDisplayMode={async mode => {
+              if (!selectedModel) return
+              const saved = await window.gale.usage.setDisplayMode(selectedModel.providerId, mode)
+              setConfig(current => mergeModelConfig(current, saved))
+            }} />
           <PluginWidgets plugins={pluginRegistry.plugins} model={selectedModel} active={!settingsOpen && sidebarVisible && initialAppReady} />
           {settingsOpen ? (
             <SettingsSidebarFooter onBack={() => closeSettings(ensureModelDraftCanLeave)} />
@@ -1231,6 +1246,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           pluginError={pluginRegistry.error}
           onRefreshPlugins={pluginRegistry.refresh}
           onConfigChange={setConfig}
+          expertState={expertState}
           activeTab={settingsTab}
           avatar={avatar}
           avatarDragActive={avatarDragActive}
@@ -1249,14 +1265,19 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           error={settingsError}
           languageOptions={languageOptions}
           mcpDraft={mcpDraft}
+          mcpDraftSession={mcpDraftSession}
+          mcpPending={mcpPending}
+          onRefreshMcp={refreshMcpServers}
           mcpListRef={mcpListRef}
-          mcpReloadingFailed={mcpReloadingFailed}
           mcpRuntimeEnabled={mcpRuntimeEnabled}
           mcpStatus={mcpStatus}
           runtimeToolStatus={runtimeToolStatus}
           subagentDraft={subagentDraft}
+          subagentDraftSession={subagentDraftSession}
           subagentListRef={subagentListRef}
           editingSubagentIndex={editingSubagentIndex}
+          subagentIdentityPending={subagentIdentityPending}
+          subagentSourceRefreshPending={subagentSourceRefreshPending}
           modelCandidates={modelCandidates}
           modelDraft={modelDraft}
           modelListLoading={modelListLoading}
@@ -1291,7 +1312,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           onEditModel={editModel}
           onMoveMcpServer={moveEditingMcpServer}
           onMoveSubagent={moveSubagent}
-          onReloadFailedMcpServers={reloadFailedMcpServers}
           onMoveModel={moveEditingModel}
           onMoveProviderModel={moveSelectedProviderModel}
           onSelectProviderModel={selectProviderModel}
@@ -1314,6 +1334,9 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           onSelectTab={setSettingsTab}
           onUpdateSkillDirectory={updateSkillDirectory}
           onRemoveSkillDirectory={removeSkillDirectory}
+          onDeleteSkill={deleteSkill}
+          deletingSkill={deletingSkill}
+          onSaveSkillFile={saveSkillFile}
           onToggleSidebar={toggleSidebar}
           onUpdateEnvDraft={updateEnvDraft}
           onFlushMcpDraft={flushMcpDraft}
@@ -1329,10 +1352,16 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         plugins={pluginRegistry.plugins}
         onOpenPlugin={openPlugin}
         onOpenPluginSettings={openPluginSettings}
-        onDiffPreferencesChange={async (update) => { setConfig(await window.gale.config.updateSettings(update)) }}
+        onDiffPreferencesChange={async (update) => {
+          const saved = await window.gale.config.updateSettings(update)
+          setConfig(current => mergeSavedSettings(current, saved, update))
+        }}
         panels={workspacePanels}
         onPanelWidthCommit={async (workspacePanelWidth) => {
-          try { setConfig(await window.gale.config.updateSettings({ workspacePanelWidth })) }
+          try {
+            const saved = await window.gale.config.updateSettings({ workspacePanelWidth })
+            setConfig(current => mergeSavedSettings(current, saved, { workspacePanelWidth }))
+          }
           catch (error) { notice.error(t('agent.failed_update_panel_width')); throw error }
         }}
         activeThreadId={agent.activeThreadId}

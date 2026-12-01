@@ -16,21 +16,21 @@ export function SubagentSelectionEditor({ value, definitions, onChange, disabled
   const { t } = useTranslation()
   const items = [
     ...definitions.map((definition) => ({ ...definition, missing: false, status: !definition.enabled ? 'capabilities.globally_disabled' : isSubagentConfigured(definition) ? undefined : 'capabilities.subagent_incomplete' })),
-    ...value.names.filter((name) => !definitions.some((definition) => definition.name === name))
-      .map((name) => ({ name, description: '', directory: undefined, missing: true, status: 'capabilities.deleted' }))
+    ...value.ids.filter((name) => !definitions.some((definition) => definition.id === name))
+      .map((name) => ({ id: name, name, description: '', directory: undefined, missing: true, status: 'capabilities.deleted' }))
   ]
-  const selected = new Set(value.mode === 'default' ? items.map(item => item.name) : value.mode === 'off' ? [] : value.names)
+  const selected = new Set(value.mode === 'default' ? items.map(item => item.id) : value.mode === 'off' ? [] : value.ids)
   return <div className="ui-form-section ui-form-section-divided">
-    <CapabilitySection label={t('settings.capability_subagents')} selected={items.filter(item => selected.has(item.name)).length} total={items.length}
+    <CapabilitySection label={t('settings.capability_subagents')} selected={items.filter(item => selected.has(item.id)).length} total={items.length}
       mode={value.mode === 'default' ? 'all' : value.mode} disabled={disabled}
-      onSelectionChange={checked => onChange({ ...value, names: checked ? items.filter(item => !item.missing || selected.has(item.name)).map(item => item.name) : [] })}
+      onSelectionChange={checked => onChange({ ...value, ids: checked ? items.filter(item => !item.missing || selected.has(item.id)).map(item => item.id) : [] })}
       onChange={mode => onChange({ ...value, mode: mode === 'all' ? 'default' : mode })}>
       <div className="ui-capability-list ui-grid-auto">
-        {items.map((item) => <CapabilityResourceRow key={item.name} name={item.name} description={item.description} directory={item.directory}
+        {items.map((item) => <CapabilityResourceRow key={item.id} name={item.name} id={item.id} description={item.description} directory={item.directory}
           inactiveReason={item.status ? t(item.status) : undefined}
-          label={item.name} enabled={selected.has(item.name)}
-            disabled={disabled || (item.missing && !selected.has(item.name))}
-            onChange={enabled => onChange({ mode: 'custom', names: enabled ? [...new Set([...selected, item.name])] : [...selected].filter(name => name !== item.name) })} />)}
+          label={item.name} enabled={selected.has(item.id)}
+            disabled={disabled || (item.missing && !selected.has(item.id))}
+            onChange={enabled => onChange({ mode: 'custom', ids: enabled ? [...new Set([...selected, item.id])] : [...selected].filter(name => name !== item.id) })} />)}
         {!items.length && <small>{t('settings.no_options')}</small>}
       </div>
     </CapabilitySection>

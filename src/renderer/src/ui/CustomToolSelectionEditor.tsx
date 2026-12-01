@@ -58,7 +58,7 @@ export function CustomToolSelectionEditor({ value, tools, roots = [], subagent =
       tool.error && [t(`custom_tools.load_error_${tool.error.code}`), tool.error.detail].filter(Boolean).join('\n'),
       tool.shadowedBy && t('custom_tools.shadowed_by', { source: tool.shadowedBy }),
       capabilityIssue && t(capabilityIssue)].filter(Boolean).join('\n')
-    return <CapabilityResourceRow key={tool.id} name={tool.name} description={tool.description} directory={tool.directory}
+    return <CapabilityResourceRow key={tool.id} name={tool.name} id={tool.id} description={tool.description} directory={tool.directory}
       inactiveReason={inactiveReason}
       label={`${tool.rootName} ${tool.name}`} enabled={selected(tool.id)}
         disabled={selectionDisabled || (tool.source === directorySource && directoryControls?.disabled) || (!tool.definition && !selected(tool.id))} onChange={enabled => setSelected(tool.id, enabled)} />

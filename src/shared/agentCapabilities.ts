@@ -1,5 +1,5 @@
+import { normalizeResourceDirectories, readResourceDirectories, isResourceId, requireResourceName, type ResourceDirectory } from './resourceIdentity'
 import type { ExpertSnapshot, ExpertSkillSource } from './expert'
-import { isAgentPackageName } from './agentPackageNames'
 import { pluginCapabilityEnabled } from './pluginCapabilities'
 import { isPluginSkillId, validatePluginToolSelection, validatePluginPromptSelection } from './pluginTools'
 import { normalizeCompressionPrompt } from './summaryPrompt'
@@ -223,7 +223,7 @@ export function normalizeCapabilityChoices(value: AgentCapabilities): AgentCapab
     pluginTools: [], pluginPrompts: [],
     skills: { ...value.skills, entries: value.skills.entries.filter(entry => !isPluginSkillId(entry.id))
       .map(entry => ({ id: entry.id, model: entry.model || entry.shortcut,
-        shortcut: !/^expert:[A-Za-z0-9_-]{1,100}:skill:(?:[a-f0-9]{16}|package):/.test(entry.id) && (entry.model || entry.shortcut) })) }
+        shortcut: !/^expert:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:skill:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:/.test(entry.id) && (entry.model || entry.shortcut) })) }
   }
 }
 
@@ -302,18 +302,17 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
     || new Set(expertSkillSources.map(source => source?.id)).size !== expertSkillSources.length
     || expertSkillSources.some(source => !source || typeof source.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(source.id)
       || source.packageDirectory !== undefined && (typeof source.packageDirectory !== 'string' || !source.packageDirectory.trim())
-      || !Array.isArray(source.directories) || source.directories.some(path => typeof path !== 'string' || !path.trim())))) {
+      || !Array.isArray(source.directories)))) {
     throw new Error('Invalid run expert skill sources.')
   }
   if (expert !== undefined && (!Array.isArray(expert) || expert.length > 100 || new Set(expert.map(e => e?.id)).size !== expert.length
     || expert.some(e => !e || typeof e.id !== "string" || !e.id
-      || !isAgentPackageName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined)
-    || new Set(expert.map(e => e.name)).size !== expert.length)) throw new Error("Invalid run expert catalog.")
+      || !isResourceId(e.id) || !requireResourceName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined))) throw new Error("Invalid run expert catalog.")
   const subagentLimit = raw.subagentLimit === undefined ? undefined : validateCapabilities(raw.subagentLimit)
   if (typeof raw.codingMode !== 'boolean') throw new Error('Invalid run coding mode.')
   const compressionPrompt = normalizeCompressionPrompt(raw.compressionPrompt)
   return { ...(expert ? { expert: expert.map(e => ({ id: e.id, name: e.name, description: e.description, configuration: validateRunConfiguration(e.configuration) })) } : {}),
-    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: [...source.directories], ...(source.packageDirectory === undefined ? {} : { packageDirectory: source.packageDirectory }) })) } : {}),
+    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: normalizeResourceDirectories(source.directories), ...(source.packageDirectory === undefined ? {} : { packageDirectory: source.packageDirectory }) })) } : {}),
     ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools), ...(subagentLimit ? { subagentLimit } : {}),
     ...(raw.subagentSelectionLimit === undefined ? {} : { subagentSelectionLimit: validateSubagentSelection(raw.subagentSelectionLimit) }) }
 }
@@ -326,7 +325,7 @@ type StoredRunConfiguration = {
   subagent_limit?: ReturnType<typeof serializeCapabilities>
   subagent_selection_limit?: SubagentSelection
   expert?: Array<{ id: string; name: string; description: string; configuration: StoredRunConfiguration }>
-  expert_skill_sources?: Array<{ id: string; directories: string[]; package_directory?: string }>
+  expert_skill_sources?: Array<{ id: string; directories: ResourceDirectory[]; package_directory?: string }>
 }
 export function serializeRunConfiguration(value: RunConfiguration): StoredRunConfiguration {
   const config = validateRunConfiguration(value)
@@ -355,7 +354,7 @@ export function parseRunConfiguration(value: unknown): RunConfiguration {
       return raw.expert_skill_sources.map(source => {
         if (!source || typeof source !== 'object') throw new Error('Invalid run expert skill source.')
         const { package_directory, ...rest } = source
-        return { ...rest, ...(package_directory === undefined ? {} : { packageDirectory: package_directory }) }
+        return { ...rest, directories: readResourceDirectories(rest.directories), ...(package_directory === undefined ? {} : { packageDirectory: package_directory }) }
       })
     })(),
     compressionPrompt: raw.compression_prompt,
@@ -493,7 +492,7 @@ export function projectSkillSnapshot(snapshot: SkillSnapshot | undefined, select
     delete result.userShadowedBy
     delete result.modelShadowedBy
     if (result.userAvailable) {
-      result.shortcut = `/${skill.name}${shortcutNames.has(name) ? `@${skill.shortcutAlias}` : ''}`
+      result.shortcut = `/${skill.name}${shortcutNames.has(name) ? `@${skill.rootId}` : ''}`
       shortcutNames.add(name)
     }
     if (result.modelAvailable) {
@@ -522,7 +521,7 @@ export function intersectCapabilities(value: ResolvedAgentCapabilities, limit: R
     applicationEnvironment: value.applicationEnvironment && limit.applicationEnvironment,
     backgroundTools: value.backgroundTools && limit.backgroundTools,
     subagents: { mode: value.subagents.mode === 'off' || limit.subagents.mode === 'off' ? 'off' : 'custom',
-      names: value.subagents.names.filter((name) => limit.subagents.names.includes(name)) },
+      ids: value.subagents.ids.filter((name) => limit.subagents.ids.includes(name)) },
     planning: value.planning && limit.planning,
     toolMode: selected ? 'selected' : tools.length ? 'except' : 'all',
     tools: [...tools],

@@ -113,7 +113,7 @@ async function verifySkillSettings(launchApplication) {
       const id = 'user:z-imported', path = 'linked-guides/walkthrough.md'
       const preview = await globalThis.gale.skills.readFile(undefined, id, path)
       await globalThis.gale.skills.saveFile(undefined, id, path, {
-        content: 'Edited after import.', revision: preview.revision, resolvedPath: preview.resolvedPath
+        content: 'Edited after import.', revision: preview.revision, resolvedPath: preview.resolvedPath, rootPath: preview.rootPath
       })
     })
     assert.equal(await readFile(join(root, 'skills', 'z-imported', 'linked-guides', 'walkthrough.md'), 'utf8'), 'Edited after import.')

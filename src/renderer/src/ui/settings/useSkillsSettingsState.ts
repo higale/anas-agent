@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
-import type { SkillAvailabilityUpdate, SkillImportError, SkillRootSummary, SkillRootUpdate, SkillSnapshot } from '@shared/types'
+import type { SkillAvailabilityUpdate, SkillFilePreview, SkillImportError, SkillRootSummary, SkillRootUpdate, SkillSnapshot, SkillSummary } from '@shared/types'
+import type { PackageFileUpdate } from '@shared/packageFiles'
+import { errorDetail } from '@shared/recovery'
 import type { ConfirmDialogRequest } from '../dialogs/AppDialogs'
 import { notice } from '../notice'
-import { useQueuedDraftSave } from '../useQueuedAutosave'
+import { useQueuedResourceSave } from '../useQueuedAutosave'
 import type { SettingsTab } from './settingsTabs'
 
 interface Options {
@@ -11,10 +13,6 @@ interface Options {
   settingsOpen: boolean
   settingsTab: SettingsTab
   t: TFunction
-}
-
-interface SkillEdits {
-  skills?: Record<string, SkillAvailabilityUpdate>
 }
 
 function skillImportErrorText(t: TFunction, error: SkillImportError): string {
@@ -34,45 +32,48 @@ function skillImportErrorText(t: TFunction, error: SkillImportError): string {
 
 export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settingsTab, t }: Options) {
   const [savedSkills, setSavedSkills] = useState<SkillSnapshot>()
+  const [deletingSkill, setDeletingSkill] = useState(false)
+  const deletingSkillRef = useRef(false)
   const snapshotRevision = useRef(0)
   const noticeId = 'settings-skill-status'
-  function setSkills(snapshot: SkillSnapshot) {
-    snapshotRevision.current++
-    setSavedSkills(snapshot)
-  }
-  const edits = useQueuedDraftSave<SkillEdits, SkillSnapshot>({
-    merge: (previous, update) => {
-      const skills = { ...previous?.skills }
-      for (const [id, patch] of Object.entries(update.skills ?? {})) skills[id] = { ...skills[id], ...patch }
-      return { ...previous, ...update, skills }
+  const edits = useQueuedResourceSave<SkillAvailabilityUpdate, Required<SkillAvailabilityUpdate>>({
+    merge: (previous, update) => ({ ...previous, ...update }),
+    persist: (id, availability) => window.gale.skills.updateAvailability(undefined, id, availability),
+    onSaved: (id, availability) => {
+      snapshotRevision.current++
+      setSavedSkills(current => current ? { ...current, skills: current.skills.map(skill => skill.id !== id ? skill
+        : skill.configuredAvailability ? { ...skill, configuredAvailability: availability } : { ...skill, ...availability }) } : current)
     },
-    persist: async (draft) => {
-      let result: SkillSnapshot | undefined
-      for (const [id, availability] of Object.entries(draft.skills ?? {})) {
-        if (Object.keys(availability).length) result = await window.gale.skills.updateAvailability(undefined, id, availability)
-      }
-      return result ?? await window.gale.skills.get()
-    },
-    onSaved: (snapshot) => { setSkills(snapshot); notice.dismiss(noticeId) },
-    onError: (retry) => notice.error(t('settings.failed_save_skill'), {
-      id: noticeId, duration: Infinity, action: { label: t('common.retry'), onClick: retry }
-    })
+    onSettled: (remaining, retry) => {
+      if (remaining) notice.error(t('settings.failed_save_skill'), {
+        id: noticeId, duration: Infinity, action: { label: t('common.retry'), onClick: retry }
+      })
+      else notice.dismiss(noticeId)
+      void refreshSkills()
+    }
   })
   const skills = savedSkills && edits.draft ? {
     ...savedSkills,
     skills: savedSkills.skills.map(skill => skill.configuredAvailability
-      ? { ...skill, configuredAvailability: { ...skill.configuredAvailability, ...edits.draft?.skills?.[skill.id] } }
-      : { ...skill, ...edits.draft?.skills?.[skill.id] })
+      ? { ...skill, configuredAvailability: { ...skill.configuredAvailability, ...edits.draft?.[skill.id] } }
+      : { ...skill, ...edits.draft?.[skill.id] })
   } : savedSkills
-  const refreshSkills = useCallback(async (): Promise<void> => {
+  const readSkills = useCallback(async (): Promise<boolean> => {
+    await edits.waitForIdle()
     const revision = ++snapshotRevision.current
     try {
       const snapshot = await window.gale.skills.get()
-      if (revision === snapshotRevision.current) setSavedSkills(snapshot)
+      if (revision !== snapshotRevision.current) return false
+      setSavedSkills(snapshot)
+      return true
     } catch {
-      if (revision === snapshotRevision.current) notice.error(t('chat.failed_load_skill'), { id: noticeId })
+      if (revision === snapshotRevision.current) {
+        notice.error(t('chat.failed_load_skill'), { id: 'settings-skill-load' })
+      }
+      return false
     }
-  }, [t])
+  }, [edits.waitForIdle, t])
+  const refreshSkills = useCallback(async (): Promise<void> => { await readSkills() }, [readSkills])
 
   useEffect(() => {
     void refreshSkills()
@@ -87,16 +88,16 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
     try {
       await edits.waitForIdle()
       const result = await window.gale.skills.addDirectory()
-      if (result.status === 'added') setSkills(result.snapshot)
+      if (result.status === 'added') await refreshSkills()
     } catch {
       notice.error(t('settings.failed_add_skill_directory'), { id: noticeId })
     }
   }
 
-  async function importDirectories(rootId: string): Promise<string | undefined> {
+  async function importDirectories(rootId: string, expectedDirectory: string): Promise<string | undefined> {
     try {
       await edits.waitForIdle()
-      const result = await window.gale.skills.importDirectories(rootId)
+      const result = await window.gale.skills.importDirectories(rootId, expectedDirectory)
       if (result.status === 'cancelled') return
       if (result.status === 'error') {
         notice.error(skillImportErrorText(t, result.error), { id: noticeId })
@@ -123,6 +124,51 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
     }
   }
 
+  function discardUsageEdits(shouldDiscard: (id: string) => boolean): void {
+    const hasPendingEdits = edits.discardPending((draft) => {
+      const retained = Object.fromEntries(Object.entries(draft).filter(([id]) => !shouldDiscard(id)))
+      return Object.keys(retained).length === 0 ? undefined : retained
+    })
+    if (!hasPendingEdits) notice.dismiss(noticeId)
+  }
+
+  function deleteSkill(skill: SkillSummary): void {
+    if (skill.source !== 'user' && skill.source !== 'external') return
+    const root = savedSkills?.roots.find(root => root.id === skill.rootId)
+    if (!root) return
+    const rootPath = root.resolvedPath ?? root.path
+    const original = savedSkills?.skills.find(item => item.id === skill.id)
+    openConfirmDialog({
+      title: t('settings.delete_skill_title', { name: skill.name }),
+      description: t(skill.linked ? 'settings.delete_skill_link_description' : 'settings.delete_skill_description', { path: skill.dirPath }),
+      confirmText: t('common.delete'),
+      variant: 'danger',
+      onConfirm: async () => {
+        if (deletingSkillRef.current) return
+        deletingSkillRef.current = true
+        setDeletingSkill(true)
+        try {
+          await edits.waitForIdle()
+          await window.gale.skills.delete(skill.id, { dirPath: skill.dirPath, linked: skill.linked, linkTarget: skill.linkTarget, resolvedDirPath: skill.resolvedDirPath, rootPath })
+          discardUsageEdits(id => id === skill.id)
+          setSavedSkills(current => {
+            const currentSkill = current?.skills.find(item => item.id === skill.id)
+            const currentRoot = current?.roots.find(item => item.id === skill.rootId)
+            if (!current || (currentRoot?.resolvedPath ?? currentRoot?.path) !== rootPath
+              || JSON.stringify(currentSkill) !== JSON.stringify(original)) return current
+            return { ...current, skills: current.skills.filter(item => item.id !== skill.id) }
+          })
+          await refreshSkills()
+        } catch (reason) {
+          notice.error(t('settings.failed_delete_skill'), { id: noticeId, description: errorDetail(reason) })
+        } finally {
+          deletingSkillRef.current = false
+          setDeletingSkill(false)
+        }
+      }
+    })
+  }
+
   function removeDirectory(root: SkillRootSummary): void {
     if (!root.removable) return
     openConfirmDialog({
@@ -133,15 +179,14 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
       onConfirm: async () => {
         try {
           await edits.waitForIdle()
-          const snapshot = await window.gale.skills.removeDirectory(undefined, root.id)
-          const remaining = new Set(snapshot.skills.map((skill) => skill.id))
-          const hasPendingEdits = edits.discardPending((draft) => {
-            const skills = Object.fromEntries(Object.entries(draft.skills ?? {}).filter(([id]) => remaining.has(id)))
-            return Object.keys(skills).length === 0
-              ? undefined : { ...draft, skills }
+          await window.gale.skills.removeDirectory(root.id)
+          discardUsageEdits(id => id.startsWith(`${root.id}:`))
+          snapshotRevision.current++
+          setSavedSkills(current => {
+            if (current?.roots.find(item => item.id === root.id)?.path !== root.path) return current
+            return { roots: current.roots.filter(item => item.id !== root.id), skills: current.skills.filter(skill => skill.rootId !== root.id) }
           })
-          if (!hasPendingEdits) notice.dismiss(noticeId)
-          setSkills(snapshot)
+          await refreshSkills()
         } catch {
           notice.error(t('settings.failed_remove_skill_directory'), { id: noticeId })
         }
@@ -152,31 +197,60 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
   async function moveDirectory(rootId: string, direction: -1 | 1): Promise<void> {
     try {
       await edits.waitForIdle()
-      setSkills(await window.gale.skills.moveDirectory(undefined, rootId, direction))
+      const directories = await window.gale.skills.moveDirectory(rootId, direction)
+      snapshotRevision.current++
+      setSavedSkills(current => {
+        if (!current) return current
+        const order = new Map(directories.map((directory, index) => [directory.id, index]))
+        const roots = current.roots.filter(root => root.kind === 'external').sort((a, b) =>
+          (order.get(a.id) ?? directories.length) - (order.get(b.id) ?? directories.length))
+        let index = 0
+        return { ...current, roots: current.roots.map(root => root.kind === 'external' ? roots[index++] : root) }
+      })
+      await refreshSkills()
     } catch {
       notice.error(t('settings.failed_move_skill_directory'), { id: noticeId })
     }
   }
 
   async function updateDirectory(rootId: string, update: SkillRootUpdate): Promise<void> {
-    try {
-      setSkills(await window.gale.skills.updateDirectory(undefined, rootId, update))
-    } catch {
-      notice.error(t('settings.failed_update_skill_directory'), { id: noticeId })
+    await edits.waitForIdle()
+    const previous = savedSkills?.roots.find(root => root.id === rootId && root.kind === 'external')
+    const acknowledged = await window.gale.skills.updateDirectory(rootId, update)
+    if (update.id !== rootId) discardUsageEdits(id => id.startsWith(`${rootId}:`))
+    if (!await readSkills()) {
+      setSavedSkills(current => {
+        const actual = current?.roots.find(root => root.id === rootId)
+        if (!current || !actual || actual.path !== acknowledged.path || JSON.stringify(actual) !== JSON.stringify(previous)) return current
+        return { roots: current.roots.map(root => root.id === rootId ? { ...root, ...acknowledged } : root),
+          skills: acknowledged.id === rootId ? current.skills : current.skills.filter(skill => skill.rootId !== rootId) }
+      })
     }
   }
 
   async function updateAvailability(skillIds: string | string[], update: SkillAvailabilityUpdate): Promise<void> {
+    if (deletingSkillRef.current) return
     const ids = Array.isArray(skillIds) ? skillIds : [skillIds]
-    await edits.save({ skills: Object.fromEntries(ids.map(id => [id, update])) })
+    await edits.save(Object.fromEntries(ids.map(id => [id, update])))
+  }
+
+  async function saveFile(preview: SkillFilePreview, update: PackageFileUpdate): Promise<SkillFilePreview> {
+    await edits.waitForIdle()
+    const saved = await window.gale.skills.saveFile(undefined, preview.skillId, preview.relativePath, { ...update, rootPath: preview.rootPath })
+    if (saved.skillId !== preview.skillId) discardUsageEdits(id => id === preview.skillId)
+    await refreshSkills()
+    return saved
   }
 
   return {
     addDirectory,
+    deleteSkill,
+    deletingSkill,
     importDirectories,
     moveDirectory,
     refreshSkills,
     removeDirectory,
+    saveFile,
     skills,
     updateDirectory,
     updateAvailability

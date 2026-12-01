@@ -1,11 +1,13 @@
+import { newResourceDirectoryId } from './resourceDirectories'
+import { normalizeResourceDirectory, requireResourceName } from '@shared/resourceIdentity'
 import { copyPackageContents } from './copyPackageContents'
 import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { expertSaveConflict, normalizeExpertDirectoryName, normalizeExpertPackageSettings, requireExpertPackageId, type ExpertPackageSettings, type ExpertRootSummary, type ExpertDirectoryUpdate } from '@shared/expertPackages'
+import { expertSaveConflict, normalizeExpertPackageSettings, requireExpertPackageId, type ExpertPackageSettings, type ExpertRootSummary, type ExpertDirectoryUpdate, type ExpertPackageSource } from '@shared/expertPackages'
 import { validateExpert, serializeExpert, type Expert, type ExpertSave } from '@shared/expert'
-import { isAgentPackageName } from '@shared/agentPackageNames'
+import { isResourceId } from '@shared/resourceIdentity'
 import { parseResourceDirectories } from './resourceDirectories'
 import { getBundledDataDir, getDataDir } from './config/dataDir'
 import { writeJsonFileAtomic } from './atomicJson'
@@ -17,6 +19,10 @@ import { isDeepStrictEqual } from 'node:util'
 
 const configPath = (root: string) => join(root, 'config', 'experts.json')
 const maxSourceEntries = 2048
+async function sourceEntries(directory: string) {
+  return (await readdir(directory, { withFileTypes: true }))
+    .filter(entry => !/^\.recovery-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.name))
+}
 let tail: Promise<unknown> = Promise.resolve()
 export function serializeExpertPackages<T>(operation: () => Promise<T>): Promise<T> {
   const next = tail.then(operation); tail = next.catch(() => undefined); return next
@@ -68,7 +74,7 @@ export function nextExpertPackageName(rootId: string): Promise<string> {
     await initializeExclusive()
     const catalog = await readCatalogExclusive(getDataDir())
     const targetRoot = await selectWritablePackageRoot(rootId, catalog.roots)
-    return nextAvailableAgentPackageName(targetRoot.path, catalog.experts, 'custom-expert')
+    return nextAvailableAgentPackageName(targetRoot.path, catalog.experts.map(item => ({ name: item.id, directory: item.directory })), 'custom-expert')
   })
 }
 
@@ -82,7 +88,7 @@ export async function readExpertSettings(root = getDataDir()): Promise<ExpertPac
 
 async function readExpertSettingsSnapshot(root: string) {
   const content = await readFile(configPath(root), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
-  return { content, settings: normalizeExpertPackageSettings(content === undefined ? { version: 0 } : JSON.parse(content)) }
+  return { content, settings: normalizeExpertPackageSettings(content === undefined ? { version: 0 } : JSON.parse(content), true) }
 }
 
 async function assertExpertSettingsUnchanged(root: string, before: string | undefined): Promise<void> {
@@ -98,20 +104,20 @@ async function readExpertTransaction(root: string) {
   const stage = join(root, 'experts', '.transaction')
   if (!(await lstat(stage)).isDirectory() || (await lstat(stage)).isSymbolicLink()) throw new Error('Invalid Expert transaction directory.')
   const record = JSON.parse(await readFile(join(stage, 'transaction.json'), 'utf8')) as {
-    version: number; directory: string; hadPackage: boolean; remove: boolean; manifest_only: boolean; manifest_after: string;
+    version: number; directory: string; original_id: string; hadPackage: boolean; remove: boolean; manifest_only: boolean; manifest_after: string;
     before: string; after: string; externalRootId?: string; stageId?: string; renamed_directory?: string
   }
-  if (record.version !== 0 || !/^[A-Za-z0-9_-]{1,100}$/.test(record.directory)
+  if (record.version !== 0 || !isResourceId(record.original_id) || !isResourceId(record.directory)
     || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
     || record.manifest_only !== (record.hadPackage && !record.remove) || typeof record.manifest_after !== 'string'
     || typeof record.before !== 'string' || typeof record.after !== 'string'
-    || record.renamed_directory !== undefined && (!record.manifest_only || !isAgentPackageName(record.renamed_directory))) throw new Error('Invalid Expert transaction.')
+    || record.renamed_directory !== undefined && (!record.manifest_only || !isResourceId(record.renamed_directory))) throw new Error('Invalid Expert transaction.')
   let parent = join(root, 'experts'), payload = stage
   if (record.externalRootId !== undefined) {
     if (resolve(root) !== resolve(getDataDir())) throw new Error('Recover external Expert transactions in the original data directory before backup or restore.')
     requireExpertPackageId(record.externalRootId)
     requireExpertPackageId(record.stageId)
-    const source = normalizeExpertPackageSettings(JSON.parse(record.before)).external_directories.find(item => item.id === record.externalRootId)
+    const source = normalizeExpertPackageSettings(JSON.parse(record.before), true).external_directories.find(item => item.id === record.externalRootId)
     if (!source || !isAbsolute(source.path)) throw new Error('Invalid external Expert transaction source.')
     parent = source.path
     // Require the original volume/directory before touching retained transaction files.
@@ -128,17 +134,60 @@ async function readExpertTransaction(root: string) {
 
 async function restoreExpertDirectory(transaction: Awaited<ReturnType<typeof readExpertTransaction>>): Promise<void> {
   const { record, directory, renamedDirectory, previous } = transaction
-  if (!renamedDirectory || await packageExists(directory) || !await packageExists(renamedDirectory)) return
+  if (!renamedDirectory || !await packageExists(renamedDirectory)) return
   if (!await packageExists(previous) || (await lstat(renamedDirectory)).isSymbolicLink()
     || await readFile(join(renamedDirectory, 'EXPERT.json'), 'utf8') !== record.manifest_after) {
     throw new Error('Renamed Expert package changed during recovery; retained files need repair.')
   }
+  await assertPackageDirectoryAvailable(renamedDirectory, directory)
   await rename(renamedDirectory, directory)
 }
 
+async function conflictingExpertDirectories(original: string, renamed: string): Promise<boolean> {
+  return await packageExists(original) && await packageExists(renamed)
+    && await realpath(original) !== await realpath(renamed)
+}
+
 async function discardExpertTransaction({ stage, payload }: Awaited<ReturnType<typeof readExpertTransaction>>): Promise<void> {
+  if (await packageExists(payload) && (await readdir(payload)).some(name => name.startsWith('retained-manifest-'))) {
+    throw new Error('Preserved Expert manifests need manual transaction isolation.')
+  }
   if (payload !== stage) await rm(payload, { recursive: true, force: true })
   await rm(stage, { recursive: true })
+}
+
+async function readableExpertManifest(path: string): Promise<Expert | undefined> {
+  try { return await readExpertManifest(path) }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code && code !== 'ENOENT') throw error
+    return undefined
+  }
+}
+
+async function expertRecoveryDirectory(directory: string): Promise<boolean> {
+  const info = await lstat(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
+  if (!info) return false
+  if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await realpath(directory), directory)) throw new Error('Expert recovery destination changed.')
+  return true
+}
+
+async function occupiedExpertIds(root: string, directory: string, transaction: { stage: string; payload: string }): Promise<Set<string>> {
+  // Use the ordinary catalog's source and invalid-package rules without reentering recovery.
+  const catalog = await readCatalogExclusive(root, transaction)
+  return new Set([...catalog.duplicateIds, ...catalog.experts.filter(expert => !samePath(expert.directory!, directory)).map(expert => expert.id.toLowerCase())])
+}
+
+async function validateRetainedExpert(root: string, transaction: Awaited<ReturnType<typeof readExpertTransaction>>): Promise<void> {
+  const { record, payload, previous, renamedDirectory, directory } = transaction
+  if (!await expertRecoveryDirectory(payload) || !record.manifest_only && !await expertRecoveryDirectory(previous)) {
+    throw new Error('Retained Expert package is missing; recovery files retained.')
+  }
+  const original = record.manifest_only ? await readExpertManifest(previous) : await readExpertPackage(previous)
+  if (original.id !== record.original_id) throw new Error('Retained Expert identity does not match the transaction.')
+  if ((await occupiedExpertIds(root, renamedDirectory ?? directory, transaction)).has(original.id.toLowerCase())) {
+    throw new Error('Retained Expert ID is duplicated; recovery files retained.')
+  }
 }
 
 /** Renamed files identify publication; only published mutations depend on the config commit marker. */
@@ -154,18 +203,27 @@ async function recover(root: string, mode: 'recover' | 'abort' | 'commit' = 'rec
   const { record, previous, incoming } = transaction
   const current = mode === 'commit' ? record.after
     : await readFile(configPath(root), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
-  if (transaction.renamedDirectory && !samePath(transaction.directory, transaction.renamedDirectory) && current !== record.after
+  if (current !== record.after && await packageExists(previous)) await validateRetainedExpert(root, transaction)
+  if (transaction.renamedDirectory && current !== record.after
     && await packageExists(previous) && !await packageExists(incoming)
-    && await packageExists(transaction.directory) && await packageExists(transaction.renamedDirectory)) {
+    && await conflictingExpertDirectories(transaction.directory, transaction.renamedDirectory)) {
     throw new Error('Conflicting Expert rename directories; recovery files retained.')
   }
-  if (transaction.renamedDirectory && current !== record.after && !await packageExists(transaction.directory) && await packageExists(transaction.renamedDirectory)) {
+  if (transaction.renamedDirectory && current !== record.after && await packageExists(previous)
+    && !await packageExists(incoming) && await packageExists(transaction.renamedDirectory)) {
     if (mode !== 'abort' && current !== record.before) throw new Error('Expert settings changed during transaction recovery.')
     await restoreExpertDirectory(transaction)
   }
   const target = current === record.after ? transaction.publishedTarget : transaction.target
   const hasPrevious = await packageExists(previous), hasTarget = await packageExists(target), hasIncoming = await packageExists(incoming)
   if (current === record.after && !record.remove && !hasTarget) throw new Error('Committed Expert package is missing; recovery files retained.')
+  if (current === record.after && !record.remove) {
+    const directory = transaction.renamedDirectory ?? transaction.directory
+    if (!await expertRecoveryDirectory(directory)) throw new Error('Committed Expert package is missing; recovery files retained.')
+    const expert = await readableExpertManifest(join(directory, 'EXPERT.json'))
+    if (!expert) throw new Error('Committed Expert package is invalid; recovery files retained.')
+    if ((await occupiedExpertIds(root, directory, transaction)).has(expert.id.toLowerCase())) throw new Error('Committed Expert ID is duplicated; recovery files retained.')
+  }
   // No original has been moved (or rollback finished); discard only our unpublished staging files.
   if (!hasPrevious && (record.hadPackage ? hasTarget : hasIncoming || !hasTarget)) {
     await discardExpertTransaction(transaction)
@@ -210,42 +268,88 @@ export function repairExpertTransaction(root: string, preserve: () => Promise<st
       const unresolved = [errorDetail(error)]
       // Restore beside the retained resources, never into a recreated old directory.
       // A committed rename restores its published definition; newer host settings stay intact.
-      let recoverable: { transaction: Awaited<ReturnType<typeof readExpertTransaction>>; target: string; definition?: Expert; keepExisting?: boolean } | undefined
+      let recoverable: { transaction: Awaited<ReturnType<typeof readExpertTransaction>>; target: string; definition?: Expert; keepExisting?: boolean; retainManifest?: boolean; committed?: boolean } | undefined
       try {
         const transaction = await readExpertTransaction(root)
         const { record, previous, renamedDirectory, directory } = transaction
-        if (record.hadPackage && await packageExists(previous)) {
-          const original = record.manifest_only ? await readExpertManifest(previous) : await readExpertPackage(previous)
-          if (original.id !== JSON.parse(record.manifest_after).id) throw new Error('Retained Expert identity does not match the transaction.')
-          const current = await readFile(configPath(root), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
-          const committed = current === record.after
-          const moved = renamedDirectory !== undefined && !samePath(directory, renamedDirectory)
+        const current = await readFile(configPath(root), 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
+        const committed = current === record.after
+        if (committed && !record.remove) {
+          const publishedDirectory = renamedDirectory ?? directory
+          if (!await expertRecoveryDirectory(publishedDirectory)) throw new Error('Published Expert directory is missing; retained files need manual inspection.')
+          const target = join(publishedDirectory, 'EXPERT.json')
+          const existing = await readableExpertManifest(target)
+          if (existing) {
+            // A valid independent package is never overwritten or unreferenced.
+            recoverable = { transaction, target, keepExisting: true }
+          } else {
+            const definition = parseExpertManifest(record.manifest_after, join(stage, 'transaction.json'))
+            recoverable = (await occupiedExpertIds(root, publishedDirectory, transaction)).has(definition.id.toLowerCase())
+              ? { transaction, target, keepExisting: true }
+              : { transaction, target, definition, retainManifest: await packageExists(target), committed: true }
+          }
+        } else if (!committed && record.hadPackage) {
+          const moved = renamedDirectory !== undefined && directory !== renamedDirectory
           const hasRenamedDirectory = moved && await packageExists(renamedDirectory)
-          const target = moved && (committed || hasRenamedDirectory) ? transaction.publishedTarget : transaction.target
-          const ambiguous = hasRenamedDirectory && !committed && await packageExists(directory)
-          if (!samePath(await realpath(dirname(target)), dirname(target))) throw new Error('Expert recovery destination changed.')
-          if (await packageExists(target)) {
-            if (moved && target === transaction.publishedTarget && (await readExpertManifest(target)).id === original.id) {
-              recoverable = { transaction, target, keepExisting: true }
-            }
-          } else if (!ambiguous) {
-            recoverable = { transaction, target, ...(moved && committed ? { definition: parseExpertManifest(record.manifest_after, join(stage, 'transaction.json')) } : {}) }
-          } else throw new Error('Conflicting Expert rename directories; retained files need manual inspection.')
+          const target = hasRenamedDirectory ? transaction.publishedTarget : transaction.target
+          const ambiguous = hasRenamedDirectory && await conflictingExpertDirectories(directory, renamedDirectory)
+          if (!await expertRecoveryDirectory(record.manifest_only ? dirname(target) : dirname(directory))) throw new Error('Expert recovery destination is missing.')
+          const existing = record.manifest_only ? await readableExpertManifest(target)
+            : await packageExists(target) && await expertRecoveryDirectory(target) ? await readableExpertManifest(join(target, 'EXPERT.json')) : undefined
+          if (existing) recoverable = { transaction, target, keepExisting: true }
+          else if (await packageExists(previous)) {
+            await validateRetainedExpert(root, transaction)
+            if (ambiguous) throw new Error('Conflicting Expert rename directories; retained files need manual inspection.')
+            const occupied = await packageExists(target)
+            if (!occupied || record.manifest_only) recoverable = { transaction, target, retainManifest: occupied }
+          }
         }
       } catch (salvageError) {
         const detail = errorDetail(salvageError)
         if (!unresolved.includes(detail)) unresolved.push(detail)
       }
       if (recoverable) {
-        const { transaction, target, definition, keepExisting } = recoverable
+        const { transaction, target, definition, keepExisting, retainManifest, committed } = recoverable
+        let retainedManifest: string | undefined
+        if (retainManifest) {
+          if (committed) await assertExpertSettingsUnchanged(root, transaction.record.after)
+          if (!await expertRecoveryDirectory(transaction.payload)) {
+            // External payload cleanup precedes journal cleanup and may already
+            // have completed. Recreate only this direct, validated staging path.
+            if (transaction.payload === stage || !await expertRecoveryDirectory(dirname(transaction.payload))) throw new Error('Expert recovery directory is missing.')
+            await mkdir(transaction.payload)
+            if (!await expertRecoveryDirectory(transaction.payload)) throw new Error('Expert recovery destination changed.')
+          }
+          if (await readableExpertManifest(target)) throw new Error('Expert recovery destination changed.')
+          retainedManifest = join(transaction.payload, `retained-manifest-${randomUUID()}`)
+          await rename(target, retainedManifest)
+        }
         if (definition) await writeJsonFileAtomic(target, expertDocument(definition), async () => {
           if (!samePath(await realpath(dirname(target)), dirname(target)) || await packageExists(target)) throw new Error('Expert recovery destination changed.')
+          if (committed) {
+            await assertExpertSettingsUnchanged(root, transaction.record.after)
+            if ((await occupiedExpertIds(root, dirname(target), transaction)).has(definition.id.toLowerCase())) throw new Error('Expert recovery ID is occupied.')
+          }
         })
-        else if (!keepExisting) await rename(transaction.previous, target)
+        else if (!keepExisting) {
+          await validateRetainedExpert(root, transaction)
+          if (await packageExists(target)) throw new Error('Expert recovery destination changed.')
+          await rename(transaction.previous, target)
+        }
+        let retainedPayload = transaction.payload
+        if (transaction.payload !== stage && await packageExists(transaction.payload)) {
+          retainedPayload = join(dirname(transaction.payload), `.recovery-${randomUUID()}`)
+          await rename(transaction.payload, retainedPayload)
+        }
         const retained = join(root, 'experts', `.recovery-${randomUUID()}`)
-        await rename(stage, retained)
+        try { await rename(stage, retained) }
+        catch (error) {
+          if (retainedPayload !== transaction.payload) throw new Error(`${errorDetail(error)}; External Expert recovery files retained: ${retainedPayload}`, { cause: error })
+          throw error
+        }
         const repaired = [target, `experts/.transaction → ${retained}`]
-        if (transaction.payload !== stage) repaired.push(`External recovery files retained: ${transaction.payload}`)
+        if (retainedManifest) repaired.push(`Expert manifest retained: ${join(transaction.payload === stage ? retained : retainedPayload, basename(retainedManifest))}`)
+        if (transaction.payload !== stage) repaired.push(`External recovery files retained: ${retainedPayload}`)
         return { preservationPath, repaired, unresolved: keepExisting ? unresolved : [], readyToRestart: true }
       }
       // Do not touch an unavailable external volume. Its pending payload stays there.
@@ -280,11 +384,12 @@ async function readPackagesExclusive(root: string): Promise<Expert[]> {
   return (await readCatalogExclusive(root)).experts
 }
 
-async function readCatalogExclusive(root: string) {
-  await recover(root)
+async function readCatalogExclusive(root: string, recovery?: { stage: string; payload: string }) {
+  if (!recovery) await recover(root)
   const { settings, content } = await readExpertSettingsSnapshot(root), directory = join(root, 'experts')
   const result: Expert[] = []
-  const ids = new Set<string>(), names = new Set<string>()
+  const ids = new Set<string>()
+  const duplicateIds = new Set<string>()
   const roots: ExpertRootSummary[] = [
     { id: 'user', name: 'User', path: directory, kind: 'user', available: true, expertIds: [], errors: [] },
     ...settings.external_directories.map(item => ({ ...item, kind: 'external' as const, available: true, expertIds: [], errors: [] }))
@@ -304,7 +409,8 @@ async function readCatalogExclusive(root: string) {
       if (source.kind === 'external' && canonical !== source.path) throw new Error('Expert directory changed; remove and add this source again.')
       if (source.kind === 'external' && paths.some(path => pathsOverlap(path, canonical))) throw new Error('Expert directory overlaps another source.')
       paths.push(canonical)
-      const entries = await readdir(source.path, { withFileTypes: true })
+      const entries = (await sourceEntries(source.path))
+        .filter(entry => !recovery || ![recovery.stage, recovery.payload].some(path => samePath(path, join(source.path, entry.name))))
       if (entries.length > maxSourceEntries) throw new Error('Too many Expert packages.')
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
         if (entry.name.startsWith('.') || !entry.isDirectory() || !await packageExists(join(source.path, entry.name, 'EXPERT.json'))) continue
@@ -312,10 +418,10 @@ async function readCatalogExclusive(root: string) {
           requireExpertPackageId(entry.name)
           if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`Invalid Expert directory: ${entry.name}`)
           const expert = await readExpertPackage(join(canonical, entry.name)), id = expert.id!
-          if (ids.has(id) || names.has(expert.name!)) throw new Error(`Duplicate Expert ID or name: ${id} / ${expert.name}`)
+          if (ids.has(id.toLowerCase())) { duplicateIds.add(id.toLowerCase()); throw new Error(`Duplicate Expert ID: ${id}`) }
           const configured = { ...expert, enabled: !settings.disabled.includes(id) }
           validateExpert([...result, configured])
-          ids.add(id); names.add(expert.name!); source.expertIds.push(id)
+          ids.add(id.toLowerCase()); source.expertIds.push(id)
           result.push(configured)
         } catch (error) {
           source.errors.push({ path: join(source.path, entry.name), message: String(error) })
@@ -329,7 +435,7 @@ async function readCatalogExclusive(root: string) {
     }
   }
   const rank = (id: string) => { const i = settings.order.indexOf(id); return i < 0 ? settings.order.length : i }
-  return { experts: result.sort((a, b) => rank(a.id!) - rank(b.id!)), roots, settings, content }
+  return { experts: result.sort((a, b) => rank(a.id!) - rank(b.id!)), roots, settings, content, duplicateIds }
 }
 
 function pathsOverlap(a: string, b: string): boolean {
@@ -349,7 +455,7 @@ export function addExternalExpertDirectory(path: string): Promise<void> {
     for (const existing of paths) {
       if (pathsOverlap(await realpath(existing).catch(() => resolve(existing)), canonical)) throw new Error('Expert directory is already managed or overlaps another source.')
     }
-    settings.external_directories.push({ id: randomUUID(), name: normalizeExpertDirectoryName(basename(canonical)), path: canonical })
+    settings.external_directories.push({ id: newResourceDirectoryId(settings.external_directories), name: requireResourceName(basename(canonical)), path: canonical })
     await writeExpertSettings(root, settings, before)
   })
 }
@@ -360,7 +466,7 @@ export function updateExternalExpertDirectory(id: string, update: ExpertDirector
     const root = getDataDir(), { settings, content: before } = await readExpertSettingsSnapshot(root), items = settings.external_directories
     const index = items.findIndex(item => item.id === id)
     if (index < 0) throw new Error('External Expert directory was not found.')
-    if ('name' in update) items[index].name = normalizeExpertDirectoryName(update.name)
+    if ('name' in update) items[index] = normalizeResourceDirectory({ ...items[index], ...update })
     else if ('remove' in update && update.remove === true) items.splice(index, 1)
     else if ('direction' in update && (update.direction === -1 || update.direction === 1)) {
       const next = index + update.direction
@@ -371,7 +477,13 @@ export function updateExternalExpertDirectory(id: string, update: ExpertDirector
 }
 
 /** A single manifest mutation commits with its host settings and preserves package contents. */
-async function writePackagesExclusive(experts: Expert[], expected: readonly Expert[], createRootId?: string): Promise<void> {
+async function selectExpectedExpertRoot(source: ExpertPackageSource | undefined, roots: readonly ExpertRootSummary[]) {
+  const current = await selectWritablePackageRoot(source?.id, roots)
+  if (typeof source?.path !== 'string' || !samePath(current.path, source.path)) throw new Error(expertSaveConflict)
+  return current
+}
+
+async function writePackagesExclusive(experts: Expert[], expected: readonly Expert[], createSource?: ExpertPackageSource): Promise<Expert[]> {
   await initializeExclusive()
   const root = getDataDir()
   // Catalog choices, the next document and the commit baseline must share one read.
@@ -382,8 +494,9 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     const { directory: _path, enabled: _enabled, ...value } = expert
     return JSON.stringify(value)
   }
-  const removed = existing.filter(a => !next.some(b => b.id === a.id))
-  const changed = next.filter(a => { const old = existing.find(b => b.id === a.id); return !old || shape(old) !== shape(a) })
+  const samePackage = (a: Expert, b: Expert) => a.id === b.id || Boolean(a.directory && a.directory === b.directory)
+  const removed = existing.filter(a => !next.some(b => samePackage(a, b)))
+  const changed = next.filter(a => { const old = existing.find(b => samePackage(a, b)); return !old || shape(old) !== shape(a) })
   if (removed.length + changed.length > 1) throw new Error('Change one Expert package at a time.')
   validateExpert(next)
   // Offline external packages retain their order and enabled state through unrelated edits.
@@ -394,16 +507,17 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
   const expert = removed[0] ?? changed[0]
   if (!expert) {
     await writeExpertSettings(root, updated, before)
-    return
+    return next
   }
-  const old = existing.find(a => a.id === expert.id)
-  const folder = old ? basename(old.directory!) : requireExpertPackageId(expert.name)
-  const targetRoot = await selectWritablePackageRoot(old ? roots.find(source => source.expertIds.includes(old.id))?.id : createRootId, roots)
+  const old = existing.find(a => samePackage(a, expert))
+  const folder = old ? basename(old.directory!) : requireExpertPackageId(expert.id)
+  const targetRoot = old ? await selectWritablePackageRoot(roots.find(source => source.expertIds.includes(old.id))?.id, roots)
+    : await selectExpectedExpertRoot(createSource, roots)
   const target = old?.directory ?? join(targetRoot.path, folder)
-  const renamedDirectory = old && !removed.length && old.name !== expert.name ? join(dirname(target), expert.name) : undefined
+  const renamedDirectory = old && !removed.length && old.id !== expert.id ? join(dirname(target), expert.id) : undefined
   const external = targetRoot.kind === 'external' ? targetRoot : undefined
   if (!old && await packageExists(target)) throw new Error('Expert directory already exists.')
-  if (!old && (await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Expert directory cannot exceed ${maxSourceEntries} entries.`)
+  if (!old && (await sourceEntries(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Expert directory cannot exceed ${maxSourceEntries} entries.`)
   if (renamedDirectory) await assertPackageDirectoryAvailable(target, renamedDirectory)
   const stage = join(root, 'experts', '.transaction')
   assertToolDirectoryTreeIdle(target)
@@ -419,7 +533,7 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
   let committed = false
   try {
     // Write recovery metadata before creating a staging directory on the external volume.
-    await writeJsonFileAtomic(join(stage, 'transaction.json'), { version: 0, directory: folder, hadPackage: !!old, remove: !!removed.length,
+    await writeJsonFileAtomic(join(stage, 'transaction.json'), { version: 0, directory: folder, original_id: old?.id ?? expert.id, hadPackage: !!old, remove: !!removed.length,
       manifest_only: manifestOnly, manifest_after: `${JSON.stringify(expertDocument(expert), null, 2)}\n`, before, after,
       ...(renamedDirectory ? { renamed_directory: basename(renamedDirectory) } : {}),
       ...(external ? { externalRootId: external.id, stageId } : {}) })
@@ -442,6 +556,7 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     else await rm(stage, { recursive: true })
     throw error
   }
+  return next.map(item => item.id === expert.id ? { ...item, directory: renamedDirectory ?? target } : item)
 }
 
 export async function findExpertPackage(id: string): Promise<Expert> {
@@ -452,14 +567,14 @@ export async function findExpertPackage(id: string): Promise<Expert> {
   return expert
 }
 
-export async function importExpertPackages(sourcePaths: readonly string[], rootId: string): Promise<void> {
+export async function importExpertPackages(sourcePaths: readonly string[], source: ExpertPackageSource): Promise<void> {
   return serializeExpertPackages(async () => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) throw new Error('Select at least one Expert package directory.')
     await initializeExclusive()
     const { experts: current, roots } = await readCatalogExclusive(getDataDir())
-    const destination = (await selectWritablePackageRoot(rootId, roots)).path
-    if ((await readdir(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Expert directory entries.`)
-    const ids = new Set(current.map(expert => expert.id)), names = new Set(current.map(expert => expert.name))
+    const destination = (await selectExpectedExpertRoot(source, roots)).path
+    if ((await sourceEntries(destination)).length + sourcePaths.length > maxSourceEntries) throw new Error(`Import would exceed the limit of ${maxSourceEntries} Expert directory entries.`)
+    const ids = new Set(current.map(expert => expert.id!.toLowerCase()))
     const definitions = [...current]
     const sources: { path: string; id: string; name: string; target: string }[] = []
     for (const path of sourcePaths) {
@@ -469,11 +584,12 @@ export async function importExpertPackages(sourcePaths: readonly string[], rootI
         if (!overlap || overlap !== '..' && !overlap.startsWith(`..${sep}`) && !isAbsolute(overlap)) throw new Error('Import an Expert package, not its destination or an ancestor.')
         const expert = await readExpertPackage(canonical, true)
         validateExpert([...definitions, expert]); definitions.push(expert)
-        const name = expert.name
-        if (ids.has(expert.id) || names.has(name)) throw new Error(`Expert ID or name already exists: ${name}`)
-        const target = join(destination, requireExpertPackageId(name))
+        const name = expert.name!
+        const id = expert.id!
+        if (ids.has(id.toLowerCase())) throw new Error(`Expert ID already exists: ${id}`)
+        const target = join(destination, requireExpertPackageId(id))
         if (await packageExists(target)) throw new Error(`Expert directory already exists: ${target}`)
-        ids.add(expert.id); names.add(name)
+        ids.add(id.toLowerCase())
         sources.push({ path: canonical, id: expert.id!, name, target })
       } catch (error) { throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error }) }
     }
@@ -485,7 +601,7 @@ export async function importExpertPackages(sourcePaths: readonly string[], rootI
       // Prepare the complete Expert batch before publishing.
       for (const source of sources) {
         let bytes = 0, count = 0
-        const incoming = join(stage, source.name)
+        const incoming = join(stage, source.id)
         try {
           await mkdir(incoming)
           await copyPackageContents(source.path, incoming, ({ info, depth }) => {
@@ -501,7 +617,7 @@ export async function importExpertPackages(sourcePaths: readonly string[], rootI
       validateExpert([...current, ...stagedDefinitions])
       for (const source of sources) {
         if (await packageExists(source.target)) throw new Error(`Expert directory already exists: ${source.target}`)
-        await rename(join(stage, source.name), source.target)
+        await rename(join(stage, source.id), source.target)
         installed.push(source.target)
       }
     } catch (error) {
@@ -521,25 +637,27 @@ export function withExpertPackage<T>(id: string, operation: (expert: Expert, cat
   })
 }
 
-export function saveExpertPackage(value: ExpertSave, expected: Expert | null, createRootId?: string): Promise<void> {
+export function saveExpertPackage(value: ExpertSave, expected: Expert | null, createSource?: ExpertPackageSource): Promise<Expert> {
   return serializeExpertPackages(async () => {
     await initializeExclusive()
     const entries = await readPackagesExclusive(getDataDir())
-    const next = normalizeExpertDefinition({ ...value, id: value?.id ?? randomUUID() }), index = entries.findIndex(item => item.id === next.id)
-    if (expected !== null && (!expected || expected.id !== next.id)) throw new Error('Invalid expected Expert definition.')
+    const next = normalizeExpertDefinition(value), index = expected === null ? -1 : entries.findIndex(item => item.id === expected.id)
+    if (entries.some((item, position) => position !== index && item.id.toLowerCase() === next.id.toLowerCase())) throw new Error('Expert ID already exists.')
     if (!isDeepStrictEqual(index < 0 ? null : normalizeExpertDefinition(entries[index]), expected === null ? null : normalizeExpertDefinition(expected))) throw new Error(expertSaveConflict)
     const before = [...entries]
     if (index < 0) entries.push(next)
     else entries[index] = { ...next, directory: entries[index].directory }
-    await writePackagesExclusive(entries, before, createRootId)
+    const committed = await writePackagesExclusive(entries, before, createSource)
+    return committed.find(item => item.id === next.id)!
   })
 }
 
-export function deleteExpertPackage(id: string): Promise<void> {
+export function deleteExpertPackage(id: string, expected: Expert): Promise<void> {
   return serializeExpertPackages(async () => {
     await initializeExclusive()
     const entries = await readPackagesExclusive(getDataDir())
-    if (!entries.some(item => item.id === id)) throw new Error('Expert package was not found.')
+    const current = entries.find(item => item.id === id)
+    if (!current || !isDeepStrictEqual(normalizeExpertDefinition(current), normalizeExpertDefinition(expected))) throw new Error(expertSaveConflict)
     await writePackagesExclusive(entries.filter(item => item.id !== id), entries)
   })
 }

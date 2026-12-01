@@ -21,7 +21,7 @@ async function verifyCurrentData(launch) {
   try {
     await mkdir(join(root, 'config'), { recursive: true })
     const path = join(root, 'config/tools.json')
-    await writeFile(path, JSON.stringify({ version: 0, order: ['user:example-read-text-raw'], external_directories: [] }))
+    await writeFile(path, JSON.stringify({ version: 0, order: ['user:read_text_raw'], external_directories: [] }))
     await writeFile(join(root, 'projects.json'), 'abandoned project metadata')
     await writeFile(join(root, 'input_history.json'), 'abandoned input history')
     const ignoredProjectFiles = ['db/projects.json', 'db/conversations/old/conversation.sqlite']
@@ -35,10 +35,14 @@ async function verifyCurrentData(launch) {
     const page = await application.firstWindow()
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible({ timeout: 20000 })
     const name = await page.evaluate(async () => {
-      const initial = await globalThis.gale.config.get()
-      const tool = initial.customTools.find(tool => tool.id === 'user:example-read-text-raw')
+      const initial = await globalThis.gale.tools.get()
+      const tool = initial.tools.find(tool => tool.id === 'user:read_text_raw')
       if (!tool?.definition) throw new Error('Current tool definition is unavailable')
-      const saved = await globalThis.gale.config.saveCustomTool({ ...tool.definition, description: 'Saved without upgrade modules' })
+      const source = initial.roots.find(root => root.id === tool.rootId)
+      if (!source) throw new Error('Current tool source is unavailable')
+      await globalThis.gale.config.saveCustomTool({ ...tool.definition, originalId: tool.id,
+        expected: { rootPath: source.resolvedPath ?? source.path, definition: tool.definition }, description: 'Saved without upgrade modules' })
+      const saved = await globalThis.gale.config.get()
       return saved.customTools.find(item => item.id === tool.id)?.description
     })
     assert.equal(name, 'Saved without upgrade modules')
@@ -237,7 +241,7 @@ async function verifyCurrentData(launch) {
     assert.ok((await afterReset.evaluate(() => globalThis.gale.projects.list())).some(project => project.name === 'Retained after database reset'))
     await closeElectronTestApplication(application)
     application = undefined
-    for (const invalid of ['{"order":["user:example-read-text-raw"]}', '{"version":1,"order":["user:example-read-text-raw"]}']) {
+    for (const invalid of ['{"order":["user:read_text_raw"]}', '{"version":1,"order":["user:read_text_raw"]}']) {
       await writeFile(path, invalid)
       const numbered = Object.hasOwn(JSON.parse(invalid), 'version')
       if (numbered) {
@@ -265,7 +269,7 @@ async function verifyCurrentData(launch) {
         assert.ok(preserved)
         assert.equal(await readFile(join(preserved, 'data/config/tools.json'), 'utf8'), invalid)
         const repaired = JSON.parse(await readFile(path, 'utf8'))
-        assert.deepEqual(repaired.order, ['user:example-read-text-raw'])
+        assert.deepEqual(repaired.order, ['user:read_text_raw'])
         assert.deepEqual(repaired.external_directories, [])
         if (numbered) {
           const projectsBefore = await readFile(join(root, 'db/projects/state.json'), 'utf8')
@@ -401,7 +405,7 @@ async function verifyCurrentData(launch) {
     }
     const skillFailure = await backupPage.evaluate(async () => {
       try {
-        await globalThis.gale.skills.get({ projectId: 'default-workspace', skillDirectories: ['relative-skill-source'] })
+        await globalThis.gale.skills.get({ projectId: 'default-workspace', skillDirectories: [{ id: 'invalid', name: 'Invalid', path: 'relative-skill-source' }] })
         return ''
       } catch (error) {
         return error.message

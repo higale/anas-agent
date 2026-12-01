@@ -5,6 +5,11 @@ import type { BuiltinPanel } from '@shared/panels'
 const files: BuiltinPanel = { kind: 'files', projectId: 'project-a', threadId: 'thread-a' }
 const subagent: BuiltinPanel = { kind: 'subagent', projectId: 'project-a', threadId: 'thread-a', runId: 'run-a', subagentId: 'child', name: 'Child' }
 describe('built-in panel context boundaries', () => {
+  it('allows image export through the native destination picker in shared content pages', () => {
+    for (const panel of [files, subagent, { kind: 'document', documentId: 'USER_GUIDE.en.md' } as const]) {
+      expect(builtinPanelCanInvoke(panel, 'files:saveImage', ['data:image/png;base64,AA=='])).toBe(true)
+    }
+  })
   it('limits project memory reads and saves to the panel project', () => {
     const panel = { kind: 'projectMemory', projectId: 'a' } as const
     for (const channel of ['memory:document:read', 'memory:document:save']) {
@@ -31,7 +36,7 @@ describe('built-in panel context boundaries', () => {
   })
   it('lets subagent activity read MCP status without administering servers or tools', () => {
     expect(builtinPanelCanInvoke(subagent, 'mcp:status', [])).toBe(true)
-    for (const channel of ['mcp:setRunning', 'mcp:setToolsEnabled', 'mcp:reloadServer']) {
+    for (const channel of ['mcp:setRunning', 'mcp:setToolsEnabled']) {
       expect(builtinPanelCanInvoke(subagent, channel, [])).toBe(false)
     }
   })

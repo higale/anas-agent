@@ -37,38 +37,32 @@ async function verifyGlobalSettings(launchApplication) {
       await globalThis.gale.config.updateSettings({ language: 'en' })
       const project = (await globalThis.gale.projects.list()).find((item) => item.id === 'default-workspace')
       const capabilities = {
-        ...project.capabilities, profile: false, subagents: { mode: 'off', names: [] }, memory: false,
+        ...project.capabilities, profile: false, subagents: { mode: 'off', ids: [] }, memory: false,
         skills: { ...project.capabilities.skills, mode: 'off' }, mcp: { defaultMode: 'selected', servers: [] }
       }
       const first = await globalThis.gale.projects.create({ ...project, name: 'Custom workspace', capabilities })
-      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [root] })
+      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [{ id: 'root', name: 'Root', path: root }] })
       if (first.status !== 'ok' || second.status !== 'ok') throw new Error('Project fixture setup failed.')
       return [first.value.name, second.value.name]
     }, root)
     await application.evaluate(({ ipcMain }, extraFolder) => {
-      globalThis.__globalSettingsReloads = 0
-      ipcMain.removeHandler('mcp:reloadFailed')
-      ipcMain.handle('mcp:reloadFailed', () => {
-        globalThis.__globalSettingsReloads += 1
-        return { scheduled: false, reason: 'no_servers' }
-      })
       ipcMain.removeHandler('skills:get')
-      ipcMain.handle('skills:get', (_event, projectId, skillDirectories) => {
+      ipcMain.handle('skills:get', (_event, { projectId, skillDirectories } = {}) => {
         const roots = ['system', 'user', ...(projectId && skillDirectories?.length ? ['project'] : []), ...(skillDirectories?.length > 1 ? ['project-extra'] : [])].map((id) => ({
-          id, kind: id.startsWith('project') ? 'project' : id, name: `${id} directory`, shortcutAlias: id,
+          id, kind: id.startsWith('project') ? 'project' : id, name: `${id} directory`,
           path: `/skills/${id}`, removable: false, available: true
         }))
         return { projectId, roots, skills: roots.map((source) => ({
           id: `${source.id}:search`, rootId: source.id, name: `${source.id}-search`, description: 'Search skill',
           modelAvailable: true, userAvailable: true, linked: false, dirPath: `${source.path}/search`,
-          relativePath: 'search', source: source.kind, rootName: source.name, shortcutAlias: source.shortcutAlias,
+          relativePath: 'search', source: source.kind, rootName: source.name,
           shortcut: `/${source.id}-search`
         })) }
       })
       ipcMain.removeHandler('projects:chooseSourceFolders')
       ipcMain.handle('projects:chooseSourceFolders', () => ({ status: 'ok', value: [extraFolder] }))
       ipcMain.removeHandler('projects:chooseSkillDirectories')
-      ipcMain.handle('projects:chooseSkillDirectories', () => ({ status: 'ok', value: [extraFolder] }))
+      ipcMain.handle('projects:chooseSkillDirectories', () => ({ status: 'ok', value: [{ id: 'extra', name: 'Extra', path: extraFolder }] }))
     }, extraFolder)
     await page.reload()
     let globalPreferences = ''
@@ -98,7 +92,10 @@ async function verifyGlobalSettings(launchApplication) {
           'Project editing must be centered between the title bar and the bottom inset.')
         await dialog.getByRole('button', { name: 'Add folders', exact: true }).click()
         await expect(dialog.locator('.project-folder-item')).toHaveCount(2)
-        await dialog.getByRole('button', { name: 'Add skill directories', exact: true }).click()
+        const addSkills = dialog.getByRole('button', { name: 'Add skill directories', exact: true })
+        await addSkills.click()
+        await expect(dialog.locator('.ui-capability-resource-group[aria-label="/skills/project-extra"]')).toHaveCount(1)
+        await expect(addSkills).toBeEnabled()
         await dialog.locator('button[type="submit"]').click()
         await expect(dialog).not.toBeVisible()
         await page.locator('[data-agent-composer-input]').fill('/project-extra')
@@ -146,15 +143,15 @@ async function verifyGlobalSettings(launchApplication) {
         await page.locator(`[data-settings-tab="${tab}"]`).click()
         await expect(page.locator('.settings-page-header [role="img"]')).toHaveCount(0)
       }
-      const reload = page.getByRole('button', { name: 'Restart failed MCP servers', exact: true })
-      await expect(reload).toBeEnabled()
-      await reload.click()
+      await expect(page.locator('.settings-page-header .ui-field-hint')).toHaveCount(0)
+      await expect(page.locator('.ui-list-pane-header:visible button')).toHaveCount(5)
+      await expect(page.locator('.ui-list-pane-header:visible').getByRole('button', { name: 'Refresh', exact: true })).toBeVisible()
       await page.locator('[data-settings-tab="skills"]').click()
       await page.getByRole('button', { name: /^All Skills/ }).click()
       await page.getByRole('button', { name: 'Expand group “All Skills”', exact: true }).click()
       await expect(page.locator('.settings-skill-tree-split:not(.settings-skill-tree-root) .settings-skill-tree-select')).toHaveCount(2)
-      await expect(page.locator('.settings-skill-tree')).not.toContainText('project-search')
-      await expect(page.locator('.settings-skill-tree')).not.toContainText('Project')
+      await expect(page.locator('.settings-skill-tree:visible')).not.toContainText('project-search')
+      await expect(page.locator('.settings-skill-tree:visible')).not.toContainText('Project')
       await page.locator('[data-settings-tab="memory"]').click()
       const memory = page.locator('.settings-global-memory')
       if (globalPreferences) await expect(memory).toContainText(globalPreferences)
@@ -225,7 +222,6 @@ async function verifyGlobalSettings(launchApplication) {
         await page.keyboard.press('Escape')
       }
     }
-    assert.equal(await application.evaluate(() => globalThis.__globalSettingsReloads), 2)
     await application.close()
     application = await launchApplication(root)
     const restarted = await application.firstWindow()

@@ -78,12 +78,13 @@ export class McpSession {
   }
 }
 
-export async function listMcpTools(client: Pick<Client, 'listTools'>, timeoutMs?: number): Promise<Tool[]> {
+export async function listMcpTools(client: Pick<Client, 'listTools'>, timeoutMs?: number, signal?: AbortSignal): Promise<Tool[]> {
   const tools: Tool[] = []
   const cursors = new Set<string>()
   let cursor: string | undefined
   do {
-    const page = await client.listTools(cursor === undefined ? {} : { cursor }, { timeout: timeoutMs })
+    signal?.throwIfAborted()
+    const page = await client.listTools(cursor === undefined ? {} : { cursor }, { timeout: timeoutMs, signal })
     tools.push(...page.tools)
     cursor = page.nextCursor
     if (cursor !== undefined) {

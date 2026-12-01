@@ -226,7 +226,7 @@ describe('native product history revisions', () => {
         for (const id of ['child', 'other-child']) {
           const child = h.owner.createSubagentCall({ id, ownerThreadId: h.thread.id, parentThreadId: h.thread.id, parentRunId: 'second',
             childThreadId: `${id}-thread`, childRunId: `${id}-run`, description: 'Child', childThread: { title: 'Child' },
-            config: { capabilities: structuredClone(defaultCapabilities), index: 0, name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+            config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
           await h.owner.enter('input', { threadId: child.childThreadId, runId: child.childRunId })
         }
       } })

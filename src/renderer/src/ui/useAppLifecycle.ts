@@ -5,6 +5,7 @@ import { applyLanguagePreference, getLanguageOptions, systemLanguagePreference }
 import { normalizeTheme } from './theme'
 import type { AppBuildInfo, AppConfigSnapshot, InputHistorySnapshot, LanguagePackSummary, Project } from '@shared/types'
 import { normalizeUiFontSize } from '@shared/uiPreferences'
+import { mergeAppConfigChange } from './appConfigState'
 import {
   createInitialAppLoadSnapshot,
   InitialAppLoader,
@@ -59,9 +60,7 @@ export function useAppLifecycle({
       consumers: {
         projects: setProjects,
         config: (appConfig) => {
-          setConfig(appConfig)
-          void applyLanguagePreference(appConfig.settings.language)
-          setLanguageOptions(getLanguageOptions())
+          setConfig(current => current ?? appConfig)
         },
         inputHistory: setInputHistory,
         buildInfo: setAppBuildInfo,
@@ -84,11 +83,16 @@ export function useAppLifecycle({
     void initialLoaderRef.current?.retry(resource)
   }, [])
 
-  useEffect(() => window.gale.config.onChanged((nextConfig) => {
-    setConfig(nextConfig)
-    void applyLanguagePreference(nextConfig.settings.language)
+  useEffect(() => window.gale.config.onChanged((change) => {
+    setConfig(current => mergeAppConfigChange(current, change))
+  }), [setConfig])
+
+  const language = config?.settings.language
+  useEffect(() => {
+    if (language === undefined) return
+    void applyLanguagePreference(language)
     setLanguageOptions(getLanguageOptions())
-  }), [setConfig, setLanguageOptions])
+  }, [language, setLanguageOptions])
 
   useEffect(() => {
     return window.gale.app.onAboutRequested(() => {

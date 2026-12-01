@@ -1,3 +1,5 @@
+import { isResourceId } from './resourceIdentity'
+import { literalCommandTokens } from './commandArguments'
 import { requireDataVersion } from './dataVersion'
 import Ajv, { type AnySchema } from 'ajv/dist/2019'
 import { isCommandShellToolName, maxCommandTimeoutSeconds } from './commandShell'
@@ -5,6 +7,7 @@ import defaults from '../../data/config/tools.json'
 import { orderedToolCatalog } from './toolRegistry'
 
 export interface CustomToolDefinition {
+  /** Catalog locator derived from the public source ID and tool name. */
   id: string
   name: string
   description: string
@@ -17,7 +20,12 @@ export interface CustomToolDefinition {
   directory?: string
 }
 
-export type CustomToolSave = Omit<CustomToolDefinition, 'id' | 'directory'> & { id?: string; rootId?: string }
+export type CustomToolSave = Omit<CustomToolDefinition, 'id' | 'directory'> & {
+  originalId?: string
+  rootId?: string
+  /** The source and definition shown when the editor was opened; never persisted. */
+  expected: { rootPath: string; definition?: CustomToolDefinition }
+}
 export const maxCustomToolInputBytes = 1024 * 1024
 export const maxCustomToolOutputChars = 512 * 1024
 export const customToolDefaults = {
@@ -34,33 +42,7 @@ function customToolCommandTokens(command: string): { value: string; start: numbe
   if (!command.trim() || command.length > 16384 || Array.from(command).some((character) => character < ' ' && !'\t\r\n'.includes(character))) {
     throw new Error('Command must contain an executable and arguments, at most 16384 characters.')
   }
-  // This is literal argv syntax, not Shell syntax. One lexer both validates and
-  // splits it: quotes group text, backslashes never escape, and adjacent quoted
-  // and unquoted fragments form one argument. Shell parsers use different rules.
-  const lexeme = /(\s+)|'([^']*)'|"([^"]*)"|([^\s'"]+)/y
-  const tokens: { value: string; start: number; end: number }[] = []
-  let word: string | undefined
-  let start = 0
-  let end = 0
-  let offset = 0
-  while (offset < command.length) {
-    lexeme.lastIndex = offset
-    const match = lexeme.exec(command)
-    if (!match) throw new Error('Command contains an unclosed quote.')
-    offset = lexeme.lastIndex
-    if (match[1] !== undefined) {
-      if (word !== undefined) tokens.push({ value: word, start, end })
-      word = undefined
-    } else {
-      if (match[4] !== undefined && /[|&;()<>#$`]/.test(match[4])) {
-        throw new Error('Shell operators, variables and comments are not supported. Quote special characters to pass them literally.')
-      }
-      if (word === undefined) start = match.index
-      end = offset
-      word = (word ?? '') + (match[2] ?? match[3] ?? match[4])
-    }
-  }
-  if (word !== undefined) tokens.push({ value: word, start, end })
+  const tokens = literalCommandTokens(command)
   const words = tokens.map(token => token.value)
   const [executable, ...args] = words
   if (!executable || executable.includes('{{args}}') || words.length > 129) throw new Error('Command must contain an executable and at most 128 arguments.')
@@ -118,7 +100,8 @@ export function validateCustomTool(value: unknown): CustomToolDefinition {
     return v.trim()
   }
   const name = text('name', 64)
-  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) || reservedNames.has(name.toLowerCase()) || isCommandShellToolName(name) || /^(mcp_|__|anas_|code_review)/i.test(name)) {
+  const id = text('id', 256)
+  if (!isResourceId(name) || !/^[A-Za-z_]/.test(name) || reservedNames.has(name.toLowerCase()) || isCommandShellToolName(name) || /^(mcp_|__|anas_|code_review)/i.test(name)) {
     throw new Error('Tool name must start with a letter or underscore, use letters, digits, underscores or hyphens, and not use a reserved name.')
   }
   const command = text('command', 16384)
@@ -126,7 +109,7 @@ export function validateCustomTool(value: unknown): CustomToolDefinition {
   if (!Number.isInteger(raw.timeoutSeconds) || Number(raw.timeoutSeconds) < 0 || Number(raw.timeoutSeconds) > maxCommandTimeoutSeconds) throw new Error(`Timeout must be an integer from 0 to ${maxCommandTimeoutSeconds} seconds; 0 means no time limit.`)
   if (raw.interactive !== undefined && typeof raw.interactive !== 'boolean') throw new Error('Interactive terminal must be a boolean.')
   if (raw.directory !== undefined && (typeof raw.directory !== 'string' || !raw.directory || raw.directory.includes('\0'))) throw new Error('Invalid tool directory.')
-  return { ...(raw.directory === undefined ? {} : { directory: raw.directory as string }), id: text('id', 256), name, description: text('description', 8192),
+  return { ...(raw.directory === undefined ? {} : { directory: raw.directory as string }), id, name, description: text('description', 8192),
     inputSchema: validateCustomToolSchema(raw.inputSchema), command, timeoutSeconds: Number(raw.timeoutSeconds),
     interactive: raw.interactive ?? customToolDefaults.interactive }
 }
@@ -134,7 +117,7 @@ export function validateCustomTool(value: unknown): CustomToolDefinition {
 export function validateCustomTools(value: unknown): CustomToolDefinition[] {
   if (!Array.isArray(value)) throw new Error('Custom tools must be an array.')
   const tools = value.map(validateCustomTool)
-  if (new Set(tools.map((tool) => tool.id)).size !== tools.length || new Set(tools.map((tool) => tool.name.toLowerCase())).size !== tools.length) throw new Error('Custom tool IDs and names must be unique.')
+  if (new Set(tools.map((tool) => tool.id)).size !== tools.length || new Set(tools.map((tool) => tool.name.toLowerCase())).size !== tools.length) throw new Error('Custom tool names and catalog locators must be unique.')
   return tools
 }
 
@@ -149,6 +132,18 @@ export function parseCustomTools(value: unknown): CustomToolDefinition[] {
     requireDataVersion(raw, 0, 'tool manifest')
     return { ...raw, inputSchema: raw.input_schema, timeoutSeconds: raw.timeout_seconds }
   }))
+}
+
+/** Package manifests have one public name; frozen runs additionally retain their source locator. */
+export function parseToolManifest(value: unknown): CustomToolDefinition {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid tool manifest.')
+  const raw = value as Record<string, unknown>
+  return parseCustomTools([{ ...raw, id: raw.name, directory: undefined }])[0]
+}
+
+export function serializeToolManifest(tool: CustomToolDefinition) {
+  const { id: _id, directory: _directory, ...manifest } = serializeCustomTool(tool)
+  return manifest
 }
 
 export function isCustomToolMetadata(value: unknown): boolean {

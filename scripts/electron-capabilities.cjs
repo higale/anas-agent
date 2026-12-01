@@ -61,7 +61,7 @@ async function verifyCapabilities(launchApplication) {
     assert.equal(initialCatalogs.tools.tools.some(tool => tool.source === 'project'), false)
     const savedDirectories = () => page.evaluate(async id => {
       const project = (await globalThis.gale.projects.list()).find(item => item.id === id)
-      return { skills: project.skillDirectories, tools: project.toolDirectories }
+      return { skills: project.skillDirectories.map(item => item.path), tools: project.toolDirectories.map(item => item.path) }
     }, projectId)
     let dialog
     for (const action of ['Cancel', 'Save']) {
@@ -122,7 +122,7 @@ async function verifyCapabilities(launchApplication) {
     await page.evaluate(async projectId => {
       const api = globalThis.gale
       for (const id of ['alpha', 'beta']) await api.config.saveMcpServer({ id, name: id + ' MCP', enabled: false,
-        type: 'stdio', command: 'unused-fixture', args: [], env: {}, timeoutMs: 30000 })
+        type: 'stdio', command: 'unused-fixture', args: [], env: {} }, null)
       const catalog = await api.skills.get({ projectId })
       await api.skills.updateAvailability(projectId, catalog.skills.find(skill => skill.name === 'user-guide').id,
         { userAvailable: true, modelAvailable: false })

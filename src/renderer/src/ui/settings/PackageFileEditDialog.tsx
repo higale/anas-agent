@@ -11,9 +11,9 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { notice } from '../notice'
 import { SelectableIconButton } from '../SelectableIconButton'
 
-export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, savedContent, review, inlineDraft }: {
+export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, savedContent, review, inlineDraft, pending: externalPending = false }: {
   preview: PackageFilePreview; onSave(update: PackageFileUpdate): Promise<void | 'conflict'>; onClose(): void
-  saveDisabled?: boolean; savedContent?: string; review?: ReactNode
+  saveDisabled?: boolean; savedContent?: string; review?: ReactNode; pending?: boolean
   inlineDraft?: { text: string; onChange(text: string): void }
 }) {
   const { t } = useTranslation()
@@ -41,7 +41,8 @@ export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, 
       return false
     }
   })
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const busy = saving || externalPending
   const [error, setError] = useState('')
   const [discard, setDiscard] = useState(false)
   const [wordWrap, setWordWrap] = usePanelState('fileEditWrap', true)
@@ -49,12 +50,13 @@ export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, 
   const dirty = draft !== preview.content
   function close() { if (!busy) { if (dirty) setDiscard(true); else onClose() } }
   async function save() {
-    setBusy(true); setError('')
+    if (busy) return
+    setSaving(true); setError('')
     try {
       const result = await onSave({ content: draft, revision: preview.revision!, resolvedPath: preview.resolvedPath })
       if (result !== 'conflict') { saved.current = true; onClose() }
     } catch (reason) { setError(errorDetail(reason)) }
-    finally { setBusy(false) }
+    finally { setSaving(false) }
   }
   const inline = Boolean(inlineDraft) && !maximized
   const Title = inline ? 'h3' : Dialog.Title
@@ -87,6 +89,7 @@ export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, 
   return <>
     {editorHost && createPortal(editor, editorHost)}
     {inline ? <section className="settings-inline-file-editor" aria-label={preview.name}>{body}</section> : <Dialog.Root open onOpenChange={open => {
+      if (busy) return
       if (!open && inlineDraft) setMaximized(false)
       else if (!open) close()
     }}>
@@ -94,6 +97,7 @@ export function PackageFileEditDialog({ preview, onSave, onClose, saveDisabled, 
         <Dialog.Overlay className="ui-backdrop" />
         <Dialog.Content className="ui-dialog ui-dialog-wide ui-dialog-centered ui-dialog-safe-area ui-dialog-resizable ui-popover settings-file-edit-dialog" data-maximized={maximized} onPointerDownOutside={event => event.preventDefault()}
           onEscapeKeyDown={event => {
+            if (busy) { event.preventDefault(); return }
             // Radix handles Escape in capture; let Monaco close its search before dismissing the editor.
             if (event.target instanceof Element && event.target.closest('.monaco-editor')?.querySelector('.find-widget[aria-hidden="false"]')) event.preventDefault()
           }}>{body}</Dialog.Content>

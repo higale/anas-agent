@@ -1,6 +1,7 @@
 import stableStringify from 'fast-json-stable-stringify'
 import { createHash } from 'node:crypto'
 import { parseMcpToolCatalog, parseMcpDisabledTools, type McpToolCatalog } from '@shared/mcpCatalog'
+import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType } from '@shared/types'
 import { asRecord, type RawMcpServer } from './rawAppConfig'
 
@@ -10,10 +11,11 @@ export interface McpServerConfig {
   index: number
   name: string
   enabled: boolean
-  timeoutMs: number
+  startupTimeoutSec: number
+  toolTimeoutSec: number
   type: McpServerType
   url?: string
-  apiKey?: string
+  httpHeaders: Record<string, string>
   id: string
   command?: string
   args: string[]
@@ -22,6 +24,14 @@ export interface McpServerConfig {
 }
 
 const mcpServerIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+
+export function mcpTimeoutSeconds(value: unknown, field: 'startup_timeout_sec' | 'tool_timeout_sec'): number {
+  if (value === undefined) return field === 'startup_timeout_sec' ? 10 : 60
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.001 || value > 2_147_483.647) {
+    throw new Error(`Config value mcp_server.${field} must be a number from 0.001 to 2147483.647 seconds.`)
+  }
+  return value
+}
 
 function normalizeMcpServerId(value: unknown): string {
   const id = typeof value === 'string' ? value.trim() : ''
@@ -51,17 +61,19 @@ export function normalizeMcpServer(raw: unknown, index: number): McpServerConfig
   const server = asRecord(raw) as RawMcpServer
   const command = server.command?.trim() || undefined
   const type = normalizeMcpType(server.type?.trim(), Boolean(command))
+  const id = normalizeMcpServerId(server.id)
   return {
     toolCatalog: parseMcpToolCatalog(server.tool_catalog),
     disabledTools: parseMcpDisabledTools(server.disabled_tools),
     index,
-    name: server.name?.trim() || `MCP Server ${index}`,
+    name: server.name?.trim() || id,
     enabled: server.enabled ?? false,
-    timeoutMs: server.timeout_ms ?? 30000,
+    startupTimeoutSec: mcpTimeoutSeconds(server.startup_timeout_sec, 'startup_timeout_sec'),
+    toolTimeoutSec: mcpTimeoutSeconds(server.tool_timeout_sec, 'tool_timeout_sec'),
     type,
     url: server.url?.trim() || undefined,
-    apiKey: server.api_key?.trim() || undefined,
-    id: normalizeMcpServerId(server.id),
+    httpHeaders: normalizeMcpHttpHeaders(server.http_headers),
+    id,
     command,
     args: stringArray(server.args),
     workingDir: server.working_dir?.trim() || undefined,
@@ -81,27 +93,21 @@ export function mcpServerConfigDetail(raw: unknown, index: number): McpServerCon
     command: server.command ?? '',
     args: server.args,
     workingDir: server.workingDir ?? '',
-    timeoutMs: server.timeoutMs,
-    apiKey: server.apiKey,
+    httpHeaders: server.httpHeaders,
     env: server.env
   }
 }
 
 export function rawMcpServerFromSave(server: McpServerConfigSave, existing?: RawMcpServer): RawMcpServer {
   const id = normalizeMcpServerId(server.id)
-  const apiKey = server.apiKey === undefined
-    ? existing?.api_key
-    : server.apiKey === null
-      ? ''
-      : server.apiKey
+  const httpHeaders = normalizeMcpHttpHeaders(server.httpHeaders === undefined ? existing?.http_headers : server.httpHeaders)
   return {
     ...existing,
     name: server.name,
     enabled: server.enabled,
-    timeout_ms: server.timeoutMs,
     type: server.type,
     url: server.type === 'stdio' ? '' : server.url ?? '',
-    api_key: apiKey,
+    http_headers: server.type === 'stdio' ? {} : httpHeaders,
     id,
     command: server.type === 'stdio' ? server.command ?? '' : '',
     args: server.type === 'stdio' ? server.args : [],
@@ -111,6 +117,6 @@ export function rawMcpServerFromSave(server: McpServerConfigSave, existing?: Raw
 }
 
 export function mcpConfigKey(server: McpServerConfig): string {
-  const { id, type, url, apiKey, command, args, workingDir, env, timeoutMs } = server
-  return createHash('sha256').update(stableStringify({ id, type, url, apiKey, command, args, workingDir, env, timeoutMs })).digest('hex')
+  const { id, type, url, httpHeaders, command, args, workingDir, env, startupTimeoutSec, toolTimeoutSec } = server
+  return createHash('sha256').update(stableStringify({ id, type, url, httpHeaders, command, args, workingDir, env, startupTimeoutSec, toolTimeoutSec })).digest('hex')
 }

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdtemp, readFile, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, dirname, basename } = require('node:path')
 const { expect } = require('playwright/test')
@@ -92,6 +92,10 @@ async function verifyActivityWindow(launchApplication, { positionOnly = false } 
         ['agent:activities:detail', (_event, input) => {
           globalThis.__activityDetails++
           if (input.kind === 'model') return { text: replies.find(item => item.model.id === input.id).model.text }
+          if (input.id === '1') return { args: {}, output: [
+            { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' },
+            { type: 'image_url', image_url: { url: `data:image/gif;base64,${encodeURIComponent('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==')}` } }
+          ] }
           return { args: { command: `echo ${input.id}` }, output: `BODY_START_${input.id}\n` + 'Tool result line.\n'.repeat(20000) + `BODY_END_${input.id}` }
         }]
       ]) { ipcMain.removeHandler(channel); ipcMain.handle(channel, handler) }
@@ -130,6 +134,37 @@ async function verifyActivityWindow(launchApplication, { positionOnly = false } 
       await expect(first.locator('.monaco-editor')).toBeVisible()
       await first.locator('.agent-activity-tool > summary').evaluate(element => element.click())
       await expect.poll(async () => (await monacoState(app, page)).models.length).toBe(0)
+      const imageTool = page.locator('[data-activity-item="tool:1"]')
+      await imageTool.locator('.agent-activity-tool > summary').click()
+      const imageButtons = imageTool.locator('.agent-activity-result > summary button')
+      await expect(imageButtons).toHaveCount(2)
+      await imageButtons.first().click()
+      const image = page.locator('.yarl__slide_current .yarl__slide_image')
+      await expect(image).toHaveAttribute('src', /^data:image\/png;base64,/)
+      const exportPath = join(home, 'saved-tool.png')
+      await app.evaluate(({ dialog }, path) => {
+        globalThis.__imageSaveDialogs = []
+        dialog.showSaveDialog = async (parent, options) => {
+          globalThis.__imageSaveDialogs.push({ parent: parent.id, options })
+          return { canceled: false, filePath: path }
+        }
+      }, exportPath)
+      const saveImage = page.getByRole('button', { name: /^(保存图片|Save image)$/ })
+      await saveImage.click()
+      await expect(saveImage).toBeEnabled()
+      const original = await image.getAttribute('src')
+      assert.deepEqual(await readFile(exportPath), Buffer.from(original.split(',')[1], 'base64'))
+      assert.equal((await app.evaluate(() => globalThis.__imageSaveDialogs))[0].options.defaultPath, 'image.png')
+      await page.keyboard.press('ArrowRight')
+      await expect(image).toHaveAttribute('src', /^data:image\/gif;base64,/)
+      await expect.poll(() => image.evaluate(element => element.naturalWidth)).toBe(1)
+      await saveImage.click()
+      await expect(saveImage).toBeEnabled()
+      assert.deepEqual(await readFile(exportPath), Buffer.from(decodeURIComponent((await image.getAttribute('src')).split(',')[1]), 'base64'))
+      assert.equal((await app.evaluate(() => globalThis.__imageSaveDialogs))[1].options.defaultPath, 'image.gif')
+      await page.screenshot({ path: join(__dirname, '../tmp/tool-image-save.png') })
+      await page.keyboard.press('Escape')
+      await imageTool.locator('.agent-activity-tool > summary').click()
     }
     await panel.evaluate(element => { element.scrollTop = element.scrollHeight; element.dispatchEvent(new Event('scroll', { bubbles: true })) })
     await expect(page.getByText('DIRECTORY_ANSWER')).toBeVisible()

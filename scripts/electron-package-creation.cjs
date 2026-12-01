@@ -23,14 +23,14 @@ async function verifyPackageCreation(launchApplication) {
     for (const [tab, createLabel, importLabel, name, manifest, userFolder] of [
       ['skills', 'New skill', 'Import skill', 'custom-skill-1', 'SKILL.md', 'skills'],
       ['subagents', 'New subagent', 'Import subagent', 'custom-agent-1', 'AGENT.json', 'subagents'],
-      ['expert', 'New expert', 'Import expert package', 'custom-expert-1', 'EXPERT.json', 'experts'],
+      ['expert', 'New expert', 'Import expert', 'custom-expert-1', 'EXPERT.json', 'experts'],
       ['tools', 'New tool', 'Import tools', 'external_tool', 'TOOL.json', 'tools']
     ]) {
       const libraryName = `external-${tab}`, library = join(home, libraryName)
       await mkdir(library)
       await page.locator(`[data-settings-tab="${tab}"]`).click()
-      const tree = page.locator('.ui-list-pane'), header = page.locator('.settings-page-header')
-      const create = tree.getByRole('button', { name: createLabel, exact: true })
+      const tree = page.locator('.ui-list-pane:visible'), header = page.locator('.settings-page-header')
+      const create = tree.locator('.ui-list-pane-header').getByRole('button', { name: createLabel, exact: true })
       const importButton = header.getByRole('button', { name: importLabel, exact: true })
       await expect(create).toBeDisabled()
       await expect(importButton).toBeDisabled()
@@ -77,7 +77,7 @@ async function verifyPackageCreation(launchApplication) {
       await expect.poll(() => readdir(library)).toContain(name)
       await expect(create).toBeEnabled()
       assert.ok(!(await readdir(join(home, userFolder))).includes(name), `${tab} must not fall back to the user directory.`)
-      const selected = tree.getByRole('button', { name: new RegExp(`^${name}`), pressed: true })
+      const selected = tree.locator('.settings-skill-tree-select[aria-pressed="true"]')
       await expect(selected).toBeVisible()
       await selected.locator('..').locator('.settings-skill-tree-toggle').click()
       await tree.getByRole('button', { name: manifest, exact: true }).click()
@@ -144,7 +144,7 @@ async function verifyPackageCreation(launchApplication) {
       if (tab === 'skills') await writeFile(file, (await readFile(file, 'utf8')).replace(`name: ${name}`, `name: ${importedName}`))
       else {
         const document = JSON.parse(await readFile(file, 'utf8'))
-        await writeFile(file, JSON.stringify({ ...document, id: importedName, name: importedName }))
+        await writeFile(file, JSON.stringify({ ...document, ...(tab === 'tools' ? {} : { id: importedName }), name: importedName }))
       }
       await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, incoming)
       await importButton.click()

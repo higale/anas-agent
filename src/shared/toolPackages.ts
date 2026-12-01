@@ -1,3 +1,4 @@
+import { normalizeResourceDirectories } from './resourceIdentity'
 import type { CustomToolDefinition } from './customTools'
 import type { ExpertToolSource } from './expert'
 import { packageResourceEnabled, validatePackageResourceSelection, type PackageResourceSelection } from './packageResourceSelection'
@@ -14,7 +15,7 @@ export interface ResolvedToolSelection extends ToolSelection { project: false }
 
 export interface ToolLoadError {
   code: 'manifest_not_found' | 'path_not_found' | 'permission_denied' | 'not_directory' | 'not_file'
-    | 'manifest_too_large' | 'invalid_json' | 'invalid_definition' | 'duplicate_id'
+    | 'manifest_too_large' | 'invalid_json' | 'invalid_definition' | 'duplicate_name'
     | 'invalid_source_path' | 'too_many_entries' | 'read_failed'
   path: string
   detail?: string
@@ -24,6 +25,8 @@ export interface ToolRoot {
   id: string
   name: string
   path: string
+  /** Current physical source directory, for edits opened from this catalog. */
+  resolvedPath?: string
   source: 'system' | 'user' | 'external' | 'project' | 'subagent' | 'expert'
   error?: ToolLoadError
 }
@@ -45,11 +48,11 @@ export interface ToolPackage {
 export interface ToolSnapshot { roots: ToolRoot[]; tools: ToolPackage[] }
 export interface ToolCatalogInput {
   projectId?: string
-  toolDirectories?: readonly string[]
+  toolDirectories?: readonly import('@shared/resourceIdentity').ResourceDirectory[]
   expertSources?: ExpertToolSource[]
 }
 export interface ToolImportError {
-  code: 'invalid_directory' | 'invalid_tool' | 'already_exists' | 'duplicate_id' | 'too_large' | 'too_many_tools' | 'failed'
+  code: 'invalid_directory' | 'invalid_tool' | 'already_exists' | 'duplicate_name' | 'too_large' | 'too_many_tools' | 'failed'
   name?: string
   detail?: string
   issue?: ToolLoadError
@@ -71,22 +74,13 @@ export function validateToolSelection(value: unknown): ToolSelection {
   return { ...(v.mode !== undefined ? { mode: v.mode } : {}), project: v.project, entries: [...new Set(v.entries)], ...(Object.keys(packageTools).length ? { package: packageTools } : {}) }
 }
 
-export function normalizeToolSettings(value: unknown): ToolSettings {
+export function normalizeToolSettings(value: unknown, stored = false): ToolSettings {
   const v = value as { version?: unknown; order?: unknown; external_directories?: unknown; disabled_tools?: unknown } | undefined
   if (!v || v.version !== 0) throw new Error('Unsupported tool settings version.')
   if (!Array.isArray(v.order) || v.order.length > 10000 || v.order.some(x => typeof x !== 'string' || !x)) throw new Error('Invalid tool settings.')
   const disabledTools = v.disabled_tools ?? []
   if (!Array.isArray(disabledTools) || disabledTools.some(id => typeof id !== 'string' || !id)) throw new Error('Invalid disabled tools.')
-  const directories = v.external_directories
-  if (!Array.isArray(directories) || directories.length > 128) throw new Error('Invalid tool directories.')
-  const ids = new Set<string>()
-  for (const directory of directories) {
-    if (!directory || typeof directory.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(directory.id)
-      || ['system', 'user', 'project'].includes(directory.id) || directory.id.startsWith('project-') || ids.has(directory.id)
-      || typeof directory.name !== 'string' || !directory.name.trim() || directory.name.length > 100
-      || typeof directory.path !== 'string' || !directory.path.trim()) throw new Error('Invalid tool directory.')
-    ids.add(directory.id)
-  }
+  const directories = normalizeResourceDirectories(v.external_directories, stored)
   return { version: 0, disabledTools: [...new Set(disabledTools)], order: [...new Set(v.order)] as string[], externalDirectories: directories.map(d => ({ id: d.id, name: d.name, path: d.path })) }
 }
 

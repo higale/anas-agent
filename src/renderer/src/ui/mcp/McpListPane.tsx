@@ -8,31 +8,29 @@ import { mcpErrorStatus, mcpLoadedStatus, mcpServerRuntimeStatus } from './mcpDr
 interface McpListPaneProps {
   config: AppConfigSnapshot | undefined
   disabled?: boolean
+  onRefresh?(): Promise<void>
   editingIndex?: number
   listRef: RefObject<HTMLDivElement | null>
-  reloadingFailed: boolean
   runtimeEnabled: boolean
   status: McpToolStatus | undefined
   onAddServer: () => void | Promise<void>
   onDeleteServer: () => void | Promise<void>
   onEditServer: (index: number) => void | Promise<void>
   onMoveServer: (direction: -1 | 1) => void | Promise<void>
-  onReloadFailedServers: () => void | Promise<void>
 }
 
 export function McpListPane({
   config,
   disabled = false,
+  onRefresh,
   editingIndex,
   listRef,
-  reloadingFailed,
   runtimeEnabled,
   status,
   onAddServer,
   onDeleteServer,
   onEditServer,
-  onMoveServer,
-  onReloadFailedServers
+  onMoveServer
 }: McpListPaneProps) {
   const { t } = useTranslation()
   const servers = config?.mcpServers ?? []
@@ -43,13 +41,10 @@ export function McpListPane({
   return (
     <div className="ui-list-pane">
       <SettingsSelectionActions
+        refreshLabel={t('common.refresh')} onRefresh={onRefresh ? () => void onRefresh() : undefined}
         create={{ label: t('settings.new_mcp_server'), disabled: !config, onClick: () => void onAddServer() }}
-        refreshLabel={t('settings.mcp_reload_failed_servers')}
-        refreshTooltip={t('settings.mcp_reload_failed_servers_hint')}
-        refreshDisabled={!runtimeEnabled || reloadingFailed}
         moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')}
         deleteLabel={t('settings.delete_mcp_server')} targetName={selectedName} disabled={disabled}
-        onRefresh={() => void onReloadFailedServers()}
         onMoveUp={selectedPosition > 0 ? () => void onMoveServer(-1) : undefined}
         onMoveDown={selectedPosition >= 0 && selectedPosition < servers.length - 1 ? () => void onMoveServer(1) : undefined}
         onDelete={selectedServer ? () => void onDeleteServer() : undefined}
@@ -60,37 +55,33 @@ export function McpListPane({
           const runtimeStatus = runtimeEnabled ? mcpServerRuntimeStatus(status, server) : undefined
           const loaded = runtimeEnabled ? mcpLoadedStatus(status, server) : undefined
           const errorText = runtimeEnabled ? mcpErrorStatus(status, server) : undefined
-          const recovering = runtimeStatus?.state === 'recovering'
           const loading = runtimeStatus?.state === 'starting'
           const detailText = loaded
             ? t('settings.tools_count', { count: loaded.toolCount })
             : errorText
               ? t('settings.load_failed')
-              : recovering
-                ? t('settings.mcp_state_recovering')
-                : loading
-                  ? t('settings.waiting_for_tools')
+              : loading
+                ? t('settings.waiting_for_tools')
                 : ''
           return (
             <button
               className={server.index === editingIndex ? 'ui-list-item-split ui-list-item ui-list-item-active active' : 'ui-list-item-split ui-list-item'}
               key={server.id}
               type="button"
+              disabled={disabled}
               aria-pressed={server.index === editingIndex}
               onClick={() => void onEditServer(server.index)}
             >
               <span>
-                <strong>{server.name || server.id || t('settings.mcp_server_fallback_name', { index: server.index })}</strong>
+                <strong>{server.name || t('settings.mcp_server_fallback_name', { index: server.index })}</strong>
                 <small className="ui-list-item-meta">
-                  {server.type} - {server.id || '-'}{detailText ? ` · ${detailText}` : ''}
+                  {server.type.toUpperCase()}{detailText ? ` · ${detailText}` : ''}
                 </small>
               </span>
               <span className="ui-row">
                 {(!server.enabled || errorText) && <SettingsAvailabilityBadge disabled={!server.enabled} error={Boolean(errorText)} />}
                 {runtimeStatus?.state === 'ready' ? (
                   <em className="ui-list-item-badge ui-badge-success">{t('settings.running')}</em>
-                ) : recovering ? (
-                  <em className="ui-list-item-badge ui-badge-warning">{t('settings.mcp_state_recovering')}</em>
                 ) : loading ? (
                   <em className="ui-list-item-badge ui-badge-warning">{t('settings.pending')}</em>
                 ) : null}

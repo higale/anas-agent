@@ -1,20 +1,21 @@
 import defaults from '../../data/config/capabilities.json'
 import type { SubagentConfig } from './types'
-import { isAgentPackageName } from './agentPackageNames'
+import { isResourceId } from './resourceIdentity'
 
 export interface SubagentSelection {
   mode: 'default' | 'custom' | 'off'
-  /** Global definition names; retained when switching back to defaults. */
-  names: string[]
+  /** Public definition IDs; retained when switching back to defaults. */
+  ids: string[]
 }
 
 export function validateSubagentSelection(value: unknown): SubagentSelection {
-  const selection = value as Partial<SubagentSelection> | null
+  const input = value as Partial<SubagentSelection> | null
+  const selection = input && { ...input, ids: input.ids ?? [] }
   if (!selection || (selection.mode !== 'default' && selection.mode !== 'custom' && selection.mode !== 'off')
-    || !Array.isArray(selection.names) || selection.names.some((name) => !isAgentPackageName(name))) {
+    || !Array.isArray(selection.ids) || selection.ids.some((name) => !isResourceId(name))) {
     throw new Error('Invalid subagent selection.')
   }
-  return { mode: selection.mode, names: [...new Set(selection.names)] }
+  return { mode: selection.mode, ids: [...new Set(selection.ids)] }
 }
 
 export const defaultSubagentSelection = validateSubagentSelection(defaults.subagents)
@@ -24,10 +25,10 @@ export function isSubagentConfigured(definition: Pick<SubagentConfig, 'descripti
 }
 
 /** Both all and custom selections respect the definition enable switch. */
-export function selectedSubagents<T extends Pick<SubagentConfig, 'name' | 'enabled' | 'description' | 'systemPrompt'>>(
+export function selectedSubagents<T extends Pick<SubagentConfig, 'id' | 'enabled' | 'description' | 'systemPrompt'>>(
   definitions: readonly T[], selection = defaultSubagentSelection
 ): T[] {
   if (selection.mode === 'off') return []
   return definitions.filter((definition) => definition.enabled && isSubagentConfigured(definition)
-    && (selection.mode === 'default' || selection.names.includes(definition.name)))
+    && (selection.mode === 'default' || selection.ids.includes(definition.id)))
 }

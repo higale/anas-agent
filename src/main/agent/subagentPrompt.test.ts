@@ -4,7 +4,7 @@ import type { SubagentConfig } from '@shared/types'
 import { buildSubagentSystemPrompt } from './subagentPrompt'
 
 const subagent: SubagentConfig = {
-  index: 0, name: 'reviewer', enabled: true, builtIn: false, description: 'Review', systemPrompt: 'Verify the work.', capabilities: structuredClone(defaultCapabilities)
+  index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review', systemPrompt: 'Verify the work.', capabilities: structuredClone(defaultCapabilities)
 }
 describe('independent subagent context', () => {
   it('uses its own resolved sections rather than filtering a parent prompt', () => {

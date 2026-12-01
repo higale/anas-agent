@@ -1,3 +1,4 @@
+import { directoryReference } from '../../test/resourceFixtures'
 import { mockPreferenceReader } from '../../test/preferenceFixture'
 import { createConversationInstance } from './conversationInstance'
 import type { RunObserver } from '../../runtime/runExecution'
@@ -45,7 +46,7 @@ vi.mock('../config/appConfig', async importOriginal => ({ ...await importOrigina
 vi.mock('./conversationMemory', async importOriginal => ({ ...await importOriginal<typeof import('./conversationMemory')>(), buildMemoryRulesPrompt: memoryStoreMocks.buildMemoryRulesPrompt }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: languageStoreMocks.resolveConfiguredLanguage }))
 vi.mock('../toolsStore', async importOriginal => ({ ...await importOriginal<typeof import('../toolsStore')>(), listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })) }))
-beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-agent-resources-')) })
+beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-agent-resources-')); await (await import('../subagentPackages')).initializeSubagentPackages() })
 afterAll(async () => { await rm(testPaths.root, { recursive: true, force: true }) })
 const memories: Database.Database[] = []
 const serverMcpTool = { type: 'mcp', server_protocol: 'sse', server_label: 'fixture-mcp',
@@ -252,7 +253,7 @@ describe('captureAgentSystemPrompt', () => {
     const customSkills = join(testPaths.root, 'draft-skills')
     await mkdir(join(customSkills, 'draft-guide'), { recursive: true })
     await writeFile(join(customSkills, 'draft-guide', 'SKILL.md'), '---\nname: draft-guide\ndescription: Unsaved custom skill.\n---\nUse draft instructions.')
-    project.skillDirectories = [customSkills]
+    project.skillDirectories = [directoryReference(customSkills)]
     project.codingMode = true
     projectStoreMocks.getProject.mockRejectedValue(new Error('Must use the draft.'))
     memoryStoreMocks.buildMemoryRulesPrompt.mockResolvedValue('')
@@ -406,7 +407,7 @@ it.each([
   const project: Project = { ...defaultWorkspaceProject(), id: 'server-tools-chat', name: 'Server tools', pinned: false,
     capabilities: { ...structuredClone(defaultCapabilities), profile: false, environment: false, workspace: false, memory: false,
       toolMode: 'selected', tools: [], planning: false, backgroundTools: false,
-      subagents: { mode: 'off', names: [] }, skills: { mode: 'off', project: false, entries: [] },
+      subagents: { mode: 'off', ids: [] }, skills: { mode: 'off', project: false, entries: [] },
       customTools: { mode: 'off', project: false, entries: [] }, mcp: { mode: 'off', defaultMode: 'selected', servers: [] }, pluginMode: 'off' },
     collapsed: false, prompt: 'Answer the question.', createdAt: '', updatedAt: '' }
   projectStoreMocks.getProject.mockImplementation(async (id: string) => id === project.id ? project : defaultWorkspaceProject())
@@ -553,7 +554,7 @@ describe('native model request preview', () => {
       description: 'Custom fixture.', command: 'node fixture.cjs {{args}}', inputSchema: { type: 'object', properties: {} } }))
     vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
     projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-      capabilities: { ...structuredClone(defaultCapabilities), backgroundTools, subagents: { mode: 'off' as const, names: [] }, planning: false,
+      capabilities: { ...structuredClone(defaultCapabilities), backgroundTools, subagents: { mode: 'off' as const, ids: [] }, planning: false,
         toolMode: 'selected', tools: [], customTools: selectedTools(['ordinary', ...(selected ? ['interactive'] : [])]),
         mcp: { defaultMode: 'selected', servers: [] } } })
     const database = openDatabase()
@@ -575,10 +576,10 @@ describe('native model request preview', () => {
       snapshot.customTools = ['second', 'first', 'hidden'].map((id) => toolPackageFixture({ ...customToolDefaults, id, name: `submit_${id}`, description: 'Submit data.', command: 'python /preview-only.py {{args}}', inputSchema: { type: 'object', properties: {} } }))
       vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
       snapshot.mcpServers = ['beta', 'alpha'].map((id, index) => ({
-        id, index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', timeoutMs: 1000, url: ''
+        id, index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', url: '', httpHeaders: {}
       }))
       projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-        capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'off' as const, names: [] }, planning: true,
+        capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'off' as const, ids: [] }, planning: true,
           toolMode: 'selected', tools: ['http_request', 'run_shell', 'read_file'], customTools: selectedTools(['first', 'second']),
           mcp: { defaultMode: 'all', servers: [{ id: 'alpha', mode: 'selected', tools: ['mcp_alpha_only'] }] } } })
       const names = ['mcp_alpha_only', 'mcp_alpha_hidden', 'mcp_beta_second', 'mcp_beta_first']
@@ -587,7 +588,7 @@ describe('native model request preview', () => {
         loaded: [
           { id: 'alpha', index: 1, name: 'alpha', toolCount: 2, toolNames: names.slice(0, 2) },
           { id: 'beta', index: 0, name: 'beta', toolCount: 2, toolNames: names.slice(2) }
-        ], errors: [], ping: vi.fn(), close: vi.fn()
+        ], errors: [], close: vi.fn()
       })
       const database = openDatabase()
       try {
@@ -664,16 +665,16 @@ describe('native model request preview', () => {
   })
 
   it.each([
-    { mode: 'custom' as const, names: ['researcher', 'disabled-agent'], expected: ['researcher'] },
-    { mode: 'custom' as const, names: [], expected: [] },
-    { mode: 'off' as const, names: ['general-purpose', 'researcher'], expected: [] as string[] },
-    { mode: 'default' as const, names: [], expected: ['general-purpose', 'researcher'] }
-  ])('advertises only project-selected subagents ($mode, names $names)', async ({ mode, names, expected }) => {
+    { mode: 'custom' as const, ids: ['researcher', 'disabled-agent'], expected: ['researcher'] },
+    { mode: 'custom' as const, ids: [], expected: [] },
+    { mode: 'off' as const, ids: ['general-purpose', 'researcher'], expected: [] as string[] },
+    { mode: 'default' as const, ids: [], expected: ['general-purpose', 'researcher'] }
+  ])('advertises only project-selected subagents ($mode, names $names)', async ({ mode, ids, expected }) => {
     const snapshot = previewConfig()
-    snapshot.subagents = [snapshot.subagents[0], { ...snapshot.subagents[0], name: 'researcher', description: 'Research only' },
-      { ...snapshot.subagents[0], name: 'disabled-agent', enabled: false }]
+    snapshot.subagents = [snapshot.subagents[0], { ...snapshot.subagents[0], id: 'researcher', name: 'researcher', description: 'Research only' },
+      { ...snapshot.subagents[0], id: 'disabled-agent', name: 'disabled-agent', enabled: false }]
     projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, names } } })
+      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, ids } } })
     const database = openDatabase()
     try {
       const owner = configuredThread(database, { title: 'Selected agents' })
@@ -682,7 +683,7 @@ describe('native model request preview', () => {
       const start = tools.find((entry: { name: string }) => entry.name === 'start_subagent')
       if (!expected.length) expect(start).toBeUndefined()
       else for (const name of ['general-purpose', 'researcher', 'disabled-agent']) {
-        expect(start.description.includes(`- ${name}:`)).toBe(expected.includes(name))
+        expect(start.description.includes(`- ${name} (`)).toBe(expected.includes(name))
       }
       const supervision = expect.arrayContaining(['read_subagent', 'wait_subagent', 'cancel_subagent'])
       if (mode === 'off') expect(tools.map((entry: { name: string }) => entry.name)).not.toEqual(supervision)
@@ -1072,7 +1073,7 @@ describe('native model resources during execution', () => {
       const names = ['read_memory', 'save_to_memory', 'forget_memory'], snapshot = previewConfig()
       snapshot.subagents = []
       projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(), sourceFolders: [testPaths.root],
-        capabilities: { ...structuredClone(defaultCapabilities), memory, subagents: { mode: 'off', names: [] }, backgroundTools: false,
+        capabilities: { ...structuredClone(defaultCapabilities), memory, subagents: { mode: 'off', ids: [] }, backgroundTools: false,
           planning: false, toolMode: 'selected', tools: tools ? names : [], skills: { mode: 'off', project: false, entries: [] } } })
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const database = openDatabase(), target = configuredThread(database)

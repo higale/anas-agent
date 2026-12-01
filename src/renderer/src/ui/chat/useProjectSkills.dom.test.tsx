@@ -1,3 +1,4 @@
+import { directoryReference } from '../../../../test/resourceFixtures'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { GaleApi, SkillSnapshot } from '@shared/types'
@@ -49,14 +50,14 @@ describe('project skills for the composer', () => {
     const get = vi.fn().mockResolvedValueOnce(initial).mockReturnValueOnce(previous).mockResolvedValue(current)
     Object.defineProperty(window, 'gale', { configurable: true, value: { skills: { get } } as unknown as GaleApi })
     const { result, rerender } = renderHook(({ folders }) => useProjectSkills('project', globalSkills, folders), {
-      initialProps: { folders: ['/first'] }
+      initialProps: { folders: [directoryReference('/first')] }
     })
     await waitFor(() => expect(result.current).toBe(initial))
-    rerender({ folders: ['/second'] })
+    rerender({ folders: [directoryReference('/second')] })
     expect(result.current).toBeUndefined()
-    rerender({ folders: ['/third'] })
+    rerender({ folders: [directoryReference('/third')] })
     await waitFor(() => expect(result.current).toBe(current))
-    expect(get).toHaveBeenLastCalledWith({ projectId: 'project', skillDirectories: ['/third'] })
+    expect(get).toHaveBeenLastCalledWith({ projectId: 'project', skillDirectories: [directoryReference('/third')] })
     await act(async () => { resolvePrevious(initial); await previous })
     expect(result.current).toBe(current)
   })
@@ -67,7 +68,7 @@ describe('project skills for the composer', () => {
     const get = vi.fn().mockResolvedValueOnce(initial).mockResolvedValue(current)
     Object.defineProperty(window, 'gale', { configurable: true, value: { skills: { get } } as unknown as GaleApi })
     const { result, rerender } = renderHook(({ directories }) => useProjectSkills('project', globalSkills, directories), {
-      initialProps: { directories: ['/first'] }
+      initialProps: { directories: [directoryReference('/first')] }
     })
     await waitFor(() => expect(result.current).toBe(initial))
     rerender({ directories: [] })

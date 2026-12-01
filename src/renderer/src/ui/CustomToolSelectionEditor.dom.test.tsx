@@ -208,7 +208,7 @@ it('retains unavailable choices for removal and displays project root and packag
 })
 
 it('shows all entries as on in all mode while retaining availability warnings and custom choices', async () => {
-  const duplicate = { ...tools[1], name: 'format' }
+  const duplicate = tool(roots[1], 'format')
   const disabled = { ...tool(roots[0], 'disabled'), enabled: false }
   const interactive = tool(roots[0], 'interactive')
   interactive.definition!.interactive = true

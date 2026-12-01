@@ -9,7 +9,7 @@ import { CapabilityEditor } from './CapabilityEditor'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 afterEach(() => vi.unstubAllGlobals())
-const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills', shortcutAlias: 'user', removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', modelAvailable: true, userAvailable: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User', shortcutAlias: 'user' }] }
+const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills',  removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', modelAvailable: true, userAvailable: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User',  }] }
 function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: { subagent?: boolean; onChange?: (value: AgentCapabilities) => void; mcpStatus?: McpToolStatus; initial?: AgentCapabilities }) {
   const [value, setValue] = useState<AgentCapabilities>(() => initial ?? ({ ...structuredClone(defaultCapabilities), skills: { mode: 'custom', project: false, entries: [] } }))
   return <CapabilityEditor value={value} skills={skills} subagent={subagent} mcpStatus={mcpStatus} onChange={(next) => { setValue(next); onChange(next) }} />
@@ -98,7 +98,7 @@ describe('shared capability editor', () => {
       customTools: { mode: 'custom', project: true, entries: ['user:format'] },
       mcp: { mode: 'custom', defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'all', tools: [] }] },
       skills: { mode: 'custom', project: true, entries: [{ id: 'user:private', shortcut: true, model: true }] },
-      subagents: { mode: 'custom', names: ['researcher'] } }
+      subagents: { mode: 'custom', ids: ['researcher'] } }
     const changed = vi.fn()
     function Editor() {
       const [value, setValue] = useState(initial)
@@ -266,7 +266,7 @@ describe('shared capability editor', () => {
 
   it.each([false, true])('selects an MCP server as a whole without affecting other servers (subagent %s)', async subagent => {
     const changed = vi.fn()
-    const catalog: McpToolStatus = { checkedAt: '', loaded: [], errors: [], tools: [], toolNames: ['search'],
+    const catalog: McpToolStatus = { loaded: [], errors: [], tools: [], toolNames: ['search'],
       servers: [{ id: 'alpha', name: 'Alpha', index: 0, type: 'stdio', state: 'ready', toolCount: 1, toolNames: ['search'] }] }
     render(<Harness subagent={subagent} onChange={changed} mcpStatus={catalog} />)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_mcp' }))
@@ -381,12 +381,12 @@ it.each(['settings.capability_mcp', 'settings.capability_subagents', 'settings.c
   const changed = vi.fn()
   const initial: AgentCapabilities = { ...structuredClone(defaultCapabilities),
     mcp: { mode: 'custom', defaultMode: 'selected', servers: [] },
-    subagents: { mode: 'custom', names: [] }, skills: { mode: 'custom', project: false, entries: [] } }
+    subagents: { mode: 'custom', ids: [] }, skills: { mode: 'custom', project: false, entries: [] } }
   function Editor() {
     const [value, setValue] = useState(initial)
     return <CapabilityEditor value={value} skills={skills}
       mcpServers={[{ id: 'alpha', name: 'Alpha', enabled: false }, { id: 'beta', name: 'Beta', enabled: true }]}
-      subagents={[{ name: 'worker', description: 'Work', systemPrompt: 'Work', enabled: true }]}
+      subagents={[{ id: 'worker', name: 'worker', description: 'Work', systemPrompt: 'Work', enabled: true }]}
       onChange={next => { setValue(next); changed(next) }} />
   }
   render(<Editor />)

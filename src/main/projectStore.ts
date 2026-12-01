@@ -1,3 +1,4 @@
+import { readResourceDirectories } from '@shared/resourceIdentity'
 import { expertSelection } from '@shared/expert'
 import { normalizeIconData } from '@shared/iconImage'
 import { normalizeIconEmoji } from '@shared/iconEmoji'
@@ -124,8 +125,8 @@ function requireProject(value: unknown, index: number): Project {
     ...(sort_order !== undefined ? { sortOrder: sort_order } : {}),
     ...(thread_order !== undefined ? { threadOrder: thread_order as string[] } : {}),
     sourceFolders,
-    skillDirectories: parseResourceDirectories(skill_directories),
-    toolDirectories: parseResourceDirectories(tool_directories),
+    skillDirectories: parseResourceDirectories(readResourceDirectories(skill_directories)),
+    toolDirectories: parseResourceDirectories(readResourceDirectories(tool_directories)),
     accessMode: validateProjectAccessMode(access_mode),
     capabilities: capabilities === undefined ? structuredClone(defaultCapabilities) : normalizeCapabilityChoices(parseCapabilities(capabilities)),
     codingMode: coding_mode,

@@ -34,8 +34,8 @@ export interface Project extends ProjectModelSelection {
   prompt: string
   sourceFolders: string[]
   /** Explicit project resource roots. Missing means no project-scoped resources. */
-  skillDirectories?: string[]
-  toolDirectories?: string[]
+  skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
+  toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
   capabilities: AgentCapabilities
 }
 
@@ -67,8 +67,8 @@ export interface ProjectCreateRequest extends ProjectModelSelection {
   iconEmoji?: string
   iconColor?: ProjectIconColor
   sourceFolders: string[]
-  skillDirectories?: string[]
-  toolDirectories?: string[]
+  skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
+  toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
   capabilities: AgentCapabilities
 }
 
@@ -217,8 +217,8 @@ export interface SubagentDefaults {
 
 export interface SubagentConfig extends ProjectModelSelection {
   expert?: ExpertSelection
-  /** Package identity; assigned when a new draft is saved. */
-  id?: string
+  /** Public package ID, used in calls and configuration references. */
+  id: string
   directory?: string
   index: number
   name: string
@@ -233,7 +233,8 @@ export interface SubagentConfig extends ProjectModelSelection {
 
 export interface SubagentConfigSave extends ProjectModelSelection {
   expert?: ExpertSelection
-  id?: string
+  id: string
+  originalId?: string
   index?: number
   name: string
   enabled: boolean
@@ -252,21 +253,18 @@ export interface McpServerConfigDetail {
   command: string
   args: string[]
   workingDir: string
-  timeoutMs: number
-  apiKey?: string
+  httpHeaders: Record<string, string>
   env: Record<string, string>
 }
 
 export type McpServerType = 'stdio' | 'http' | 'sse'
 
 export interface McpServerConfigSave {
-  index?: number
   name: string
   enabled: boolean
-  timeoutMs: number
   type: McpServerType
   url?: string
-  apiKey?: string | null
+  httpHeaders?: Record<string, string>
   id: string
   command?: string
   args: string[]
@@ -276,37 +274,26 @@ export interface McpServerConfigSave {
 
 export interface McpServerUpdate {
   enabled?: boolean
-  timeoutMs?: number
 }
 
 export interface McpToolStatus {
-  checkedAt: string
   servers: Array<{
     id: string
     index: number
     name: string
     type: McpServerType
-    state: 'idle' | 'starting' | 'ready' | 'degraded' | 'recovering' | 'failed' | 'stopped'
+    state: 'idle' | 'starting' | 'ready' | 'degraded' | 'failed' | 'stopped'
     toolCount: number
     toolNames: string[]
     disabledTools?: string[]
-    lastCheckedAt?: string
     lastError?: string
     lastStartedAt?: string
-    nextRetryAt?: string
   }>
   /** Saved discovery catalogs, including stopped servers; use servers[].state for connection status. */
   loaded: Array<{ id: string; index: number; name: string; toolCount: number; toolNames: string[] }>
   errors: Array<{ id: string; index: number; name: string; error: string }>
   tools: RuntimeToolDefinition[]
   toolNames: string[]
-}
-
-export interface McpMaintenanceResult {
-  checkedAt: string
-  scheduled: boolean
-  alreadyRunning: boolean
-  reason?: 'disabled' | 'no_servers'
 }
 
 export interface RuntimeToolDefinition {
@@ -646,18 +633,21 @@ export interface AppConfigSnapshot {
   defaultModel?: ResolvedModelConfig
 }
 
-export type SkillRootKind = 'system' | 'user' | 'project' | 'external' | 'plugin' | 'subagent' | 'expert'
+export interface AppConfigChange {
+  config: 'settings' | 'models'
+  key: string
+  snapshot: AppConfigSnapshot
+}
 
-export const SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH = 80
-export const SKILL_SHORTCUT_ALIAS_MAX_LENGTH = 64
-export const SKILL_SHORTCUT_ALIAS_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
+export type SkillRootKind = 'system' | 'user' | 'project' | 'external' | 'plugin' | 'subagent' | 'expert'
 
 export interface SkillRootSummary {
   id: string
   kind: SkillRootKind
   name: string
-  shortcutAlias: string
   path: string
+  /** Current physical source directory; not part of the saved reference. */
+  resolvedPath?: string
   removable: boolean
   available: boolean
   issue?: 'not_found' | 'not_directory' | 'unreadable'
@@ -680,7 +670,6 @@ export interface SkillSummary {
   relativePath: string
   source: SkillRootKind
   rootName: string
-  shortcutAlias: string
   shortcut?: string
   modelShadowedBy?: string
   userShadowedBy?: string
@@ -714,12 +703,12 @@ export interface SkillSnapshot {
 
 export interface SkillCatalogInput {
   projectId?: string
-  skillDirectories?: string[]
+  skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
   expertSources?: ExpertSkillSource[]
 }
 
 export type SkillFileNode = import('./packageFiles').PackageFileNode
-export interface SkillFilePreview extends PackageFilePreview { skillId: string }
+export interface SkillFilePreview extends PackageFilePreview { skillId: string; rootPath: string }
 
 export interface SkillAvailabilityUpdate {
   modelAvailable?: boolean
@@ -727,13 +716,13 @@ export interface SkillAvailabilityUpdate {
 }
 
 export interface SkillRootUpdate {
+  id: string
   name: string
-  shortcutAlias: string
 }
 
 export type SkillDirectoryAddResult =
   | { status: 'cancelled' }
-  | { status: 'added'; snapshot: SkillSnapshot }
+  | { status: 'added'; directory: import('./resourceIdentity').ResourceDirectory }
 
 export type SkillImportError =
   | { code: 'already_exists'; name: string }
@@ -753,7 +742,7 @@ export type SkillImportResult =
 
 export type ToolImportResult =
   | { status: 'cancelled' }
-  | { status: 'imported'; ids: string[]; names: string[]; config: AppConfigSnapshot }
+  | { status: 'imported'; ids: string[]; names: string[] }
   | { status: 'error'; error: import('./toolPackages').ToolImportError }
 
 export type SkillInvocationErrorCode = 'user_unavailable' | 'source_not_found' | 'source_skill_not_found' | 'tools_unavailable'
@@ -770,13 +759,13 @@ export interface SkillInvocationResult {
 export interface GaleApi {
   experts: {
     nextName(rootId: string): Promise<string>
-    save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null, createRootId?: string): Promise<AppConfigSnapshot>
-    delete(id: string): Promise<AppConfigSnapshot>
-    move(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
+    save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null, createSource?: import('./expertPackages').ExpertPackageSource): Promise<import('./expert').Expert>
+    delete(id: string, expected: import('./expert').Expert): Promise<void>
+    move(id: string, direction: -1 | 1): Promise<void>
     roots(): Promise<import('./expertPackages').ExpertRootSummary[]>
     addDirectory(): Promise<boolean>
     updateDirectory(id: string, update: import('./expertPackages').ExpertDirectoryUpdate): Promise<void>
-    import(rootId: string): Promise<AppConfigSnapshot | null>
+    import(source: import('./expertPackages').ExpertPackageSource): Promise<boolean>
     resources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
     listFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
@@ -801,8 +790,8 @@ export interface GaleApi {
     openSourceFolder(projectId: string, sourceFolder?: string): Promise<string>
     fromDroppedFiles(files: File[]): Promise<ProjectOperationResult<string[]>>
     chooseSourceFolders(multiple?: boolean): Promise<ProjectOperationResult<string[]>>
-    chooseSkillDirectories(): Promise<ProjectOperationResult<string[]>>
-    chooseToolDirectories(): Promise<ProjectOperationResult<string[]>>
+    chooseSkillDirectories(): Promise<ProjectOperationResult<import('@shared/resourceIdentity').ResourceDirectory[]>>
+    chooseToolDirectories(): Promise<ProjectOperationResult<import('@shared/resourceIdentity').ResourceDirectory[]>>
   }
   config: {
     get(): Promise<AppConfigSnapshot>
@@ -814,70 +803,68 @@ export interface GaleApi {
     addProviderModels(models: ProviderModelConfigSave[]): Promise<AppConfigSnapshot>
     deleteProviderModel(providerId: string, modelConfigId: string): Promise<AppConfigSnapshot>
     moveProviderModel(providerId: string, modelConfigId: string, direction: -1 | 1): Promise<AppConfigSnapshot>
-    saveCustomTool(tool: import('./customTools').CustomToolSave): Promise<AppConfigSnapshot>
-    deleteCustomTool(id: string): Promise<AppConfigSnapshot>
-    moveCustomTool(id: string, direction: -1 | 1): Promise<AppConfigSnapshot>
+    saveCustomTool(tool: import('./customTools').CustomToolSave): Promise<void>
+    deleteCustomTool(id: string, expected: Pick<import('./toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void>
+    moveCustomTool(id: string, direction: -1 | 1): Promise<void>
     listSubagentRoots(): Promise<import('./subagentPackages').SubagentRootSummary[]>
     nextSubagentName(rootId: string): Promise<string>
     addSubagentDirectory(): Promise<boolean>
     updateSubagentDirectory(id: string, update: import('./subagentPackages').SubagentDirectoryUpdate): Promise<void>
-    importSubagentPackage(rootId: string): Promise<AppConfigSnapshot | null>
+    importSubagentPackage(source: { id: string; path: string }): Promise<string[] | null>
     subagentResources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
     listSubagentFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readSubagentFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
     saveSubagentFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
-    saveSubagent(subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot>
-    deleteSubagent(index: number | string): Promise<AppConfigSnapshot>
-    moveSubagent(index: number | string, direction: -1 | 1): Promise<AppConfigSnapshot>
+    saveSubagent(subagent: SubagentConfigSave, expected: SubagentConfig | null, createSource?: { id: string; path: string }): Promise<SubagentConfig>
+    deleteSubagent(id: string, expected: SubagentConfig): Promise<void>
+    moveSubagent(index: number | string, direction: -1 | 1): Promise<SubagentConfig[]>
     getCachedModels(request: ModelListRequest): Promise<ModelListResponse | null>
     fetchModels(request: ModelListRequest): Promise<ModelListResponse>
     updateSettings(settings: AppSettingsUpdate): Promise<AppConfigSnapshot>
     updateProfile(profile: AppProfileUpdate): Promise<AppConfigSnapshot>
-    onChanged(listener: (config: AppConfigSnapshot) => void): () => void
+    onChanged(listener: (change: AppConfigChange) => void): () => void
     updateSpeechReply(settings: Partial<SpeechReplyConfig>): Promise<AppConfigSnapshot>
-    updateMcpServer(index: number, update: McpServerUpdate): Promise<AppConfigSnapshot>
-    saveMcpServer(server: McpServerConfigSave): Promise<AppConfigSnapshot>
-    deleteMcpServer(index: number): Promise<AppConfigSnapshot>
-    moveMcpServer(index: number, direction: -1 | 1): Promise<AppConfigSnapshot>
+    updateMcpServer(id: string, update: McpServerUpdate): Promise<McpServerConfigDetail>
+    saveMcpServer(server: McpServerConfigSave, expected: McpServerConfigDetail | null): Promise<McpServerConfigDetail>
+    deleteMcpServer(id: string, expected: McpServerConfigDetail): Promise<void>
+    moveMcpServer(id: string, direction: -1 | 1): Promise<string[]>
   }
   tools: {
     setEnabled(id: string, enabled: boolean): Promise<void>
     validateSchema(schema: unknown): Promise<void>
     get(input?: import('./toolPackages').ToolCatalogInput): Promise<import('./toolPackages').ToolSnapshot>
     refresh(): Promise<AppConfigSnapshot>
-    importDirectories(rootId: string): Promise<ToolImportResult>
+    importDirectories(rootId: string, expectedDirectory: string): Promise<ToolImportResult>
     addDirectory(): Promise<{ status: 'added' | 'cancelled' }>
-    updateDirectory(id: string, name: string): Promise<void>
+    updateDirectory(id: string, update: import('./resourceIdentity').ResourceDirectoryUpdate): Promise<void>
     removeDirectory(id: string): Promise<void>
     moveDirectory(id: string, direction: -1 | 1): Promise<void>
-    listFiles(id: string, relativePath?: string, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFileNode[]>
-    createFile(id: string, relativePath: string, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFilePreview>
-    fileExists(id: string, relativePath: string, toolDirectories?: string[]): Promise<boolean>
-    readFile(id: string, relativePath: string, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFilePreview>
-    saveFile(id: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate, toolDirectories?: string[]): Promise<import('./packageFiles').PackageFilePreview>
+    listFiles(id: string, relativePath?: string, toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): Promise<import('./packageFiles').PackageFileNode[]>
+    createFile(id: string, relativePath: string, expectedDirectory: string, toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): Promise<import('./packageFiles').PackageFilePreview>
+    fileExists(id: string, relativePath: string, toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): Promise<boolean>
+    readFile(id: string, relativePath: string, toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): Promise<import('./packageFiles').PackageFilePreview>
+    saveFile(id: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate, toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): Promise<import('./packageFiles').PackageFilePreview>
   }
   skills: {
     newDraft(rootId: string): Promise<import('./packageFiles').PackageFilePreview>
-    create(rootId: string, content: string): Promise<string>
+    create(rootId: string, content: string, expectedDirectory: string): Promise<string>
+    delete(skillId: string, expected: Pick<SkillSummary, 'dirPath' | 'linked' | 'linkTarget' | 'resolvedDirPath'> & { rootPath: string }): Promise<void>
     get(input?: SkillCatalogInput): Promise<SkillSnapshot>
     listFiles(projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]>
     readFile(projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview>
-    saveFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate): Promise<SkillFilePreview>
-    invoke(projectId: string | undefined, name: string, sourceAlias: string | undefined, args: string): Promise<SkillInvocationResult>
-    updateAvailability(projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<SkillSnapshot>
+    saveFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate & { rootPath: string }): Promise<SkillFilePreview>
+    invoke(projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult>
+    updateAvailability(projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<Required<SkillAvailabilityUpdate>>
     addDirectory(projectId?: string): Promise<SkillDirectoryAddResult>
-    importDirectories(rootId: string): Promise<SkillImportResult>
-    updateDirectory(projectId: string | undefined, rootId: string, update: SkillRootUpdate): Promise<SkillSnapshot>
-    removeDirectory(projectId: string | undefined, rootId: string): Promise<SkillSnapshot>
-    moveDirectory(projectId: string | undefined, rootId: string, direction: -1 | 1): Promise<SkillSnapshot>
+    importDirectories(rootId: string, expectedDirectory: string): Promise<SkillImportResult>
+    updateDirectory(rootId: string, update: SkillRootUpdate): Promise<import('./resourceIdentity').ResourceDirectory>
+    removeDirectory(rootId: string): Promise<void>
+    moveDirectory(rootId: string, direction: -1 | 1): Promise<import('./resourceIdentity').ResourceDirectory[]>
   }
   mcp: {
     status(): Promise<McpToolStatus | null>
     setRunning(id: string, running: boolean): Promise<McpToolStatus>
     setToolsEnabled(id: string, names: string[], enabled: boolean): Promise<McpToolStatus>
-    test(): Promise<McpToolStatus>
-    reloadServer(index: number): Promise<McpToolStatus>
-    reloadFailed(): Promise<McpMaintenanceResult>
     onStatus(listener: (status: McpToolStatus) => void): () => void
   }
   files: {
@@ -887,6 +874,7 @@ export interface GaleApi {
     releaseTemporaryAttachments(paths: string[]): Promise<void>
     retainTemporaryAttachment(path: string, projectId: string): Promise<string>
     readAttachmentPreview(path: string, options?: AttachmentPreviewOptions): Promise<AttachmentPreview | null>
+    saveImage(dataUri: string): Promise<string | null>
     readFileIcon(path: string, size?: FileIconSize): Promise<FileIconImage | null>
     openDirectory(path: string): Promise<string>
     showItemInFolder(path: string): Promise<string>

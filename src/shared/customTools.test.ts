@@ -1,6 +1,6 @@
 import { selectedTools } from '../test/toolPackageFixture'
 import { describe, expect, it } from 'vitest'
-import { customToolDefaults, getCustomToolCommandFile, parseCustomToolCommand, parseCustomTools, serializeCustomTool, validateCustomTool, validateCustomTools } from './customTools'
+import { customToolDefaults, getCustomToolCommandFile, parseCustomToolCommand, parseCustomTools, parseToolManifest, serializeCustomTool, serializeToolManifest, validateCustomTool, validateCustomTools } from './customTools'
 import { defaultCapabilities, intersectCapabilities, resolveSkillSelection } from './agentCapabilities'
 import { maxCommandTimeoutSeconds } from './commandShell'
 
@@ -24,14 +24,22 @@ describe('custom tool definitions', () => {
     expect(parseCustomTools([serializeCustomTool({ ...definition, interactive: true })])[0].interactive).toBe(true)
     expect(() => validateCustomTool({ ...definition, interactive: 'true' })).toThrow('boolean')
   })
-  it.each(['read_file', 'start_subagent', 'load_expert', 'mcp_service_tool', 'shell_custom', 'fish', '9bad', 'space name'])('rejects reserved or invalid tool name %s', (name) => {
+  it('uses only the manifest name and ignores unrelated old identity fields without rewriting input', () => {
+    const raw = { ...serializeToolManifest(definition), id: 'old-internal-id' }
+    const before = structuredClone(raw)
+    expect(parseToolManifest(raw)).toEqual({ ...definition, id: definition.name })
+    expect(raw).toEqual(before)
+    expect(serializeToolManifest(definition)).not.toHaveProperty('id')
+    expect(serializeToolManifest({ ...definition, directory: '/tools/example' })).not.toHaveProperty('directory')
+  })
+  it.each(['read_file', 'start_subagent', 'load_expert', 'mcp_service_tool', 'shell_custom', 'fish', 'space name', '中文名称', 'CON'])('rejects reserved or invalid tool name %s', (name) => {
     expect(() => validateCustomTool({ ...definition, name })).toThrow()
   })
-  it('rejects malformed schemas, unresolved references, duplicate names and invalid timeouts', () => {
+  it('rejects malformed schemas, unresolved references, duplicate IDs and invalid timeouts', () => {
     for (const inputSchema of [{ type: 'array' }, { type: 'object', required: 'count' }, { type: 'object', properties: { value: { $ref: '#/missing' } } }]) {
       expect(() => validateCustomTool({ ...definition, inputSchema })).toThrow()
     }
-    expect(() => validateCustomTools([definition, { ...definition, id: 'another', name: 'SUBMIT_RESULT' }])).toThrow('unique')
+    expect(() => validateCustomTools([definition, { ...definition, id: 'other-source:submit_result', name: 'SUBMIT_RESULT' }])).toThrow('unique')
     for (const timeoutSeconds of [-1, maxCommandTimeoutSeconds + 1, 1.5, NaN, Infinity, '60', null]) expect(() => validateCustomTool({ ...definition, timeoutSeconds })).toThrow('Timeout')
   })
   it('defaults to no deadline and accepts explicit deadlines through the Shell timer limit', () => {

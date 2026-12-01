@@ -50,7 +50,7 @@ vi.mock('../config/appConfig', async importOriginal => ({ ...await importOrigina
 vi.mock('./conversationMemory', async importOriginal => ({ ...await importOriginal<typeof import('./conversationMemory')>(), buildMemoryRulesPrompt: memoryStoreMocks.buildMemoryRulesPrompt }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: languageStoreMocks.resolveConfiguredLanguage }))
 vi.mock('../toolsStore', async importOriginal => ({ ...await importOriginal<typeof import('../toolsStore')>(), listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })) }))
-beforeAll(async () => { testPaths.root = await realpath(await mkdtemp(join(tmpdir(), 'anas-native-capabilities-'))) })
+beforeAll(async () => { testPaths.root = await realpath(await mkdtemp(join(tmpdir(), 'anas-native-capabilities-'))); await (await import('../subagentPackages')).initializeSubagentPackages() })
 afterAll(async () => { await rm(testPaths.root, { recursive: true, force: true }) })
 const memories: Database.Database[] = []
 afterEach(() => { vi.restoreAllMocks(); for (const db of memories.splice(0)) db.close() })
@@ -79,11 +79,11 @@ describe('native capability snapshots', () => {
   })
   it.each([false, true])('freezes the child’s own expert catalog, retaining a saved legacy ceiling only when present (%s)', async legacy => {
     const snapshot = previewConfig()
-    snapshot.subagents.push({ ...snapshot.subagents[0], name: 'outside' })
+    snapshot.subagents.push({ ...snapshot.subagents[0], id: 'outside', name: 'outside' })
     snapshot.experts = [{ id: 'reader', name: 'reader', description: 'Frozen reader description', enabled: true,
-      capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], subagents: { mode: 'default', names: [] } } }]
+      capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], subagents: { mode: 'default', ids: [] } } }]
     const project = { ...defaultWorkspaceProject(), expert: { mode: 'off', ids: [] }, capabilities: { ...emptyExpertCapabilities(),
-      tools: ['list_directory'], subagents: { mode: 'custom', names: ['general-purpose'] } } }
+      tools: ['list_directory'], subagents: { mode: 'custom', ids: ['general-purpose'] } } }
     projectStoreMocks.getProject.mockResolvedValue(project)
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
     const database = openDatabase()
@@ -108,7 +108,7 @@ describe('native capability snapshots', () => {
       const configuration = structuredClone(resolved.mock.lastCall![0])
       expect(configuration.expert.map((item: { id: string }) => item.id)).toEqual(['reader'])
       expect(configuration.capabilities.tools).toEqual(['list_directory'])
-      expect(configuration.expert[0].configuration.capabilities.subagents.names).toEqual(['general-purpose'])
+      expect(configuration.expert[0].configuration.capabilities.subagents.ids).toEqual(['general-purpose'])
       expect(configuration.subagentLimit).toEqual(parentConfiguration.subagentLimit)
       // Changes to either selection or definition must not rewrite a paused task's frozen catalog.
       call.config.expert = { mode: 'off', ids: [] }
@@ -119,7 +119,7 @@ describe('native capability snapshots', () => {
       }, options)
       expect(resources.capabilities.tools).toEqual(legacy ? ['list_directory'] : expect.arrayContaining(['list_directory', 'read_file']))
       expect(resources.capabilities.tools).not.toContain('apply_patch')
-      expect(resources.capabilities.subagents.names).not.toContain('outside')
+      expect(resources.capabilities.subagents.ids).not.toContain('outside')
       expect(resources.requestSystemPrompt(resources.initialModel).text).toContain('Frozen reader description')
       expect(resources.requestSystemPrompt(resources.initialModel).text).not.toContain('Changed description')
     } finally { database.close() }
@@ -151,7 +151,7 @@ describe('native capability snapshots', () => {
   it.each([false, true])('keeps default selections stable when resuming a run (child %s)', async (child) => {
     const snapshot = previewConfig()
     const base = snapshot.subagents[0]
-    snapshot.subagents = [base, { ...base, name: 'reviewer', enabled: false }]
+    snapshot.subagents = [base, { ...base, id: 'reviewer', name: 'reviewer', enabled: false }]
     vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
     projectStoreMocks.getProject.mockResolvedValue(defaultWorkspaceProject())
@@ -165,7 +165,7 @@ describe('native capability snapshots', () => {
     }) : undefined
     const tools = vi.spyOn(subagentTools, 'subagentToolDefinitions')
     const resolved = vi.fn()
-    const context = { requestId: call?.childRunId ?? parent.id, subagentCall: call, parentConfiguration: { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['general-purpose', 'reviewer'] } } } }
+    const context = { requestId: call?.childRunId ?? parent.id, subagentCall: call, parentConfiguration: { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, ids: ['general-purpose', 'reviewer'] } } } }
     try {
       const thread = call ? database.getThread(call.childThreadId)! : owner
       await prepareAgentRuntimeResources(thread, database.resources, await appConfigMocks.getAppConfigSnapshot(), { ...context, onConfigurationResolved: resolved }, {
@@ -179,20 +179,20 @@ describe('native capability snapshots', () => {
       })
       const start = tools.mock.results.at(-1)!.value.find((tool: { name: string }) => tool.name === 'start_subagent')
       expect(start).toBeUndefined()
-      expect(configuration!.capabilities.subagents.names).toEqual(['general-purpose'])
+      expect(configuration!.capabilities.subagents.ids).toEqual(['general-purpose'])
       await prepareAgentRuntimeResources(thread, database.resources, await appConfigMocks.getAppConfigSnapshot(), context, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
       })
       const nextStart = tools.mock.results.at(-1)!.value.find((tool: { name: string }) => tool.name === 'start_subagent')
-      expect(nextStart.description).toContain('- reviewer:')
-      expect(nextStart.description).not.toContain('- general-purpose:')
+      expect(nextStart.description).toContain('- reviewer (')
+      expect(nextStart.description).not.toContain('- general-purpose (')
     } finally { tools.mockRestore(); database.close() }
   })
 
   it.each((['default', 'custom', 'empty'] as const).flatMap(mode => [false, true].map(nested => ({ mode, nested }))))('intersects a child $mode selection with the root project range (nested $nested)', async ({ mode, nested }) => {
     const snapshot = previewConfig()
     const base = snapshot.subagents[0]
-    snapshot.subagents = [base, { ...base, name: 'reviewer', enabled: false }, { ...base, name: 'outside' }]
+    snapshot.subagents = [base, { ...base, id: 'reviewer', name: 'reviewer', enabled: false }, { ...base, id: 'outside', name: 'outside' }]
     vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
     const database = openDatabase()
@@ -201,23 +201,23 @@ describe('native capability snapshots', () => {
     const call = database.runs.createSubagentCall({
       id: '12929292-9292-8292-8292-929292929292', ownerThreadId: owner.id, parentThreadId: owner.id, parentRunId: parent.id,
       childThreadId: '13939393-9393-8393-8393-939393939393', childRunId: '14949494-9494-8494-9494-949494949494',
-      config: { ...base, capabilities: { ...base.capabilities, subagents: { mode: mode === 'default' ? 'default' : 'custom', names: mode === 'empty' ? [] : ['reviewer', 'outside'] } } },
+      config: { ...base, capabilities: { ...base.capabilities, subagents: { mode: mode === 'default' ? 'default' : 'custom', ids: mode === 'empty' ? [] : ['reviewer', 'outside'] } } },
       description: 'Delegate within the project.', childThread: { title: 'Child', projectId: owner.projectId }
     })
     const tools = vi.spyOn(subagentTools, 'subagentToolDefinitions')
     try {
       await prepareAgentRuntimeResources(database.getThread(call.childThreadId)!, database.resources, await appConfigMocks.getAppConfigSnapshot(), {
-        requestId: call.childRunId, subagentCall: call, parentConfiguration: { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom', names: nested ? ['general-purpose'] : ['general-purpose', 'reviewer'] } },
-          ...(nested ? { subagentSelectionLimit: { mode: 'custom' as const, names: ['general-purpose', 'reviewer'] } } : {}) }
+        requestId: call.childRunId, subagentCall: call, parentConfiguration: { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom', ids: nested ? ['general-purpose'] : ['general-purpose', 'reviewer'] } },
+          ...(nested ? { subagentSelectionLimit: { mode: 'custom' as const, ids: ['general-purpose', 'reviewer'] } } : {}) }
       }, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
       })
       const start = tools.mock.results.at(-1)!.value.find((tool: { name: string }) => tool.name === 'start_subagent')
       if (mode === 'empty' || mode === 'custom') expect(start).toBeUndefined()
       else {
-        expect(start.description).toContain(`- ${mode === 'default' ? 'general-purpose' : 'reviewer'}:`)
-        expect(start.description).not.toContain('- outside:')
-        expect(start.description).not.toContain(`- ${mode === 'default' ? 'reviewer' : 'general-purpose'}:`)
+        expect(start.description).toContain(`- ${mode === 'default' ? 'general-purpose' : 'reviewer'} (`)
+        expect(start.description).not.toContain('- outside (')
+        expect(start.description).not.toContain(`- ${mode === 'default' ? 'reviewer' : 'general-purpose'} (`)
       }
     } finally { tools.mockRestore(); database.close() }
   })
@@ -243,7 +243,7 @@ describe('native capability snapshots', () => {
 
   it.each([false, true])('freezes each run while keeping child capabilities independent of project customization (%s)', async (customized) => {
     const snapshot = previewConfig()
-    snapshot.subagents.push({ ...snapshot.subagents[0], name: 'reviewer', enabled: false })
+    snapshot.subagents.push({ ...snapshot.subagents[0], id: 'reviewer', name: 'reviewer', enabled: false })
     const project = { ...defaultWorkspaceProject(), compressionPrompt: 'Parent-only summary: {conversation}',
       capabilities: { ...structuredClone(defaultCapabilities), toolMode: customized ? 'selected' as const : 'all' as const, tools: customized ? ['read_file'] : [] } }
     projectStoreMocks.getProject.mockResolvedValue(project)
@@ -263,7 +263,7 @@ describe('native capability snapshots', () => {
       expect(configuration.capabilities).toMatchObject({ profile: true, workspace: true,
         toolMode: customized ? 'selected' : 'all', tools: customized ? ['read_file'] : [] })
       expect(configuration.subagentLimit).toBeUndefined()
-      expect(configuration.capabilities.subagents.names).toEqual(['general-purpose'])
+      expect(configuration.capabilities.subagents.ids).toEqual(['general-purpose'])
       const prompt = await prepareAgentSystemPrompt(owner, snapshot)
       expect(prompt.systemPrompt.sections.some(section => section.kind === 'workspace')).toBe(true)
       const call = database.runs.createSubagentCall({
@@ -337,7 +337,7 @@ describe('native capability snapshots', () => {
   it.each((['main', 'independent', 'restricted'] as const).flatMap((scope) => [false, true].map((parentCodingMode) => ({ scope, parentCodingMode }))))('enforces memory tool selection in $scope with parent coding mode $parentCodingMode', async ({ scope, parentCodingMode }) => {
     const project = { customTools: [], ...defaultWorkspaceProject(), codingMode: true, capabilities: { ...{
       ...structuredClone(defaultCapabilities), toolMode: 'except' as const, tools: ['save_to_memory', 'forget_memory']
-    }, subagents: { mode: 'custom' as const, names: ['general-purpose'] } } }
+    }, subagents: { mode: 'custom' as const, ids: ['general-purpose'] } } }
     projectStoreMocks.getProject.mockResolvedValue(project)
     memoryStoreMocks.buildMemoryRulesPrompt.mockResolvedValue('MEMORY RULES')
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(previewConfig())
@@ -354,12 +354,12 @@ describe('native capability snapshots', () => {
     try {
       await prepareAgentRuntimeResources(call ? database.getThread(call.childThreadId)! : owner, database.resources, await appConfigMocks.getAppConfigSnapshot(), {
         onConfigurationResolved: resolved,
-        requestId: call?.childRunId ?? parentRun.id, subagentCall: call, parentConfiguration: { customTools: [], codingMode: parentCodingMode, capabilities: { ...project.capabilities, subagents: { mode: 'custom', names: [] } }, ...(scope === 'restricted' ? { subagentLimit: { ...project.capabilities, customTools: selectedTools(), skills: resolveSkillSelection(project.capabilities.skills, []) } } : {}) }
+        requestId: call?.childRunId ?? parentRun.id, subagentCall: call, parentConfiguration: { customTools: [], codingMode: parentCodingMode, capabilities: { ...project.capabilities, subagents: { mode: 'custom', ids: [] } }, ...(scope === 'restricted' ? { subagentLimit: { ...project.capabilities, customTools: selectedTools(), skills: resolveSkillSelection(project.capabilities.skills, []) } } : {}) }
       }, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
       })
       expect(resolved.mock.lastCall![0].codingMode).toBe(scope === 'main' || parentCodingMode)
-      expect(resolved.mock.lastCall![0].capabilities.subagents).toEqual(scope === 'main' ? project.capabilities.subagents : { mode: 'custom', names: [] })
+      expect(resolved.mock.lastCall![0].capabilities.subagents).toEqual(scope === 'main' ? project.capabilities.subagents : { mode: 'custom', ids: [] })
       const actual = (await definitions.mock.results.at(-1)!.value).map((tool: { name: string }) => tool.name) as string[]
       expect(actual.filter((name) => ['read_memory', 'save_to_memory', 'forget_memory'].includes(name))).toEqual(
         []
@@ -390,7 +390,7 @@ describe('native capability snapshots', () => {
   it.each([false, true])('resolves same-name custom tools after the root identity ceiling (%s)', async restricted => {
     const snapshot = previewConfig()
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
-    const base = { ...customToolDefaults, name: 'read_complete', description: 'Read data.',
+    const base = { ...customToolDefaults, id: 'read_complete', name: 'read_complete', description: 'Read data.',
       inputSchema: { type: 'object', properties: {} }, command: 'node reader.cjs {{args}}' }
     const user = toolPackageFixture({ ...base, id: 'user:reader' })
     const project = { ...toolPackageFixture({ ...base, id: 'project:reader' }), source: 'project' as const, rootId: 'project', rootName: 'Project' }
@@ -424,13 +424,13 @@ describe('native capability snapshots', () => {
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const ownedTools = ['owner', 'other'].map(id => ({ ...toolPackageFixture({ ...customToolDefaults, id: `subagent:${id}:tool:query`, name: 'query', description: 'Private query', inputSchema: { type: 'object' } }), rootId: `subagent:${id}:tool`, source: 'subagent' as const }))
       const ownedSkills = ['owner', 'other'].map(id => ({ id: `subagent:${id}:skill:guide`, rootId: `subagent:${id}:skill`, name: 'guide', description: 'Private guide', source: 'subagent' as const,
-        rootName: id, shortcutAlias: id, linked: false, modelAvailable: true, userAvailable: false, dirPath: `/${id}/skills/guide`, relativePath: 'guide' }))
+        rootName: id,  linked: false, modelAvailable: true, userAvailable: false, dirPath: `/${id}/skills/guide`, relativePath: 'guide' }))
       vi.spyOn(toolsStore, 'listSubagentTools').mockImplementation(async ids => ownedTools.filter(tool => ids.some(id => tool.id.startsWith(`subagent:${id}:`))))
       vi.spyOn(skillsStore, 'listSubagentSkills').mockImplementation(async ids => ({ roots: [], skills: ownedSkills.filter(skill => ids.some(id => skill.id.startsWith(`subagent:${id}:`))) }))
       vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [], })
       vi.spyOn(skillsStore, 'buildSkillsPrompt').mockImplementation(async ({ agent }) => agent.kind === 'main' ? 'MAIN_SKILL_CATALOG' : `OWNED_SKILL_CATALOG_${agent.id}`)
       projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-        capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'default', names: [] },
+        capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'default', ids: [] },
           skills: { mode: 'custom', project: false, entries: ownedSkills.map(s => ({ id: s.id, model: true, shortcut: false })) },
           customTools: { mode: 'custom', project: false, entries: ownedTools.map(t => t.id) } } })
       const database = openDatabase()
@@ -472,13 +472,13 @@ describe('native capability snapshots', () => {
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(previewConfig())
     const catalog = vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [{
       id: 'current-project:search', rootId: 'current-project', name: 'search', description: 'Project skill',
-      source: 'project', rootName: 'Current project', shortcutAlias: 'project', linked: false,
+      source: 'project', rootName: 'Current project',  linked: false,
       modelAvailable: false, userAvailable: false, dirPath: '/project/search', relativePath: 'search'
     }] })
     const prompt = vi.spyOn(skillsStore, 'buildSkillsPrompt').mockResolvedValue('')
     const database = openDatabase()
     const owner = configuredThread(database, { title: 'Project skill rule' })
-    const parentRun = createRun(database, owner.id, 'project-skill-parent', 'Investigate')
+    const parentRun = createRun(database, owner.id, 'project:parent', 'Investigate')
     const call = database.runs.createSubagentCall({
       id: '15959595-9595-8595-8595-959595959595', ownerThreadId: owner.id, parentThreadId: owner.id, parentRunId: parentRun.id,
       childThreadId: '16969696-9696-8696-8696-969696969696', childRunId: '17979797-9797-8797-8797-979797979797',
@@ -499,7 +499,7 @@ describe('native capability snapshots', () => {
       const selection = resolved.mock.lastCall![0].capabilities.skills
       expect(selection).toMatchObject({ project: false, entries: [{ id: 'current-project:search', model: !restricted, shortcut: false }] })
       expect(catalog).toHaveBeenCalledWith({ projectId: owner.projectId, skillDirectories: [], expertSources: [] })
-      expect(prompt).toHaveBeenCalledWith({ agent: { kind: 'subagent', id: undefined }, projectId: owner.projectId, selection,
+      expect(prompt).toHaveBeenCalledWith({ agent: { kind: 'subagent', id: 'general-purpose' }, projectId: owner.projectId, selection,
         modelOrder: restricted ? [] : ['current-project:search'],
         pluginTools: resolved.mock.lastCall![0].capabilities.pluginTools, skillDirectories: [], expertSources: [] })
     } finally { database.close(); catalog.mockRestore(); prompt.mockRestore() }
@@ -512,7 +512,7 @@ describe('native capability snapshots', () => {
       manifest: parsePluginManifest({ version: 0, api_version: 2, id: 'example', name: 'Example', plugin_version: '1.0.0', skills: [{ id: 'guide', path: 'guide/SKILL.md' }] }) }])
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(settings)
     const catalog = vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [{
-      id: 'example:skill:guide', rootId: 'plugin:example', name: 'guide', description: 'Guide', source: 'plugin', rootName: 'Example', shortcutAlias: 'plugin:example',
+      id: 'example:skill:guide', rootId: 'plugin:example', name: 'guide', description: 'Guide', source: 'plugin', rootName: 'Example',
       linked: false, modelAvailable: true, userAvailable: true, dirPath: '/plugin/guide', relativePath: 'guide'
     }] })
     const prompt = vi.spyOn(skillsStore, 'buildSkillsPrompt').mockResolvedValue('')
@@ -580,7 +580,7 @@ describe('native capability snapshots', () => {
       await packages.writeSubagentPackages([...(await packages.readSubagentPackages(testPaths.root)), {
         id: original.id, name: original.name, description: original.description, enabled: true,
         system_prompt: original.systemPrompt, capabilities: serializeCapabilities(capabilities)
-      }], undefined, 'user')
+      }], undefined, { id: 'user', path: join(testPaths.root, 'subagents') })
       const owner = configuredThread(database)
       const parent = createRun(database, owner.id, 'frozen-skill-recovery-parent', 'Review')
       const call = database.runs.createSubagentCall({
@@ -589,7 +589,7 @@ describe('native capability snapshots', () => {
         config: original, description: 'Review', childThread: { title: 'Frozen child', projectId: owner.projectId }
       })
       const configuration = { codingMode: false, customTools: [], capabilities }
-      await packages.writeSubagentPackages((await packages.readSubagentPackages(testPaths.root)).filter(agent => agent.id !== original.id), undefined, 'user')
+      await packages.writeSubagentPackages((await packages.readSubagentPackages(testPaths.root)).filter(agent => agent.id !== original.id))
       const snapshot = { ...previewConfig(), subagents: [] }
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const resources = await prepareAgentRuntimeResources(database.getThread(call.childThreadId)!, database.resources, snapshot,
@@ -619,7 +619,7 @@ describe('native capability snapshots', () => {
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true, memory: false, toolMode: 'selected' as const, tools: ['read_file'], skills: { mode: 'custom' as const, project: false, entries: [] } },
       preset: undefined,
       builtIn: false,
-      name: 'reviewer',
+      id: 'reviewer', name: 'reviewer',
       description: 'Original reviewer definition.',
       systemPrompt: 'Use the original reviewer instructions.',
     }
@@ -640,6 +640,8 @@ describe('native capability snapshots', () => {
       systemPrompt: 'Changed live instructions.',
       capabilities: { ...original.capabilities, workspace: false, memory: true, tools: ['http_request'] }
     }
+    vi.spyOn(skillsStore, 'listSubagentSkills').mockResolvedValue({ roots: [], skills: [] })
+    vi.spyOn(toolsStore, 'listSubagentTools').mockResolvedValue([])
     const liveDefinitions = [
       [{ ...changed, enabled: false }],
       [],
@@ -700,7 +702,7 @@ describe('native capability snapshots', () => {
 
   it('binds MCP tools by per-server policy across catalog changes without affecting builtins', async () => {
     const snapshot = previewConfig()
-    snapshot.mcpServers = ['alpha', 'beta'].map((id, index) => ({ id, index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', timeoutMs: 1000, url: '' }))
+    snapshot.mcpServers = ['alpha', 'beta'].map((id, index) => ({ id, index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', httpHeaders: {}, url: '' }))
     vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
     const runtime = vi.spyOn(mcpRuntimeService, 'getCachedMcpRuntime')
@@ -716,7 +718,7 @@ describe('native capability snapshots', () => {
         runtime.mockResolvedValue({ tools: names.map(name => defineContentTool({ name, description: name, inputSchema: z.object({}), execute: async () => 'ok' })), loaded: [
           { id: 'alpha', index: 0, name: 'alpha', toolCount: alphaNames.length, toolNames: alphaNames },
           { id: 'beta', index: 1, name: 'beta', toolCount: 2, toolNames: ['beta_read', 'beta_new'] }
-        ], errors: [], ping: vi.fn(async () => {}), close: vi.fn(async () => {}) })
+        ], errors: [], close: vi.fn(async () => {}) })
         await prepareAgentRuntimeResources(thread, database.resources, await appConfigMocks.getAppConfigSnapshot(), { configuration: { customTools: [], codingMode: false, capabilities } }, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
       })

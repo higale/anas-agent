@@ -13,7 +13,7 @@ const subagents = [{
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true,
     memory: true, toolMode: 'all' as const, tools: [], skills: { mode: 'default' as const, project: false, entries: [] } },
   index: 0,
-  name: 'general-purpose',
+  id: 'general-purpose', name: 'general-purpose',
   enabled: true,
   preset: 'general-purpose' as const,
   builtIn: true,
@@ -163,13 +163,14 @@ describe('agent tool status', () => {
       {
         ...subagents[0],
         index: 1,
+        id: 'web-researcher',
         name: 'web-researcher',
         description: 'Research current information.'
       }
     ]).find((tool) => tool.name === 'start_subagent')
 
-    expect(start?.description).toContain('- general-purpose: General work.')
-    expect(start?.description).toContain('- web-researcher: Research current information.')
+    expect(start?.description).toContain('- general-purpose (general-purpose): General work.')
+    expect(start?.description).toContain('- web-researcher (web-researcher): Research current information.')
     const agent = start?.parameters.find((parameter) => parameter.name === 'agent')
     expect(JSON.stringify(agent)).toContain('general-purpose')
     expect(JSON.stringify(agent)).toContain('web-researcher')

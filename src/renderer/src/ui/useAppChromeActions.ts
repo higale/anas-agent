@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 import type { AppConfigSnapshot } from '@shared/types'
+import { mergeSavedSettings } from './appConfigState'
 
 interface UseAppChromeActionsArgs {
   onOpenHelp: () => Promise<void>
@@ -57,7 +58,7 @@ export function useAppChromeActions({
   async function toggleSidebar(): Promise<void> {
     try {
       const nextConfig = await window.gale.config.updateSettings({ sidebarVisible: !sidebarVisible })
-      setConfig(nextConfig)
+      setConfig(current => mergeSavedSettings(current, nextConfig, { sidebarVisible: !sidebarVisible }))
     } catch {
       setError(t('chat.failed_update_sidebar'))
     }

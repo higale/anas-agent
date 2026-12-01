@@ -7,6 +7,7 @@ interface CommitTextInputProps extends Omit<InputHTMLAttributes<HTMLInputElement
   onCommit: (value: string) => void | Promise<void>
   onDraftChange?: (value: string) => void
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
+  normalize?: (value: string) => string
   preserveDirtyDraft?: boolean
   type?: InputHTMLAttributes<HTMLInputElement>['type']
   value: string
@@ -25,6 +26,7 @@ export function CommitTextInput({
   onCommit,
   onDraftChange,
   onKeyDown,
+  normalize,
   preserveDirtyDraft = false,
   value,
   ...props
@@ -43,9 +45,14 @@ export function CommitTextInput({
   }, [preserveDirtyDraft, value])
 
   async function commit(): Promise<void> {
-    const next = draftRef.current
+    const next = normalize ? normalize(draftRef.current) : draftRef.current
+    if (next !== draftRef.current) {
+      draftRef.current = next
+      setDraft(next)
+      onDraftChange?.(next)
+    }
     const revertingPending = preserveDirtyDraft && [...pendingCommitsRef.current].some(commit => commit.value !== next)
-    if (next === value && !revertingPending) return
+    if (next === value && !revertingPending) { dirtyRef.current = false; return }
     const request = { value: next }
     pendingCommitsRef.current.add(request)
     try { await onCommit(next) }

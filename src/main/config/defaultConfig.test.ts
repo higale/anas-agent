@@ -72,7 +72,7 @@ describe('bundled configuration contract', () => {
     expect(parseCapabilities(researcher?.capabilities)).toMatchObject({
       workspace: false,
       memory: false,
-      subagents: { mode: 'off' as const, names: [] },
+      subagents: { mode: 'off' as const, ids: [] },
       planning: false,
       toolMode: 'selected',
       tools: ['run_shell', 'read_file', 'http_request']

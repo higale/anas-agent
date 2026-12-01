@@ -144,7 +144,7 @@ export interface AgentToolApproval {
 export interface AgentSkillInvocation {
   detail?: AgentActivityDetailReference
   name: string
-  sourceAlias?: string
+  sourceId?: string
   args: string
   promptText: string
 }

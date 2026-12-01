@@ -12,12 +12,33 @@ vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
 afterEach(() => vi.unstubAllGlobals())
 
 const names = ['mcp__alpha__lookup', 'mcp__alpha__read']
-const status: McpToolStatus = { checkedAt: '', servers: [{ id: 'alpha', index: 0, name: 'Alpha', type: 'http', state: 'stopped', toolCount: 2, toolNames: names }],
+const status: McpToolStatus = { servers: [{ id: 'alpha', index: 0, name: 'Alpha', type: 'http', state: 'stopped', toolCount: 2, toolNames: names }],
   loaded: [{ id: 'alpha', index: 0, name: 'Alpha', toolCount: 2, toolNames: names }], errors: [], tools: [], toolNames: names }
+
+it.each(['http', 'sse'] as const)('edits %s headers in the environment-style textarea without saving the placeholder', async type => {
+  const draft = { ...emptyMcpDraft(((key: string) => key) as Parameters<typeof emptyMcpDraft>[0]), type }
+  const onUpdateDraft = vi.fn()
+  const { rerender } = render(<McpEditor mcpDraft={draft} status={undefined} onFlushDraft={async () => 'alpha'}
+    onAutosizeInput={vi.fn()} onUpdateDraft={onUpdateDraft} />)
+  const input = screen.getByRole('textbox', { name: 'settings.mcp_headers' })
+  expect(input.tagName).toBe('TEXTAREA')
+  expect(input).toHaveValue('')
+  expect(input).toHaveAttribute('placeholder', 'Authorization=Bearer xxx')
+  fireEvent.focus(input)
+  fireEvent.blur(input)
+  expect(onUpdateDraft).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'Authorization=Basic token==\nX-Key=a=b' } })
+  fireEvent.blur(input)
+  expect(onUpdateDraft).toHaveBeenCalledExactlyOnceWith({ headersText: 'Authorization=Basic token==\nX-Key=a=b' })
+  rerender(<McpEditor mcpDraft={{ ...draft, type: 'stdio' }} status={undefined} onFlushDraft={async () => 'alpha'}
+    onAutosizeInput={vi.fn()} onUpdateDraft={onUpdateDraft} />)
+  expect(screen.queryByRole('textbox', { name: 'settings.mcp_headers' })).toBeNull()
+  expect(screen.getByRole('textbox', { name: 'settings.environment' }).tagName).toBe('TEXTAREA')
+})
 
 it('blocks enabling without a non-empty catalog while allowing discovery and turning an existing selection off', async () => {
   const draft = { ...emptyMcpDraft(((key: string) => key) as Parameters<typeof emptyMcpDraft>[0]), id: 'alpha', index: 0, command: 'node' }
-  const selectedServer = { ...buildMcpPayload(draft), index: 0, command: 'node', url: '', workingDir: '', apiKey: '' }
+  const selectedServer = { ...buildMcpPayload(draft), index: 0, command: 'node', url: '', workingDir: '', httpHeaders: {} }
   const setRunning = vi.fn(async () => status)
   vi.stubGlobal('gale', { mcp: { setRunning } })
   const props = { mcpDraft: draft, selectedServer, onFlushDraft: async () => 'alpha', onAutosizeInput: vi.fn(), onUpdateDraft: vi.fn() }

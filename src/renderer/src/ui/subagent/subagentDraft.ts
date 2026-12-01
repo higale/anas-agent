@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next'
 import { defaultSubagentConfig, subagentExpertSelection } from '@shared/subagentConfig'
-import { isAgentPackageName, nextAgentPackageName } from '@shared/agentPackageNames'
+import { nextAgentPackageName } from '@shared/agentPackageNames'
+import { isResourceId } from '@shared/resourceIdentity'
 import type {
   AppConfigSnapshot,
   SubagentConfig,
@@ -9,10 +10,11 @@ import type {
 
 export type SubagentDraft = Omit<SubagentConfig, 'index'> & {
   index?: number
+  originalId?: string
 }
 
 export function subagentToDraft(subagent: SubagentConfig): SubagentDraft {
-  return structuredClone(subagent)
+  return { ...structuredClone(subagent), originalId: subagent.id }
 }
 
 export function createSubagentDraft(
@@ -20,7 +22,8 @@ export function createSubagentDraft(
   t: TFunction
 ): SubagentDraft {
   return {
-    name: nextAgentPackageName(config?.subagents ?? [], 'custom-agent'),
+    id: nextAgentPackageName((config?.subagents ?? []).map(item => ({ name: item.id, directory: item.directory })), 'custom-agent'),
+    name: t('settings.subagent_new_name'),
     enabled: defaultSubagentConfig.enabled,
     expert: subagentExpertSelection(undefined),
     builtIn: false,
@@ -34,6 +37,7 @@ export function subagentSavePayload(draft: SubagentDraft): SubagentConfigSave {
   return {
     index: draft.index,
     id: draft.id,
+    originalId: draft.originalId,
     name: draft.name.trim(),
     enabled: draft.enabled,
     expert: subagentExpertSelection(draft.expert),
@@ -49,11 +53,11 @@ export function validateSubagentName(
   subagents: AppConfigSnapshot['subagents'] | undefined,
   t: TFunction
 ): string | undefined {
-  if (!isAgentPackageName(draft.name)) {
+  if (!isResourceId(draft.id) || !draft.name.trim() || draft.name.length > 100) {
     return t('settings.subagent_name_invalid')
   }
   if (subagents?.some((subagent) =>
-    subagent.index !== draft.index && subagent.name === draft.name
+    subagent.index !== draft.index && subagent.id.toLowerCase() === draft.id.toLowerCase()
   )) {
     return t('settings.subagent_name_duplicate')
   }

@@ -190,17 +190,29 @@ export function savePackageFile(directory: string, relativePath: string, update:
     const original = await check()
     const info = await stat(original.resolvedPath)
     const temporary = join(dirname(original.resolvedPath), `.${basename(original.path)}.${randomUUID()}.tmp`)
+    const data = Buffer.from(update.content, 'utf8')
     try {
       const handle = await open(temporary, 'wx', info.mode & 0o777)
       try {
-        await handle.writeFile(update.content, 'utf8')
+        await handle.writeFile(data)
         await handle.chmod(info.mode & 0o777)
         await handle.sync()
       } finally { await handle.close() }
-      await check()
+      const current = await check()
+      const saved: PackageFilePreview = {
+        ...current,
+        content: data.toString('utf8'),
+        size: data.length,
+        revision: createHash('sha256').update(data).digest('hex')
+      }
       await rename(temporary, original.resolvedPath)
-    } finally { await rm(temporary, { force: true }) }
-    return readPackageFile(directory, relativePath)
+      // Publication completes the save. A later read or cleanup must not turn it
+      // into a failed save or adopt an external edit as this write's revision.
+      return saved
+    } catch (reason) {
+      await rm(temporary, { force: true })
+      throw reason
+    }
   })
   saveTail = operation.catch(() => undefined)
   return operation

@@ -27,6 +27,7 @@ export const contentServices: ContentServices = {
     openExternalUrl: url => ipcRenderer.invoke('app:openExternalUrl', url)
   },
   files: {
+    saveImage: dataUri => ipcRenderer.invoke('files:saveImage', dataUri),
     readAttachmentPreview: (path, options) => ipcRenderer.invoke('files:readAttachmentPreview', path, options),
     showItemInFolder: path => ipcRenderer.invoke('files:showItemInFolder', path),
     readFileIcon: (path, size) => ipcRenderer.invoke('files:readFileIcon', path, size)

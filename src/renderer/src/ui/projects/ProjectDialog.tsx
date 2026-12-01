@@ -1,9 +1,10 @@
+import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectory } from '@shared/resourceIdentity'
 import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
 import { expertSelection } from '@shared/expert'
 import * as Tabs from '@radix-ui/react-tabs'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Folder, FolderPlus, Plus, Save, X } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { DragEvent, FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -35,6 +36,7 @@ import { ProjectPromptPreviews } from './ProjectPromptPreviews'
 import { compressionPromptError, COMPRESSION_PROMPT_MAX_LENGTH, summaryPromptForLanguage } from '@shared/summaryPrompt'
 import { getLanguageOptions, resolveLanguagePreference } from '../../i18n'
 import type { ToolSnapshot } from '@shared/toolPackages'
+import { useResourceCatalog } from '../useResourceCatalog'
 
 interface ProjectDialogProps {
   open: boolean
@@ -55,11 +57,10 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const [iconData, setIconData] = useState<string>()
   const [iconEmoji, setIconEmoji] = useState<string>()
   const [iconColor, setIconColor] = useState<ProjectIconColor>()
-  const [projectTools, setProjectTools] = useState<ToolSnapshot>()
   const [sourceFolders, setSourceFolders] = useState<string[]>([])
   const [defaultDirectory, setDefaultDirectory] = useState('')
-  const [skillDirectories, setSkillDirectories] = useState<string[]>([])
-  const [toolDirectories, setToolDirectories] = useState<string[]>([])
+  const [skillDirectories, setSkillDirectories] = useState<ResourceDirectory[]>([])
+  const [toolDirectories, setToolDirectories] = useState<ResourceDirectory[]>([])
   const [choosingTools, setChoosingTools] = useState(false)
   const [choosingSkills, setChoosingSkills] = useState(false)
   const [prompt, setPrompt] = useState('')
@@ -68,7 +69,6 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const compressionError = compressionPromptError(compressionPrompt)
   const [codingMode, setCodingMode] = useState(defaultProjectSettings.codingMode)
   const [capabilities, setCapabilities] = useState(() => structuredClone(defaultCapabilities))
-  const [skills, setSkills] = useState<SkillSnapshot>()
   const [mcpStatus, setMcpStatus] = useState<McpToolStatus>()
   const [runtimeToolStatus, setRuntimeToolStatus] = useState<RuntimeToolStatus>()
   const [accessMode, setAccessMode] = useState<AgentAccessMode>('smart_approval')
@@ -79,6 +79,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const [dragActive, setDragActive] = useState(false)
   const nameInputRef = useRef<HTMLInputElement | null>(null)
   const dragDepthRef = useRef(0)
+  const sessionRef = useRef(0)
   const editing = Boolean(project)
   const defaultWorkspace = project ? isDefaultWorkspaceProject(project) : false
   const selection = projectDraftModelSelection(config?.providers, { modelConfigId, modelParameterPresetId })
@@ -97,6 +98,16 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
         prompt, codingMode, ...(accessMode !== 'smart_approval' ? { accessMode } : {}), ...(compressionPrompt.trim() ? { compressionPrompt } : {}) }
   }, [expert, accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconEmoji, modelConfigId,
     modelParameterPresetId, name, prompt, sourceFolders, skillDirectories, toolDirectories])
+
+  useLayoutEffect(() => {
+    sessionRef.current += 1
+    return () => { sessionRef.current += 1 }
+  }, [open, project])
+
+  function closeSession(): void {
+    sessionRef.current += 1
+    onClose()
+  }
 
   useEffect(() => {
     if (!open) return
@@ -119,6 +130,9 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     setCompressionPrompt(project ? project.compressionPrompt ?? '' : '')
     setPromptTab('project')
     setBusy(false)
+    setChoosingSkills(false)
+    setChoosingTools(false)
+    setIconPending(false)
     dragDepthRef.current = 0
     setDragActive(false)
   }, [open, project])
@@ -161,23 +175,15 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     return () => { disposed = true; unsubscribe() }
   }, [open, project?.id, t])
 
-  useEffect(() => {
-    if (!open) return
-    let disposed = false
-    setSkills(undefined)
-    void window.gale.skills.get({ projectId: project?.id, skillDirectories })
-      .then((snapshot) => { if (!disposed) setSkills(snapshot) })
-      .catch((reason) => { if (!disposed) notice.error(t('chat.failed_load_app'), { description: projectErrorDescription(reason, t) }) })
-    return () => { disposed = true }
-  }, [open, project?.id, skillDirectories, t])
-  useEffect(() => {
-    let cancelled = false
-    setProjectTools(undefined)
-    if (open) void window.gale.tools.get({ projectId: project?.id, toolDirectories }).then(snapshot => {
-      if (!cancelled) setProjectTools(snapshot)
-    }).catch(error => { if (!cancelled) notice.error(t('custom_tools.update_failed'), { description: String(error) }) })
-    return () => { cancelled = true }
-  }, [open, project?.id, toolDirectories, config?.customTools, t])
+  const catalogScope = open ? project?.id ?? 'new-project' : ''
+  const skillCatalog = useResourceCatalog<SkillSnapshot>(catalogScope, JSON.stringify(skillDirectories),
+    () => window.gale.skills.get({ projectId: project?.id, skillDirectories }),
+    reason => notice.error(t('chat.failed_load_app'), { description: projectErrorDescription(reason, t) }))
+  const toolCatalog = useResourceCatalog<ToolSnapshot>(catalogScope, JSON.stringify([toolDirectories, config?.customTools]),
+    () => window.gale.tools.get({ projectId: project?.id, toolDirectories }),
+    reason => notice.error(t('custom_tools.update_failed'), { description: String(reason) }))
+  const skills = skillCatalog.value, projectTools = toolCatalog.value
+  const catalogPending = Boolean((skills && skillCatalog.stale) || (projectTools && toolCatalog.stale))
 
 
   function appendSourceFolders(folders: string[]): void {
@@ -189,24 +195,32 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   }
 
   async function chooseDirectories(kind: 'skill' | 'tool'): Promise<void> {
+    const session = sessionRef.current
     const setChoosing = kind === 'skill' ? setChoosingSkills : setChoosingTools
     const setDirectories = kind === 'skill' ? setSkillDirectories : setToolDirectories
     setChoosing(true)
     try {
-      const selected = unwrapProjectResult(await (kind === 'skill'
-        ? window.gale.projects.chooseSkillDirectories() : window.gale.projects.chooseToolDirectories()))
-      if (selected.length) setDirectories(current => [...new Set([...current, ...selected])])
+      const result = await (kind === 'skill'
+        ? window.gale.projects.chooseSkillDirectories() : window.gale.projects.chooseToolDirectories())
+      if (session !== sessionRef.current) return
+      const selected = unwrapProjectResult(result)
+      if (selected.length) setDirectories(current => mergeResourceDirectories(current, selected))
     } catch (reason) {
+      if (session !== sessionRef.current) return
       notice.error(t(`project.failed_choose_${kind}_directories`), { description: projectErrorDescription(reason, t) })
-    } finally { setChoosing(false) }
+    } finally { if (session === sessionRef.current) setChoosing(false) }
   }
 
   async function chooseSourceFolders(): Promise<void> {
+    const session = sessionRef.current
     try {
-      const selected = unwrapProjectResult(await window.gale.projects.chooseSourceFolders())
+      const result = await window.gale.projects.chooseSourceFolders()
+      if (session !== sessionRef.current) return
+      const selected = unwrapProjectResult(result)
       if (selected.length === 0) return
       appendSourceFolders(selected)
     } catch (reason) {
+      if (session !== sessionRef.current) return
       notice.error(t('project.failed_choose_folders'), { description: projectErrorDescription(reason, t) })
     }
   }
@@ -240,10 +254,14 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     if (busy) return
     const droppedFiles = Array.from(event.dataTransfer.files)
     if (droppedFiles.length === 0) return
+    const session = sessionRef.current
     try {
-      const selected = unwrapProjectResult(await window.gale.projects.fromDroppedFiles(droppedFiles))
+      const result = await window.gale.projects.fromDroppedFiles(droppedFiles)
+      if (session !== sessionRef.current) return
+      const selected = unwrapProjectResult(result)
       appendSourceFolders(selected)
     } catch (reason) {
+      if (session !== sessionRef.current) return
       notice.error(t('project.failed_drop_folders'), { description: projectErrorDescription(reason, t) })
     }
   }
@@ -252,18 +270,20 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     event.preventDefault()
     if (compressionError || iconPending) return
     if (busy) return
+    const session = sessionRef.current
     setBusy(true)
     try {
       await onSave(draft)
-      onClose()
+      if (session === sessionRef.current) closeSession()
     } catch (reason) {
+      if (session !== sessionRef.current) return
       notice.error(t(editing ? 'project.failed_update' : 'project.failed_create'), { description: projectErrorDescription(reason, t) })
       setBusy(false)
     }
   }
 
   return (
-    <Dialog.Root open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !busy) onClose() }}>
+    <Dialog.Root open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !busy) closeSession() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="ui-backdrop" />
         <Dialog.Content
@@ -450,19 +470,27 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
               </div>
               <section className="ui-dialog-pane ui-form-section" aria-label={t('settings.capabilities')}>
                 <h3 className="ui-dialog-title">{t('settings.capabilities')}</h3>
-                <CapabilityEditor customTools={projectTools?.tools} customToolRoots={projectTools?.roots} value={capabilities} skills={skills} mcpStatus={mcpStatus} mcpServers={config?.mcpServers} runtimeToolStatus={runtimeToolStatus} disabled={busy}
+                {(skillCatalog.failed || toolCatalog.failed) && <div role="alert" className="ui-row">
+                  <span>{t('chat.failed_load_app')}</span><button type="button" className="ui-button" onClick={() => {
+                    if (skillCatalog.failed) skillCatalog.retry()
+                    if (toolCatalog.failed) toolCatalog.retry()
+                  }}>{t('common.retry')}</button>
+                </div>}
+                <CapabilityEditor customTools={projectTools?.tools} customToolRoots={projectTools?.roots} value={capabilities} skills={skills} mcpStatus={mcpStatus} mcpServers={config?.mcpServers} runtimeToolStatus={runtimeToolStatus} disabled={busy} pending={catalogPending}
                   subagents={config?.subagents ?? []}
                   onChange={setCapabilities}
                   additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor entries={config?.experts ?? []} value={expert} disabled={busy} onChange={setExpert} /></div>}
                   projectTools={{
                     disabled: choosingTools,
                     onAddDirectories: () => void chooseDirectories('tool'),
-                    onRemoveDirectory: path => setToolDirectories(current => current.filter(directory => directory !== path))
+                    onUpdateDirectory: (path, update) => setToolDirectories(updateResourceDirectory(toolDirectories, path, update)),
+                    onRemoveDirectory: path => setToolDirectories(current => current.filter(directory => directory.path !== path))
                   }}
                   projectSkills={{
                     disabled: choosingSkills,
                     onAddDirectories: () => void chooseDirectories('skill'),
-                    onRemoveDirectory: path => setSkillDirectories(current => current.filter(directory => directory !== path))
+                    onUpdateDirectory: (path, update) => setSkillDirectories(updateResourceDirectory(skillDirectories, path, update)),
+                    onRemoveDirectory: path => setSkillDirectories(current => current.filter(directory => directory.path !== path))
                   }}
                   onSetAll={(capabilities, checked) => { setCapabilities(capabilities); setExpert(current => ({ ...current, mode: checked ? 'all' : 'off' })) }} />
               </section>

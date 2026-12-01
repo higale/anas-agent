@@ -1,23 +1,22 @@
+import { normalizeResourceDirectory, normalizeResourceDirectories, type ResourceDirectory } from '@shared/resourceIdentity'
 import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
 import { findSubagentPackage } from './subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
-import { listPackageFiles, readPackageFile, savePackageFile } from './packageFiles'
+import { listPackageFiles, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
 import { writeJsonFileAtomic } from './atomicJson'
 import { assertUserResourceDirectory, validateBundledDirectories } from './bundledDirectories'
-import { createHash, randomUUID } from 'node:crypto'
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises'
 import { shell } from 'electron'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
-import { isSameOrInsideDirectory } from './pathContainment'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isSameOrInsideDirectory, samePath } from './pathContainment'
 import { renameExclusive } from './renameExclusive'
 import { copyPackageContents } from './copyPackageContents'
 import { runtimeLog } from './runtimeLogger'
 import { inspectSkillText } from './skillDefinition'
-import { nextAvailableAgentPackageName, selectWritablePackageRoot } from './packageDirectory'
+import { nextAvailableAgentPackageName, selectWritablePackageRoot, renamePackageDirectory, assertPackageDirectoryAvailable } from './packageDirectory'
 import { pluginRuntime, pluginToolMapping } from './plugins/pluginRuntime'
 import { pluginToolId } from '@shared/pluginTools'
-import { SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_PATTERN } from '@shared/types'
 import type {
   SkillAvailabilityUpdate,
   SkillFileNode,
@@ -40,19 +39,14 @@ import {
   skillsConfigFileName
 } from './config/dataDir'
 import { getProject } from './projectStore'
-import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
+import { newResourceDirectoryId, parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
 import { parseCapabilities, resolveSkillSelection, defaultCapabilities, resolvePluginCapabilities, type SkillSelection } from '@shared/agentCapabilities'
 import { packageResourceEnabled } from '@shared/packageResourceSelection'
 import type { ExpertSkillSource } from '@shared/expert'
 import type { SkillCatalogInput } from '@shared/types'
 
 
-interface ExternalSkillDirectory {
-  id: string
-  name: string
-  shortcut_alias: string
-  path: string
-}
+type ExternalSkillDirectory = ResourceDirectory
 
 interface StoredAvailability {
   model_available: boolean
@@ -87,10 +81,9 @@ interface SkillDirectory {
 const maxPreviewBytes = 1024 * 1024
 const maxSkillDirectoriesPerRoot = 2048
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const reservedAliases = new Set(['system', 'user', 'project'])
 let initialization: Promise<void> | undefined
 let configMutationTail: Promise<void> = Promise.resolve()
-let skillImportTail: Promise<void> = Promise.resolve()
+let skillPackageMutationTail: Promise<void> = Promise.resolve()
 
 type SkillImportFailureCode = 'already_exists' | 'invalid_directory' | 'invalid_skill'
 
@@ -141,47 +134,16 @@ function externalPath(path: string): string {
   return resolve(expandHome(path))
 }
 
-function normalizeRootDisplayName(value: unknown): string {
-  const name = typeof value === 'string' ? value.trim() : ''
-  if (!name || name.length > SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH || /[\r\n\t]/.test(name)) {
-    throw new Error('Skill directory display name is invalid.')
-  }
-  return name
-}
-
-function normalizeShortcutAlias(value: unknown): string {
-  const alias = typeof value === 'string' ? value.trim() : ''
-  if (alias.length > SKILL_SHORTCUT_ALIAS_MAX_LENGTH || !SKILL_SHORTCUT_ALIAS_PATTERN.test(alias)) {
-    throw new Error('Skill directory shortcut alias is invalid.')
-  }
-  return alias
-}
-
-function normalizeExternalDirectory(value: unknown): ExternalSkillDirectory {
-  if (!isRecord(value)) throw new Error('External Skill directory must be an object.')
-  const id = typeof value.id === 'string' ? value.id.trim() : ''
-  const name = normalizeRootDisplayName(value.name)
-  const shortcutAlias = normalizeShortcutAlias(value.shortcut_alias)
-  const path = typeof value.path === 'string' ? value.path.trim() : ''
-  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id) || id === 'system' || id === 'user' || id.startsWith('project-') || !path) {
-    throw new Error('External Skill directory configuration is invalid.')
-  }
-  return { id, name, shortcut_alias: shortcutAlias, path }
-}
-
-export function normalizeSkillsConfig(value: unknown): SkillsConfigFile {
+export function normalizeSkillsConfig(value: unknown, stored = false): SkillsConfigFile {
   requireDataVersion(value, 0, 'Skills configuration')
   if (!isRecord(value) || !Array.isArray(value.external_directories) || !isRecord(value.availability)) {
     throw new Error('Skills configuration is invalid.')
   }
-  const directories = value.external_directories.map(normalizeExternalDirectory)
+  const directories = normalizeResourceDirectories(value.external_directories, stored)
   const ids = new Set<string>()
-  const aliases = new Set(reservedAliases)
   for (const directory of directories) {
     if (ids.has(directory.id)) throw new Error(`Duplicate external Skill directory ID: ${directory.id}`)
-    if (aliases.has(directory.shortcut_alias)) throw new Error(`Duplicate Skill shortcut alias: ${directory.shortcut_alias}`)
     ids.add(directory.id)
-    aliases.add(directory.shortcut_alias)
   }
   const availability: Record<string, StoredAvailability> = {}
   for (const [id, raw] of Object.entries(value.availability)) {
@@ -202,11 +164,11 @@ async function ensureSkillsConfig(): Promise<void> {
 
 async function readSkillsConfig(): Promise<SkillsConfigFile> {
   await initializeSkillsStore()
-  return normalizeSkillsConfig(JSON.parse(await readFile(getConfigFile(skillsConfigFileName), 'utf8')))
+  return normalizeSkillsConfig(JSON.parse(await readFile(getConfigFile(skillsConfigFileName), 'utf8')), true)
 }
 
 export async function validateSkillsConfigFile(path: string): Promise<void> {
-  normalizeSkillsConfig(JSON.parse(await readFile(path, 'utf8')))
+  normalizeSkillsConfig(JSON.parse(await readFile(path, 'utf8')), true)
 }
 
 async function writeSkillsConfig(config: SkillsConfigFile): Promise<void> {
@@ -219,6 +181,11 @@ function mutateSkillsConfig<T>(mutation: (config: SkillsConfigFile) => Promise<T
   return result
 }
 
+function mutateSkillPackages<T>(mutation: () => Promise<T>): Promise<T> {
+  const result = skillPackageMutationTail.then(mutation)
+  skillPackageMutationTail = result.then(() => undefined, () => undefined)
+  return result
+}
 
 export function toSkillImportError(reason: unknown): SkillImportError {
   if (reason instanceof SkillImportFailure) {
@@ -268,69 +235,25 @@ export async function validateRestoredSkillsDirectory(skillsDir: string, userRoo
   }
 }
 
-function slug(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'skills'
-}
-
-async function resolveSkillRoots(directories?: string[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
+async function resolveSkillRoots(directories?: ResourceDirectory[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
   const config = await readSkillsConfig()
   const roots: SkillRootSummary[] = [
-    { id: 'system', kind: 'system', name: 'System', shortcutAlias: 'system', path: getSystemSkillsDir(), removable: false, available: true },
-    { id: 'user', kind: 'user', name: 'User', shortcutAlias: 'user', path: getSkillsDir(), removable: false, available: true }
+    { id: 'system', kind: 'system', name: 'System', path: getSystemSkillsDir(), removable: false, available: true },
+    { id: 'user', kind: 'user', name: 'User', path: getSkillsDir(), removable: false, available: true },
+    ...parseResourceDirectories(directories).map(directory => ({ ...directory, id: `project:${directory.id}`, kind: 'project' as const, removable: true, available: true })),
+    ...config.external_directories.map(directory => ({ ...directory, kind: 'external' as const, path: externalPath(directory.path), removable: true, available: true }))
   ]
-  if (directories) {
-    const used = new Set([
-      ...roots.map((root) => root.shortcutAlias),
-      ...config.external_directories.map((directory) => directory.shortcut_alias)
-    ])
-    const projectRoots = [
-      ...parseResourceDirectories(directories).map(path => ({
-        id: `project-skill-${createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)}`,
-        path, name: defaultExternalDirectoryName(path), base: `project-${slug(defaultExternalDirectoryName(path))}`, removable: true
-      }))
-    ]
-    projectRoots.forEach(({ id, path, name, base, removable }) => {
-      let alias = base
-      let suffix = 2
-      while (used.has(alias)) alias = `${base}-${suffix++}`
-      used.add(alias)
-      roots.push({
-        id,
-        kind: 'project',
-        name,
-        shortcutAlias: alias,
-        path,
-        removable,
-        available: true
-      })
-    })
-  }
-  roots.push(...config.external_directories.map((directory) => ({
-    id: directory.id,
-    kind: 'external' as const,
-    name: directory.name,
-    shortcutAlias: directory.shortcut_alias,
-    path: externalPath(directory.path),
-    removable: true,
-    available: true
-  })))
   if (!Array.isArray(expertSources) || expertSources.length > 100) throw new Error('Invalid expert Skill sources.')
   const sourceIds = new Set<string>()
   for (const source of expertSources) {
-    if (!source || typeof source.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(source.id) || sourceIds.has(source.id)
-      || !Array.isArray(source.directories)) {
-      throw new Error('Invalid expert Skill source identity.')
-    }
+    if (!source || typeof source.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(source.id) || sourceIds.has(source.id)) throw new Error('Invalid expert Skill source identity.')
     sourceIds.add(source.id)
     if (source.packageDirectory !== undefined) {
-      const [path] = parseResourceDirectories([source.packageDirectory])
-      roots.push({ id: `expert:${source.id}:skill:package`, kind: 'expert', name: 'skills',
-        shortcutAlias: `expert-${source.id}`, path, removable: false, available: true })
+      if (!isAbsolute(source.packageDirectory)) throw new Error('Invalid expert package directory.')
+      roots.push({ id: `expert:${source.id}:skill:package`, kind: 'expert', name: 'skills', path: source.packageDirectory, removable: false, available: true })
     }
-    for (const path of parseResourceDirectories(source.directories)) {
-      const hash = createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)
-      roots.push({ id: `expert:${source.id}:skill:${hash}`, kind: 'expert', name: defaultExternalDirectoryName(path),
-        shortcutAlias: `expert-${source.id}-${hash}`, path, removable: true, available: true })
+    for (const directory of parseResourceDirectories(source.directories)) {
+      roots.push({ ...directory, id: `expert:${source.id}:skill:${directory.id}`, kind: 'expert', removable: true, available: true })
     }
   }
   return roots
@@ -355,7 +278,6 @@ function invalidSkill(root: SkillRootSummary, directory: SkillDirectory, issue: 
       relativePath: name,
       source: root.kind,
       rootName: root.name,
-      shortcutAlias: root.shortcutAlias,
       loadError: issue
     }
   }
@@ -388,6 +310,22 @@ async function skillDirectories(rootPath: string, userRoot: boolean): Promise<Sk
   return result
 }
 
+/** Match the declared Skill manifest even when its directory or file is linked. */
+export async function validateSkillManifestFileEdit(sourceDirectory: string, resolvedPath: string, content: string): Promise<void> {
+  const entries = await readdir(sourceDirectory, { withFileTypes: true }).catch(reason => {
+    if (['ENOENT', 'ENOTDIR'].includes((reason as NodeJS.ErrnoException).code ?? '')) return []
+    throw reason
+  })
+  const matches = (await Promise.all(entries.filter(entry => isVisibleSkillEntry(entry.name, false) && (entry.isDirectory() || entry.isSymbolicLink())).map(async entry => {
+    const manifest = await realpath(join(sourceDirectory, entry.name, 'SKILL.md')).catch(() => undefined)
+    return manifest && samePath(manifest, resolvedPath) ? entry.name : undefined
+  }))).filter((name): name is string => name !== undefined)
+  if (!matches.length) return
+  if (matches.length > 1) throw new Error('This manifest is shared by multiple Skill packages; remove the duplicate declaration before editing it.')
+  const parsed = inspectSkillText(content, matches[0])
+  if ('code' in parsed) throw new Error(`Invalid Skill: ${parsed.code}`)
+}
+
 async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declaredDirectories?: SkillDirectory[]): Promise<RootScan> {
   let directories = declaredDirectories
   const userSource = root.kind === 'user' || root.kind === 'external' || root.kind === 'project' || root.kind === 'expert'
@@ -395,6 +333,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
     if (userSource) await assertUserResourceDirectory(root.path)
     const info = await stat(root.path)
     if (!info.isDirectory()) return { root: { ...root, available: false, issue: 'not_directory' }, skills: [] }
+    root.resolvedPath = await realpath(root.path)
     directories ??= await skillDirectories(root.path, root.kind === 'user')
   } catch (reason) {
     const code = (reason as NodeJS.ErrnoException).code
@@ -444,7 +383,6 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
         relativePath: directory.name,
         source: root.kind,
         rootName: root.name,
-        shortcutAlias: root.shortcutAlias,
         ...(directory.requiredTools?.length ? { requiredTools: directory.requiredTools } : {})
       }
     })
@@ -466,7 +404,7 @@ async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins
       if ((!plugin.enabled && !includeDisabledPlugins) || plugin.error || !plugin.manifest?.skills?.length) continue
       const path = await store.packageDirectory(plugin.id)
       const root: SkillRootSummary = { id: `plugin:${plugin.id}`, kind: 'plugin', name: plugin.manifest.name,
-        shortcutAlias: `plugin:${plugin.id}`, path, removable: false, available: true }
+        path, removable: false, available: true }
       const scan = await scanRoot(root, config, plugin.manifest.skills.map(skill => ({
         id: `${plugin.id}:skill:${skill.id}`, name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false,
         requiredTools: skill.tools.map(id => pluginToolId(plugin.id, id))
@@ -513,7 +451,7 @@ function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = [])
       summary: {
         ...skill.summary,
         ...(!skill.summary.loadError && skill.summary.userAvailable
-          ? { shortcut: userWinner?.summary.id === skill.summary.id ? `/${skill.summary.name}` : `/${skill.summary.name}@${skill.summary.shortcutAlias}` }
+          ? { shortcut: userWinner?.summary.id === skill.summary.id ? `/${skill.summary.name}` : `/${skill.summary.name}@${skill.summary.rootId}` }
           : {}),
         ...(skill.summary.modelAvailable && modelWinner && modelWinner.summary.id !== skill.summary.id ? { modelShadowedBy: modelWinner.summary.rootName } : {}),
         ...(skill.summary.userAvailable && userWinner && userWinner.summary.id !== skill.summary.id ? { userShadowedBy: userWinner.summary.rootName } : {})
@@ -528,7 +466,7 @@ export async function listSubagentSkills(ids: readonly string[]): Promise<SkillS
   const scans: RootScan[] = []
   for (const id of [...new Set(ids)]) {
     const agent = await findSubagentPackage(id)
-    const root: SkillRootSummary = { id: subagentSkillRootId(id), kind: 'subagent', name: agent.name!, shortcutAlias: `agent-${id}`,
+    const root: SkillRootSummary = { id: subagentSkillRootId(id), kind: 'subagent', name: agent.name!,
       path: join(agent.directory!, 'skills'), removable: false, available: true }
     const scan = await scanRoot(root, { version: 0, external_directories: [], availability: {} })
     const selection = parseCapabilities(agent.capabilities).skills.package
@@ -559,7 +497,7 @@ async function loadCatalog({ agent, projectId, selection, modelOrder, pluginTool
     skillDirectories ??= project.skillDirectories ?? []
   }
   const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories, expertSources), readSkillsConfig()])
-  // A source owns its IDs, availability and explicit shortcut alias even when
+  // A source owns its IDs, availability and explicit shortcut namespace even when
   // another source points to the same directory. Resolve winners after selection.
   const scans = await Promise.all(roots.map(root => scanRoot(root, config)))
   scans.push(...await loadPluginSkills(config, includeDisabledPlugins))
@@ -619,19 +557,20 @@ export async function listSkillFiles(projectId: string | undefined, skillId: str
 
 export async function readSkillFile(projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> {
   const { summary } = await findSkill(projectId, skillId)
-  const preview = await readPackageFile(summary.dirPath, relativePath)
-  return { ...preview, skillId, editable: preview.editable && summary.source !== 'system' && summary.source !== 'plugin' }
+  const rootPath = await realpath(dirname(summary.dirPath))
+  const preview = await readPackageFile(join(rootPath, basename(summary.dirPath)), relativePath)
+  return { ...preview, skillId, rootPath, editable: preview.editable && summary.source !== 'system' && summary.source !== 'plugin' }
 }
 
-export async function updateSkillAvailability(projectId: string | undefined, skillId: string, update: SkillAvailabilityUpdate): Promise<SkillSnapshot> {
+export async function updateSkillAvailability(projectId: string | undefined, skillId: string, update: SkillAvailabilityUpdate): Promise<Required<SkillAvailabilityUpdate>> {
   const hasModelAvailable = typeof update?.modelAvailable === 'boolean'
   const hasUserAvailable = typeof update?.userAvailable === 'boolean'
   if (!hasModelAvailable && !hasUserAvailable) throw new Error('Skill availability update is empty or invalid.')
   if (update.modelAvailable !== undefined && !hasModelAvailable) throw new Error('Skill model availability is invalid.')
   if (update.userAvailable !== undefined && !hasUserAvailable) throw new Error('Skill user availability is invalid.')
-  const currentSkill = await findSkill(projectId, skillId)
-  if (currentSkill.summary.source === 'project') throw new Error('Select project skills in project capability settings.')
   return mutateSkillsConfig(async (config) => {
+    const currentSkill = await findSkill(projectId, skillId)
+    if (currentSkill.summary.source === 'project') throw new Error('Select project skills in project capability settings.')
     const configured = currentSkill.summary.configuredAvailability ?? currentSkill.summary
     const current = config.availability[skillId] ?? {
       model_available: configured.modelAvailable,
@@ -642,7 +581,7 @@ export async function updateSkillAvailability(projectId: string | undefined, ski
       user_available: update.userAvailable ?? current.user_available
     }
     await writeSkillsConfig(config)
-    return listSkillSnapshot({ projectId })
+    return { modelAvailable: config.availability[skillId].model_available, userAvailable: config.availability[skillId].user_available }
   })
 }
 
@@ -714,12 +653,15 @@ export async function newSkillDraft(rootId: string): Promise<import('@shared/pac
   return { name: 'SKILL.md', relativePath: 'SKILL.md', path: join(destination, name, 'SKILL.md'), resolvedPath: destination, kind: 'text', size: Buffer.byteLength(content), content, editable: true }
 }
 
-export function createSkillPackage(rootId: string, content: string): Promise<string> {
-  const result = skillImportTail.then(async () => {
+export function createSkillPackage(rootId: string, content: string, expectedDirectory: string): Promise<string> {
+  return mutateSkillPackages(async () => {
     if (typeof content !== 'string' || Buffer.byteLength(content) > maxPreviewBytes) throw new Error('Invalid Skill content.')
     const definition = inspectSkillText(content)
     if ('code' in definition) throw new SkillImportFailure('invalid_skill', `Invalid Skill definition: ${definition.code}`, undefined, definition)
     const destination = await skillCreationRoot(rootId)
+    if (typeof expectedDirectory !== 'string' || !isAbsolute(expectedDirectory) || !samePath(destination, expectedDirectory)) {
+      throw new Error('Skill directory changed since the draft was opened. Reopen the editor before creating the skill.')
+    }
     const identity = await importDirectoryIdentity(destination)
     if ((await readdir(destination)).filter(name => isVisibleSkillEntry(name, rootId === 'user')).length >= maxSkillDirectoriesPerRoot) throw new Error('Skill directory is full.')
     const name = definition.name
@@ -742,15 +684,16 @@ export function createSkillPackage(rootId: string, content: string): Promise<str
     }
     return `${rootId}:${name}`
   })
-  skillImportTail = result.then(() => undefined, () => undefined)
-  return result
 }
 
-async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], rootId: string): Promise<SkillImportBatch> {
+async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], rootId: string, expectedDirectory: string): Promise<SkillImportBatch> {
   if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.some(path => typeof path !== 'string' || !path.trim())) {
     throw new SkillImportFailure('invalid_directory', 'At least one Skill directory is required.')
   }
   const destination = await skillCreationRoot(rootId)
+  if (typeof expectedDirectory !== 'string' || !isAbsolute(expectedDirectory) || !samePath(destination, expectedDirectory)) {
+    throw new Error('Skill directory changed before import. Select it again before importing.')
+  }
   const destinationId = await importDirectoryIdentity(destination)
   const verifyRoot = async () => {
     await assertUserResourceDirectory(destination)
@@ -820,19 +763,27 @@ async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], r
   return result
 }
 
-export function importSkillDirectories(sourcePaths: readonly string[], rootId: string): Promise<SkillImportBatch> {
-  const result = skillImportTail.then(() => importSkillDirectoriesExclusive(sourcePaths, rootId))
-  skillImportTail = result.then(() => undefined, () => undefined)
-  return result
+export function importSkillDirectories(sourcePaths: readonly string[], rootId: string, expectedDirectory: string): Promise<SkillImportBatch> {
+  return mutateSkillPackages(() => importSkillDirectoriesExclusive(sourcePaths, rootId, expectedDirectory))
 }
 
-function uniqueAlias(config: SkillsConfigFile, name: string): string {
-  const used = new Set([...reservedAliases, ...config.external_directories.map((item) => item.shortcut_alias)])
-  const base = slug(name)
-  let candidate = base
-  let suffix = 2
-  while (used.has(candidate)) candidate = `${base}-${suffix++}`
-  return candidate
+export function deleteSkillPackage(skillId: string, expected: Pick<SkillSummary, 'dirPath' | 'linked' | 'linkTarget' | 'resolvedDirPath'> & { rootPath: string }): Promise<void> {
+  return mutateSkillPackages(() => mutateSkillsConfig(async config => {
+    const { summary } = await findSkill(undefined, skillId)
+    if (summary.source !== 'user' && summary.source !== 'external') throw new Error('Only user and added-directory skills can be deleted here.')
+    const parent = await realpath(dirname(summary.dirPath))
+    if (!expected || typeof expected.dirPath !== 'string' || !samePath(summary.dirPath, expected.dirPath)
+      || typeof expected.rootPath !== 'string' || !isAbsolute(expected.rootPath) || !samePath(parent, expected.rootPath)
+      || summary.linked !== expected.linked || summary.linkTarget !== expected.linkTarget
+      || (summary.resolvedDirPath && expected.resolvedDirPath ? !samePath(summary.resolvedDirPath, expected.resolvedDirPath)
+        : summary.resolvedDirPath !== expected.resolvedDirPath)) throw new Error('This skill changed before deletion. Select it again before deleting.')
+    const entry = join(parent, basename(summary.dirPath))
+    await assertUserResourceDirectory(entry)
+    // Trash the catalog entry itself so directory links never delete their targets.
+    await shell.trashItem(entry)
+    delete config.availability[skillId]
+    await writeSkillsConfig(config)
+  }))
 }
 
 function defaultExternalDirectoryName(path: string): string {
@@ -844,12 +795,12 @@ async function reservedSkillRootPaths(projectId?: string): Promise<string[]> {
   const paths = [getSkillsDir()]
   if (projectId) {
     const project = await getProject(projectId)
-    paths.push(...project.skillDirectories ?? [])
+    paths.push(...(project.skillDirectories ?? []).map(directory => directory.path))
   }
   return Promise.all(paths.map(async (path) => realpath(path).catch(() => resolve(path))))
 }
 
-export async function addExternalSkillDirectory(path: string, projectId?: string): Promise<SkillSnapshot> {
+export async function addExternalSkillDirectory(path: string, projectId?: string): Promise<ResourceDirectory> {
   const absolute = externalPath(path)
   const info = await stat(absolute)
   if (!info.isDirectory()) throw new Error('Selected Skill root is not a directory.')
@@ -865,40 +816,35 @@ export async function addExternalSkillDirectory(path: string, projectId?: string
       if (resolvedCandidate === canonical) throw new Error('Skill directory is already configured.')
     }
     const name = defaultExternalDirectoryName(absolute)
-    config.external_directories.push({ id: randomUUID(), name, shortcut_alias: uniqueAlias(config, name), path: absolute })
+    const directory = { id: newResourceDirectoryId(config.external_directories), name, path: absolute }
+    config.external_directories.push(directory)
     await writeSkillsConfig(config)
-    return listSkillSnapshot({ projectId })
+    return directory
   })
 }
 
-export async function removeExternalSkillDirectory(rootId: string, projectId?: string): Promise<SkillSnapshot> {
+export async function removeExternalSkillDirectory(rootId: string): Promise<void> {
   return mutateSkillsConfig(async (config) => {
     const index = config.external_directories.findIndex((directory) => directory.id === rootId)
     if (index < 0) throw new Error('External Skill directory was not found.')
     config.external_directories.splice(index, 1)
     for (const id of Object.keys(config.availability)) if (id.startsWith(`${rootId}:`)) delete config.availability[id]
     await writeSkillsConfig(config)
-    return listSkillSnapshot({ projectId })
   })
 }
 
-export async function updateExternalSkillDirectory(rootId: string, update: SkillRootUpdate, projectId?: string): Promise<SkillSnapshot> {
-  const name = normalizeRootDisplayName(update?.name)
-  const shortcutAlias = normalizeShortcutAlias(update?.shortcutAlias)
-  return mutateSkillsConfig(async (config) => {
-    const directory = config.external_directories.find((candidate) => candidate.id === rootId)
-    if (!directory) throw new Error('External Skill directory was not found.')
-    if (reservedAliases.has(shortcutAlias) || config.external_directories.some((candidate) => candidate.id !== rootId && candidate.shortcut_alias === shortcutAlias)) {
-      throw new Error('Skill directory shortcut alias is already in use.')
-    }
-    directory.name = name
-    directory.shortcut_alias = shortcutAlias
+export async function updateExternalSkillDirectory(rootId: string, update: SkillRootUpdate): Promise<ResourceDirectory> {
+  return mutateSkillsConfig(async config => {
+    const index = config.external_directories.findIndex(directory => directory.id === rootId)
+    if (index < 0) throw new Error('External Skill directory was not found.')
+    config.external_directories[index] = normalizeResourceDirectory({ ...config.external_directories[index], ...update })
+    normalizeResourceDirectories(config.external_directories)
     await writeSkillsConfig(config)
-    return listSkillSnapshot({ projectId })
+    return config.external_directories[index]
   })
 }
 
-export async function moveExternalSkillDirectory(rootId: string, direction: -1 | 1, projectId?: string): Promise<SkillSnapshot> {
+export async function moveExternalSkillDirectory(rootId: string, direction: -1 | 1): Promise<ResourceDirectory[]> {
   if (direction !== -1 && direction !== 1) throw new Error('Skill directory move direction is invalid.')
   return mutateSkillsConfig(async (config) => {
     const index = config.external_directories.findIndex((directory) => directory.id === rootId)
@@ -909,22 +855,22 @@ export async function moveExternalSkillDirectory(rootId: string, direction: -1 |
       config.external_directories.splice(nextIndex, 0, directory)
       await writeSkillsConfig(config)
     }
-    return listSkillSnapshot({ projectId })
+    return config.external_directories
   })
 }
 
-export async function buildUserSkillInvocation(projectId: string | undefined, name: string, sourceAlias: string | undefined, args: string): Promise<SkillInvocationResult> {
+export async function buildUserSkillInvocation(projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult> {
   const project = projectId ? await getProject(projectId) : undefined
   const capabilities = resolvePluginCapabilities(project ? project.capabilities : defaultCapabilities, await pluginRuntime().store.list())
   const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, selection: capabilities.skills })
   const named = catalog.skills.filter((skill) => !skill.summary.loadError && skill.summary.name.toLowerCase() === name.trim().toLowerCase())
   if (!named.length) return { handled: false, promptText: '', displayText: '' }
-  const command = `/${name}${sourceAlias ? `@${sourceAlias}` : ''}`
-  if (sourceAlias && !catalog.roots.some((root) => root.shortcutAlias === sourceAlias)) {
+  const command = `/${name}${sourceId ? `@${sourceId}` : ''}`
+  if (sourceId && !catalog.roots.some((root) => root.id === sourceId)) {
     return { handled: true, promptText: '', displayText: command, errorCode: 'source_not_found', errorName: name }
   }
-  const candidates = sourceAlias ? named.filter((skill) => skill.summary.shortcutAlias === sourceAlias) : named
-  if (sourceAlias && candidates.length === 0) {
+  const candidates = sourceId ? named.filter((skill) => skill.summary.rootId === sourceId) : named
+  if (sourceId && candidates.length === 0) {
     return { handled: true, promptText: '', displayText: command, errorCode: 'source_skill_not_found', errorName: name }
   }
   const skill = candidates.find((candidate) => candidate.summary.userAvailable)
@@ -982,17 +928,46 @@ export async function buildSkillsPrompt(request: SkillCatalogRequest): Promise<s
   ].join('\n')
 }
 
-export async function saveSkillFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('@shared/packageFiles').PackageFileUpdate): Promise<SkillFilePreview> {
-  const { summary } = await findSkill(projectId, skillId)
-  if (summary.source === 'system' || summary.source === 'plugin') throw new Error(`${summary.source === 'system' ? 'System' : 'Plugin'} skill files are read-only.`)
-  const definitionPath = await realpath(join(summary.dirPath, 'SKILL.md')).catch(reason => {
-    if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw reason
+export function saveSkillFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('@shared/packageFiles').PackageFileUpdate & { rootPath: string }): Promise<SkillFilePreview> {
+  return mutateSkillPackages(async () => {
+    const { summary } = await findSkill(projectId, skillId)
+    if (summary.source === 'system' || summary.source === 'plugin') throw new Error(`${summary.source === 'system' ? 'System' : 'Plugin'} skill files are read-only.`)
+    validatePackageFileUpdate(update)
+    const rootPath = await realpath(dirname(summary.dirPath))
+    if (typeof update.rootPath !== 'string' || !isAbsolute(update.rootPath) || !samePath(rootPath, update.rootPath)) throw new Error('Skill directory changed since editing began. Reopen the file before saving.')
+    const directory = join(rootPath, basename(summary.dirPath))
+    const definitionPath = await realpath(join(directory, 'SKILL.md')).catch(reason => {
+      if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw reason
+    })
+    if (definitionPath && update.resolvedPath === definitionPath) {
+      const parsed = inspectSkillText(update.content)
+      if ('code' in parsed) throw new Error(`Invalid Skill definition: ${parsed.code}`)
+      if (parsed.name !== summary.name) {
+        if (summary.source !== 'user' && summary.source !== 'external') throw new Error('Rename Skills in global Skill settings.')
+        const before = await readPackageFile(directory, relativePath)
+        if (before.relativePath !== 'SKILL.md') throw new Error('Rename the Skill by editing its SKILL.md file.')
+        if (!before.editable || before.revision !== update.revision || before.resolvedPath !== update.resolvedPath) throw new Error('The file changed outside the editor. Reload it before saving.')
+        const target = join(rootPath, parsed.name)
+        await assertUserResourceDirectory(directory)
+        await assertUserResourceDirectory(target)
+        await assertPackageDirectoryAvailable(directory, target)
+        return (async () => {
+          if (!samePath(await skillCreationRoot(summary.rootId), rootPath)) throw new Error('Skill directory changed; refresh before saving.')
+          const nextId = `${summary.rootId}:${parsed.name}`
+          const canonicalDirectory = await realpath(directory)
+          const canonicalTarget = summary.linked ? canonicalDirectory : target
+          const expectedPath = isSameOrInsideDirectory(canonicalDirectory, before.resolvedPath)
+            ? join(canonicalTarget, relative(canonicalDirectory, before.resolvedPath)) : before.resolvedPath
+          let saved: import('@shared/packageFiles').PackageFilePreview | undefined
+          await renamePackageDirectory(directory, target, async () => {
+            if (!samePath(await skillCreationRoot(summary.rootId), rootPath)) throw new Error('Skill directory changed during renaming.')
+            saved = await savePackageFile(target, 'SKILL.md', { ...update, resolvedPath: expectedPath })
+          })
+          return { ...saved!, skillId: nextId, rootPath, editable: true }
+        })()
+      }
+    }
+    return { ...await savePackageFile(directory, relativePath, update), skillId, rootPath, editable: true }
   })
-  if (definitionPath && update?.resolvedPath === definitionPath) {
-    if (typeof update.content !== 'string' || Buffer.byteLength(update.content) > maxPreviewBytes) throw new Error('Invalid Skill content.')
-    const parsed = inspectSkillText(update.content, summary.name)
-    if ('code' in parsed) throw new Error(`Invalid Skill definition: ${parsed.code}`)
-  }
-  return { ...await savePackageFile(summary.dirPath, relativePath, update), skillId, editable: true }
 }

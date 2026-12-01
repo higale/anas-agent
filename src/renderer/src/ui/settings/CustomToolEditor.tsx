@@ -15,17 +15,19 @@ import { ToolParameters } from './ToolParameters'
 
 const exampleSchema = { type: 'object', properties: { title: { type: 'string', minLength: 1 } }, required: ['title'], additionalProperties: false }
 export type CustomToolEditorSection = 'information' | 'parameters'
+type CustomToolDraft = Omit<CustomToolSave, 'expected' | 'rootId'>
 
 export function CustomToolEditor({ tool, initialSection = 'information', onClose, onSave }: {
   tool?: CustomToolDefinition
   initialSection?: CustomToolEditorSection
   onClose(): void
-  onSave(tool: CustomToolSave): Promise<void>
+  onSave(tool: CustomToolDraft): Promise<void>
 }) {
   const { t } = useTranslation()
   const commandId = useId()
   const timeoutId = useId()
-  const [initial] = useState<CustomToolSave>(() => tool ?? {
+  const [initial] = useState<CustomToolDraft>(() => tool ? { name: tool.name, description: tool.description, command: tool.command,
+    inputSchema: tool.inputSchema, timeoutSeconds: tool.timeoutSeconds, interactive: tool.interactive, originalId: tool.id } : {
     ...customToolDefaults, name: '', description: '', inputSchema: exampleSchema
   })
   const [draft, setDraft] = useState(initial)
@@ -41,7 +43,7 @@ export function CustomToolEditor({ tool, initialSection = 'information', onClose
   const pending = busy || parameterBusy
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || schema !== JSON.stringify(initial.inputSchema, null, 2)
     || Number(timeoutDraft) !== initial.timeoutSeconds || parameterDirty
-  const update = (value: Partial<CustomToolSave>) => setDraft((current) => ({ ...current, ...value }))
+  const update = (value: Partial<CustomToolDraft>) => setDraft((current) => ({ ...current, ...value }))
   function close() {
     if (pending) return
     if (dirty) setDiscard(true)

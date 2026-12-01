@@ -5,7 +5,7 @@ import { setAllCustomTools, type ToolRoot } from '@shared/toolPackages'
 import { SubagentSelectionEditor, type SubagentSelectionProps } from './SubagentSelectionEditor'
 import { PackageCapabilityPanel } from './PackageCapabilityPanel'
 import { packageResourceKey } from '@shared/packageResourceSelection'
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Trash2 } from 'lucide-react'
 import { builtinToolCatalog, runtimeToolSelectionId } from '@shared/toolRegistry'
@@ -21,6 +21,7 @@ import { ProjectDirectoryAddButton } from './projects/ProjectResourceGroup'
 import { ProjectSkillGroup } from './projects/ProjectSkillGroup'
 import { CapabilityResourceGroup } from './CapabilityResourceGroup'
 import { CustomToolSelectionEditor } from './CustomToolSelectionEditor'
+import { useResourceCatalog } from './useResourceCatalog'
 
 const capabilityGroupOrder = [
   'profile', 'environment', 'workspace', 'applicationEnvironment',
@@ -40,7 +41,10 @@ interface Props {
   subagent?: boolean
   subagentId?: string
   expertId?: string
+  packageDirectory?: string
+  packageRevision?: string
   disabled?: boolean
+  pending?: boolean
   additionalSections?: ReactNode
   projectSkills?: ProjectDirectoryControls
   expertSkills?: ProjectDirectoryControls
@@ -50,23 +54,15 @@ interface Props {
   onSetAll?(capabilities: AgentCapabilities, checked: boolean): void
 }
 
-export function CapabilityEditor({ customTools = [], customToolRoots, value: storedValue, skills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, disabled = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
+export function CapabilityEditor({ customTools = [], customToolRoots, value: storedValue, skills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, disabled = false, pending = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
   const { t } = useTranslation()
-  const [packageCatalog, setPackageCatalog] = useState<{ key: string; resources?: Awaited<ReturnType<typeof window.gale.config.subagentResources>>; error?: string }>()
   const packageIds = expertId ? `expert:${expertId}` : subagent && subagentId ? `agent:${subagentId}` : ''
-  useEffect(() => {
-    let active = true
-    if (!packageIds) return
-    const request = expertId ? window.gale.experts.resources(expertId) : window.gale.config.subagentResources(subagentId!)
-    request
-      .then(resources => { if (active) setPackageCatalog({ key: packageIds, resources }) })
-      .catch(reason => { if (active) setPackageCatalog({ key: packageIds, error: String(reason) }) })
-    return () => { active = false }
-  }, [packageIds, subagent, subagentId, expertId])
-  const catalog = packageIds && packageCatalog?.key === packageIds ? packageCatalog : undefined
-  const packageError = catalog?.error
-  const ownResources = catalog?.resources
+  const packageScope = packageIds ? JSON.stringify([packageIds, packageDirectory]) : ''
+  const packageCatalog = useResourceCatalog(packageScope, packageRevision ?? '',
+    () => expertId ? window.gale.experts.resources(expertId) : window.gale.config.subagentResources(subagentId!))
+  const ownResources = packageCatalog.value
   const packageSelectionPending = Boolean(packageIds && !ownResources)
+  const interactionPending = pending || Boolean(ownResources && packageCatalog.stale)
   const skillDirectories = projectSkills ?? expertSkills
   const skillDirectorySource = expertSkills ? 'expert' : 'project'
   const skillSelectionPending = Boolean(skillDirectories && !skills)
@@ -80,6 +76,7 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
   const configuredIds = new Set(servers.keys())
   const value = removeEmptyMissingMcpSelections(normalizeCapabilityChoices(storedValue), configuredIds)
   function onChange(next: AgentCapabilities): void {
+    if (interactionPending) return
     onValueChange(removeEmptyMissingMcpSelections(normalizeCapabilityChoices(next), configuredIds))
   }
   for (const server of value.mcp.servers) {
@@ -183,6 +180,7 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
     </div>
   }
   function setAll(checked: boolean) {
+    if (interactionPending) return
     const next: AgentCapabilities = { ...value,
       profile: checked, environment: checked, workspace: checked, memory: checked,
       applicationEnvironment: checked, backgroundTools: checked, planning: checked,
@@ -202,8 +200,12 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
     if (onSetAll) onSetAll(next, checked)
     else onChange(next)
   }
-  return (
-    <fieldset className="ui-page-section ui-surface-flat" aria-label={t('settings.capabilities')} disabled={disabled}>
+  return <>
+    {packageCatalog.failed && <div role="alert" className="ui-row">
+      <span className="ui-status-danger">{String(packageCatalog.error)}</span>
+      <button type="button" className="ui-button" onClick={packageCatalog.retry}>{t('common.retry')}</button>
+    </div>}
+    <fieldset className="ui-page-section ui-surface-flat" aria-label={t('settings.capabilities')} disabled={disabled} inert={interactionPending} aria-busy={interactionPending || undefined}>
       <div className="ui-capability-editor">
         <div className="ui-toolbar ui-toolbar-between">
           {subagent && <strong className="ui-section-title">{t('settings.capabilities')}</strong>}
@@ -211,7 +213,6 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
             <button type="button" className="ui-button ui-button-compact" disabled={packageSelectionPending} onClick={() => setAll(true)}>{t('settings.capabilities_enable_all')}</button>
             <button type="button" className="ui-button ui-button-compact" disabled={packageSelectionPending} onClick={() => setAll(false)}>{t('settings.capabilities_disable_all')}</button>
           </div>
-          {packageError && <p role="alert" className="ui-status-danger">{packageError}</p>}
         </div>
         <div className="ui-grid-auto">
           {orderedGroups.map((group) => {
@@ -241,7 +242,7 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
         {additionalSections}
         <CustomToolSelectionEditor value={value.customTools} tools={customTools} roots={customToolRoots} subagent={subagent}
           backgroundTools={value.backgroundTools} projectTools={projectTools} expertTools={expertTools}
-          selectionPending={Boolean(expertTools && !customToolRoots)} disabled={disabled} onChange={customTools => onChange({ ...value, customTools })} />
+          selectionPending={Boolean((projectTools || expertTools) && !customToolRoots)} disabled={disabled} onChange={customTools => onChange({ ...value, customTools })} />
         {mcpGroups.length > 0 && <div className="ui-form-section ui-form-section-divided">
           <CapabilitySection label={t('settings.capability_mcp')}
             mode={value.mcp.mode ?? (value.mcp.defaultMode === 'all' && !value.mcp.servers.length ? 'all' : 'custom')}
@@ -305,7 +306,7 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
                 {!skills && <small>{t('capabilities.loading')}</small>}
                 {skillDirectories && <ProjectSkillGroup source={skillDirectorySource} skills={skills} disabled={disabled || skillDirectories.disabled}
                   isAllSelected={isSkillGroupSelected} onSelectionChange={value.skills.mode === 'custom' ? setSkillsSelected : undefined} selectionDisabled={skillSelectionDisabled}
-                  onRemoveDirectory={skillDirectories.onRemoveDirectory}
+                  onUpdateDirectory={skillDirectories.onUpdateDirectory} onRemoveDirectory={skillDirectories.onRemoveDirectory}
                   renderSkill={skill => renderSkill({ ...skill, unavailable: Boolean(skill.loadError) })} />}
             </div>
           </CapabilitySection>
@@ -313,5 +314,5 @@ export function CapabilityEditor({ customTools = [], customToolRoots, value: sto
         {ownResources && <PackageCapabilityPanel resources={ownResources} value={value} onChange={onChange} />}
       </div>
     </fieldset>
-  )
+  </>
 }

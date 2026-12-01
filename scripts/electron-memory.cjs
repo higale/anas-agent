@@ -67,7 +67,7 @@ async function verifyBackgroundMemory(launch) {
       await api.config.updateSettings({ language: 'en', theme: 'dark' })
       const project = (await api.projects.list()).find(item => item.id === 'default-workspace')
       const updated = await api.projects.update(project.id, { ...project, sourceFolders: [workspace], codingMode: false, capabilities: { ...project.capabilities, memory: true, toolMode: 'selected', tools: [], planning: false,
-          subagents: { mode: 'off', names: [] }, backgroundTools: false, skills: { mode: 'off', project: false, entries: [] },
+          subagents: { mode: 'off', ids: [] }, backgroundTools: false, skills: { mode: 'off', project: false, entries: [] },
           mcp: { defaultMode: 'selected', servers: [] } } })
       if (updated.status !== 'ok') throw new Error(JSON.stringify(updated))
       let config = await api.config.saveModelProvider({ name: 'Memory fixture', protocol: 'openai_chat_completions',

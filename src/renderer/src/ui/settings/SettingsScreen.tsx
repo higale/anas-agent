@@ -1,5 +1,6 @@
+import type { ExpertSettingsState } from './useExpertSettingsState'
 import { ExpertSettings } from './ExpertSettings'
-import { useState, type DragEvent, type FormEvent, type RefObject } from 'react'
+import { useState, type Dispatch, type SetStateAction, type DragEvent, type FormEvent, type RefObject } from 'react'
 import { PanelLeftOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -15,6 +16,7 @@ import type {
   SkillRootSummary,
   SkillRootUpdate,
   SkillSnapshot,
+  SkillSummary,
   SpeechReplyConfig,
   StorageUsageValue
 } from '@shared/types'
@@ -32,7 +34,6 @@ import { SegmentedControl } from '../SegmentedControl'
 import { MemorySettings } from './MemorySettings'
 import { ModelPicker } from '../model/ModelPicker'
 import { PanelViewState } from '../agent/PanelViewState'
-import { formatDateTime } from '../formatDateTime'
 import { SkillsSettings } from './SkillsSettings'
 import type { SubagentDraft } from '../subagent/subagentDraft'
 import { SubagentSettings } from '../subagent/SubagentSettings'
@@ -45,7 +46,8 @@ interface SettingsScreenProps {
   plugins: PluginSummary[]
   pluginError?: string
   onRefreshPlugins(): Promise<void>
-  onConfigChange(config: AppConfigSnapshot): void
+  onConfigChange: Dispatch<SetStateAction<AppConfigSnapshot | undefined>>
+  expertState: ExpertSettingsState
   activeTab: SettingsTab
   onSelectTab(tab: SettingsTab): void
   avatar: AppAvatarImage | null
@@ -65,14 +67,19 @@ interface SettingsScreenProps {
   error?: string
   languageOptions: LanguagePackSummary[]
   mcpDraft: McpDraft
+  mcpDraftSession?: number
+  mcpPending?: boolean
+  onRefreshMcp?(): Promise<void>
   mcpListRef: RefObject<HTMLDivElement | null>
-  mcpReloadingFailed: boolean
   mcpRuntimeEnabled: boolean
   mcpStatus: McpToolStatus | undefined
   runtimeToolStatus: RuntimeToolStatus | undefined
   subagentDraft: SubagentDraft
+  subagentDraftSession: number
   subagentListRef: RefObject<HTMLDivElement | null>
   editingSubagentIndex?: number
+  subagentIdentityPending: boolean
+  subagentSourceRefreshPending: boolean
   modelCandidates: string[]
   modelDraft: ModelDraft
   modelListLoading: boolean
@@ -84,8 +91,8 @@ interface SettingsScreenProps {
   systemLanguage: string
   storageUsageLoading: boolean
   onAddMcpServer: () => void | Promise<void>
-  onRefreshSubagents: (importRootId?: string) => Promise<void>
-  onAddSubagent: (rootId: string) => void | Promise<void>
+  onRefreshSubagents: (importSource?: { id: string; path: string }) => Promise<void>
+  onAddSubagent: (source: { id: string; path: string }) => void | Promise<void>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
   onAvatarDragEnter: (event: DragEvent<HTMLButtonElement>) => void
   onAvatarDragLeave: (event: DragEvent<HTMLButtonElement>) => void
@@ -101,7 +108,7 @@ interface SettingsScreenProps {
   onDeleteModel: () => void | Promise<void>
   onDeleteProviderModel: () => boolean | void | Promise<boolean | void>
   onAddSkillDirectory: () => void | Promise<void>
-  onImportSkills: (rootId: string) => Promise<string | undefined>
+  onImportSkills: (rootId: string, expectedDirectory: string) => Promise<string | undefined>
   onEditMcpServer: (index: number) => void | Promise<void>
   onEditSubagent: (index: number) => void
   onEditModel: (index: number) => void | Promise<void>
@@ -118,7 +125,6 @@ interface SettingsScreenProps {
   onOpenRuntimeLogViewer: () => void | Promise<void>
   onRefreshModelCandidates: () => void | Promise<void>
   onRefreshModels: () => Promise<void>
-  onReloadFailedMcpServers: () => void | Promise<void>
   onRestoreDataDirectory: () => void | Promise<void>
   onSaveLanguage: (language: string) => void | Promise<void>
   onSaveProfile: (profile: AppProfileUpdate) => void | Promise<void>
@@ -129,6 +135,9 @@ interface SettingsScreenProps {
   onRefreshSkills: () => void | Promise<void>
   onUpdateSkillDirectory: (rootId: string, update: SkillRootUpdate) => void | Promise<void>
   onRemoveSkillDirectory: (root: SkillRootSummary) => void
+  onDeleteSkill: (skill: SkillSummary) => void
+  onSaveSkillFile: (preview: import('@shared/types').SkillFilePreview, update: import('@shared/packageFiles').PackageFileUpdate) => Promise<import('@shared/types').SkillFilePreview>
+  deletingSkill: boolean
   onToggleSidebar: () => void | Promise<void>
   onUpdateEnvDraft: (value: string) => void
   onFlushMcpDraft(): Promise<string>
@@ -146,6 +155,7 @@ function settingsSectionClass(activeTab: SettingsTab, tab: SettingsTab, extra = 
 export function SettingsScreen({
   plugins, pluginError, onRefreshPlugins,
   onConfigChange,
+  expertState,
   activeTab,
   avatar,
   avatarDragActive,
@@ -164,14 +174,19 @@ export function SettingsScreen({
   error,
   languageOptions,
   mcpDraft,
+  mcpDraftSession,
+  mcpPending,
+  onRefreshMcp,
   mcpListRef,
-  mcpReloadingFailed,
   mcpRuntimeEnabled,
   mcpStatus,
   runtimeToolStatus,
   subagentDraft,
+  subagentDraftSession,
   subagentListRef,
   editingSubagentIndex,
+  subagentIdentityPending,
+  subagentSourceRefreshPending,
   modelCandidates,
   modelDraft,
   modelListLoading,
@@ -217,7 +232,6 @@ export function SettingsScreen({
   onOpenRuntimeLogViewer,
   onRefreshModelCandidates,
   onRefreshModels,
-  onReloadFailedMcpServers,
   onRestoreDataDirectory,
   onSaveLanguage,
   onSaveProfile,
@@ -228,6 +242,9 @@ export function SettingsScreen({
   onRefreshSkills,
   onUpdateSkillDirectory,
   onRemoveSkillDirectory,
+  onDeleteSkill,
+  onSaveSkillFile,
+  deletingSkill,
   onToggleSidebar,
   onUpdateEnvDraft,
   onFlushMcpDraft,
@@ -245,9 +262,6 @@ export function SettingsScreen({
   const sectionClass = (tab: SettingsTab, extra = ''): string => settingsSectionClass(activeTab, tab, extra)
   const sidebarLabel = t('chat.show_sidebar')
   const activeTabDefinition = settingsTabs.find((tab) => tab.id === activeTab)
-  const pageDescription = activeTab === 'mcp' && mcpStatus
-    ? t('settings.mcp_status_summary', { servers: mcpStatus.servers.length, tools: mcpStatus.toolNames.length, checkedAt: formatDateTime(mcpStatus.checkedAt) })
-    : undefined
 
   return (
     <main className="workspace workspace-workbench settings-workspace ui-main" aria-label={t('settings.title')}>
@@ -266,10 +280,7 @@ export function SettingsScreen({
       </header>
       <div className="settings-content workspace-content-scroll ui-content ui-content-scroll ui-layer-content" ref={settingsContentRef}>
           <header className="settings-page-header">
-            <div className="ui-row ui-row-lg ui-row-baseline">
-              <h1 className="settings-page-title">{activeTabDefinition ? t(activeTabDefinition.labelKey) : ''}</h1>
-              {pageDescription && <div className="ui-field-hint">{pageDescription}</div>}
-            </div>
+            <h1 className="settings-page-title">{activeTabDefinition ? t(activeTabDefinition.labelKey) : ''}</h1>
             {activeTab === 'memory' && <div className="ui-toolbar">
               <SegmentedControl<'foreground' | 'background'> ariaLabel={t('settings.memory_mode')} disabled={!config}
                 value={config?.settings.memoryMode ?? 'background'} onChange={memoryMode => void onSaveSettings({ memoryMode })}
@@ -335,13 +346,16 @@ export function SettingsScreen({
               onUpdateEnvDraft={onUpdateEnvDraft}
             />
           )}
-          {config && <ExpertSettings actionsTarget={activeTab === 'expert' ? packageActionsTarget : null} sectionClass={sectionClass('expert', 'settings-workbench ui-workbench ui-grid-sidebar')} config={config} skills={skills} mcpStatus={mcpStatus} runtimeToolStatus={runtimeToolStatus} onConfigChange={onConfigChange} />}
+          {config && <ExpertSettings actionsTarget={activeTab === 'expert' ? packageActionsTarget : null} sectionClass={sectionClass('expert', 'settings-workbench ui-workbench ui-grid-sidebar')} config={config} skills={skills} mcpStatus={mcpStatus} runtimeToolStatus={runtimeToolStatus} state={expertState} />}
           {activeTab === 'subagents' && (
             <SubagentSettings
               actionsTarget={packageActionsTarget}
               config={config}
               draft={subagentDraft}
+              draftSession={subagentDraftSession}
               editingIndex={editingSubagentIndex}
+              identityPending={subagentIdentityPending}
+              sourceRefreshPending={subagentSourceRefreshPending}
               listRef={subagentListRef}
               mcpStatus={mcpStatus}
               runtimeToolStatus={runtimeToolStatus}
@@ -419,8 +433,10 @@ export function SettingsScreen({
               editingIndex={editingMcpIndex}
               listRef={mcpListRef}
               mcpDraft={mcpDraft}
+              draftSession={mcpDraftSession}
+              pending={mcpPending}
+              onRefresh={onRefreshMcp}
               onAddServer={onAddMcpServer}
-              reloadingFailed={mcpReloadingFailed}
               runtimeEnabled={mcpRuntimeEnabled}
               sectionClass={sectionClass('mcp', 'settings-workbench ui-workbench ui-grid-sidebar')}
               status={mcpStatus}
@@ -428,7 +444,6 @@ export function SettingsScreen({
               onDeleteServer={onDeleteMcpServer}
               onEditServer={onEditMcpServer}
               onMoveServer={onMoveMcpServer}
-              onReloadFailedServers={onReloadFailedMcpServers}
               onFlushDraft={onFlushMcpDraft}
               onUpdateDraft={onUpdateMcpDraft}
             />
@@ -457,9 +472,10 @@ export function SettingsScreen({
             <SkillsSettings
               actionsTarget={packageActionsTarget}
               onAddDirectory={onAddSkillDirectory}
-              onImport={async rootId => { const id = await onImportSkills(rootId); if (id) setSkillToReveal(id) }}
+              onImport={async (rootId, expectedDirectory) => { const id = await onImportSkills(rootId, expectedDirectory); if (id) setSkillToReveal(id) }}
               sectionClass={sectionClass('skills', 'settings-workbench ui-workbench ui-grid-sidebar')}
               skills={skills}
+              disabled={deletingSkill}
               revealSkillId={skillToReveal}
               onSkillRevealed={() => setSkillToReveal(undefined)}
               onOpenPluginSettings={id => { setPluginToReveal(id); onSelectTab('plugins') }}
@@ -467,6 +483,8 @@ export function SettingsScreen({
               onRefresh={onRefreshSkills}
               onUpdateDirectory={onUpdateSkillDirectory}
               onRemoveDirectory={onRemoveSkillDirectory}
+              onDeleteSkill={onDeleteSkill}
+              onSaveFile={onSaveSkillFile}
               onUpdateAvailability={onUpdateSkillAvailability}
             />
           )}

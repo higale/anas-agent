@@ -54,7 +54,7 @@ async function verifyModelSelection(launchApplication) {
     settings.environment_context.custom_information = 'Controlled local model selection test.'
     await writeFile(join(profile, 'config', 'settings.json'), `${JSON.stringify(settings)}\n`)
     const capabilities = { ...structuredClone(capabilityDefaults), application_environment: false,
-      background_tools: false, subagents: { mode: 'off', names: [] }, planning: true, tool_mode: 'selected', tools: ['update_config'],
+      background_tools: false, subagents: { mode: 'off', ids: [] }, planning: true, tool_mode: 'selected', tools: ['update_config'],
       profile: true, environment: false, workspace: false, memory: false,
       skills: { mode: 'off', project: false, entries: [] },
       mcp: { default_mode: 'selected', servers: [] } }

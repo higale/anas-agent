@@ -2744,3 +2744,41 @@ html.ui-tab-dragging, html.ui-tab-dragging * { cursor: grabbing !important; user
 .ui-adaptive-text > [data-short-text],
 .ui-adaptive-text[data-condensed] > [data-full-text] { visibility: hidden; }
 .ui-adaptive-text[data-condensed] > [data-short-text] { visibility: visible; }
+
+/* Resource identities share a compact row, wrapping only when space is limited. */
+.ui-resource-identity-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  gap: var(--ui-grid-gap, 12px);
+  min-width: 0;
+}
+
+.ui-resource-identity-field {
+  display: grid;
+  grid-template-rows: auto var(--control-height);
+  align-items: start;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-subtle);
+}
+
+.ui-resource-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ui-resource-label > span,
+.ui-resource-label > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ui-resource-label > small {
+  color: var(--text-muted);
+  font-weight: normal;
+}

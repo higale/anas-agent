@@ -6,7 +6,7 @@ import * as fs from 'node:fs/promises'
 import { createPackageFile, packageFileExists, listPackageFiles, readPackageFile, savePackageFile } from './packageFiles'
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, rename: vi.fn(actual.rename) }
+  return { ...actual, rename: vi.fn(actual.rename), open: vi.fn(actual.open), rm: vi.fn(actual.rm) }
 })
 let root: string
 vi.mock('./config/dataDir', () => ({
@@ -103,6 +103,13 @@ describe('package file saving', () => {
     if (process.platform !== 'win32') expect((await stat(join(root, 'run.py'))).mode & 0o777).toBe(0o755)
     expect(await readdir(root)).toEqual(['run.py'])
   })
+  it('returns the actual UTF-8 bytes and revision when text contains an unpaired surrogate', async () => {
+    const before = await fixture()
+    const content = '\ufeff中文\ud800\r\n'
+    const saved = await savePackageFile(root, 'run.py', { content, revision: before.revision!, resolvedPath: before.resolvedPath })
+    expect(saved.content).toBe('\ufeff中文\ufffd\r\n')
+    expect(saved).toEqual(await readPackageFile(root, 'run.py'))
+  })
   it('rejects stale or competing saves without overwriting external content', async () => {
     const before = await fixture()
     const update = { content: 'first', revision: before.revision!, resolvedPath: before.resolvedPath }
@@ -111,6 +118,43 @@ describe('package file saving', () => {
     await writeFile(join(root, 'run.py'), 'external')
     await expect(savePackageFile(root, 'run.py', update)).rejects.toThrow('changed outside')
     expect(await readFile(join(root, 'run.py'), 'utf8')).toBe('external')
+  })
+  it.each(['read', 'cleanup'] as const)('acknowledges publication when a subsequent %s would fail', async fault => {
+    const before = await fixture()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    let published = false
+    vi.mocked(fs.rename).mockImplementationOnce(async (...args) => { await actual.rename(...args); published = true })
+    vi.mocked(fs.open).mockImplementation(async (...args) => {
+      if (published && fault === 'read') throw new Error('Published file is temporarily unreadable')
+      return actual.open(...args)
+    })
+    vi.mocked(fs.rm).mockImplementation(async (...args) => {
+      if (published && fault === 'cleanup' && String(args[0]).endsWith('.tmp')) throw new Error('Temporary cleanup failed')
+      return actual.rm(...args)
+    })
+    try {
+      const content = '\ufeffUpdated 中文\r\n'
+      const saved = await savePackageFile(root, 'run.py', { content, revision: before.revision!, resolvedPath: before.resolvedPath })
+      expect(saved).toMatchObject({ ...before, content, size: Buffer.byteLength(content), revision: expect.any(String) })
+      expect(saved.revision).not.toBe(before.revision)
+      expect(await readFile(saved.path, 'utf8')).toBe(content)
+      expect(await readdir(root)).toEqual(['run.py'])
+    } finally {
+      vi.mocked(fs.open).mockImplementation(actual.open)
+      vi.mocked(fs.rm).mockImplementation(actual.rm)
+    }
+  })
+  it('returns the published revision rather than adopting a later external edit as its own save', async () => {
+    const before = await fixture()
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    vi.mocked(fs.rename).mockImplementationOnce(async (...args) => {
+      await actual.rename(...args)
+      await writeFile(before.path, 'external')
+    })
+    const saved = await savePackageFile(root, 'run.py', { content: 'published', revision: before.revision!, resolvedPath: before.resolvedPath })
+    expect(saved.content).toBe('published')
+    await expect(savePackageFile(root, 'run.py', { content: 'next edit', revision: saved.revision!, resolvedPath: saved.resolvedPath })).rejects.toThrow('changed outside')
+    expect(await readFile(before.path, 'utf8')).toBe('external')
   })
   it.skipIf(process.platform === 'win32')('preserves symlinks and rejects changed link targets', async () => {
     const before = await fixture()

@@ -85,15 +85,15 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, content: changed.content, resultStatus: 'success' }
       } } : undefined : call.name === loadExpertSpec.name && options.expert?.length ? {
       ...loadExpertSpec, execute: args => {
-        const names = [...new Set(args.names as string[])]
-        const selected = names.map(name => {
-          const item = options.expert!.find(item => item.name === name)
+        const ids = [...new Set(args.ids as string[])]
+        const selected = ids.map(id => {
+          const item = options.expert!.find(item => item.id === id)
           if (!item) throw new ToolInputError('Requested expert is not available in this project.')
           return item
         })
         update = { loadedExpert: selected.map(item => item.id) }
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, resultStatus: 'success',
-          content: JSON.stringify({ loaded: selected.map(item => ({ name: item.name })) }) }
+          content: JSON.stringify({ loaded: selected.map(item => ({ id: item.id, name: item.name })) }) }
       }
     } : available.get(call.name)
     try {

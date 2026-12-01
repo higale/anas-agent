@@ -222,7 +222,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
     const catalog = { skills: [...ownedSkills.skills, ...globalCatalog.skills] }
     const toolCatalog = { tools: [...ownedTools, ...globalToolCatalog.tools] }
     const resolve = (value: AgentCapabilities, skills = catalog.skills, tools = toolCatalog.tools, child = Boolean(activeSubagent), unique = false): ResolvedAgentCapabilities => ({ ...value, pluginMode: 'custom',
-      subagents: { mode: value.subagents.mode === 'off' ? 'off' : 'custom', names: selectedSubagents(config.subagents, value.subagents).map((subagent) => subagent.name) },
+      subagents: { mode: value.subagents.mode === 'off' ? 'off' : 'custom', ids: selectedSubagents(config.subagents, value.subagents).map((subagent) => subagent.id) },
       customTools: resolveToolSelection(value.customTools, tools.filter(tool => !customToolCapabilityIssue(tool.definition, value.backgroundTools)), child, false, Boolean(expert)),
       skills: resolveSkillSelection(value.skills, skills, unique, child, value.pluginTools, Boolean(expert)) })
     let capabilities = resolve(ownCapabilities)
@@ -239,7 +239,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       : capabilities.subagents
     const rootSubagents = selectedSubagents(config.subagents, rootSelection)
     capabilities = { ...capabilities, subagents: { ...capabilities.subagents,
-      names: selectedSubagents(rootSubagents, capabilities.subagents).map((subagent) => subagent.name) } }
+      ids: selectedSubagents(rootSubagents, capabilities.subagents).map((subagent) => subagent.id) } }
     return {
       ...(expertSources.length ? { expertSkillSources: structuredClone(expertSources) } : {}),
       customTools: structuredClone(toolCatalog.tools.filter(tool => capabilities.customTools.entries.includes(tool.id)).map(tool => tool.definition!)),

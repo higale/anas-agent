@@ -1,4 +1,5 @@
-import { useId, type FormEvent } from 'react'
+import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   AppConfigSnapshot,
@@ -11,7 +12,7 @@ import type {
 import { findProviderModelConfig } from '@shared/modelConfig'
 import { ModelPicker } from '../model/ModelPicker'
 import { ModelParameterPresetPicker } from '../model/ModelParameterPresetPicker'
-import { CommitTextInput, CommitTextarea } from '../CommitTextField'
+import { CommitTextarea } from '../CommitTextField'
 import { UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
 import { CapabilityEditor } from '../CapabilityEditor'
 import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
@@ -28,7 +29,7 @@ interface SubagentEditorProps {
   runtimeToolStatus: RuntimeToolStatus | undefined
   skills: SkillSnapshot | undefined
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
-  onUpdate: (update: Partial<SubagentDraft>) => void
+  onUpdate: (update: Partial<SubagentDraft>) => void | Promise<void>
 }
 
 export function SubagentEditor({
@@ -44,14 +45,15 @@ export function SubagentEditor({
   onUpdate
 }: SubagentEditorProps) {
   const { t } = useTranslation()
-  const identifierId = useId()
+  const packageId = draft.originalId ?? draft.id
+  const packageDirectory = subagents.find(agent => agent.id === packageId)?.directory ?? draft.directory
   const selectedModel = findProviderModelConfig(config?.providers ?? [], draft.modelConfigId)
   const selectedPreset = draft.modelParameterPresetId === undefined
     ? selectedModel?.defaultParameterPresetId : draft.modelParameterPresetId
   if (draft.builtIn) return <div className="ui-form-section settings-subagent-editor">
     <div className="ui-field-stack">
       <span className="ui-field-label">{t('settings.subagent_identifier')}</span>
-      <div>{draft.name}</div>
+      <div>{draft.name} <small>{draft.id}</small></div>
       <small>{t('settings.subagent_inherit_model')}</small>
     </div>
     <div className="ui-field-stack">
@@ -65,7 +67,7 @@ export function SubagentEditor({
       <div className="ui-form-section">
         <div className="ui-field-stack">
           <div className="ui-toolbar ui-toolbar-between">
-            <label className="ui-field-label" htmlFor={identifierId}>{t('settings.subagent_identifier')}</label>
+            <span className="ui-field-label">{t('settings.subagents')}</span>
             <div className="composer-model-selection-group">
               <ModelPicker providers={config?.providers} selectedId={draft.modelConfigId}
                 defaultModelId={config?.defaultModelId} disabled={!config}
@@ -77,12 +79,7 @@ export function SubagentEditor({
                 selectedId={selectedPreset ?? undefined} onSelect={(modelParameterPresetId) => onUpdate({ modelParameterPresetId })} />}
             </div>
           </div>
-          <CommitTextInput
-            id={identifierId}
-            value={draft.name}
-            onCommit={(name) => onUpdate({ name: name.trim() })}
-          />
-          <small>{t('settings.subagent_identifier_hint')}</small>
+          <ResourceIdentityFields value={draft} onCommit={onUpdate} />
         </div>
         <label className="ui-field-stack">
           <span>{t('settings.subagent_selection_description')}</span>
@@ -100,7 +97,7 @@ export function SubagentEditor({
       </div>
 
       <CapabilityEditor customTools={customTools} value={draft.capabilities} subagent skills={skills} mcpStatus={mcpStatus} mcpServers={mcpServers} runtimeToolStatus={runtimeToolStatus}
-        subagents={subagents} subagentId={draft.id}
+        subagents={subagents} subagentId={packageId} packageDirectory={packageDirectory}
         additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor
           entries={config?.experts ?? []} value={subagentExpertSelection(draft.expert)} subagent
           onChange={expert => onUpdate({ expert })} /></div>}

@@ -7,12 +7,13 @@ import { customToolDefaults } from './customTools'
 import { resolveToolSelection } from './toolPackages'
 
 const skill = (id: string, modelAvailable = false, userAvailable = false): SkillSummary => ({
-  id, rootId: 'user', name: id, description: '', modelAvailable, userAvailable, dirPath: `/skills/${id}`, linked: false, relativePath: id, source: 'user', rootName: 'User', shortcutAlias: 'user'
+  id, rootId: 'user', name: id, description: '', modelAvailable, userAvailable, dirPath: `/skills/${id}`, linked: false, relativePath: id, source: 'user', rootName: 'User',
 })
 
 describe('whole resource capability choices', () => {
-  it('selects expert skills for the model without creating shortcuts or overriding ordinary global usage', () => {
-    const privateSkill = { ...skill('expert:reader:skill:1234567890abcdef:guide'), name: 'guide', source: 'expert' as const }
+  it.each(['shared-guides', 'a1b2c3d4e5f6', 'package'])('keeps expert skills from the %s source model-only through editable save/read', sourceId => {
+    const rootId = `expert:Reader_one:skill:${sourceId}`
+    const privateSkill = { ...skill(`${rootId}:guide`), rootId, name: 'guide', source: 'expert' as const }
     const ordinary = skill('user:ordinary', false, true)
     const catalog = [privateSkill, ordinary]
     expect(resolveSkillSelection(defaultCapabilities.skills, catalog).entries).toEqual([
@@ -22,8 +23,12 @@ describe('whole resource capability choices', () => {
     expect(setSkillEnabled(defaultCapabilities.skills, catalog, ordinary.id, false).entries[0]).toEqual({ id: privateSkill.id, model: true, shortcut: false })
     expect(setSkillEnabled({ ...chosen, mode: 'off' }, catalog, privateSkill.id, true).entries.find(entry => entry.id === privateSkill.id))
       .toEqual({ id: privateSkill.id, model: true, shortcut: false })
-    expect(normalizeCapabilityChoices({ ...defaultCapabilities, skills: chosen }).skills.entries)
-      .toEqual([{ id: privateSkill.id, model: true, shortcut: false }])
+    const normalized = normalizeCapabilityChoices({ ...defaultCapabilities, skills: chosen })
+    const expected = [{ id: privateSkill.id, model: true, shortcut: false }]
+    expect(normalized.skills.entries).toEqual(expected)
+    const restored = parseCapabilities(serializeCapabilities(normalized))
+    expect(restored.skills.entries).toEqual(expected)
+    expect(normalizeCapabilityChoices(restored)).toEqual(normalized)
     expect(resolveSkillSelection(chosen, catalog, false, true).entries[0]).toEqual({ id: privateSkill.id, model: true, shortcut: false })
     expect(resolveSkillSelection({ ...chosen, mode: 'off' }, catalog).entries.every(entry => !entry.model && !entry.shortcut)).toBe(true)
     expect(resolveSkillSelection(chosen, [{ ...privateSkill, requiredTools: ['missing-tool'] }], false, false, []).entries[0].model).toBe(false)
@@ -158,7 +163,7 @@ describe('scoped Agent capabilities', () => {
   })
   it.each(['default', 'custom', 'off'] as const)('round trips %s selections without losing custom choices', (mode) => {
     const value: AgentCapabilities = { ...structuredClone(defaultCapabilities),
-      subagents: { mode, names: ['reviewer'] },
+      subagents: { mode, ids: ['reviewer'] },
       skills: { mode, project: true, entries: [{ id: 'user:review', model: true, shortcut: true }] } }
     const raw = serializeCapabilities(value)
     expect(parseCapabilities(raw)).toEqual(value)
@@ -171,15 +176,15 @@ describe('scoped Agent capabilities', () => {
   })
 
   it('round trips the project subagent launch policy without a capability ceiling', () => {
-    const value = { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, names: ['general-purpose'] } }, subagentSelectionLimit: { mode: 'custom' as const, names: ['general-purpose', 'reviewer'] } }
+    const value = { customTools: [], codingMode: false, capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, ids: ['general-purpose'] } }, subagentSelectionLimit: { mode: 'custom' as const, ids: ['general-purpose', 'reviewer'] } }
     const raw = serializeRunConfiguration(value)
     expect(raw.capabilities.subagents).toEqual(value.capabilities.subagents)
     expect(raw.subagent_selection_limit).toEqual(value.subagentSelectionLimit)
     expect(raw).not.toHaveProperty('subagentSelection')
     expect(parseRunConfiguration(raw)).toEqual(value)
     expect(parseRunConfiguration(raw)).not.toHaveProperty('subagentLimit')
-    expect(() => parseRunConfiguration({ ...raw, capabilities: { ...raw.capabilities, subagents: { mode: 'unknown', names: [] } } })).toThrow()
-    expect(() => parseRunConfiguration({ ...raw, subagent_selection_limit: { mode: 'custom', names: ['bad name'] } })).toThrow()
+    expect(() => parseRunConfiguration({ ...raw, capabilities: { ...raw.capabilities, subagents: { mode: 'unknown', ids: [] } } })).toThrow()
+    expect(() => parseRunConfiguration({ ...raw, subagent_selection_limit: { mode: 'custom', ids: ['bad name'] } })).toThrow()
   })
 
   it('controls terminal input through the background group independently of Shell selection', () => {

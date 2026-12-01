@@ -19,7 +19,7 @@ import { maximumConcurrentSubagents, maximumSubagentDepth, subagentToolDefinitio
 
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 afterEach(() => vi.useRealTimers())
-const config = { capabilities: structuredClone(defaultCapabilities), index: 0, name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help with the task.' }
+const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help with the task.' }
 const identity = () => ({ subagentId: randomUUID(), childThreadId: randomUUID(), childRunId: randomUUID() })
 function deferred() {
   let resolve!: () => void
@@ -82,7 +82,7 @@ async function fixture(approval: boolean | ((childId: string) => number) = false
 it.each([false, true])('starts the selected native child independently of the built-in default enabled=%s', async defaultEnabled => {
   const h = await fixture()
   const runtime = h.service.forRun(h.owner), tools = subagentToolDefinitions({ subagents: [config,
-    { ...config, name: 'general-purpose', builtIn: true, enabled: defaultEnabled }], runtime })
+    { ...config, id: 'general-purpose', name: 'general-purpose', builtIn: true, enabled: defaultEnabled }], runtime })
   const invoke = async (name: string, args: Record<string, unknown>) => JSON.parse(String((await tools.find(tool => tool.name === name)!.execute(args, {})).content))
   try {
     const started = await invoke('start_subagent', { agent: 'helper', description: 'Independent task' })
@@ -98,6 +98,20 @@ it.each([false, true])('starts the selected native child independently of the bu
     runtime.resolveObserved(id)
     expect(runtime.unresolvedForRun()).toEqual([])
     expect(h.events.filter(event => event.type === 'subagent_updated').at(-1)).toMatchObject({ runId: 'run', subagent: { id, result: 'Child answer' } })
+  } finally { await h.close() }
+})
+
+it('starts by public ID and rejects a display name or an obsolete ID', async () => {
+  const h = await fixture(), renamed = { ...config, id: 'Review_Helper', name: '审核助手' }
+  const runtime = h.service.forRun(h.owner), arm = vi.fn()
+  try {
+    for (const agentName of [renamed.name, config.id]) {
+      await expect(runtime.start({ agentName, config: renamed }, 'Review.', identity(), arm)).rejects.toThrow('unavailable')
+    }
+    expect(arm).not.toHaveBeenCalled()
+    const current = await runtime.start({ agentName: renamed.id, config: renamed }, 'Review.', identity(), arm)
+    expect(current.call.config).toMatchObject({ id: renamed.id, name: renamed.name })
+    expect(arm).toHaveBeenCalledTimes(1)
   } finally { await h.close() }
 })
 

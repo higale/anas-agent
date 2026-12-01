@@ -1,7 +1,7 @@
 import { diffViewSettingsFixture } from '../../../../test/diffViewSettingsFixture'
 import { environmentContextFixture } from '../../../../test/environmentContextFixture'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { useState } from 'react'
+import { useState, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot } from '@shared/types'
@@ -80,7 +80,7 @@ afterEach(() => {
 describe('model settings refresh', () => {
   function mount(initial: AppConfigSnapshot = config) {
     return renderHook(() => {
-      const [current, setConfig] = useState(initial)
+      const [current, setConfig] = useState<AppConfigSnapshot | undefined>(initial)
       return useModelSettingsState({ config: current, setConfig, openConfirmDialog: vi.fn(), setError: vi.fn(),
         settingsOpen: false, settingsTab: 'model', t: ((key: string) => key) as TFunction })
     })
@@ -161,14 +161,47 @@ describe('model settings refresh', () => {
 })
 
 describe('model settings state', () => {
+  it.each(['save', 'refresh', 'default'])('preserves newer non-model state when a delayed %s response publishes', async operation => {
+    let complete!: (snapshot: AppConfigSnapshot) => void
+    const request = vi.fn(() => new Promise<AppConfigSnapshot>(resolve => { complete = resolve }))
+    vi.stubGlobal('gale', { config: { saveProviderModel: request, get: request, selectDefaultModel: request } })
+    const { result } = renderHook(() => {
+      const [current, setConfig] = useState<AppConfigSnapshot | undefined>(config)
+      const models = useModelSettingsState({ config: current, setConfig, openConfirmDialog: vi.fn(), setError: vi.fn(),
+        settingsOpen: false, settingsTab: 'model', t: ((key: string) => key) as TFunction })
+      return { ...models, current, setConfig }
+    })
+    await waitFor(() => expect(result.current.modelDraft.modelConfigId).toBe('model-1'))
+    let saving!: Promise<void>
+    act(() => {
+      saving = operation === 'save'
+        ? result.current.saveModelDetails({ ...result.current.modelDraft, displayName: 'Saved model' })
+        : operation === 'refresh' ? result.current.refreshModels() : result.current.selectDefaultModel('model-1')
+    })
+    await waitFor(() => expect(request).toHaveBeenCalledOnce())
+    const experts = [{ id: 'new-expert' }] as AppConfigSnapshot['experts']
+    const newerProviders = config.providers.map(provider => ({ ...provider, name: 'Newer provider' }))
+    act(() => result.current.setConfig({ ...config, experts,
+      providers: operation === 'default' ? newerProviders : config.providers,
+      settings: { ...config.settings, language: 'zh-CN' } }))
+    const saved = structuredClone(config) as AppConfigSnapshot
+    saved.providers[0].models[0].displayName = 'Saved model'
+    saved.defaultModelId = 'model-1'
+    await act(async () => { complete(saved); await saving })
+    expect(result.current.current?.experts).toEqual(experts)
+    expect(result.current.current?.settings.language).toBe('zh-CN')
+    expect(result.current.current?.defaultModelId).toBe('model-1')
+    expect(result.current.current?.providers).toEqual(operation === 'default' ? newerProviders : saved.providers)
+  })
+
   it('creates a provider without creating a placeholder model', async () => {
-    let currentConfig: AppConfigSnapshot = { ...config, providers: [] }
+    let currentConfig: AppConfigSnapshot | undefined = { ...config, providers: [] }
     const createdConfig = {
       ...currentConfig,
       providers: [{ ...config.providers[0], protocol: 'openai_responses', models: [] }]
     } satisfies AppConfigSnapshot
-    const setConfig = vi.fn((nextConfig: AppConfigSnapshot) => {
-      currentConfig = nextConfig
+    const setConfig = vi.fn((nextConfig: SetStateAction<AppConfigSnapshot | undefined>) => {
+      currentConfig = typeof nextConfig === 'function' ? nextConfig(currentConfig) : nextConfig
     })
     const saveModelProvider = vi.fn().mockResolvedValue(createdConfig)
     vi.stubGlobal('gale', { config: { saveModelProvider } })
@@ -190,7 +223,7 @@ describe('model settings state', () => {
       name: 'settings.new_provider_name',
       protocol: 'openai_responses'
     }))
-    expect(setConfig).toHaveBeenCalledWith(createdConfig)
+    expect(currentConfig).toEqual(createdConfig)
     await waitFor(() => expect(result.current.modelDraft.providerId).toBe('provider-1'))
     expect(result.current.modelDraft.protocol).toBe('openai_responses')
     expect(result.current.modelDraft.modelConfigId).toBeUndefined()
@@ -336,9 +369,9 @@ describe('model settings state', () => {
       providers: [{ ...singleModelConfig.providers[0], models: [] }]
     } satisfies AppConfigSnapshot
     const openConfirmDialog = vi.fn()
-    let currentConfig: AppConfigSnapshot = singleModelConfig
-    const setConfig = vi.fn((nextConfig: AppConfigSnapshot) => {
-      currentConfig = nextConfig
+    let currentConfig: AppConfigSnapshot | undefined = singleModelConfig
+    const setConfig = vi.fn((nextConfig: SetStateAction<AppConfigSnapshot | undefined>) => {
+      currentConfig = typeof nextConfig === 'function' ? nextConfig(currentConfig) : nextConfig
     })
     const deleteProviderModel = vi.fn().mockResolvedValue(emptiedConfig)
     vi.stubGlobal('gale', { config: { deleteProviderModel } })
@@ -363,7 +396,7 @@ describe('model settings state', () => {
     rerender()
 
     expect(deleteProviderModel).toHaveBeenCalledWith('provider-1', 'model-1')
-    expect(setConfig).toHaveBeenCalledWith(emptiedConfig)
+    expect(currentConfig).toEqual(emptiedConfig)
     await waitFor(() => expect(result.current.modelDraft.modelConfigId).toBeUndefined())
     expect(result.current.modelDraft.providerId).toBe('provider-1')
     expect(result.current.editingProviderModelIndex).toBeUndefined()
@@ -381,7 +414,10 @@ describe('model settings state', () => {
     } satisfies AppConfigSnapshot
     const addProviderModels = vi.fn().mockResolvedValue(addedConfig)
     vi.stubGlobal('gale', { config: { addProviderModels } })
-    const setConfig = vi.fn()
+    let currentConfig: AppConfigSnapshot | undefined = config
+    const setConfig = vi.fn((update: SetStateAction<AppConfigSnapshot | undefined>) => {
+      currentConfig = typeof update === 'function' ? update(currentConfig) : update
+    })
     const { result } = renderHook(() => useModelSettingsState({
       config,
       openConfirmDialog: vi.fn(),
@@ -400,7 +436,7 @@ describe('model settings state', () => {
     expect(addProviderModels).toHaveBeenCalledOnce()
     expect(addProviderModels.mock.calls[0][0].map((model: { model: string }) => model.model))
       .toEqual(['batch-a', 'batch-b'])
-    expect(setConfig).toHaveBeenCalledWith(addedConfig)
+    expect(currentConfig).toEqual(addedConfig)
     expect(notice.success).toHaveBeenCalledWith(
       'settings.models_added',
       { id: 'settings-model-status' }
@@ -483,7 +519,10 @@ describe('model settings state', () => {
     const savedConfig = structuredClone(config)
     Object.assign(savedConfig.providers[0].models[0], { displayName: 'Saved', stream: false })
     const saveProviderModel = vi.fn().mockRejectedValueOnce(new Error('disk unavailable')).mockResolvedValue(savedConfig)
-    const setConfig = vi.fn()
+    let currentConfig: AppConfigSnapshot | undefined = config
+    const setConfig = vi.fn((update: SetStateAction<AppConfigSnapshot | undefined>) => {
+      currentConfig = typeof update === 'function' ? update(currentConfig) : update
+    })
     vi.stubGlobal('gale', { config: { saveProviderModel } })
     const { result } = renderHook(() => useModelSettingsState({
       config, openConfirmDialog: vi.fn(), setConfig, setError: vi.fn(),
@@ -503,7 +542,8 @@ describe('model settings state', () => {
       id: 'model-1', providerId: 'provider-1', displayName: 'Saved', stream: false
     }))
     expect(result.current.modelDraft.displayName).toBe('Saved')
-    expect(setConfig).toHaveBeenCalledExactlyOnceWith(savedConfig)
+    expect(setConfig).toHaveBeenCalledOnce()
+    expect(currentConfig).toEqual(savedConfig)
   })
 
   it('validates the entire draft before making a save request', async () => {

@@ -1,25 +1,26 @@
+import { ResourceIdentityFields } from '../ResourceIdentityFields'
 import { SettingsSelectionActions } from './SettingsListActions'
 import { PackageList, PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey as nodeKey } from './PackageTree'
 import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ListTree, Wand2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_MAX_LENGTH, SKILL_SHORTCUT_ALIAS_PATTERN } from '@shared/types'
 import type { SkillAvailabilityUpdate, SkillFileNode, SkillFilePreview, SkillRootSummary, SkillRootUpdate, SkillSnapshot, SkillSummary } from '@shared/types'
 import { SegmentedMultiSelect } from '../SegmentedMultiSelect'
-import { CommitTextInput } from '../CommitTextField'
 import { notice } from '../notice'
 import { SkillDescriptionWarning } from '../SkillDescriptionWarning'
 import { PackageActions } from './PackageActions'
 import { PackageFileEditDialog } from './PackageFileEditDialog'
-import type { PackageFilePreview } from '@shared/packageFiles'
+import type { PackageFilePreview, PackageFileUpdate } from '@shared/packageFiles'
+import { errorDetail } from '@shared/recovery'
 
 interface Props {
   actionsTarget: HTMLElement | null
   onAddDirectory(): void | Promise<void>
-  onImport(rootId: string): void | Promise<void>
+  onImport(rootId: string, expectedDirectory: string): void | Promise<void>
   sectionClass: string
   skills?: SkillSnapshot
+  disabled?: boolean
   revealSkillId?: string
   onSkillRevealed?: () => void
   onOpenPluginSettings?: (pluginId: string) => void
@@ -27,6 +28,8 @@ interface Props {
   onRefresh: () => void | Promise<void>
   onUpdateDirectory: (rootId: string, update: SkillRootUpdate) => void | Promise<void>
   onRemoveDirectory: (root: SkillRootSummary) => void
+  onDeleteSkill: (skill: SkillSummary) => void
+  onSaveFile: (preview: SkillFilePreview, update: PackageFileUpdate) => Promise<SkillFilePreview>
   onUpdateAvailability: (skillId: string, update: SkillAvailabilityUpdate) => void | Promise<void>
 }
 
@@ -42,6 +45,7 @@ export function SkillsSettings({
   onImport,
   sectionClass,
   skills,
+  disabled = false,
   revealSkillId,
   onSkillRevealed,
   onOpenPluginSettings,
@@ -49,6 +53,8 @@ export function SkillsSettings({
   onRefresh,
   onUpdateDirectory,
   onRemoveDirectory,
+  onDeleteSkill,
+  onSaveFile,
   onUpdateAvailability
 }: Props) {
   const { t } = useTranslation()
@@ -57,10 +63,13 @@ export function SkillsSettings({
   const pendingRootUpdates = useRef(new Map<string, SkillRootUpdate>())
   const [selection, setSelection] = useState<Selection>()
   const [preview, setPreview] = useState<SkillFilePreview>()
-  const [busy, setBusy] = useState(false)
+  const [working, setBusy] = useState(false)
+  const [savingDirectory, setSavingDirectory] = useState(false)
+  const busy = working || savingDirectory || disabled
   const busyRef = useRef(false)
   const [creating, setCreating] = useState<{ rootId: string; preview: PackageFilePreview }>()
   const previewRequestRef = useRef(0)
+  const treeRequestRef = useRef(0)
   const selectedSkillButtonRef = useRef<HTMLButtonElement>(null)
   const catalogIdentityRef = useRef('')
   const roots = useMemo(() => skills?.roots ?? [], [skills?.roots])
@@ -74,7 +83,11 @@ export function SkillsSettings({
   }, [allSkills, roots])
   const rootById = useMemo(() => new Map(roots.map((root) => [root.id, root])), [roots])
   const skillById = useMemo(() => new Map(allSkills.map((skill) => [skill.id, skill])), [allSkills])
-  const selectedRoot = selection?.kind === 'root' ? rootById.get(selection.rootId) : undefined
+  // The parent publishes the saved catalog before this component's save continuation.
+  // Keep the same editor during that acknowledgement; no stored references are changed.
+  const selectedRoot = selection?.kind === 'root'
+    ? rootById.get(selection.rootId) ?? rootById.get(pendingRootUpdates.current.get(selection.rootId)?.id ?? '')
+    : undefined
   const groupSkills = selection?.kind === 'all' ? sortedSkills
     : selectedRoot ? sortedSkills.filter(skill => skill.rootId === selectedRoot.id) : undefined
   const selectedSkill = selection?.kind === 'skill' || selection?.kind === 'file' ? skillById.get(selection.skillId) : undefined
@@ -103,6 +116,7 @@ export function SkillsSettings({
     ])
     if (identity === catalogIdentityRef.current) return
     catalogIdentityRef.current = identity
+    treeRequestRef.current += 1
     previewRequestRef.current += 1
     setChildren({})
     setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))))
@@ -110,10 +124,16 @@ export function SkillsSettings({
     setSelection((current) => {
       if (!current) return undefined
       if (current.kind === 'all') return current
-      if (current.kind === 'root') return rootById.has(current.rootId) ? current : undefined
+      if (current.kind === 'root') {
+        if (rootById.has(current.rootId)) return current
+        const savedId = pendingRootUpdates.current.get(current.rootId)?.id
+        return savedId && rootById.has(savedId) ? { kind: 'root', rootId: savedId } : undefined
+      }
       return skillById.has(current.skillId) ? current : undefined
     })
   }, [skills, rootById, skillById])
+
+  useEffect(() => () => { treeRequestRef.current += 1; previewRequestRef.current += 1 }, [])
 
   useEffect(() => {
     const skill = revealSkillId ? skillById.get(revealSkillId) : undefined
@@ -144,6 +164,16 @@ export function SkillsSettings({
     setPreview(undefined)
   }
 
+  async function refresh(): Promise<void> {
+    if (busyRef.current || disabled) return
+    busyRef.current = true; setBusy(true)
+    treeRequestRef.current += 1
+    clearPreview(); setChildren({}); setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))))
+    try { await onRefresh() }
+    catch (reason) { notice.error(t('chat.failed_load_skill'), { description: errorDetail(reason) }) }
+    finally { busyRef.current = false; setBusy(false) }
+  }
+
   function selectSkill(skillId: string): void {
     const skill = skillById.get(skillId)
     if (!skill) return
@@ -153,16 +183,22 @@ export function SkillsSettings({
   }
 
   async function updateRoot(root: SkillRootSummary, patch: Partial<SkillRootUpdate>): Promise<void> {
-    if (!root.removable) return
+    if (!root.removable || busyRef.current) return
     const previous = pendingRootUpdates.current.get(root.id) ?? root
     const update = { ...previous, ...patch }
-    const normalized = { name: update.name.trim(), shortcutAlias: update.shortcutAlias.trim() }
-    if (!normalized.name || normalized.name.length > SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH
-      || normalized.shortcutAlias.length > SKILL_SHORTCUT_ALIAS_MAX_LENGTH || !SKILL_SHORTCUT_ALIAS_PATTERN.test(normalized.shortcutAlias)) return
-    if (normalized.name === previous.name && normalized.shortcutAlias === previous.shortcutAlias) return
+    const normalized = { name: update.name.trim(), id: update.id.trim() }
+    if (normalized.name === previous.name && normalized.id === previous.id) return
     pendingRootUpdates.current.set(root.id, normalized)
-    try { await onUpdateDirectory(root.id, normalized) }
-    finally { if (pendingRootUpdates.current.get(root.id) === normalized) pendingRootUpdates.current.delete(root.id) }
+    busyRef.current = true; setSavingDirectory(true)
+    try {
+      await onUpdateDirectory(root.id, normalized)
+      setSelection({ kind: 'root', rootId: normalized.id })
+      setExpanded(current => new Set([...current].map(key => key === `root:${root.id}` ? `root:${normalized.id}` : key)))
+    }
+    finally {
+      if (pendingRootUpdates.current.get(root.id) === normalized) pendingRootUpdates.current.delete(root.id)
+      busyRef.current = false; setSavingDirectory(false)
+    }
   }
 
   async function showItemInFolder(path: string): Promise<void> {
@@ -174,23 +210,25 @@ export function SkillsSettings({
   }
 
   async function expandFiles(skillId: string, relativePath?: string): Promise<void> {
+    const request = treeRequestRef.current
     try {
       const key = nodeKey(skillId, relativePath)
       if (!children[key]) {
         const items = await window.gale.skills.listFiles(undefined, skillId, relativePath)
+        if (request !== treeRequestRef.current) return
         setChildren((current) => ({ ...current, [key]: items }))
       }
       toggle(`files:${key}`)
     } catch {
-      notice.error(t('settings.failed_read_skill_file'), { id: 'settings-skill-file-status' })
+      if (request === treeRequestRef.current) notice.error(t('settings.failed_read_skill_file'), { id: 'settings-skill-file-status' })
     }
   }
 
   async function selectFile(skillId: string, file: SkillFileNode): Promise<void> {
     const previewRequest = ++previewRequestRef.current
+    setPreview(undefined)
     if (file.kind === 'directory' || file.linkDirectory) {
       setSelection({ kind: 'file', skillId, relativePath: file.relativePath })
-      setPreview(undefined)
       await expandFiles(skillId, file.relativePath)
       return
     }
@@ -212,7 +250,6 @@ export function SkillsSettings({
       buttonRef={!showSource && selection?.kind === 'skill' && selection.skillId === skill.id ? selectedSkillButtonRef : undefined}
       expanded={isExpanded} selected={selection?.kind === 'skill' && selection.skillId === skill.id}
       linked={skill.linked}
-      badge={showSource ? `@${skill.shortcutAlias}` : undefined}
       status={<><SettingsAvailabilityBadge disabled={!skill.modelAvailable && !skill.userAvailable} error={Boolean(skill.loadError)} /><SkillDescriptionWarning description={skill.description} /></>}
       expandLabel={t(isExpanded ? 'settings.skill_collapse' : 'settings.skill_expand', { name: skill.name })}
       onExpand={() => void expandFiles(skill.id)} onSelect={() => selectSkill(skill.id)}>
@@ -230,10 +267,12 @@ export function SkillsSettings({
 
   function renderRoot(root: SkillRootSummary): ReactNode {
     const key = `root:${root.id}`
+    const previousId = [...pendingRootUpdates.current].find(([, update]) => update.id === root.id)?.[0]
+    const isExpanded = expanded.has(key) || Boolean(previousId && expanded.has(`root:${previousId}`))
     const rootSkills = allSkills.filter(skill => skill.rootId === root.id)
-    return <PackageTreeRoot key={root.id} name={rootLabel(root)} source={root.kind} count={rootSkills.length} expanded={expanded.has(key)}
-      selected={selection?.kind === 'root' && selection.rootId === root.id}
-      expandLabel={t(expanded.has(key) ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: rootLabel(root) })}
+    return <PackageTreeRoot key={root.id} name={rootLabel(root)} source={root.kind} count={rootSkills.length} expanded={isExpanded}
+      selected={selectedRoot?.id === root.id}
+      expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: rootLabel(root) })}
       onExpand={() => toggle(key)} onSelect={() => { setSelection({ kind: 'root', rootId: root.id }); clearPreview() }}>
       {rootSkills.map(skill => renderSkill(skill, 1))}
     </PackageTreeRoot>
@@ -247,18 +286,19 @@ export function SkillsSettings({
       : t('settings.skill_root_unreadable')
 
   return (
-    <section className={sectionClass}>
-      <PackageActions resource="skill" destination={actionRoot ? rootLabel(actionRoot) : undefined} target={actionsTarget} disabled={busy || !skills}
+    <section className={sectionClass} inert={disabled}>
+      <PackageActions resource="skill" destination={actionRoot ? rootLabel(actionRoot) : undefined} target={actionsTarget} disabled={working || disabled || !skills} pending={savingDirectory}
         addDirectory={{ label: t('settings.add_skill_directory'), onClick: () => void onAddDirectory() }}
         importLabel={t('settings.import_skill')} onImport={() => {
           const rootId = actionRoot?.id
-          if (!rootId || busyRef.current) return
+          if (!rootId || !actionRoot || busyRef.current) return
           busyRef.current = true; setBusy(true)
-          void Promise.resolve().then(() => onImport(rootId)).catch(reason => notice.error(`${t('settings.failed_import_skill')}: ${String(reason)}`))
+          const expectedDirectory = actionRoot.resolvedPath ?? actionRoot.path
+          void Promise.resolve().then(() => onImport(rootId, expectedDirectory)).catch(reason => notice.error(`${t('settings.failed_import_skill')}: ${String(reason)}`))
             .finally(() => { busyRef.current = false; setBusy(false) })
         }} />
       <div className="ui-list-pane">
-        <SettingsSelectionActions refreshLabel={t('common.refresh')} disabled={busy}
+        <SettingsSelectionActions refreshLabel={t('common.refresh')} disabled={working || disabled} pending={savingDirectory}
           create={{ label: t('settings.new_skill'), disabled: !actionRoot,
             tooltip: actionRoot ? t('settings.package_new_hint', { resource: t('settings.package_kind_skill'), destination: rootLabel(actionRoot) }) : t('settings.package_select_directory'),
             onClick: () => {
@@ -272,14 +312,13 @@ export function SkillsSettings({
           moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')}
           deleteLabel={t(selectedRoot?.removable ? 'settings.remove_skill_directory' : 'common.delete')}
           targetName={selectedRoot ? rootLabel(selectedRoot) : selection?.kind === 'skill' ? selectedSkill?.name : undefined}
-          onDelete={selectedRoot?.removable ? () => onRemoveDirectory(selectedRoot) : undefined}
+          onDelete={selectedRoot?.removable ? () => onRemoveDirectory(selectedRoot)
+            : selection?.kind === 'skill' && selectedSkill && (selectedSkill.source === 'user' || selectedSkill.source === 'external')
+              ? () => onDeleteSkill(selectedSkill) : undefined}
           onMoveUp={selectedRoot && selectedExternalIndex > 0 ? () => void onMoveDirectory(selectedRoot.id, -1) : undefined}
           onMoveDown={selectedRoot && selectedExternalIndex >= 0 && selectedExternalIndex < externalRoots.length - 1 ? () => void onMoveDirectory(selectedRoot.id, 1) : undefined}
-          onRefresh={() => {
-            clearPreview(); setChildren({}); setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))))
-            void onRefresh()
-          }} />
-        <div className="ui-scroll-list settings-skill-tree">
+          onRefresh={() => void refresh()} />
+        <div className="ui-scroll-list settings-skill-tree" inert={busy}>
           <PackageTreeRoot name={t('settings.skill_group_all')} count={allSkills.length} expanded={expanded.has('group:all')}
             selected={selection?.kind === 'all'} icon={<ListTree size={15} />}
             expandLabel={t(expanded.has('group:all') ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: t('settings.skill_group_all') })}
@@ -290,7 +329,7 @@ export function SkillsSettings({
         </div>
       </div>
 
-      <div className="ui-editor settings-skill-viewer">
+      <div className="ui-editor settings-skill-viewer" inert={working}>
         {selection?.kind === 'all' && (
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
             <div><strong>{t('settings.skill_group_all')}</strong><small>{t('settings.skill_total', { count: allSkills.length })}</small></div>
@@ -299,40 +338,17 @@ export function SkillsSettings({
 
         {selectedRoot && <>
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
-            <div><div className="ui-row"><button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button><small>@{selectedRoot.shortcutAlias}</small></div><small>{selectedRoot.path}</small></div>
+            <div><div className="ui-row"><button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button><small>@{selectedRoot.id}</small></div><small>{selectedRoot.path}</small></div>
           </div>
           {!selectedRoot.available && <div className="ui-note ui-note-danger">{rootIssue}</div>}
           {selectedRoot.removable && (
-            <div key={selectedRoot.id} className="settings-skill-root-editor">
-              <label className="ui-form-row ui-form-row-wide">
-                <span>{t('settings.skill_directory_display_name')}</span>
-                <CommitTextInput
-                  preserveDirtyDraft
-                  className="ui-input"
-                  maxLength={SKILL_ROOT_DISPLAY_NAME_MAX_LENGTH}
-                  value={selectedRoot.name}
-                  onCommit={name => updateRoot(selectedRoot, { name })}
-                />
-              </label>
-              <label className="ui-form-row ui-form-row-wide">
-                <span>
-                  {t('settings.skill_shortcut_alias')}
-                  <small>{t('settings.skill_shortcut_alias_hint')}</small>
-                </span>
-                <CommitTextInput
-                  preserveDirtyDraft
-                  className="ui-input"
-                  maxLength={SKILL_SHORTCUT_ALIAS_MAX_LENGTH}
-                  pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
-                  value={selectedRoot.shortcutAlias}
-                  onCommit={shortcutAlias => updateRoot(selectedRoot, { shortcutAlias })}
-                />
-              </label>
+            <div key={selectedRoot.path} className="settings-skill-root-editor">
+              <ResourceIdentityFields value={selectedRoot} disabled={working || disabled} onCommit={value => updateRoot(selectedRoot, value)} />
             </div>
           )}
         </>}
 
-        {groupSkills && <PackageList label={t('settings.skills')} emptyLabel={t('settings.skill_group_empty')} onSelect={selectSkill}
+        {groupSkills && <PackageList label={t('settings.skills')} emptyLabel={t('settings.skill_group_empty')} onSelect={selectSkill} disabled={working || disabled} pending={savingDirectory}
           items={groupSkills.map(skill => ({
             id: skill.id, name: skill.name, description: skill.description,
             detail: selection?.kind === 'all' ? `${rootLabel(rootById.get(skill.rootId)!)} · ${skill.dirPath}` : undefined,
@@ -372,16 +388,18 @@ export function SkillsSettings({
           </dl>
         </>}
 
-        <PackageFileViewer key={preview?.path} onSave={preview ? async update => {
-          const saved = await window.gale.skills.saveFile(undefined, preview.skillId, preview.relativePath, update)
-          setPreview(saved)
-          void onRefresh()
+        <PackageFileViewer onSave={preview ? async update => {
+          const saved = await onSaveFile(preview, update)
+          if (saved.skillId !== preview.skillId) {
+            clearPreview()
+            setSelection({ kind: 'skill', skillId: saved.skillId })
+          } else setPreview(saved)
         } : undefined} preview={preview} file={selection?.kind === 'file' ? selectedFile : undefined} onOpen={showItemInFolder} t={t} />
 
         {!selection && <div className="ui-empty-state">{t('settings.select_skill_tree_item')}</div>}
       </div>
       {creating && <PackageFileEditDialog preview={creating.preview} savedContent="" onClose={() => setCreating(undefined)} onSave={async update => {
-        const id = await window.gale.skills.create(creating.rootId, update.content)
+        const id = await window.gale.skills.create(creating.rootId, update.content, creating.preview.resolvedPath!)
         void Promise.resolve().then(onRefresh).catch(reason => notice.error(`${t('chat.failed_load_skill')}: ${String(reason)}`))
         setSelection({ kind: 'skill', skillId: id })
         setExpanded(current => new Set([...current, `root:${creating.rootId}`]))

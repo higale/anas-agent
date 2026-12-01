@@ -250,7 +250,7 @@ export function registerAppIpcHandlers(): void {
       const snapshot = await getAppConfigSnapshot()
       configureRuntimeLogger(snapshot.settings.logLevel, snapshot.settings.logRetentionDays)
       applyNativeTheme(snapshot.settings.theme)
-      await loadMcpRuntimeForCurrentConfig(false)
+      await loadMcpRuntimeForCurrentConfig()
     }
     const restore = await restoreDataBackupZip(sourcePath, {
       deactivate,

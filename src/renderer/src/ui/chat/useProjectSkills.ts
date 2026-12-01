@@ -3,9 +3,9 @@ import { useTranslation } from 'react-i18next'
 import type { SkillSnapshot } from '@shared/types'
 import { notice } from '../notice'
 
-export function useProjectSkills(projectId: string, globalSkills: SkillSnapshot | undefined, skillDirectories?: string[]): SkillSnapshot | undefined {
+export function useProjectSkills(projectId: string, globalSkills: SkillSnapshot | undefined, skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]): SkillSnapshot | undefined {
   const { t } = useTranslation()
-  const [loaded, setLoaded] = useState<{ projectId: string; skillDirectories?: string[]; snapshot: SkillSnapshot }>()
+  const [loaded, setLoaded] = useState<{ projectId: string; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; snapshot: SkillSnapshot }>()
 
   useEffect(() => {
     let cancelled = false

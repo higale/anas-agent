@@ -107,7 +107,7 @@ export class NativeSubagentService {
       start: async (request, description, identity, armEffect) => {
         const existing = this.database.runs.subagents.find(identity.subagentId, ownerThreadId)
         if (existing) {
-          if (existing.parentRunId !== owner.runId || existing.agentName !== request.agentName
+          if (existing.parentRunId !== owner.runId || existing.config.id !== request.agentName
             || existing.childThreadId !== identity.childThreadId || existing.childRunId !== identity.childRunId
             || existing.description !== description) throw new Error(`Subagent ${existing.id} durable start identity changed.`)
           this.host.publishSubagent(existing, this.database.runs.subagents.recordCallActivity(existing))
@@ -115,7 +115,7 @@ export class NativeSubagentService {
           return this.snapshot(existing)
         }
         const config = request.config
-        if (!config || !isSubagentConfigured(config) || config.name !== request.agentName) {
+        if (!config || !isSubagentConfigured(config) || config.id !== request.agentName) {
           throw new ToolInputError(`Configured subagent ${request.agentName} is unavailable. Choose an available agent listed in start_subagent.`)
         }
         const modelSelection = config.modelConfigId ? resolveSubagentModelSelection(config, await this.services.configuration()) : {}

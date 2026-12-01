@@ -1,10 +1,11 @@
 import { panelPagesApi } from './panelPages'
+import type { AppConfigChange } from '@shared/types'
 import { contentServices } from './contentServices'
 import type { HelpDocumentId } from '@shared/helpDocuments'
 import type { ProjectOperationResult } from '@shared/projectOperation'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentRuntimeEvent, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadCleanupResult, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
-import type { AppAvatarImage, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSaveRequest, AvatarCropSource, AvatarCropSourceReadResult, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpMaintenanceResult, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
+import type { AppAvatarImage, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSaveRequest, AvatarCropSource, AvatarCropSourceReadResult, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
 import { subscribeAgentRuntimeEvents } from './agentEventSubscription'
 import type { FilesPanelContext, PanelRequest, PanelState } from '@shared/panels'
 
@@ -184,18 +185,18 @@ const api: GaleApi = {
       return ipcRenderer.invoke('projects:fromDroppedFiles', paths)
     },
     chooseSourceFolders: (multiple?: boolean): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseSourceFolders', multiple),
-    chooseSkillDirectories: (): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseSkillDirectories'),
-    chooseToolDirectories: (): Promise<ProjectOperationResult<string[]>> => ipcRenderer.invoke('projects:chooseToolDirectories')
+    chooseSkillDirectories: (): Promise<ProjectOperationResult<import('@shared/resourceIdentity').ResourceDirectory[]>> => ipcRenderer.invoke('projects:chooseSkillDirectories'),
+    chooseToolDirectories: (): Promise<ProjectOperationResult<import('@shared/resourceIdentity').ResourceDirectory[]>> => ipcRenderer.invoke('projects:chooseToolDirectories')
   },
   experts: {
     nextName: rootId => ipcRenderer.invoke('experts:nextName', rootId),
-    save: (expert, expected, createRootId) => ipcRenderer.invoke('experts:save', expert, expected, createRootId),
-    delete: id => ipcRenderer.invoke('experts:delete', id),
+    save: (expert, expected, createSource) => ipcRenderer.invoke('experts:save', expert, expected, createSource),
+    delete: (id, expected) => ipcRenderer.invoke('experts:delete', id, expected),
     move: (id, direction) => ipcRenderer.invoke('experts:move', id, direction),
     roots: () => ipcRenderer.invoke('experts:roots'),
     addDirectory: () => ipcRenderer.invoke('experts:addDirectory'),
     updateDirectory: (id, update) => ipcRenderer.invoke('experts:updateDirectory', id, update),
-    import: rootId => ipcRenderer.invoke('experts:import', rootId),
+    import: source => ipcRenderer.invoke('experts:import', source),
     resources: id => ipcRenderer.invoke('experts:resources', id),
     listFiles: (id, path) => ipcRenderer.invoke('experts:listFiles', id, path),
     readFile: (id, path) => ipcRenderer.invoke('experts:readFile', id, path),
@@ -211,35 +212,35 @@ const api: GaleApi = {
     addProviderModels: (models: ProviderModelConfigSave[]): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:addProviderModels', models),
     deleteProviderModel: (providerId: string, modelConfigId: string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteProviderModel', providerId, modelConfigId),
     moveProviderModel: (providerId: string, modelConfigId: string, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveProviderModel', providerId, modelConfigId, direction),
-    saveCustomTool: (tool: import('@shared/customTools').CustomToolSave): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:saveCustomTool', tool),
-    deleteCustomTool: (id: string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteCustomTool', id),
-    moveCustomTool: (id: string, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveCustomTool', id, direction),
+    saveCustomTool: (tool: import('@shared/customTools').CustomToolSave): Promise<void> => ipcRenderer.invoke('config:saveCustomTool', tool),
+    deleteCustomTool: (id: string, expected: Pick<import('@shared/toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void> => ipcRenderer.invoke('config:deleteCustomTool', id, expected),
+    moveCustomTool: (id: string, direction: -1 | 1): Promise<void> => ipcRenderer.invoke('config:moveCustomTool', id, direction),
     listSubagentRoots: () => ipcRenderer.invoke('subagents:roots'),
     nextSubagentName: (rootId: string) => ipcRenderer.invoke('subagents:nextName', rootId),
     addSubagentDirectory: () => ipcRenderer.invoke('subagents:addDirectory'),
     updateSubagentDirectory: (id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => ipcRenderer.invoke('subagents:updateDirectory', id, update),
-    importSubagentPackage: (rootId: string) => ipcRenderer.invoke('subagents:import', rootId),
+    importSubagentPackage: (source: { id: string; path: string }) => ipcRenderer.invoke('subagents:import', source),
     subagentResources: (id: string) => ipcRenderer.invoke('subagents:resources', id),
     listSubagentFiles: (id: string, path?: string) => ipcRenderer.invoke('subagents:listFiles', id, path),
     readSubagentFile: (id: string, path: string) => ipcRenderer.invoke('subagents:readFile', id, path),
     saveSubagentFile: (id: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate) => ipcRenderer.invoke('subagents:saveFile', id, path, update),
-    saveSubagent: (subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:saveSubagent', subagent, createRootId),
-    deleteSubagent: (index: number | string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteSubagent', index),
-    moveSubagent: (index: number | string, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveSubagent', index, direction),
+    saveSubagent: (subagent: SubagentConfigSave, expected: import('@shared/types').SubagentConfig | null, createSource?: { id: string; path: string }): Promise<import('@shared/types').SubagentConfig> => ipcRenderer.invoke('config:saveSubagent', subagent, expected, createSource),
+    deleteSubagent: (id: string, expected: import('@shared/types').SubagentConfig): Promise<void> => ipcRenderer.invoke('config:deleteSubagent', id, expected),
+    moveSubagent: (index: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> => ipcRenderer.invoke('config:moveSubagent', index, direction),
     getCachedModels: (request: ModelListRequest): Promise<ModelListResponse | null> => ipcRenderer.invoke('config:getCachedModels', request),
     fetchModels: (request: ModelListRequest): Promise<ModelListResponse> => ipcRenderer.invoke('config:fetchModels', request),
     updateSettings: (settings: AppSettingsUpdate): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateSettings', settings),
     updateProfile: (profile: AppProfileUpdate): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateProfile', profile),
-    onChanged: (listener: (config: AppConfigSnapshot) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, config: AppConfigSnapshot): void => listener(config)
+    onChanged: (listener: (change: AppConfigChange) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, change: AppConfigChange): void => listener(change)
       ipcRenderer.on('config:changed', handler)
       return () => ipcRenderer.removeListener('config:changed', handler)
     },
     updateSpeechReply: (settings: Partial<SpeechReplyConfig>): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateSpeechReply', settings),
-    updateMcpServer: (index: number, update: McpServerUpdate): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateMcpServer', index, update),
-    saveMcpServer: (server: McpServerConfigSave): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:saveMcpServer', server),
-    deleteMcpServer: (index: number): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteMcpServer', index),
-    moveMcpServer: (index: number, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveMcpServer', index, direction)
+    updateMcpServer: (id: string, update: McpServerUpdate): Promise<import('@shared/types').McpServerConfigDetail> => ipcRenderer.invoke('config:updateMcpServer', id, update),
+    saveMcpServer: (server: McpServerConfigSave, expected: import('@shared/types').McpServerConfigDetail | null): Promise<import('@shared/types').McpServerConfigDetail> => ipcRenderer.invoke('config:saveMcpServer', server, expected),
+    deleteMcpServer: (id: string, expected: import('@shared/types').McpServerConfigDetail): Promise<void> => ipcRenderer.invoke('config:deleteMcpServer', id, expected),
+    moveMcpServer: (id: string, direction: -1 | 1): Promise<string[]> => ipcRenderer.invoke('config:moveMcpServer', id, direction)
   },
   tools: {
     setEnabled: (id, enabled) => ipcRenderer.invoke('tools:setEnabled', id, enabled),
@@ -247,38 +248,36 @@ const api: GaleApi = {
     get: input => ipcRenderer.invoke('tools:get', input),
     refresh: () => ipcRenderer.invoke('tools:refresh'),
     addDirectory: () => ipcRenderer.invoke('tools:addDirectory'),
-    updateDirectory: (id, name) => ipcRenderer.invoke('tools:updateDirectory', id, name),
+    updateDirectory: (id, update) => ipcRenderer.invoke('tools:updateDirectory', id, update),
     removeDirectory: id => ipcRenderer.invoke('tools:removeDirectory', id),
     moveDirectory: (id, direction) => ipcRenderer.invoke('tools:moveDirectory', id, direction),
     listFiles: (id, path, folders) => ipcRenderer.invoke('tools:listFiles', id, path, folders),
-    createFile: (id, path, folders) => ipcRenderer.invoke('tools:createFile', id, path, folders),
+    createFile: (id, path, expectedDirectory, folders) => ipcRenderer.invoke('tools:createFile', id, path, expectedDirectory, folders),
     fileExists: (id, path, folders) => ipcRenderer.invoke('tools:fileExists', id, path, folders),
     readFile: (id, path, folders) => ipcRenderer.invoke('tools:readFile', id, path, folders),
     saveFile: (id, path, update, folders) => ipcRenderer.invoke('tools:saveFile', id, path, update, folders),
-    importDirectories: (rootId: string) => ipcRenderer.invoke('tools:importDirectories', rootId)
+    importDirectories: (rootId: string, expectedDirectory: string) => ipcRenderer.invoke('tools:importDirectories', rootId, expectedDirectory)
   },
   skills: {
     newDraft: rootId => ipcRenderer.invoke('skills:newDraft', rootId),
-    create: (rootId, content) => ipcRenderer.invoke('skills:create', rootId, content),
+    create: (rootId, content, expectedDirectory) => ipcRenderer.invoke('skills:create', rootId, content, expectedDirectory),
+    delete: (skillId, expected) => ipcRenderer.invoke('skills:delete', skillId, expected),
     get: (input?: import('@shared/types').SkillCatalogInput): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:get', input),
     listFiles: (projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]> => ipcRenderer.invoke('skills:listFiles', projectId, skillId, relativePath),
     saveFile: (projectId, skillId, path, update) => ipcRenderer.invoke('skills:saveFile', projectId, skillId, path, update),
     readFile: (projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> => ipcRenderer.invoke('skills:readFile', projectId, skillId, relativePath),
-    invoke: (projectId: string | undefined, name: string, sourceAlias: string | undefined, args: string): Promise<SkillInvocationResult> => ipcRenderer.invoke('skills:invoke', projectId, name, sourceAlias, args),
-    updateAvailability: (projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:updateAvailability', projectId, skillId, settings),
+    invoke: (projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult> => ipcRenderer.invoke('skills:invoke', projectId, name, sourceId, args),
+    updateAvailability: (projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<Required<SkillAvailabilityUpdate>> => ipcRenderer.invoke('skills:updateAvailability', projectId, skillId, settings),
     addDirectory: (projectId?: string): Promise<SkillDirectoryAddResult> => ipcRenderer.invoke('skills:addDirectory', projectId),
-    importDirectories: (rootId: string): Promise<SkillImportResult> => ipcRenderer.invoke('skills:importDirectories', rootId),
-    updateDirectory: (projectId: string | undefined, rootId: string, update: SkillRootUpdate): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:updateDirectory', projectId, rootId, update),
-    removeDirectory: (projectId: string | undefined, rootId: string): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:removeDirectory', projectId, rootId),
-    moveDirectory: (projectId: string | undefined, rootId: string, direction: -1 | 1): Promise<SkillSnapshot> => ipcRenderer.invoke('skills:moveDirectory', projectId, rootId, direction)
+    importDirectories: (rootId: string, expectedDirectory: string): Promise<SkillImportResult> => ipcRenderer.invoke('skills:importDirectories', rootId, expectedDirectory),
+    updateDirectory: (rootId: string, update: SkillRootUpdate) => ipcRenderer.invoke('skills:updateDirectory', rootId, update),
+    removeDirectory: (rootId: string) => ipcRenderer.invoke('skills:removeDirectory', rootId),
+    moveDirectory: (rootId: string, direction: -1 | 1) => ipcRenderer.invoke('skills:moveDirectory', rootId, direction)
   },
   mcp: {
     setRunning: (id: string, running: boolean): Promise<McpToolStatus> => ipcRenderer.invoke('mcp:setRunning', id, running),
     setToolsEnabled: (id: string, names: string[], enabled: boolean): Promise<McpToolStatus> => ipcRenderer.invoke('mcp:setToolsEnabled', id, names, enabled),
     status: (): Promise<McpToolStatus | null> => ipcRenderer.invoke('mcp:status'),
-    test: (): Promise<McpToolStatus> => ipcRenderer.invoke('mcp:test'),
-    reloadServer: (index: number): Promise<McpToolStatus> => ipcRenderer.invoke('mcp:reloadServer', index),
-    reloadFailed: (): Promise<McpMaintenanceResult> => ipcRenderer.invoke('mcp:reloadFailed'),
     onStatus: (listener: (status: McpToolStatus) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, status: McpToolStatus): void => listener(status)
       ipcRenderer.on('mcp:status', handler)
@@ -297,6 +296,7 @@ const api: GaleApi = {
     retainTemporaryAttachment: (path: string, projectId: string): Promise<string> =>
       ipcRenderer.invoke('files:retainTemporaryAttachment', path, projectId),
     readAttachmentPreview: (path: string, options?: AttachmentPreviewOptions): Promise<AttachmentPreview | null> => ipcRenderer.invoke('files:readAttachmentPreview', path, options),
+    saveImage: (dataUri: string): Promise<string | null> => ipcRenderer.invoke('files:saveImage', dataUri),
     readFileIcon: (path: string, size?: FileIconSize): Promise<FileIconImage | null> => ipcRenderer.invoke('files:readFileIcon', path, size),
     openDirectory: (path: string): Promise<string> => ipcRenderer.invoke('files:openDirectory', path),
     showItemInFolder: (path: string): Promise<string> => ipcRenderer.invoke('files:showItemInFolder', path),

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -13,9 +13,8 @@ import { notice } from '../notice'
 vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name: string }) => values?.name ? `${key} ${values.name}` : key }) }))
 vi.mock('./SubagentEditor', () => ({ SubagentEditor: ({ draft }: any) => <div>Editor: {draft.name}</div> }))
-vi.mock('../settings/PackageTree', async importOriginal => ({ ...await importOriginal<typeof import('../settings/PackageTree')>(),
-  PackageFileViewer: ({ preview, onSave }: any) => preview && <><p>{preview.content}</p><button onClick={() => void onSave({ content: 'Saved prompt', revision: preview.revision, resolvedPath: preview.resolvedPath })}>Save file</button></>
-}))
+vi.mock('../CodeFileEditor', () => ({ CodeFileEditor: ({ content, onChange }: { content: string; onChange?(text: string): void }) => onChange
+  ? <textarea aria-label="Code" defaultValue={content} onChange={event => onChange(event.target.value)} /> : <pre>{content}</pre> }))
 const agents: SubagentConfig[] = [
   { id: 'builtin', index: 0, directory: '/data/subagents/builtin', name: 'builtin', enabled: true, builtIn: true, description: 'Built in', systemPrompt: 'Help', capabilities: defaultCapabilities },
   { id: 'reporter', index: 1, directory: '/external/reporter', name: 'reporter', enabled: true, builtIn: false, description: 'Reports', systemPrompt: 'Read', capabilities: defaultCapabilities }
@@ -29,7 +28,7 @@ function api() {
   const preview: PackageFilePreview = { name: 'PROMPT.md', relativePath: 'PROMPT.md', path: '/external/reporter/PROMPT.md', resolvedPath: '/external/reporter/PROMPT.md', kind: 'text', size: 4, content: 'Read prompt', revision: 'old', editable: true }
   const config = {
     listSubagentRoots: vi.fn(async () => [...roots]), addSubagentDirectory: vi.fn(async () => true),
-    updateSubagentDirectory: vi.fn(async (id: string, update: any) => { roots = update.remove ? roots.filter(root => root.id !== id) : roots.map(root => root.id === id ? { ...root, name: update.name ?? root.name } : root) }),
+    updateSubagentDirectory: vi.fn(async (id: string, update: any) => { roots = update.remove ? roots.filter(root => root.id !== id) : roots.map(root => root.id === id ? { ...root, id: update.id ?? root.id, name: update.name ?? root.name } : root) }),
     listSubagentFiles: vi.fn(async () => [preview]), readSubagentFile: vi.fn(async () => preview),
     saveSubagentFile: vi.fn(async () => ({ ...preview, content: 'Saved prompt', revision: 'new' }))
   }
@@ -38,19 +37,252 @@ function api() {
 }
 function harness(items = agents) {
   const onRefresh = vi.fn(async () => {}), onMove = vi.fn(), onDelete = vi.fn()
+  let publishConfig!: (next?: SubagentConfig[]) => void
   function Harness() {
+    const [catalog, setCatalog] = useState(items)
+    publishConfig = (next = items) => setCatalog([...next])
     const [selected, setSelected] = useState(items[0])
     const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null)
-    return <><header><div ref={setActionsTarget} /></header><SubagentSettings actionsTarget={actionsTarget} config={{ subagents: items } as AppConfigSnapshot} draft={subagentToDraft(selected)} editingIndex={selected.index}
+    return <><header><div ref={setActionsTarget} /></header><SubagentSettings actionsTarget={actionsTarget} config={{ subagents: catalog } as AppConfigSnapshot} draft={subagentToDraft(selected)} draftSession={selected.index} identityPending={false} editingIndex={selected.index}
       listRef={{ current: null }} mcpStatus={undefined} runtimeToolStatus={undefined} sectionClass="settings" skills={undefined}
       onRefresh={onRefresh} onAdd={vi.fn()} onAutosizeInput={vi.fn()} onDelete={onDelete} onMove={onMove} onUpdate={vi.fn()}
       onEdit={async index => { setSelected(items[index]) }} /></>
   }
   const rendered = render(<Harness />)
-  return { ...rendered, onRefresh, onMove, onDelete, tree: within(rendered.container.querySelector('.ui-list-pane')!) }
+  return { ...rendered, onRefresh, onMove, onDelete, publishConfig: (next?: SubagentConfig[]) => publishConfig(next), tree: within(rendered.container.querySelector('.ui-list-pane')!) }
 }
 
 describe('subagent source tree', () => {
+  it('keeps a newer automatic source catalog when an older manual refresh finishes later', async () => {
+    const config = api()
+    const original = await config.listSubagentRoots()
+    const newest = original.map(root => root.id === 'external' ? { ...root, name: 'New library', path: '/new' } : root)
+    let finish!: (roots: SubagentRootSummary[]) => void
+    config.listSubagentRoots.mockClear()
+    config.listSubagentRoots.mockResolvedValueOnce(original)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(newest)
+      .mockRejectedValueOnce(new Error('Temporary read failure'))
+    const view = harness()
+    await screen.findByRole('button', { name: /^Shared agents/, pressed: false })
+    await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
+    await waitFor(() => expect(config.listSubagentRoots).toHaveBeenCalledTimes(2))
+    act(() => view.publishConfig(agents.map(agent => agent.id === 'reporter' ? { ...agent, directory: '/new/reporter' } : agent)))
+    await screen.findByRole('button', { name: /^New library/, pressed: false })
+    await act(async () => finish(original))
+    await waitFor(() => expect(notice.error).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: /^New library/, pressed: false })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Shared agents/, pressed: false })).not.toBeInTheDocument()
+  })
+
+  it('acknowledges a saved file when its catalog refresh fails and uses the new revision for the next edit', async () => {
+    const config = api()
+    const view = harness()
+    await userEvent.click(await view.tree.findByRole('button', { name: 'settings.package_group_expand Shared agents' }))
+    await userEvent.click(view.tree.getByRole('button', { name: 'settings.package_group_expand reporter' }))
+    await userEvent.click(await view.tree.findByRole('button', { name: 'PROMPT.md' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'common.edit' }))
+    view.onRefresh.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Catalog unavailable'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Code' }), { target: { value: 'Saved prompt' } })
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(notice.error).toHaveBeenCalledWith(expect.stringContaining('Catalog unavailable'), expect.anything())
+    expect(config.saveSubagentFile).toHaveBeenCalledExactlyOnceWith('reporter', 'PROMPT.md', { content: 'Saved prompt', revision: 'old', resolvedPath: '/external/reporter/PROMPT.md' })
+    expect(screen.getByText('Saved prompt')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Code' }), { target: { value: 'Next edit' } })
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(config.saveSubagentFile).toHaveBeenCalledTimes(2)
+    expect(config.saveSubagentFile).toHaveBeenLastCalledWith('reporter', 'PROMPT.md', { content: 'Next edit', revision: 'new', resolvedPath: '/external/reporter/PROMPT.md' })
+  })
+
+  it.each(['success', 'failure'])('blocks file editing during refresh and releases it after %s', async outcome => {
+    api()
+    const view = harness()
+    await userEvent.click(await view.tree.findByRole('button', { name: 'settings.package_group_expand Shared agents' }))
+    async function openFile() {
+      await userEvent.click(view.tree.getByRole('button', { name: 'settings.package_group_expand reporter' }))
+      await userEvent.click(await view.tree.findByRole('button', { name: 'PROMPT.md' }))
+      return screen.findByRole('button', { name: 'common.edit' })
+    }
+    const edit = await openFile()
+    let finish!: () => void, fail!: (reason: Error) => void
+    view.onRefresh.mockImplementationOnce(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject }))
+    const refresh = view.tree.getByRole('button', { name: 'common.refresh' })
+    await userEvent.click(refresh)
+    await waitFor(() => expect(view.onRefresh).toHaveBeenCalledOnce())
+    expect(refresh).toBeDisabled()
+    expect(edit.closest('[inert]')).not.toBeNull()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await act(async () => { if (outcome === 'failure') fail(new Error('Refresh failed')); else finish() })
+    await waitFor(() => expect(refresh).toBeEnabled())
+    expect(view.container.querySelector('.ui-editor')).not.toHaveAttribute('inert')
+    if (outcome === 'failure') {
+      expect(notice.error).toHaveBeenCalled()
+      await userEvent.click(refresh)
+      await waitFor(() => expect(view.onRefresh).toHaveBeenCalledTimes(3))
+      await waitFor(() => expect(refresh).toBeEnabled())
+    }
+    await userEvent.click(await openFile())
+    fireEvent.change(screen.getByRole('textbox', { name: 'Code' }), { target: { value: 'Unsaved draft' } })
+    await userEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+    const confirmation = screen.getByRole('alertdialog')
+    expect(confirmation).toHaveTextContent('settings.file_discard_hint')
+    await userEvent.click(within(confirmation).getByRole('button', { name: 'common.cancel' }))
+    expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('Unsaved draft')
+  })
+
+  it.each((['directory change', 'refresh'] as const).flatMap(change => ['success', 'failure'].map(outcome => ({ change, outcome }))))('ignores a late file tree $outcome after $change', async ({ change, outcome }) => {
+    const config = api()
+    let finish!: (files: PackageFilePreview[]) => void, fail!: (reason: Error) => void
+    config.listSubagentFiles.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+    const view = harness()
+    await userEvent.click(await view.tree.findByRole('button', { name: 'settings.package_group_expand Shared agents' }))
+    await userEvent.click(view.tree.getByRole('button', { name: 'settings.package_group_expand reporter' }))
+    await waitFor(() => expect(config.listSubagentFiles).toHaveBeenCalledOnce())
+    if (change === 'directory change') await act(async () => view.publishConfig(agents.map(agent => agent.id === 'reporter' ? { ...agent, directory: '/new/reporter' } : agent)))
+    else {
+      await userEvent.click(view.tree.getByRole('button', { name: 'common.refresh' }))
+      await waitFor(() => expect(view.onRefresh).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(view.tree.getByRole('button', { name: 'common.refresh' })).toBeEnabled())
+    }
+    await act(async () => {
+      if (outcome === 'failure') fail(new Error('Old package unavailable'))
+      else finish([{ name: 'OLD.md', path: '/external/reporter/OLD.md', resolvedPath: '/external/reporter/OLD.md', relativePath: 'OLD.md', kind: 'text', size: 0, content: '' }])
+    })
+    expect(view.tree.queryByRole('button', { name: 'OLD.md' })).not.toBeInTheDocument()
+    expect(notice.error).not.toHaveBeenCalled()
+  })
+
+  it.each(['name', 'id'] as const)('keeps the selected directory and inputs mounted through delayed %s saves and config refreshes', async field => {
+    const config = api()
+    let roots = await config.listSubagentRoots()
+    let finishUpdate!: () => void, finishRead!: () => void
+    const saving = new Promise<void>(resolve => { finishUpdate = resolve })
+    const reading = new Promise<void>(resolve => { finishRead = resolve })
+    let committed = false
+    config.updateSubagentDirectory.mockImplementation(async (id, update) => {
+      await saving
+      roots = roots.map(root => root.id === id ? { ...root, ...update } : root)
+      committed = true
+    })
+    config.listSubagentRoots.mockImplementation(async () => { if (committed) await reading; return roots })
+    const view = harness()
+    view.onRefresh.mockImplementation(async () => view.publishConfig())
+    await userEvent.click(await view.tree.findByRole('button', { name: /^Shared agents/ }))
+    await userEvent.click(view.tree.getByRole('button', { name: 'settings.package_group_expand Shared agents' }))
+    const input = screen.getByRole('textbox', { name: `resource.${field}` })
+    const editor = view.container.querySelector('.settings-skill-root-editor')
+    const list = screen.getByRole('list', { name: 'settings.subagents' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(config.updateSubagentDirectory).toHaveBeenCalledOnce())
+    expect(input).toBeEnabled()
+    expect(input).toHaveAttribute('readonly')
+    expect(list).toHaveAttribute('inert')
+    const calls = config.listSubagentRoots.mock.calls.length
+    expect(within(list).getByRole('button')).toBeEnabled()
+    expect(view.tree.getByRole('button', { name: 'common.refresh' })).toBeEnabled()
+    await userEvent.click(within(list).getByRole('button'))
+    await userEvent.click(view.tree.getByRole('button', { name: 'common.refresh' }))
+    expect(config.listSubagentRoots).toHaveBeenCalledTimes(calls)
+    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
+    await act(async () => finishUpdate())
+    await waitFor(() => expect(config.listSubagentRoots.mock.calls.length).toBeGreaterThan(calls))
+    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
+    expect(screen.getByRole('list', { name: 'settings.subagents' })).toBe(list)
+    await act(async () => finishRead())
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
+    expect(input).toHaveValue('updated')
+    expect(view.container.querySelector('.settings-skill-root-editor')).toBe(editor)
+    expect(screen.getByRole('list', { name: 'settings.subagents' })).toBe(list)
+    expect(list).not.toHaveAttribute('inert')
+    const name = field === 'name' ? 'updated' : 'Shared agents'
+    expect(view.tree.getByRole('button', { name: `settings.package_group_collapse ${name}` })).toHaveAttribute('aria-expanded', 'true')
+    expect(view.tree.getByRole('button', { name: new RegExp(`^${name}`) })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('ignores a directory read started before a successful ID change', async () => {
+    const config = api()
+    const oldRoots = await config.listSubagentRoots()
+    const view = harness()
+    await userEvent.click(await view.tree.findByRole('button', { name: /^Shared agents/ }))
+    let finishOldRead!: (roots: SubagentRootSummary[]) => void
+    const calls = config.listSubagentRoots.mock.calls.length
+    config.listSubagentRoots.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
+    await act(async () => view.publishConfig())
+    await waitFor(() => expect(config.listSubagentRoots).toHaveBeenCalledTimes(calls + 1))
+    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    await act(async () => finishOldRead(oldRoots))
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(input).toHaveValue('updated')
+    expect(view.tree.getByRole('button', { name: /^Shared agents/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it.each(['config', 'roots'] as const)('keeps a confirmed directory ID when the following %s refresh fails', async target => {
+    const config = api()
+    const view = harness()
+    await userEvent.click(await view.tree.findByRole('button', { name: /^Shared agents/ }))
+    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    if (target === 'config') view.onRefresh.mockResolvedValueOnce().mockRejectedValueOnce(new Error('Refresh unavailable'))
+    else {
+      const update = config.updateSubagentDirectory.getMockImplementation()!
+      config.updateSubagentDirectory.mockImplementationOnce(async (id, values) => {
+        await update(id, values)
+        config.listSubagentRoots.mockRejectedValueOnce(new Error('Refresh unavailable'))
+      })
+    }
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(notice.error).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(input).toHaveValue('updated')
+    expect(input).not.toHaveAttribute('readonly')
+    expect(view.tree.getByRole('button', { name: /^Shared agents/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(config.updateSubagentDirectory).toHaveBeenCalledOnce()
+  })
+
+  it('preserves rejected directory drafts for retry and clears them when selecting another directory', async () => {
+    const config = api()
+    const roots = await config.listSubagentRoots()
+    roots.push({ id: 'other', kind: 'external', path: '/other', name: 'Other', available: true, agentIds: [], errors: [] })
+    config.listSubagentRoots.mockResolvedValue(roots)
+    let fail!: () => void
+    const pending = new Promise<void>(resolve => { fail = resolve })
+    config.updateSubagentDirectory.mockImplementationOnce(async () => { await pending; throw new Error('Directory update rejected') })
+    const { tree } = harness()
+    await userEvent.click(await tree.findByRole('button', { name: /^Shared agents/ }))
+    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    expect(input).toBeEnabled()
+    expect(input).toHaveAttribute('readonly')
+    await act(async () => fail())
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(input).toHaveValue('updated')
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(notice.error).toHaveBeenLastCalledWith('resource.save_failed', { description: 'Directory update rejected' })
+    await userEvent.click(tree.getByRole('button', { name: /^Other/ }))
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).not.toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toHaveValue('other')
+    await userEvent.click(tree.getByRole('button', { name: /^Shared agents/ }))
+    const retry = screen.getByRole('textbox', { name: 'resource.id' })
+    expect(retry).toHaveValue('external')
+    config.listSubagentRoots.mockImplementation(async () => roots.map(root => root.id === 'external' ? { ...root, id: 'updated' } : root))
+    await userEvent.clear(retry)
+    await userEvent.type(retry, 'updated{Enter}')
+    await waitFor(() => expect(retry).not.toHaveAttribute('readonly'))
+    expect(config.updateSubagentDirectory).toHaveBeenLastCalledWith('external', { id: 'updated', name: 'Shared agents' })
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(retry)
+  })
+
   it('ignores a delayed catalog failure after leaving settings', async () => {
     const config = api()
     let rejectRead!: (reason: Error) => void
@@ -103,9 +335,9 @@ describe('subagent source tree', () => {
     const { tree, onRefresh } = harness()
     await userEvent.click(await tree.findByRole('button', { name: /^Shared agents/ }))
     expect(screen.getByText('/external', { exact: true })).toBeVisible()
-    const input = screen.getByRole('textbox')
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input); await userEvent.type(input, 'Team'); await userEvent.tab()
-    await waitFor(() => expect(config.updateSubagentDirectory).toHaveBeenCalledWith('external', { name: 'Team' }))
+    await waitFor(() => expect(config.updateSubagentDirectory).toHaveBeenCalledWith('external', { id: 'external', name: 'Team' }))
     expect(onRefresh.mock.invocationCallOrder[0]).toBeLessThan(config.updateSubagentDirectory.mock.invocationCallOrder[0])
     await waitFor(() => expect(screen.getByRole('button', { name: 'settings.remove_subagent_directory' })).toBeEnabled())
     await userEvent.click(screen.getByRole('button', { name: 'settings.remove_subagent_directory' }))
@@ -143,7 +375,9 @@ describe('subagent source tree', () => {
     await userEvent.click(await tree.findByRole('button', { name: 'PROMPT.md' }))
     expect(await screen.findByText('Read prompt')).toBeVisible()
     expect(screen.queryByText('Editor: reporter')).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Save file' }))
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Code' }), { target: { value: 'Saved prompt' } })
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
     await waitFor(() => expect(config.saveSubagentFile).toHaveBeenCalledWith('reporter', 'PROMPT.md', { content: 'Saved prompt', revision: 'old', resolvedPath: '/external/reporter/PROMPT.md' }))
     expect(onRefresh.mock.invocationCallOrder[0]).toBeLessThan(config.saveSubagentFile.mock.invocationCallOrder[0])
     expect(await screen.findByText('Saved prompt')).toBeVisible()

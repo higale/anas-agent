@@ -1,5 +1,5 @@
 import { changeUsageEndpoint } from '@shared/usageMeter'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 import type { AppConfigSnapshot, ModelProviderConfigDetail } from '@shared/types'
 import { getModelTemplate } from '@shared/modelTemplates'
@@ -7,6 +7,7 @@ import type { ConfirmDialogRequest } from '../dialogs/AppDialogs'
 import { notice } from '../notice'
 import type { SettingsTab } from '../settings/settingsTabs'
 import { useQueuedAutosave } from '../useQueuedAutosave'
+import { mergeDefaultModelConfig, mergeModelConfig } from '../appConfigState'
 import {
   buildProviderModelPayload,
   buildProviderPayload,
@@ -31,7 +32,7 @@ function providerDraftFields(draft: ModelDraft): ProviderDraftFields {
 interface UseModelSettingsStateOptions {
   config: AppConfigSnapshot | undefined
   openConfirmDialog: (request: ConfirmDialogRequest) => void
-  setConfig: (config: AppConfigSnapshot) => void
+  setConfig: Dispatch<SetStateAction<AppConfigSnapshot | undefined>>
   setError: (message: string | undefined) => void
   settingsOpen: boolean
   settingsTab: SettingsTab
@@ -57,6 +58,10 @@ export function useModelSettingsState({
   const modelAutosave = useQueuedAutosave()
   const configRef = useRef(config)
   configRef.current = config
+  function publishModels(saved: AppConfigSnapshot): void {
+    configRef.current = mergeModelConfig(configRef.current, saved)
+    setConfig(current => mergeModelConfig(current, saved))
+  }
   const failedProviderDrafts = useRef(new Map<string, ProviderDraftFields>())
   const withFailedProviderDraft = useCallback((draft: ModelDraft): ModelDraft => ({
     ...draft, ...failedProviderDrafts.current.get(draft.providerId ?? '')
@@ -144,7 +149,9 @@ export function useModelSettingsState({
     if ((config?.defaultModelId ?? null) === modelConfigId) return
     setError(undefined)
     try {
-      setConfig(await window.gale.config.selectDefaultModel(modelConfigId))
+      const saved = await window.gale.config.selectDefaultModel(modelConfigId)
+      configRef.current = mergeDefaultModelConfig(configRef.current, saved)
+      setConfig(current => mergeDefaultModelConfig(current, saved))
     } catch {
       setError(t('settings.failed_select_model'))
     }
@@ -183,8 +190,7 @@ export function useModelSettingsState({
         ?? nextConfig.providers[0]
       const model = provider?.models.find(item => item.id === current.modelConfigId) ?? provider?.models[0]
       const draft = provider ? providerConfigToDraft(provider, model) : emptyModelDraft()
-      configRef.current = nextConfig
-      setConfig(nextConfig)
+      publishModels(nextConfig)
       setEditingModelIndex(provider?.index)
       setEditingProviderModelIndex(provider?.id === current.providerId && editingProviderModelIndex !== undefined ? model?.index : undefined)
       modelDraftRef.current = draft
@@ -223,7 +229,7 @@ export function useModelSettingsState({
       const provider = nextConfig.providers.at(-1)
       if (!provider) throw new Error('Created provider is missing from the returned config.')
       const savedDraft = providerConfigToDraft(provider)
-      setConfig(nextConfig)
+      publishModels(nextConfig)
       setEditingModelIndex(provider.index)
       setEditingProviderModelIndex(undefined)
       modelDraftRef.current = savedDraft
@@ -251,7 +257,7 @@ export function useModelSettingsState({
       const model = provider?.models.at(-1)
       if (!provider || !model) return false
       const draft = modelConfigToDraft(provider, model)
-      setConfig(nextConfig)
+      publishModels(nextConfig)
       setEditingModelIndex(provider.index)
       setEditingProviderModelIndex(model.index)
       modelDraftRef.current = draft
@@ -289,7 +295,7 @@ export function useModelSettingsState({
       : provider?.models.at(-1)
     if (!provider || !model) throw new Error(t('settings.failed_save_model'))
     const savedDraft = modelConfigToDraft(provider, model)
-    setConfig(nextConfig)
+    publishModels(nextConfig)
     setEditingModelIndex(provider.index)
     setEditingProviderModelIndex(model.index)
     modelDraftRef.current = savedDraft
@@ -315,8 +321,7 @@ export function useModelSettingsState({
         const nextConfig = await window.gale.config.saveModelProvider(payload)
         if (!request.isCurrent()) return
         failedProviderDrafts.current.delete(draft.providerId!)
-        configRef.current = nextConfig
-        setConfig(nextConfig)
+        publishModels(nextConfig)
         notice.dismiss(modelNoticeId)
         const provider = nextConfig.providers.find((candidate) => candidate.id === draft.providerId)
         if (!provider) throw new Error('Saved provider is missing from the returned config.')
@@ -355,7 +360,7 @@ export function useModelSettingsState({
           const nextProvider = nextConfig.providers[Math.min(provider.index, nextConfig.providers.length - 1)]
           const nextModel = nextProvider?.models[0]
           const draft = nextProvider ? providerConfigToDraft(nextProvider, nextModel) : emptyModelDraft()
-          setConfig(nextConfig)
+          publishModels(nextConfig)
           setEditingModelIndex(nextProvider?.index)
           setEditingProviderModelIndex(undefined)
           modelDraftRef.current = draft
@@ -386,7 +391,7 @@ export function useModelSettingsState({
           const nextModel = nextProvider?.models[Math.min(draft.modelIndex ?? 0, (nextProvider?.models.length ?? 1) - 1)]
           if (!nextProvider) return
           const nextDraft = providerConfigToDraft(nextProvider, nextModel)
-          setConfig(nextConfig)
+          publishModels(nextConfig)
           setEditingProviderModelIndex(nextModel?.index)
           modelDraftRef.current = nextDraft
           setModelDraft(nextDraft)
@@ -408,7 +413,7 @@ export function useModelSettingsState({
       const model = nextProvider?.models.find((candidate) => candidate.id === modelDraftRef.current.modelConfigId)
       if (!nextProvider) return
       const draft = providerConfigToDraft(nextProvider, model)
-      setConfig(nextConfig)
+      publishModels(nextConfig)
       setEditingModelIndex(nextProvider.index)
       modelDraftRef.current = draft
       setModelDraft(draft)
@@ -427,7 +432,7 @@ export function useModelSettingsState({
       const model = provider?.models.find((candidate) => candidate.id === draft.modelConfigId)
       if (!provider || !model) return
       const nextDraft = modelConfigToDraft(provider, model)
-      setConfig(nextConfig)
+      publishModels(nextConfig)
       setEditingProviderModelIndex(model.index)
       modelDraftRef.current = nextDraft
       setModelDraft(nextDraft)

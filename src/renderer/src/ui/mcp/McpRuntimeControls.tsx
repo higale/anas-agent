@@ -21,7 +21,7 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
   const actionPending = useRef(false)
   const disabledTools = pendingDisabledTools ?? runtime?.disabledTools ?? []
   const names = catalog?.toolNames ?? []
-  const starting = runtime?.state === 'starting' || runtime?.state === 'recovering'
+  const starting = runtime?.state === 'starting'
   const running = runtime?.state === 'ready'
   async function setRunning(value: boolean) {
     if (actionPending.current) return

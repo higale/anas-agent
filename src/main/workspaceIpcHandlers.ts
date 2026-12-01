@@ -1,3 +1,5 @@
+import { createResourceDirectories } from './resourceDirectories'
+import { saveImage } from './imageExport'
 import { registerExpertIpc } from './expertIpc'
 import { resolveProjectSourceFolders } from './projectWorkspace'
 import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, nextSubagentPackageName } from './subagentPackages'
@@ -11,13 +13,13 @@ import { ProjectOperationFailure } from '@shared/projectOperation'
 import { BrowserWindow, shell } from 'electron'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import type { AppAvatarImage, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSource, AvatarCropSourceReadResult, FileIconImage, FileIconSize, InputHistorySnapshot, McpMaintenanceResult, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
+import type { AppAvatarImage, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSource, AvatarCropSourceReadResult, FileIconImage, FileIconSize, InputHistorySnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { setMcpToolEnabled, saveCustomTool, deleteCustomTool, moveCustomTool, addProviderModels, deleteMcpServer, deleteModelProvider, deleteProviderModel, deleteSubagent, getAppConfigSnapshot, moveMcpServer, moveModelProvider, moveProviderModel, moveSubagent, onAppConfigChanged, saveMcpServer, saveModelProvider, saveProviderModel, saveSubagent, selectDefaultModel, updateMcpServer, updateProfile, updateSettings, updateSpeechReply } from './config/appConfig'
 import { validateCustomToolSchema } from '@shared/customTools'
-import { createSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
+import { createSkillPackage, deleteSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
 import { getSkillExamplesDir, getSubagentExamplesDir, getToolExamplesDir } from './config/dataDir'
 import { addInputHistory, getInputHistory, removeInputHistory, setInputHistoryPinned } from './inputHistoryStore'
-import { setMcpServerRunning, getCachedMcpStatus, loadMcpRuntimeForCurrentConfig, pingAndReloadFailedMcpServers, reloadMcpRuntimeForServer } from './mcpRuntimeService'
+import { setMcpServerRunning, getCachedMcpStatus, loadMcpRuntimeForCurrentConfig } from './mcpRuntimeService'
 import { fetchAvailableModels, getCachedAvailableModels } from './modelListService'
 import { attachmentExtensions, clearAvatarImage, onAvatarChanged, readAttachmentPreview, readAvatarCropSource, readAvatarCropSourceResult, readAvatarImage, readCurrentAvatarCropSource, readFileIcon, readSelectedAttachments, releaseTemporaryAttachments, retainTemporaryAttachment, saveAvatarCrop } from './attachments'
 import { avatarImageExtensions } from './avatarAssets'
@@ -40,7 +42,8 @@ function runMcpUpdateInBackground(operation: Promise<unknown>, action: string): 
 }
 
 export function registerWorkspaceIpcHandlers(): void {
-  onAppConfigChanged(({ key, snapshot }) => {
+  onAppConfigChanged((change) => {
+    const { key, snapshot } = change
     if (key === 'language') {
       void runApplicationDataOperation(() => configureApplicationMenu()).catch((reason) => {
         runtimeLog('warn', 'config', 'Failed to apply a saved language config change.', { error: reason })
@@ -53,7 +56,7 @@ export function registerWorkspaceIpcHandlers(): void {
     for (const window of BrowserWindow.getAllWindows()) {
       try {
         if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-          window.webContents.send('config:changed', snapshot)
+          window.webContents.send('config:changed', change)
         }
       } catch (reason) {
         try {
@@ -133,10 +136,11 @@ export function registerWorkspaceIpcHandlers(): void {
       properties: ['openDirectory', 'multiSelections']
     })
     if (result.canceled) return []
-    return Promise.all(result.filePaths.map(async path => {
+    const paths = await Promise.all(result.filePaths.map(async path => {
       if (!(await stat(path)).isDirectory()) throw new ProjectOperationFailure({ code: 'not_directory', path }, 'Selected resource root is not a directory.')
       return realpath(path)
     }))
+    return createResourceDirectories(paths, channel === 'projects:chooseSkillDirectories' ? 'skills' : 'tools')
   }))
   handleMainIpc('config:get', async (): Promise<AppConfigSnapshot> => {
     try {
@@ -168,22 +172,22 @@ export function registerWorkspaceIpcHandlers(): void {
     await addExternalToolDirectory(result.filePaths[0])
     return { status: 'added' }
   })
-  handleMainIpc('tools:updateDirectory', async (_event, id: string, name: string) => updateExternalToolDirectory(id, name))
+  handleMainIpc('tools:updateDirectory', async (_event, id: string, update: import('@shared/resourceIdentity').ResourceDirectoryUpdate) => updateExternalToolDirectory(id, update))
   handleMainIpc('tools:removeDirectory', async (_event, id: string) => removeExternalToolDirectory(id))
   handleMainIpc('tools:moveDirectory', async (_event, id: string, direction: -1 | 1) => moveExternalToolDirectory(id, direction))
-  handleMainIpc('tools:listFiles', async (_event, id: string, path?: string, folders?: string[]) => listToolFiles(id, path, folders))
-  handleMainIpc('tools:createFile', async (_event, id: string, path: string, folders?: string[]) => createToolFile(id, path, folders))
-  handleMainIpc('tools:fileExists', async (_event, id: string, path: string, folders?: string[]) => toolFileExists(id, path, folders))
-  handleMainIpc('tools:saveFile', async (_event, id: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate, folders?: string[]) => saveToolFile(id, path, update, folders))
-  handleMainIpc('tools:readFile', async (_event, id: string, path: string, folders?: string[]) => readToolFile(id, path, folders))
-  handleMainIpc('tools:importDirectories', async (event, rootId: string): Promise<ToolImportResult> => {
+  handleMainIpc('tools:listFiles', async (_event, id: string, path?: string, folders?: import('@shared/resourceIdentity').ResourceDirectory[]) => listToolFiles(id, path, folders))
+  handleMainIpc('tools:createFile', async (_event, id: string, path: string, expectedDirectory: string, folders?: import('@shared/resourceIdentity').ResourceDirectory[]) => createToolFile(id, path, expectedDirectory, folders))
+  handleMainIpc('tools:fileExists', async (_event, id: string, path: string, folders?: import('@shared/resourceIdentity').ResourceDirectory[]) => toolFileExists(id, path, folders))
+  handleMainIpc('tools:saveFile', async (_event, id: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate, folders?: import('@shared/resourceIdentity').ResourceDirectory[]) => saveToolFile(id, path, update, folders))
+  handleMainIpc('tools:readFile', async (_event, id: string, path: string, folders?: import('@shared/resourceIdentity').ResourceDirectory[]) => readToolFile(id, path, folders))
+  handleMainIpc('tools:importDirectories', async (event, rootId: string, expectedDirectory: string): Promise<ToolImportResult> => {
     try {
       await initializeToolsStore()
       const result = await showModalOpenDialog(dialogParentFromEvent(event), {
         defaultPath: getToolExamplesDir(), properties: ['openDirectory', 'multiSelections']
       })
       if (result.canceled || !result.filePaths.length) return { status: 'cancelled' }
-      return { status: 'imported', ...await importToolDirectories(result.filePaths, rootId), config: await getAppConfigSnapshot() }
+      return { status: 'imported', ...await importToolDirectories(result.filePaths, rootId, expectedDirectory) }
     } catch (reason) {
       const error = toToolImportError(reason)
       if (error.code === 'failed') runtimeLog('error', 'tools', 'Failed to import tool directories.', { error: reason })
@@ -191,7 +195,7 @@ export function registerWorkspaceIpcHandlers(): void {
     }
   })
   handleMainIpc('config:saveCustomTool', async (_event, tool: import('@shared/customTools').CustomToolSave) => saveCustomTool(tool))
-  handleMainIpc('config:deleteCustomTool', async (_event, id: string) => deleteCustomTool(id))
+  handleMainIpc('config:deleteCustomTool', async (_event, id: string, expected: Pick<import('@shared/toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }) => deleteCustomTool(id, expected))
   handleMainIpc('config:moveCustomTool', async (_event, id: string, direction: -1 | 1) => moveCustomTool(id, direction))
   registerExpertIpc()
   handleMainIpc('subagents:roots', () => listSubagentRoots())
@@ -210,15 +214,14 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('subagents:listFiles', (_event, id: string, path?: string) => listSubagentFiles(id, path))
   handleMainIpc('subagents:readFile', (_event, id: string, path: string) => readSubagentFile(id, path))
   handleMainIpc('subagents:saveFile', (_event, id: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate) => saveSubagentFile(id, path, update))
-  handleMainIpc('subagents:import', async (event, rootId: string) => {
+  handleMainIpc('subagents:import', async (event, source: { id: string; path: string }) => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), { defaultPath: getSubagentExamplesDir(), properties: ['openDirectory', 'multiSelections'] })
     if (result.canceled || !result.filePaths.length) return null
-    await importSubagentPackages(result.filePaths, rootId)
-    return getAppConfigSnapshot()
+    return importSubagentPackages(result.filePaths, source)
   })
-  handleMainIpc('config:saveSubagent', async (_event, subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot> => saveSubagent(subagent, createRootId))
-  handleMainIpc('config:deleteSubagent', async (_event, index: number | string): Promise<AppConfigSnapshot> => deleteSubagent(index))
-  handleMainIpc('config:moveSubagent', async (_event, index: number | string, direction: -1 | 1): Promise<AppConfigSnapshot> => moveSubagent(index, direction))
+  handleMainIpc('config:saveSubagent', async (_event, subagent: SubagentConfigSave, expected: import('@shared/types').SubagentConfig | null, createSource?: { id: string; path: string }): Promise<import('@shared/types').SubagentConfig> => saveSubagent(subagent, expected, createSource))
+  handleMainIpc('config:deleteSubagent', async (_event, id: string, expected: import('@shared/types').SubagentConfig): Promise<void> => deleteSubagent(id, expected))
+  handleMainIpc('config:moveSubagent', async (_event, index: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> => moveSubagent(index, direction))
   handleMainIpc('config:getCachedModels', async (_event, request: ModelListRequest): Promise<ModelListResponse | null> => getCachedAvailableModels(request))
   handleMainIpc('config:fetchModels', async (_event, request: ModelListRequest): Promise<ModelListResponse> => fetchAvailableModels(request))
   handleMainIpc('config:updateSettings', async (_event, settings: AppSettingsUpdate): Promise<AppConfigSnapshot> => {
@@ -239,81 +242,72 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('config:updateSpeechReply', async (_event, settings: Partial<SpeechReplyConfig>): Promise<AppConfigSnapshot> => {
     return updateSpeechReply(settings)
   })
-  handleMainIpc('config:updateMcpServer', async (_event, index: number, update: McpServerUpdate): Promise<AppConfigSnapshot> => {
-    const snapshot = await updateMcpServer(index, update)
-    runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(false), 'apply an updated MCP server')
+  handleMainIpc('config:updateMcpServer', async (_event, id: string, update: McpServerUpdate): Promise<import('@shared/types').McpServerConfigDetail> => {
+    const snapshot = await updateMcpServer(id, update)
+    runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(), 'apply an updated MCP server')
     return snapshot
   })
-  handleMainIpc('config:saveMcpServer', async (_event, server: McpServerConfigSave): Promise<AppConfigSnapshot> => {
-    const snapshot = await saveMcpServer(server)
+  handleMainIpc('config:saveMcpServer', async (_event, server: McpServerConfigSave, expected: import('@shared/types').McpServerConfigDetail | null): Promise<import('@shared/types').McpServerConfigDetail> => {
+    const snapshot = await saveMcpServer(server, expected)
     runMcpUpdateInBackground(
-      loadMcpRuntimeForCurrentConfig(false),
+      loadMcpRuntimeForCurrentConfig(),
       'load a saved MCP server'
     )
     return snapshot
   })
-  handleMainIpc('config:deleteMcpServer', async (_event, index: number): Promise<AppConfigSnapshot> => {
-    const snapshot = await deleteMcpServer(index)
+  handleMainIpc('config:deleteMcpServer', async (_event, id: string, expected: import('@shared/types').McpServerConfigDetail): Promise<void> => {
+    await deleteMcpServer(id, expected)
     runMcpUpdateInBackground(
-      loadMcpRuntimeForCurrentConfig(false),
+      loadMcpRuntimeForCurrentConfig(),
       'remove a deleted MCP server'
     )
-    return snapshot
   })
-  handleMainIpc('config:moveMcpServer', async (_event, index: number, direction: -1 | 1): Promise<AppConfigSnapshot> => {
-    const snapshot = await moveMcpServer(index, direction)
-    runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(false), 'apply reordered MCP servers')
+  handleMainIpc('config:moveMcpServer', async (_event, id: string, direction: -1 | 1): Promise<string[]> => {
+    const snapshot = await moveMcpServer(id, direction)
+    runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(), 'apply reordered MCP servers')
     return snapshot
   })
   handleMainIpc('skills:get', async (_event, input?: import('@shared/types').SkillCatalogInput): Promise<SkillSnapshot> => listSkillSnapshot(input))
   handleMainIpc('skills:listFiles', async (_event, projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]> => listSkillFiles(projectId, skillId, relativePath))
-  handleMainIpc('skills:saveFile', async (_event, projectId: string | undefined, skillId: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate) => saveSkillFile(projectId, skillId, path, update))
+  handleMainIpc('skills:saveFile', async (_event, projectId: string | undefined, skillId: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate & { rootPath: string }) => saveSkillFile(projectId, skillId, path, update))
   handleMainIpc('skills:readFile', async (_event, projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> => readSkillFile(projectId, skillId, relativePath))
-  handleMainIpc('skills:invoke', async (_event, projectId: string | undefined, name: string, sourceAlias: string | undefined, args: string): Promise<SkillInvocationResult> => buildUserSkillInvocation(projectId, name, sourceAlias, args))
-  handleMainIpc('skills:updateAvailability', async (_event, projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<SkillSnapshot> => updateSkillAvailability(projectId, skillId, settings))
+  handleMainIpc('skills:invoke', async (_event, projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult> => buildUserSkillInvocation(projectId, name, sourceId, args))
+  handleMainIpc('skills:updateAvailability', async (_event, projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate) => updateSkillAvailability(projectId, skillId, settings))
   handleMainIpc('skills:addDirectory', async (event, projectId?: string): Promise<SkillDirectoryAddResult> => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), {
       properties: ['openDirectory']
     })
     const path = result.filePaths[0]
     if (result.canceled || !path) return { status: 'cancelled' }
-    return { status: 'added', snapshot: await addExternalSkillDirectory(path, projectId) }
+    return { status: 'added', directory: await addExternalSkillDirectory(path, projectId) }
   })
   handleMainIpc('skills:newDraft', (_event, rootId: string) => newSkillDraft(rootId))
-  handleMainIpc('skills:create', (_event, rootId: string, content: string) => createSkillPackage(rootId, content))
-  handleMainIpc('skills:importDirectories', async (event, rootId: string): Promise<SkillImportResult> => {
+  handleMainIpc('skills:create', (_event, rootId: string, content: string, expectedDirectory: string) => createSkillPackage(rootId, content, expectedDirectory))
+  handleMainIpc('skills:delete', (_event, skillId: string, expected: Pick<import('@shared/types').SkillSummary, 'dirPath' | 'linked' | 'linkTarget' | 'resolvedDirPath'> & { rootPath: string }) => deleteSkillPackage(skillId, expected))
+  handleMainIpc('skills:importDirectories', async (event, rootId: string, expectedDirectory: string): Promise<SkillImportResult> => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), {
       defaultPath: getSkillExamplesDir(),
       properties: ['openDirectory', 'multiSelections']
     })
     if (result.canceled || result.filePaths.length === 0) return { status: 'cancelled' }
     try {
-      return { status: 'completed', ...await importSkillDirectories(result.filePaths, rootId) }
+      return { status: 'completed', ...await importSkillDirectories(result.filePaths, rootId, expectedDirectory) }
     } catch (reason) {
       const error = toSkillImportError(reason)
       if (error.code === 'failed') runtimeLog('error', 'skills', 'Failed to import Skill directories.', { error: reason })
       return { status: 'error', error }
     }
   })
-  handleMainIpc('skills:updateDirectory', async (_event, projectId: string | undefined, rootId: string, update: SkillRootUpdate): Promise<SkillSnapshot> => updateExternalSkillDirectory(rootId, update, projectId))
-  handleMainIpc('skills:removeDirectory', async (_event, projectId: string | undefined, rootId: string): Promise<SkillSnapshot> => removeExternalSkillDirectory(rootId, projectId))
-  handleMainIpc('skills:moveDirectory', async (_event, projectId: string | undefined, rootId: string, direction: -1 | 1): Promise<SkillSnapshot> => moveExternalSkillDirectory(rootId, direction, projectId))
+  handleMainIpc('skills:updateDirectory', async (_event, rootId: string, update: SkillRootUpdate) => updateExternalSkillDirectory(rootId, update))
+  handleMainIpc('skills:removeDirectory', async (_event, rootId: string) => removeExternalSkillDirectory(rootId))
+  handleMainIpc('skills:moveDirectory', async (_event, rootId: string, direction: -1 | 1) => moveExternalSkillDirectory(rootId, direction))
   handleMainIpc('mcp:setRunning', async (_event, id: string, running: boolean): Promise<McpToolStatus> => {
     if (typeof id !== 'string' || !id || typeof running !== 'boolean') throw new Error('Invalid MCP start/stop request.')
     return setMcpServerRunning(id, running)
   })
   handleMainIpc('mcp:setToolsEnabled', async (_event, id: string, names: string[], enabled: boolean): Promise<McpToolStatus> => {
     await setMcpToolEnabled(id, names, enabled)
-    return loadMcpRuntimeForCurrentConfig(false)
-  })
-  handleMainIpc('mcp:test', async (): Promise<McpToolStatus> => {
-    return loadMcpRuntimeForCurrentConfig(true)
-  })
-  handleMainIpc('mcp:reloadServer', async (_event, index: number): Promise<McpToolStatus> => {
-    return reloadMcpRuntimeForServer(index)
-  })
-  handleMainIpc('mcp:reloadFailed', async (): Promise<McpMaintenanceResult> => {
-    return pingAndReloadFailedMcpServers()
+    return loadMcpRuntimeForCurrentConfig()
   })
   handleMainIpc('mcp:status', async (): Promise<McpToolStatus | null> => {
     return getCachedMcpStatus()
@@ -399,6 +393,7 @@ export function registerWorkspaceIpcHandlers(): void {
       size: normalizedOptions.size
     })
   })
+  handleMainIpc('files:saveImage', (event, dataUri: unknown) => saveImage(dialogParentFromEvent(event), dataUri))
   handleMainIpc('files:readFileIcon', async (_event, filePath: string, size?: FileIconSize): Promise<FileIconImage | null> => {
     if (typeof filePath !== 'string' || filePath.trim().length === 0) return null
     try {

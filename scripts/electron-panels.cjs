@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { mkdir, mkdtemp, rm, symlink, writeFile } = require('node:fs/promises')
+const { mkdir, mkdtemp, readFile, rm, symlink, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { _electron: electron } = require('playwright')
@@ -141,6 +141,20 @@ async function verifyUnifiedPanels() {
           // Exercise the real content-renderer permission boundary. Unknown
           // IDs are a harmless no-op, scoped to this window by the handler.
           await target.evaluate(() => globalThis.panelWindow.services.agent.activities.cancel('completed-panel-read'))
+          const imagePath = join(root, `panel-image-${round}.png`)
+          const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+          await application.evaluate(({ dialog }, path) => {
+            dialog.showSaveDialog = async (parent, options) => {
+              globalThis.__panelImageSave = { parent: parent.id, options }
+              return { canceled: false, filePath: path }
+            }
+          }, imagePath)
+          assert.equal(await target.evaluate(data => globalThis.panelWindow.services.files.saveImage(`data:image/png;base64,${data}`), imageData), imagePath)
+          assert.deepEqual(await readFile(imagePath), Buffer.from(imageData, 'base64'))
+          const destination = await application.evaluate(() => globalThis.__panelImageSave)
+          const windowId = await (await application.browserWindow(target)).evaluate(window => window.id)
+          assert.equal(destination.parent, windowId, 'Image Save As must belong to the requesting content window.')
+          assert.equal(destination.options.defaultPath, 'image.png')
         }
         const header = await target.locator('.panel-window-titlebar').boundingBox()
         const body = await target.locator('.panel-window-slot').boundingBox()

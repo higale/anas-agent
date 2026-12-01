@@ -12,7 +12,7 @@ export function config(settings: Partial<AppConfigSnapshot['settings']> = {}): A
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true,
         memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } },
       index: 0,
-      name: 'general-purpose',
+      id: 'general-purpose', name: 'general-purpose',
       enabled: true,
       preset: 'general-purpose',
       builtIn: true,

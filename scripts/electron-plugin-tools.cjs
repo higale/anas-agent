@@ -97,7 +97,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
       await api.config.selectDefaultModel(configured.providers.find(provider => provider.id === providerId).models[0].id)
       const base = (await api.projects.list()).find(project => project.id === 'default-workspace')
       const project = await api.projects.create({ ...base, name: 'Plugin capability fixture', capabilities: { ...base.capabilities, toolMode: 'selected', tools: [], planning: false, environment: false, profile: false, workspace: false, memory: false,
-          skills: { mode: 'off', project: false, entries: [] }, subagents: { mode: 'off', names: [] }, mcp: { defaultMode: 'selected', servers: [] },
+          skills: { mode: 'off', project: false, entries: [] }, subagents: { mode: 'off', ids: [] }, mcp: { defaultMode: 'selected', servers: [] },
           backgroundTools: false, pluginMode: 'off', plugins: [{ id: 'example-text-tools', mode: 'all' }], pluginTools: [] } })
       if (project.status !== 'ok') throw new Error(JSON.stringify(project))
       await api.agent.workspace.set({ mode: 'new_thread', projectId: project.value.id, modelParameterPresetId: null })

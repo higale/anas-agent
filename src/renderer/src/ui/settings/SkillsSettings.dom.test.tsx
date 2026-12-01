@@ -1,8 +1,17 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useLayoutEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TFunction } from 'i18next'
 import type { GaleApi, SkillSnapshot } from '@shared/types'
 import { SkillsSettings } from './SkillsSettings'
+import { useSkillsSettingsState } from './useSkillsSettingsState'
+import { notice } from '../notice'
+
+vi.mock('../notice', () => ({ notice: { error: vi.fn(), info: vi.fn(), success: vi.fn(), dismiss: vi.fn() } }))
+vi.mock('../CodeFileEditor', () => ({ CodeFileEditor: ({ content, onChange }: { content: string; onChange?(value: string): void }) => onChange
+  ? <textarea aria-label="Code" defaultValue={content} onChange={event => onChange(event.target.value)} /> : <pre>{content}</pre> }))
+const translate = ((key: string) => key) as TFunction
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -38,8 +47,8 @@ beforeEach(() => {
 const snapshot: SkillSnapshot = {
 
   roots: [
-    { id: 'system', kind: 'system', name: 'System', shortcutAlias: 'system', path: '/skills/system', removable: false, available: true },
-    { id: 'user', kind: 'user', name: 'User', shortcutAlias: 'user', path: '/skills/user', removable: false, available: true }
+    { id: 'system', kind: 'system', name: 'System',  path: '/skills/system', removable: false, available: true },
+    { id: 'user', kind: 'user', name: 'User',  path: '/skills/user', removable: false, available: true }
   ],
   skills: [{
     id: 'system:config',
@@ -54,14 +63,14 @@ const snapshot: SkillSnapshot = {
     relativePath: 'config',
     source: 'system',
     rootName: 'System',
-    shortcutAlias: 'system',
+
     shortcut: '/config'
   }]
 }
 
-function renderSkills(skills = snapshot, onMoveDirectory = vi.fn(), onRemoveDirectory = vi.fn()): void {
+function renderSkills(skills = snapshot, onMoveDirectory = vi.fn(), onRemoveDirectory = vi.fn(), onDeleteSkill = vi.fn()): void {
   render(
-    <SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()}
+    <SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={onDeleteSkill} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()}
       sectionClass="settings-section"
       skills={skills}
       onMoveDirectory={onMoveDirectory}
@@ -81,18 +90,249 @@ async function openGroup(button: HTMLElement): Promise<void> {
 }
 
 describe('Skills settings tree', () => {
+  it.each([false, true])('clears the previous file edit target while another file loads (failed: %s)', async failed => {
+    const skill = { ...snapshot.skills[0], id: 'user:guide', rootId: 'user', name: 'guide', source: 'user' as const }
+    const first = { skillId: skill.id, rootPath: '/skills/user', name: 'one.txt', relativePath: 'one.txt', path: '/skills/user/guide/one.txt',
+      resolvedPath: '/skills/user/guide/one.txt', kind: 'text' as const, size: 8, content: 'Old file', revision: 'first', editable: true }
+    const second = { ...first, name: 'two.txt', relativePath: 'two.txt', path: '/skills/user/guide/two.txt',
+      resolvedPath: '/skills/user/guide/two.txt', content: 'New file', revision: 'second' }
+    let finish!: (value: typeof second) => void, fail!: (error: Error) => void
+    listFiles.mockResolvedValue([first, second])
+    readFile.mockResolvedValueOnce(first).mockImplementationOnce(() => new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+    const onSaveFile = vi.fn().mockResolvedValue(second)
+    render(<SkillsSettings actionsTarget={null} sectionClass="settings" skills={{ ...snapshot, skills: [skill] }}
+      onSaveFile={onSaveFile} onRefresh={vi.fn()} onAddDirectory={vi.fn()} onImport={vi.fn()} onDeleteSkill={vi.fn()}
+      onMoveDirectory={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={vi.fn()} onUpdateAvailability={vi.fn()} />)
+    const sidebar = within(document.querySelector('.ui-list-pane')!)
+    await openGroup(sidebar.getByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(sidebar.getByRole('button', { name: 'settings.skill_expand:guide' }))
+    await userEvent.click(await sidebar.findByRole('button', { name: 'one.txt' }))
+    expect(await screen.findByText('Old file')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'common.edit' })).toBeEnabled()
+    await userEvent.click(sidebar.getByRole('button', { name: 'two.txt' }))
+    expect(sidebar.getByRole('button', { name: 'two.txt' })).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByText('Old file')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'common.edit' })).not.toBeInTheDocument()
+    await act(async () => { if (failed) fail(new Error('File unavailable')); else finish(second) })
+    expect(screen.queryByText('Old file')).not.toBeInTheDocument()
+    if (failed) {
+      expect(screen.queryByRole('button', { name: 'common.edit' })).not.toBeInTheDocument()
+      expect(notice.error).toHaveBeenCalledWith('settings.failed_read_skill_file', { id: 'settings-skill-file-status' })
+      expect(onSaveFile).not.toHaveBeenCalled()
+    } else {
+      expect(screen.getByText('New file')).toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
+      const code = screen.getByRole('textbox', { name: 'Code' })
+      expect(code).toHaveValue('New file')
+      fireEvent.change(code, { target: { value: 'Changed new file' } })
+      await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+      expect(onSaveFile).toHaveBeenCalledExactlyOnceWith(second, { content: 'Changed new file', revision: 'second', resolvedPath: second.resolvedPath })
+    }
+  })
+
+  it('does not report a pending preview failure after leaving the Skill page', async () => {
+    let fail!: (reason: Error) => void
+    readFile.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const props = { actionsTarget: null, sectionClass: 'settings', onRefresh: vi.fn(), onSaveFile: vi.fn(),
+      onAddDirectory: vi.fn(), onImport: vi.fn(), onDeleteSkill: vi.fn(), onMoveDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
+      onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={snapshot} />)
+    await openGroup(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'SKILL.md' }))
+    await waitFor(() => expect(readFile).toHaveBeenCalledOnce())
+    view.unmount()
+    await act(async () => fail(new Error('Obsolete preview failed')))
+    expect(notice.error).not.toHaveBeenCalled()
+  })
+  it.each(['refresh', 'catalog'] as const)('ignores late file listings invalidated by %s', async invalidation => {
+    let finish!: (files: { name: string; path: string; relativePath: string; kind: string; size: number }[]) => void
+    listFiles.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const props = { actionsTarget: null, sectionClass: 'settings', onRefresh: vi.fn(), onSaveFile: vi.fn(),
+      onAddDirectory: vi.fn(), onImport: vi.fn(), onDeleteSkill: vi.fn(), onMoveDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
+      onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={snapshot} />)
+    await openGroup(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
+    await waitFor(() => expect(listFiles).toHaveBeenCalledOnce())
+    if (invalidation === 'refresh') {
+      await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'common.refresh' })).toBeEnabled())
+    } else view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: snapshot.skills.map(skill => ({ ...skill, dirPath: '/replacement/config' })) }} />)
+    await act(async () => finish([{ name: 'OLD.md', path: '/skills/system/config/OLD.md', relativePath: 'OLD.md', kind: 'text', size: 1 }]))
+    expect(screen.queryByRole('button', { name: 'OLD.md' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'settings.skill_expand:config' })).toHaveAttribute('aria-expanded', 'false')
+    listFiles.mockResolvedValueOnce([{ name: 'CURRENT.md', path: '/replacement/config/CURRENT.md', relativePath: 'CURRENT.md', kind: 'text', size: 1 }])
+    await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
+    expect(await screen.findByRole('button', { name: 'CURRENT.md' })).toBeInTheDocument()
+  })
+
+  it.each(['refresh', 'catalog', 'unmount'] as const)('does not report an obsolete file-list failure after %s', async invalidation => {
+    let fail!: (reason: Error) => void
+    listFiles.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    const props = { actionsTarget: null, sectionClass: 'settings', onRefresh: vi.fn(), onSaveFile: vi.fn(),
+      onAddDirectory: vi.fn(), onImport: vi.fn(), onDeleteSkill: vi.fn(), onMoveDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
+      onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={snapshot} />)
+    await openGroup(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
+    await waitFor(() => expect(listFiles).toHaveBeenCalledOnce())
+    if (invalidation === 'refresh') {
+      await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'common.refresh' })).toBeEnabled())
+    } else if (invalidation === 'catalog') view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills: snapshot.skills.map(skill => ({ ...skill, dirPath: '/replacement/config' })) }} />)
+    else view.unmount()
+    await act(async () => fail(new Error('Obsolete listing failed')))
+    expect(notice.error).not.toHaveBeenCalled()
+  })
+
+  it.each(['replaced', 'removed', 'unrelated'] as const)('preserves an open file draft when a catalog notification reports %s Skills', async change => {
+    const skill = { ...snapshot.skills[0], id: 'user:guide', rootId: 'user', name: 'guide', source: 'user' as const }
+    const file = { skillId: skill.id, name: 'SKILL.md', relativePath: 'SKILL.md', path: '/guide/SKILL.md', resolvedPath: '/guide/SKILL.md',
+      kind: 'text', size: 5, content: 'Guide', revision: 'before', editable: true }
+    listFiles.mockResolvedValue([file]); readFile.mockResolvedValue(file)
+    const props = { actionsTarget: null, sectionClass: 'settings', onRefresh: vi.fn(),
+      onSaveFile: vi.fn().mockRejectedValue(new Error('The original file has changed')), onAddDirectory: vi.fn(), onImport: vi.fn(), onDeleteSkill: vi.fn(),
+      onMoveDirectory: vi.fn(), onRemoveDirectory: vi.fn(), onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={{ ...snapshot, skills: [skill] }} />)
+    const sidebar = within(view.container.querySelector('.ui-list-pane')!)
+    await openGroup(sidebar.getByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(sidebar.getByRole('button', { name: 'settings.skill_expand:guide' }))
+    await userEvent.click(await sidebar.findByRole('button', { name: 'SKILL.md' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'common.edit' }))
+    const code = screen.getByRole('textbox', { name: 'Code' })
+    fireEvent.change(code, { target: { value: 'Unsaved Skill' } })
+    const skills = change === 'removed' ? [] : change === 'replaced' ? [{ ...skill, dirPath: '/replacement' }]
+      : [skill, { ...skill, id: 'user:other', name: 'other', dirPath: '/other' }]
+    view.rerender(<SkillsSettings {...props} skills={{ ...snapshot, skills }} />)
+    expect(code).toBeInTheDocument()
+    expect(code).toHaveValue('Unsaved Skill')
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    await screen.findByRole('alert')
+    expect(props.onSaveFile).toHaveBeenCalledExactlyOnceWith(file, { content: 'Unsaved Skill', revision: 'before', resolvedPath: file.resolvedPath })
+    expect(code).toHaveValue('Unsaved Skill')
+    await userEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.cancel' }))
+    expect(code).toHaveValue('Unsaved Skill')
+  })
+  it.each([false, true])('prevents opening a file draft during refresh and releases controls afterwards (failed: %s)', async failed => {
+    const skill = { ...snapshot.skills[0], id: 'user:guide', rootId: 'user', name: 'guide', source: 'user' as const }
+    const file = { skillId: skill.id, name: 'SKILL.md', relativePath: 'SKILL.md', path: '/guide/SKILL.md', resolvedPath: '/guide/SKILL.md',
+      kind: 'text', size: 5, content: 'Guide', revision: 'before', editable: true }
+    listFiles.mockResolvedValue([file]); readFile.mockResolvedValue(file)
+    let finish!: () => void, fail!: (error: Error) => void
+    const onRefresh = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject }))
+    const view = render(<SkillsSettings actionsTarget={null} sectionClass="settings" skills={{ ...snapshot, skills: [skill] }}
+      onRefresh={onRefresh} onSaveFile={vi.fn()} onAddDirectory={vi.fn()} onImport={vi.fn()} onDeleteSkill={vi.fn()}
+      onMoveDirectory={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={vi.fn()} onUpdateAvailability={vi.fn()} />)
+    const sidebar = within(view.container.querySelector('.ui-list-pane')!)
+    await openGroup(sidebar.getByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(sidebar.getByRole('button', { name: /^guide/ }))
+    const refresh = sidebar.getByRole('button', { name: 'common.refresh' })
+    await userEvent.click(refresh)
+    expect(refresh).toBeDisabled()
+    expect(view.container.querySelector('.settings-skill-tree')).toHaveAttribute('inert')
+    expect(view.container.querySelector('.ui-editor')).toHaveAttribute('inert')
+    await userEvent.click(refresh)
+    expect(onRefresh).toHaveBeenCalledOnce()
+    await act(async () => { if (failed) fail(new Error('Catalog unavailable')); else finish() })
+    expect(refresh).toBeEnabled()
+    await userEvent.click(sidebar.getByRole('button', { name: 'settings.skill_expand:guide' }))
+    await userEvent.click(await sidebar.findByRole('button', { name: 'SKILL.md' }))
+    const edit = await screen.findByRole('button', { name: 'common.edit' })
+    expect(edit.closest('[inert]')).toBeNull()
+  })
+  it.each(['system', 'user', 'external', 'plugin'] as const)('offers deletion only for editable %s Skill entries, not files', async source => {
+    const skill = { ...snapshot.skills[0], id: `${source}:guide`, rootId: source, name: 'guide', source }
+    const root = { ...snapshot.roots[0], id: source, kind: source, name: 'Library', removable: source === 'external' }
+    const onDeleteSkill = vi.fn(), onRemoveDirectory = vi.fn()
+    renderSkills({ roots: [root], skills: [skill] }, vi.fn(), onRemoveDirectory, onDeleteSkill)
+    const sidebar = within(document.querySelector('.ui-list-pane') as HTMLElement)
+    expect(sidebar.getByRole('button', { name: 'common.delete' })).toBeDisabled()
+    await openGroup(sidebar.getByRole('button', { name: /^settings.skill_group_all/ }))
+    await userEvent.click(sidebar.getByRole('button', { name: /^guide/ }))
+    const deleteButton = sidebar.getByRole('button', { name: 'common.delete' })
+    if (source === 'user' || source === 'external') {
+      expect(deleteButton).toBeEnabled()
+      await userEvent.click(deleteButton)
+      expect(onDeleteSkill).toHaveBeenCalledExactlyOnceWith(skill)
+      expect(onRemoveDirectory).not.toHaveBeenCalled()
+    } else expect(deleteButton).toBeDisabled()
+    expect(sidebar.getByRole('button', { name: 'common.move_up' })).toBeDisabled()
+    readFile.mockResolvedValue({ skillId: skill.id, name: 'SKILL.md', relativePath: 'SKILL.md', path: '/guide/SKILL.md', kind: 'text', size: 5, content: 'Guide' })
+    await userEvent.click(sidebar.getByRole('button', { name: 'settings.skill_expand:guide' }))
+    await userEvent.click(await sidebar.findByRole('button', { name: 'SKILL.md' }))
+    expect(deleteButton).toBeDisabled()
+  })
+
+  it('clears a deleted Skill selection and disables all actions during deletion', async () => {
+    const skill = { ...snapshot.skills[0], id: 'user:guide', rootId: 'user', name: 'guide', source: 'user' as const }
+    const props = { actionsTarget: null, sectionClass: 'settings', onAddDirectory: vi.fn(), onImport: vi.fn(), onDeleteSkill: vi.fn(),
+      onRemoveDirectory: vi.fn(), onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const skills = { ...snapshot, skills: [skill] }
+    const view = render(<SkillsSettings onSaveFile={vi.fn()} {...props} skills={skills} />)
+    const sidebar = within(view.container.querySelector('.ui-list-pane')!)
+    await openGroup(sidebar.getByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(sidebar.getByRole('button', { name: /^guide/ }))
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} {...props} skills={skills} disabled />)
+    expect(view.container.querySelector('section')).toHaveAttribute('inert')
+    for (const button of ['common.delete', 'common.refresh', 'settings.new_skill']) expect(sidebar.getByRole('button', { name: button })).toBeDisabled()
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} {...props} skills={{ ...snapshot, skills: [] }} />)
+    expect(screen.getByText('settings.select_skill_tree_item')).toBeVisible()
+    expect(sidebar.getByRole('button', { name: 'common.delete' })).toBeDisabled()
+  })
+
+  it('keeps a new Skill draft bound to its opening directory across catalog changes and rejected saves', async () => {
+    const root = { id: 'library', kind: 'external' as const, name: 'Library', path: '/source-a', removable: true, available: true }
+    const draft = { name: 'SKILL.md', relativePath: 'SKILL.md', path: '/source-a/custom-skill/SKILL.md', resolvedPath: '/source-a', kind: 'text' as const,
+      size: 14, content: 'Opening Skill draft', editable: true }
+    const create = vi.fn().mockRejectedValue(new Error('Skill directory changed since the draft was opened.'))
+    Object.assign(window.gale.skills, { newDraft: vi.fn(async () => draft), create })
+    const props = { onSaveFile: vi.fn(), onDeleteSkill: vi.fn(), actionsTarget: document.body, onAddDirectory: vi.fn(), onImport: vi.fn(), sectionClass: 'settings',
+      onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onRemoveDirectory: vi.fn(), onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={{ roots: [root], skills: [] }} />)
+    await userEvent.click(screen.getByRole('button', { name: /^Library/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.new_skill' }))
+    const code = await screen.findByRole('textbox', { name: 'Code' })
+    fireEvent.change(code, { target: { value: 'Unsaved Skill draft for A' } })
+    view.rerender(<SkillsSettings {...props} skills={{ roots: [{ ...root, path: '/source-b' }], skills: [] }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    expect(create).toHaveBeenCalledExactlyOnceWith('library', 'Unsaved Skill draft for A', '/source-a')
+    expect(screen.getByRole('alert')).toHaveTextContent('directory changed')
+    expect(code).toHaveValue('Unsaved Skill draft for A')
+    await userEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.cancel' }))
+    expect(code).toHaveValue('Unsaved Skill draft for A')
+  })
+  it('captures the selected physical directory before the import dialog waits for a choice', async () => {
+    const root = { id: 'library', name: 'Library', kind: 'external' as const, path: '/linked-source', resolvedPath: '/source-a', removable: true, available: true }
+    let fail!: (reason: Error) => void
+    const onImport = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject }))
+    const props = { onSaveFile: vi.fn(), onDeleteSkill: vi.fn(), actionsTarget: document.body, onAddDirectory: vi.fn(), onImport, sectionClass: 'settings',
+      onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onRemoveDirectory: vi.fn(), onUpdateDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const view = render(<SkillsSettings {...props} skills={{ roots: [root], skills: [] }} />)
+    await userEvent.click(screen.getByRole('button', { name: /^Library/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.import_skill' }))
+    expect(onImport).toHaveBeenCalledExactlyOnceWith(root.id, '/source-a')
+    view.rerender(<SkillsSettings {...props} skills={{ roots: [{ ...root, resolvedPath: '/source-b' }], skills: [] }} />)
+    await act(async () => fail(new Error('Skill directory changed before import.')))
+    expect(screen.getByRole('button', { name: 'settings.import_skill' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('button', { name: 'settings.import_skill' }))
+    expect(onImport).toHaveBeenLastCalledWith(root.id, '/source-b')
+    await act(async () => fail(new Error('Cancelled')))
+  })
   it('creates and imports only in the selected writable source, inheriting the source of package files', async () => {
     const onImport = vi.fn().mockResolvedValue(undefined), onAddDirectory = vi.fn()
     const newDraft = vi.fn(() => new Promise(() => {}))
     Object.assign(window.gale.skills, { newDraft })
     const skills: SkillSnapshot = { roots: [...snapshot.roots,
-      { id: 'library', kind: 'external', name: 'Library', shortcutAlias: 'library', path: '/library', removable: true, available: true },
-      { id: 'offline', kind: 'external', name: 'Offline', shortcutAlias: 'offline', path: '/offline', removable: true, available: false, issue: 'not_found' },
-      { id: 'plugin:example', kind: 'plugin', name: 'Plugin', shortcutAlias: 'plugin:example', path: '/plugin', removable: false, available: true }
+      { id: 'library', kind: 'external', name: 'Library',  path: '/library', removable: true, available: true },
+      { id: 'offline', kind: 'external', name: 'Offline',  path: '/offline', removable: true, available: false, issue: 'not_found' },
+      { id: 'plugin:example', kind: 'plugin', name: 'Plugin',  path: '/plugin', removable: false, available: true }
     ], skills: [{ ...snapshot.skills[0], id: 'library:config', rootId: 'library', source: 'external', rootName: 'Library', dirPath: '/library/config' }] }
     readFile.mockResolvedValue({ name: 'SKILL.md', path: '/library/config/SKILL.md', relativePath: 'SKILL.md',
       resolvedPath: '/library/config/SKILL.md', kind: 'text', content: '# Instructions', size: 14, editable: true, revision: 'original' })
-    const view = render(<SkillsSettings actionsTarget={document.body} onAddDirectory={onAddDirectory} onImport={onImport}
+    const view = render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={document.body} onAddDirectory={onAddDirectory} onImport={onImport}
       sectionClass="settings" skills={skills} onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()}
       onUpdateDirectory={vi.fn()} onUpdateAvailability={updateAvailability} />)
     const tree = within(view.container.querySelector('.ui-list-pane')!)
@@ -107,13 +347,13 @@ describe('Skills settings tree', () => {
     expect(onAddDirectory).toHaveBeenCalledOnce()
     await userEvent.click(tree.getByRole('button', { name: /^settings.skill_group_user/ }))
     await userEvent.click(importButton)
-    expect(onImport).toHaveBeenLastCalledWith('user')
+    expect(onImport).toHaveBeenLastCalledWith('user', '/skills/user')
     await openGroup(tree.getByRole('button', { name: /^Library/ }))
     await userEvent.click(tree.getByRole('button', { name: /^config/ }))
     await userEvent.click(tree.getByRole('button', { name: 'settings.skill_expand:config' }))
     await userEvent.click(await tree.findByRole('button', { name: 'SKILL.md' }))
     await userEvent.click(importButton)
-    expect(onImport).toHaveBeenLastCalledWith('library')
+    expect(onImport).toHaveBeenLastCalledWith('library', '/library')
     await userEvent.click(create)
     expect(newDraft).toHaveBeenCalledExactlyOnceWith('library')
   })
@@ -122,10 +362,10 @@ describe('Skills settings tree', () => {
     const openPlugin = vi.fn()
     readFile.mockResolvedValue({ skillId: 'example:skill:config', name: 'SKILL.md', path: '/plugins/example/SKILL.md',
       relativePath: 'SKILL.md', resolvedPath: '/plugins/example/SKILL.md', kind: 'text', content: '# Plugin skill body', size: 19 })
-    render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, skills: [{ ...snapshot.skills[0],
+    render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, skills: [{ ...snapshot.skills[0],
       id: 'example:skill:config', rootId: 'plugin:example', source: 'plugin', modelAvailable: false, userAvailable: false,
       configuredAvailability: { modelAvailable: true, userAvailable: false } }], roots: [{
-      id: 'plugin:example', kind: 'plugin', name: 'Example', shortcutAlias: 'plugin:example', path: '/plugins/example', removable: false, available: true
+      id: 'plugin:example', kind: 'plugin', name: 'Example',  path: '/plugins/example', removable: false, available: true
     }] }} onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={vi.fn()}
       onUpdateAvailability={updateAvailability} onOpenPluginSettings={openPlugin} />)
     await openGroup(screen.getByRole('button', { name: /^Example/ }))
@@ -176,37 +416,203 @@ describe('Skills settings tree', () => {
     expect(updateAvailability).toHaveBeenCalledTimes(2)
   })
 
-  it('saves directory fields on Enter or blur, preserves pending edits, and rejects invalid or unchanged input', async () => {
-    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', shortcutAlias: 'shared', removable: true }
+  it.each(['name', 'id'] as const)('keeps the directory editor and list mounted while saving its %s', async field => {
+    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
     let finish!: () => void
     const pending = new Promise<void>(resolve => { finish = resolve })
-    const update = vi.fn(() => pending)
-    render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, roots: [...snapshot.roots, root] }}
-      onMoveDirectory={vi.fn()} onRefresh={vi.fn()}
-      onRemoveDirectory={vi.fn()} onUpdateDirectory={update} onUpdateAvailability={vi.fn()} />)
-    await userEvent.click(screen.getByRole('button', { name: /^Shared/ }))
-    expect(screen.queryByRole('button', { name: 'common.save' })).not.toBeInTheDocument()
-    const name = screen.getByRole('textbox', { name: 'settings.skill_directory_display_name' })
-    const alias = screen.getByRole('textbox', { name: /^settings.skill_shortcut_alias/ })
-    await userEvent.clear(name)
-    await userEvent.type(name, 'Renamed')
-    expect(update).not.toHaveBeenCalled()
-    await userEvent.keyboard('{Enter}')
-    expect(update).toHaveBeenCalledExactlyOnceWith('shared', { name: 'Renamed', shortcutAlias: 'shared' })
-    await userEvent.clear(alias)
-    await userEvent.type(alias, 'renamed')
-    await userEvent.tab()
-    expect(update).toHaveBeenLastCalledWith('shared', { name: 'Renamed', shortcutAlias: 'renamed' })
-    expect(update).toHaveBeenCalledTimes(2)
-    await userEvent.click(alias)
-    await userEvent.tab()
-    expect(update).toHaveBeenCalledTimes(2)
-    await userEvent.clear(alias)
-    await userEvent.type(alias, 'INVALID ALIAS{Enter}')
-    await userEvent.clear(name)
-    await userEvent.keyboard('{Enter}')
-    expect(update).toHaveBeenCalledTimes(2)
+    let saved: SkillSnapshot = { roots: [root], skills: [{ ...snapshot.skills[0], id: 'shared:guide', rootId: 'shared', name: 'guide', source: 'external' }] }
+    const updateDirectory = vi.fn(async (_id, update) => {
+      await pending
+      saved = { roots: [{ ...root, ...update }], skills: [{ ...saved.skills[0], id: `${update.id}:guide`, rootId: update.id }] }
+      return { ...root, ...update }
+    })
+    Object.assign(window.gale, { plugins: { onChanged: vi.fn(() => () => {}) } })
+    Object.assign(window.gale.skills, { get: vi.fn(async () => saved), updateDirectory })
+    const acknowledgements: boolean[] = []
+    function Harness() {
+      const state = useSkillsSettingsState({ settingsOpen: false, settingsTab: 'skills', openConfirmDialog: vi.fn(), t: translate })
+      useLayoutEffect(() => {
+        if (updateDirectory.mock.calls.length) acknowledgements.push(Boolean(document.querySelector('.settings-skill-tree-root.active button[aria-expanded="true"]')))
+      })
+      return <SkillsSettings actionsTarget={null} sectionClass="settings-section" skills={state.skills} onAddDirectory={state.addDirectory}
+        onImport={vi.fn()} onSaveFile={state.saveFile} onDeleteSkill={state.deleteSkill} onMoveDirectory={state.moveDirectory}
+        onRefresh={state.refreshSkills} onRemoveDirectory={state.removeDirectory} onUpdateDirectory={state.updateDirectory} onUpdateAvailability={state.updateAvailability} />
+    }
+    const view = render(<Harness />)
+    await openGroup(await screen.findByRole('button', { name: /^Shared/ }))
+    const input = screen.getByRole('textbox', { name: `resource.${field}` })
+    const editor = view.container.querySelector('.settings-skill-root-editor')
+    const list = screen.getByRole('list', { name: 'settings.skills' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(1))
+    expect(input).toHaveAttribute('readonly')
+    expect(list).toHaveAttribute('inert')
+    expect(within(list).getByRole('button')).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'common.refresh' })).toBeEnabled()
+    await userEvent.click(within(list).getByRole('button'))
+    await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
+    expect(window.gale.skills.get).toHaveBeenCalledTimes(1)
+    expect(input).toBeInTheDocument()
     await act(async () => finish())
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
+    expect(view.container.querySelector('.settings-skill-root-editor')).toBe(editor)
+    expect(screen.getByRole('list', { name: 'settings.skills' })).toBe(list)
+    expect(input).toHaveValue('updated')
+    expect(list).not.toHaveAttribute('inert')
+    expect(within(view.container.querySelector('.settings-skill-tree')!).getByRole('button', { expanded: true })).toBeInTheDocument()
+    expect(acknowledgements.length).toBeGreaterThan(0)
+    expect(acknowledgements.every(Boolean)).toBe(true)
+  })
+
+  it('saves directory identity on blur and keeps both fields read-only until completion', async () => {
+    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', removable: true }
+    let finish!: () => void
+    const update = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, roots: [...snapshot.roots, root] }}
+      onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={update} onUpdateAvailability={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: /^Shared/ }))
+    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    await userEvent.clear(id)
+    await userEvent.type(id, 'new-root{Enter}')
+    expect(update).toHaveBeenCalledExactlyOnceWith('shared', { id: 'new-root', name: 'Shared' })
+    expect(id).toHaveAttribute('readonly')
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveAttribute('readonly')
+    await act(async () => finish())
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['available', 'occupied'])('retains directory selection and ID draft when saving %s fails, then allows correction', async attempted => {
+    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
+    const other = { ...root, id: 'occupied', name: 'Other', path: '/other' }
+    let saved: SkillSnapshot = { roots: [root, other], skills: [{
+      ...snapshot.skills[0], id: 'shared:guide', rootId: 'shared', source: 'external', name: 'guide',
+      rootName: 'Shared', dirPath: '/shared/guide', relativePath: 'guide'
+    }] }
+    let failUpdate!: () => void, finishUpdate!: () => void
+    const failing = new Promise<void>(resolve => { failUpdate = resolve })
+    const succeeding = new Promise<void>(resolve => { finishUpdate = resolve })
+    const openConfirmDialog = vi.fn()
+    const updateDirectory = vi.fn(async (id, update) => {
+      if (updateDirectory.mock.calls.length === 1) { await failing; throw new Error('Directory update rejected') }
+      await succeeding
+      saved = { ...saved, roots: saved.roots.map(item => item.id === id ? { ...item, ...update } : item) }
+      return { ...root, ...update }
+    })
+    Object.assign(window.gale, { plugins: { onChanged: vi.fn(() => () => {}) } })
+    Object.assign(window.gale.skills, { get: vi.fn(async () => saved), updateDirectory })
+    function Harness() {
+      const [actionsTarget, setActionsTarget] = useState<HTMLDivElement | null>(null)
+      const state = useSkillsSettingsState({ settingsOpen: false, settingsTab: 'skills', openConfirmDialog, t: translate })
+      return <><header><div ref={setActionsTarget} /></header><SkillsSettings actionsTarget={actionsTarget} sectionClass="settings-section" skills={state.skills} onAddDirectory={state.addDirectory}
+        onImport={vi.fn()} onSaveFile={state.saveFile} onDeleteSkill={state.deleteSkill} onMoveDirectory={state.moveDirectory}
+        onRefresh={state.refreshSkills} onRemoveDirectory={state.removeDirectory} onUpdateDirectory={state.updateDirectory}
+        onUpdateAvailability={state.updateAvailability} /></>
+    }
+    const view = render(<Harness />)
+    const tree = within(view.container.querySelector('.ui-list-pane')!)
+    await userEvent.click(await tree.findByRole('button', { name: /^Shared/ }))
+    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    await userEvent.clear(id)
+    await userEvent.type(id, `${attempted}{Enter}`)
+    await waitFor(() => expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: attempted, name: 'Shared' }))
+    const structuralLabels = ['settings.remove_skill_directory', 'common.move_down', 'common.refresh', 'settings.new_skill', 'settings.import_skill', 'settings.add_skill_directory']
+    for (const name of structuralLabels) expect(screen.getByRole('button', { name }).closest('[inert]')).not.toBeNull()
+    expect(view.container.querySelector('.settings-skill-tree')).toHaveAttribute('inert')
+    const packageButton = within(screen.getByRole('list', { name: 'settings.skills' })).getByRole('button', { name: /^guide/ })
+    expect(packageButton.closest('[inert]')).not.toBeNull()
+    await userEvent.click(packageButton)
+    expect(id).toBeInTheDocument()
+    expect(id).toHaveValue(attempted)
+    expect(screen.queryByRole('checkbox', { name: 'settings.skill_model_available' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'settings.remove_skill_directory' }))
+    expect(openConfirmDialog).not.toHaveBeenCalled()
+    await act(async () => failUpdate())
+    await waitFor(() => expect(tree.getByRole('button', { name: /^Shared/ })).toHaveAttribute('aria-pressed', 'true'))
+    expect(id).toBeInTheDocument()
+    expect(id).toHaveValue(attempted)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveValue('Shared')
+    expect(notice.error).toHaveBeenCalledExactlyOnceWith('resource.save_failed', { description: 'Directory update rejected' })
+    for (const name of structuralLabels) expect(screen.getByRole('button', { name })).toBeEnabled()
+    expect(packageButton).toBeEnabled()
+    expect(view.container.querySelector('.settings-skill-tree')).not.toHaveAttribute('inert')
+    await userEvent.clear(id)
+    await userEvent.type(id, 'renamed{Enter}')
+    await waitFor(() => expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'renamed', name: 'Shared' }))
+    for (const name of structuralLabels) expect(screen.getByRole('button', { name }).closest('[inert]')).not.toBeNull()
+    await act(async () => finishUpdate())
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'resource.id' })).toHaveValue('renamed'))
+    expect(tree.getByRole('button', { name: /^Shared/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(saved.roots).toEqual([{ ...root, id: 'renamed' }, other])
+    expect(updateDirectory).toHaveBeenCalledTimes(2)
+    for (const name of structuralLabels) expect(screen.getByRole('button', { name })).toBeEnabled()
+  })
+
+  it.each(['name', 'id'] as const)('keeps a committed directory %s when the following catalog read fails', async field => {
+    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
+    let saved: SkillSnapshot = { roots: [root], skills: [] }
+    const updateDirectory = vi.fn(async (id, update) => {
+      const current = saved.roots.find(item => item.id === id)
+      if (!current) throw new Error('External Skill directory was not found.')
+      saved = { ...saved, roots: [{ ...current, ...update }] }
+      return { ...current, ...update }
+    })
+    const get = vi.fn(async () => {
+      if (get.mock.calls.length === 2) throw new Error('Catalog failed after commit')
+      return saved
+    })
+    Object.assign(window.gale, { plugins: { onChanged: vi.fn(() => () => {}) } })
+    Object.assign(window.gale.skills, { get, updateDirectory })
+    function Harness() {
+      const state = useSkillsSettingsState({ settingsOpen: false, settingsTab: 'skills', openConfirmDialog: vi.fn(), t: translate })
+      return <SkillsSettings actionsTarget={null} sectionClass="settings-section" skills={state.skills} onAddDirectory={state.addDirectory}
+        onImport={vi.fn()} onSaveFile={state.saveFile} onDeleteSkill={state.deleteSkill} onMoveDirectory={state.moveDirectory}
+        onRefresh={state.refreshSkills} onRemoveDirectory={state.removeDirectory} onUpdateDirectory={state.updateDirectory}
+        onUpdateAvailability={state.updateAvailability} />
+    }
+    render(<Harness />)
+    await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
+    const input = screen.getByRole('textbox', { name: `resource.${field}` })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
+    expect(input).toHaveValue('updated')
+    expect(notice.error).toHaveBeenCalledExactlyOnceWith('chat.failed_load_skill', { id: 'settings-skill-load' })
+    const name = screen.getByRole('textbox', { name: 'resource.name' })
+    await userEvent.clear(name)
+    await userEvent.type(name, 'Follow-up{Enter}')
+    await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
+    expect(updateDirectory).toHaveBeenLastCalledWith(field === 'id' ? 'updated' : 'shared', { id: field === 'id' ? 'updated' : 'shared', name: 'Follow-up' })
+  })
+
+  it('retains a rejected directory draft without trying to infer a commit from another catalog read', async () => {
+    const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
+    const saved: SkillSnapshot = { roots: [root], skills: [] }
+    const get = vi.fn(async () => saved)
+    const updateDirectory = vi.fn(async () => { throw new Error('Directory update failed') })
+    Object.assign(window.gale, { plugins: { onChanged: vi.fn(() => () => {}) } })
+    Object.assign(window.gale.skills, { get, updateDirectory })
+    function Harness() {
+      const state = useSkillsSettingsState({ settingsOpen: false, settingsTab: 'skills', openConfirmDialog: vi.fn(), t: translate })
+      return <SkillsSettings actionsTarget={null} sectionClass="settings-section" skills={state.skills} onAddDirectory={state.addDirectory}
+        onImport={vi.fn()} onSaveFile={state.saveFile} onDeleteSkill={state.deleteSkill} onMoveDirectory={state.moveDirectory}
+        onRefresh={state.refreshSkills} onRemoveDirectory={state.removeDirectory} onUpdateDirectory={state.updateDirectory}
+        onUpdateAvailability={state.updateAvailability} />
+    }
+    render(<Harness />)
+    await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
+    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'updated{Enter}')
+    await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(input).toHaveValue('updated')
+    expect(screen.getByRole('button', { name: /^Shared/, pressed: true })).toBeVisible()
+    expect(notice.error).toHaveBeenLastCalledWith('resource.save_failed', { description: 'Directory update failed' })
   })
 
   it.each(['all', 'system', 'user', 'external'])('selects %s without toggling and toggles only with its disclosure button', async group => {
@@ -220,7 +626,7 @@ describe('Skills settings tree', () => {
     const select = tree.getByRole('button', { name })
     const row = select.closest('.settings-skill-tree-root') as HTMLElement
     const toggle = within(row).getByRole('button', { expanded: false })
-    const itemName = group === 'all' ? /^config\s*@system$/ : group === 'system' ? 'config' : `${group}-example`
+    const itemName = group === 'all' || group === 'system' ? 'config' : `${group}-example`
     expect(tree.queryByRole('button', { name: itemName })).not.toBeInTheDocument()
     await userEvent.click(select)
     await userEvent.click(select)
@@ -272,11 +678,11 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn() }
-    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
+    const view = render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     const group = screen.getByRole('button', { name: /^settings.skill_group_user/ })
     await userEvent.click(group)
     expect(screen.getByText('settings.skill_group_empty')).toBeVisible()
-    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, {
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, {
       ...snapshot.skills[0], id: 'user:broken', rootId: 'user', name: 'broken', loadError: { code: 'missing_frontmatter' }
     }] }} />)
     const list = screen.getByRole('list', { name: 'settings.skills' })
@@ -288,8 +694,8 @@ describe('Skills settings tree', () => {
     const moveDirectory = vi.fn()
     const removeDirectory = vi.fn()
     renderSkills({ ...snapshot, roots: [...snapshot.roots,
-      { id: 'first', kind: 'external', name: 'First', shortcutAlias: 'first', path: '/first', removable: true, available: true },
-      { id: 'last', kind: 'external', name: 'Last', shortcutAlias: 'last', path: '/last', removable: true, available: true }
+      { id: 'first', kind: 'external', name: 'First',  path: '/first', removable: true, available: true },
+      { id: 'last', kind: 'external', name: 'Last',  path: '/last', removable: true, available: true }
     ] }, moveDirectory, removeDirectory)
     const sidebar = within(document.querySelector('.ui-list-pane') as HTMLElement)
     const up = sidebar.getByRole('button', { name: 'common.move_up' })
@@ -400,23 +806,23 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn(), onSkillRevealed }
-    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
+    const view = render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     await openGroup(screen.getByRole('button', { name: /^settings.skill_group_all/ }))
     await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
     await userEvent.click(await screen.findByRole('button', { name: 'SKILL.md' }))
     const imported = { ...snapshot.skills[0], id: 'user:config', source: 'user' as const, rootId: 'user',
-      rootName: 'User', shortcutAlias: 'user', dirPath: '/skills/user/config', description: 'Imported user skill' }
-    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} revealSkillId={imported.id} />)
+      rootName: 'User',  dirPath: '/skills/user/config', description: 'Imported user skill' }
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} revealSkillId={imported.id} />)
     expect(screen.getByRole('button', { name: 'settings.package_group_collapse:settings.skill_group_user' })).toHaveAttribute('aria-expanded', 'true')
-    const selected = within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'config', pressed: true })
-    expect(scroll.mock.instances).toContain(selected)
+    const selected = within(document.querySelector('.settings-skill-tree') as HTMLElement).getAllByRole('button', { name: 'config', pressed: true })
+    expect(selected).toContain(scroll.mock.instances.at(-1))
     expect(scroll).toHaveBeenLastCalledWith({ block: 'nearest' })
     expect(screen.getByText('Imported user skill')).toBeVisible()
     expect(onSkillRevealed).toHaveBeenCalledOnce()
     await act(async () => resolvePreview({ skillId: 'system:config', name: 'SKILL.md', path: '/old/SKILL.md',
       relativePath: 'SKILL.md', resolvedPath: '/old/SKILL.md', size: 3, kind: 'text', content: 'Late old preview' }))
     expect(screen.queryByText('Late old preview')).not.toBeInTheDocument()
-    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
     await userEvent.click(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
     expect(screen.getByRole('list', { name: 'settings.skills' })).toBeVisible()
     expect(onSkillRevealed).toHaveBeenCalledOnce()
@@ -428,10 +834,10 @@ describe('Skills settings tree', () => {
     const props = { sectionClass: 'settings-section', skills: snapshot,
       onMoveDirectory: vi.fn(), onRefresh: vi.fn(), onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(),
       onUpdateAvailability: vi.fn(), revealSkillId: 'user:new', onSkillRevealed }
-    const view = render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
+    const view = render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
     expect(onSkillRevealed).not.toHaveBeenCalled()
     const imported = { ...snapshot.skills[0], id: 'user:new', source: 'user' as const, rootId: 'user', name: 'new' }
-    view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
+    view.rerender(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{ ...snapshot, skills: [...snapshot.skills, imported] }} />)
     expect(within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'new', pressed: true })).toBeVisible()
     expect(onSkillRevealed).toHaveBeenCalledOnce()
   })
@@ -441,13 +847,13 @@ describe('Skills settings tree', () => {
 
       roots: [
         ...snapshot.roots,
-        { id: 'external', kind: 'external', name: 'External', shortcutAlias: 'external', path: '/skills/external', removable: true, available: true }
+        { id: 'external', kind: 'external', name: 'External',  path: '/skills/external', removable: true, available: true }
       ],
       skills: [
-        { ...snapshot.skills[0], id: 'external:alpha', rootId: 'external', name: 'alpha', source: 'external', rootName: 'External', shortcutAlias: 'external' },
-        { ...snapshot.skills[0], id: 'user:zeta', rootId: 'user', name: 'zeta', source: 'user', rootName: 'User', shortcutAlias: 'user' },
+        { ...snapshot.skills[0], id: 'external:alpha', rootId: 'external', name: 'alpha', source: 'external', rootName: 'External',  },
+        { ...snapshot.skills[0], id: 'user:zeta', rootId: 'user', name: 'zeta', source: 'user', rootName: 'User',  },
         { ...snapshot.skills[0], id: 'system:zulu', name: 'zulu' },
-        { ...snapshot.skills[0], id: 'user:beta', rootId: 'user', name: 'beta', source: 'user', rootName: 'User', shortcutAlias: 'user' },
+        { ...snapshot.skills[0], id: 'user:beta', rootId: 'user', name: 'beta', source: 'user', rootName: 'User',  },
         { ...snapshot.skills[0], id: 'system:alpha', name: 'alpha' }
       ]
     }
@@ -461,11 +867,12 @@ describe('Skills settings tree', () => {
     expect(within(list).getAllByRole('listitem').map(row => row.querySelector('strong')?.textContent)).toEqual(labels)
   })
 
-  it('keeps an older file read from replacing the currently selected preview', async () => {
+  it.each([false, true])('ignores an older file read after the selected preview loads (failed: %s)', async failed => {
     const user = userEvent.setup()
     let resolveFirst: ((value: unknown) => void) | undefined
+    let rejectFirst: ((reason: Error) => void) | undefined
     let resolveSecond: ((value: unknown) => void) | undefined
-    const firstPreview = new Promise((resolve) => { resolveFirst = resolve })
+    const firstPreview = new Promise((resolve, reject) => { resolveFirst = resolve; rejectFirst = reject })
     const secondPreview = new Promise((resolve) => { resolveSecond = resolve })
     const twoSkills: SkillSnapshot = {
 
@@ -499,24 +906,29 @@ describe('Skills settings tree', () => {
     }))
     expect(screen.getByText('second content')).toBeInTheDocument()
 
-    await act(async () => resolveFirst?.({
-      skillId: 'system:first', name: 'notes.md', path: '/first/notes.md', relativePath: 'notes.md',
-      resolvedPath: '/first/notes.md', size: 10, kind: 'text', content: 'first content'
-    }))
+    await act(async () => {
+      if (failed) rejectFirst?.(new Error('Obsolete file read failed'))
+      else resolveFirst?.({
+        skillId: 'system:first', name: 'notes.md', path: '/first/notes.md', relativePath: 'notes.md',
+        resolvedPath: '/first/notes.md', size: 10, kind: 'text', content: 'first content'
+      })
+    })
     expect(screen.getByText('second content')).toBeInTheDocument()
     expect(screen.queryByText('first content')).not.toBeInTheDocument()
+    expect(files[1]).toHaveAttribute('aria-current', 'true')
+    expect(notice.error).not.toHaveBeenCalled()
   })
 })
 
 it('preserves the open file when the same catalog refreshes its metadata', async () => {
   readFile.mockResolvedValue({skillId:'system:config',name:'SKILL.md',path:'/skills/system/config/SKILL.md',relativePath:'SKILL.md',resolvedPath:'/skills/system/config/SKILL.md',kind:'text',content:'Keep this preview',size:17})
   const props = {sectionClass:'settings-section',skills:snapshot,onMoveDirectory:vi.fn(),onRefresh:vi.fn(),onUpdateDirectory:vi.fn(),onRemoveDirectory:vi.fn(),onUpdateAvailability:vi.fn()}
-  const view=render(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
+  const view=render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} />)
   await openGroup(screen.getByRole('button',{name:/^settings\.skill_group_all/}))
   await userEvent.click(screen.getByRole('button',{name:'settings.skill_expand:config'}))
   await userEvent.click(screen.getByRole('button',{name:'SKILL.md'}))
   expect(await screen.findByText('Keep this preview')).toBeInTheDocument()
-  view.rerender(<SkillsSettings actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{...snapshot, skills:snapshot.skills.map(skill=>({...skill,description:'Refreshed'}))}} />)
+  view.rerender(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} {...props} skills={{...snapshot, skills:snapshot.skills.map(skill=>({...skill,description:'Refreshed'}))}} />)
   expect(screen.getByText('Keep this preview')).toBeInTheDocument()
   expect(within(view.container.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'SKILL.md' })).toBeInTheDocument()
 })

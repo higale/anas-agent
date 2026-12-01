@@ -15,7 +15,7 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
   prompts: [{ id: 'help', path: 'help.md', description: 'Help instructions', scope: 'subagent', tools: ['echo'] }]
 }) }
 const skills: SkillSnapshot = { roots: [], skills: [{ id: 'example:skill:review', name: 'review', description: 'Review', rootId: 'plugin:example',
-  rootName: 'Example', source: 'plugin', shortcutAlias: 'plugin:example', dirPath: '/example/review', relativePath: 'review', linked: false,
+  rootName: 'Example', source: 'plugin',  dirPath: '/example/review', relativePath: 'review', linked: false,
   modelAvailable: true, userAvailable: true, requiredTools: ['example:tool:echo'] }] }
 function Harness({ initial = defaultCapabilities, plugins = [plugin], changed = vi.fn() }: {
   initial?: AgentCapabilities; plugins?: PluginSummary[]; changed?: (value: AgentCapabilities) => void

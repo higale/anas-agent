@@ -1,21 +1,24 @@
+import { normalizeResourceDirectory, type ResourceDirectory } from '@shared/resourceIdentity'
 import { copyPackageContents } from './copyPackageContents'
 import { renamePackageDirectory } from './packageDirectory'
-import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
+import { newResourceDirectoryId, parseResourceDirectories } from './resourceDirectories'
 import { findSubagentPackage, withSubagentPackage } from './subagentPackages'
 import { writeJsonFileAtomic as writeAtomic } from './atomicJson'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { shell } from 'electron'
-import { listPackageFiles, readPackageFile, savePackageFile, createPackageFile, packageFileExists } from './packageFiles'
+import { listPackageFiles, readPackageFile, savePackageFile, createPackageFile, packageFileExists, validatePackageFileUpdate } from './packageFiles'
 import { customToolsConfigFileName, getBundledConfigFile, getBundledDataDir, getConfigFile, getDataDir } from './config/dataDir'
-import { parseCustomTools, serializeCustomTool, validateCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
+import { parseToolManifest, serializeToolManifest, validateCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
 import { normalizeToolSettings, serializeToolSettings, type ToolCatalogInput, type ToolImportError, type ToolLoadError, type ToolPackage, type ToolRoot, type ToolSnapshot, type ToolSettings } from '@shared/toolPackages'
 import type { ExpertToolSource } from '@shared/expert'
 import { parseCapabilities } from '@shared/agentCapabilities'
 import { packageResourceEnabled } from '@shared/packageResourceSelection'
 import { assertUserResourceDirectory } from './bundledDirectories'
+import { samePath } from './pathContainment'
 
 let mutationTail: Promise<unknown> = Promise.resolve()
 const activeDirectories = new Map<string, number>()
@@ -37,7 +40,7 @@ async function ensureDirectoriesAndConfig(): Promise<string> {
 }
 async function settings(): Promise<ToolSettings> {
   const path = await ensureDirectoriesAndConfig()
-  return normalizeToolSettings(JSON.parse(await readFile(path, 'utf8')))
+  return normalizeToolSettings(JSON.parse(await readFile(path, 'utf8')), true)
 }
 function serialize<T>(operation: () => Promise<T>): Promise<T> {
   const next = mutationTail.then(operation)
@@ -50,7 +53,7 @@ function mutate<T>(operation: (config: ToolSettings) => Promise<T>): Promise<T> 
 async function saveSettings(value: ToolSettings): Promise<void> {
   const path = getConfigFile(customToolsConfigFileName)
   const raw = JSON.parse(await readFile(path, 'utf8'))
-  normalizeToolSettings(raw)
+  normalizeToolSettings(raw, true)
   const document = serializeToolSettings(value)
   normalizeToolSettings(document)
   await writeAtomic(path, { ...raw, ...document })
@@ -87,9 +90,7 @@ async function readDefinition(directory: string) {
     }
     if (length > maxManifestBytes) throw new ToolLoadFailure({ code: 'manifest_too_large', path })
     const raw = JSON.parse(buffer.subarray(0, length).toString('utf8'))
-    if (typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(raw.id)) throw new Error('Tool package ID must use letters, numbers, underscores or hyphens (1–100 characters).')
-    const [tool] = parseCustomTools([{ ...raw, directory: undefined }])
-    return tool
+    return parseToolManifest(raw)
   } catch (reason) {
     throw new ToolLoadFailure(toToolLoadError(reason, path, 'invalid_definition'))
   } finally { await handle.close() }
@@ -114,7 +115,7 @@ export function toToolImportError(reason: unknown): ToolImportError {
     : reason instanceof ToolLoadFailure ? { code: 'failed', issue: reason.issue } : { code: 'failed', detail: message(reason) }
 }
 
-export function importToolDirectories(sourcePaths: readonly string[], rootId: string): Promise<{ ids: string[]; names: string[] }> {
+export function importToolDirectories(sourcePaths: readonly string[], rootId: string, expectedDirectory: string): Promise<{ ids: string[]; names: string[] }> {
   return mutate(async config => {
     if (!Array.isArray(sourcePaths) || !sourcePaths.length || sourcePaths.length > 128
       || sourcePaths.some(path => typeof path !== 'string' || !isAbsolute(path))) {
@@ -123,27 +124,29 @@ export function importToolDirectories(sourcePaths: readonly string[], rootId: st
     const snapshot = await readToolSnapshot()
     const targetRoot = await editableToolRoot(snapshot, rootId)
     const catalog = { tools: snapshot.tools.filter(tool => tool.rootId === targetRoot.id) }
-    const names = new Set(catalog.tools.map(tool => tool.name.toLowerCase()))
-    const ids = new Set(catalog.tools.map(tool => tool.id))
-    const targets = new Set<string>()
+    const names = new Set(catalog.tools.filter(tool => tool.definition || tool.error?.code === 'duplicate_name').map(tool => tool.name.toLowerCase()))
     const root = await realpath(targetRoot.path)
-    if ((await readdir(targetRoot.path)).length + sourcePaths.length > maxSourceEntries) throw new ToolImportFailure({ code: 'too_many_tools' })
+    if (typeof expectedDirectory !== 'string' || !isAbsolute(expectedDirectory) || !samePath(root, expectedDirectory)) {
+      throw new Error('Tool directory changed before import. Select it again before importing.')
+    }
+    if ((await readdir(root)).length + sourcePaths.length > maxSourceEntries) throw new ToolImportFailure({ code: 'too_many_tools' })
     const sources = []
     for (const path of sourcePaths) {
-      const name = basename(path)
+      const sourceName = basename(path)
       const canonical = await realpath(path).catch(() => undefined)
-      if (!canonical || name.startsWith('.') || !(await lstat(canonical)).isDirectory()) throw new ToolImportFailure({ code: 'invalid_directory' })
+      if (!canonical || sourceName.startsWith('.') || !(await lstat(canonical)).isDirectory()) throw new ToolImportFailure({ code: 'invalid_directory' })
       const rootRelative = relative(canonical, root)
       if (!rootRelative || (rootRelative !== '..' && !rootRelative.startsWith(`..${sep}`) && !isAbsolute(rootRelative))) {
         throw new ToolImportFailure({ code: 'invalid_directory' })
       }
-      const definition = await readDefinition(canonical).catch(reason => { throw new ToolImportFailure({ code: 'invalid_tool', name, issue: toToolLoadError(reason, join(canonical, manifestName), 'invalid_definition') }) })
-      const id = `${targetRoot.id}:${definition.id}`
-      if (targets.has(name.toLowerCase()) || names.has(definition.name.toLowerCase()) || await exists(join(root, name))) {
+      const definition = await readDefinition(canonical).catch(reason => { throw new ToolImportFailure({ code: 'invalid_tool', name: sourceName, issue: toToolLoadError(reason, join(canonical, manifestName), 'invalid_definition') }) })
+      const name = definition.name
+      const id = `${targetRoot.id}:${name}`
+      if (names.has(name.toLowerCase())) throw new ToolImportFailure({ code: 'duplicate_name', name })
+      if (await exists(join(root, name))) {
         throw new ToolImportFailure({ code: 'already_exists', name: definition.name })
       }
-      if (ids.has(id)) throw new ToolImportFailure({ code: 'duplicate_id', name: definition.name })
-      targets.add(name.toLowerCase()); names.add(definition.name.toLowerCase()); ids.add(id)
+      names.add(name.toLowerCase())
       sources.push({ name, path: canonical, definition, id })
     }
     const stage = join(root, `.import-${randomUUID()}`)
@@ -161,12 +164,14 @@ export function importToolDirectories(sourcePaths: readonly string[], rootId: st
           if (++entries > 10000 || bytes > 128 * 1024 * 1024 || depth > 32) throw new ToolImportFailure({ code: 'too_large' })
         })
         const staged = await readDefinition(target).catch(reason => { throw new ToolImportFailure({ code: 'invalid_tool', name: source.name, issue: toToolLoadError(reason, join(target, manifestName), 'invalid_definition') }) })
-        if (staged.id !== source.definition.id || staged.name !== source.definition.name) throw new ToolImportFailure({ code: 'invalid_tool', name: source.name })
+        if (staged.name !== source.definition.name) throw new ToolImportFailure({ code: 'invalid_tool', name: source.name })
       }
+      await verifyToolDestination(targetRoot, root)
       config.order = [...config.order.filter(id => !id.startsWith(`${targetRoot.id}:`)), ...catalog.tools.map(tool => tool.id), ...sources.map(source => source.id)]
       await saveSettings(config)
       settingsSaved = true
       for (const source of sources) {
+        await verifyToolDestination(targetRoot, root)
         const target = join(root, source.name)
         if (await exists(target)) throw new ToolImportFailure({ code: 'already_exists', name: source.name })
         await rename(join(stage, source.name), target)
@@ -189,6 +194,7 @@ async function scan(root: ToolRoot, config: ToolSettings): Promise<ToolPackage[]
   try {
     if (!isAbsolute(root.path)) throw new ToolLoadFailure({ code: 'invalid_source_path', path: root.path })
     if (root.source !== 'subagent' && root.source !== 'system') await assertUserResourceDirectory(root.path)
+    root.resolvedPath = await realpath(root.path)
     const entries = await readdir(root.path, { withFileTypes: true })
     if (entries.length > maxSourceEntries) throw new ToolLoadFailure({ code: 'too_many_entries', path: root.path })
     const tools: ToolPackage[] = []
@@ -199,7 +205,7 @@ async function scan(root: ToolRoot, config: ToolSettings): Promise<ToolPackage[]
       try {
         if (root.source !== 'subagent' && root.source !== 'system') await assertUserResourceDirectory(directory)
         const definition = await readDefinition(directory)
-        const id = `${root.id}:${definition.id}`
+        const id = `${root.id}:${definition.name}`
         tools.push({ ...base, id, name: definition.name, description: definition.description,
           definition: { ...definition, id, directory: await realpath(directory) } })
       } catch (reason) {
@@ -207,10 +213,10 @@ async function scan(root: ToolRoot, config: ToolSettings): Promise<ToolPackage[]
       }
     }
     const counts = new Map<string, number>()
-    for (const tool of tools) counts.set(tool.id, (counts.get(tool.id) ?? 0) + 1)
-    for (const tool of tools) if (counts.get(tool.id)! > 1) {
+    for (const tool of tools) counts.set(tool.id.toLowerCase(), (counts.get(tool.id.toLowerCase()) ?? 0) + 1)
+    for (const tool of tools) if (counts.get(tool.id.toLowerCase())! > 1) {
       tool.id = `${root.id}:duplicate:${basename(tool.directory)}`
-      tool.error = { code: 'duplicate_id', path: join(tool.directory, manifestName) }
+      tool.error = { code: 'duplicate_name', path: join(tool.directory, manifestName) }
       delete tool.definition
     }
     const rank = new Map((root.source === 'expert' ? [] : config.order).map((id, index) => [id, index]))
@@ -252,13 +258,10 @@ export function listToolSnapshot(input: ToolCatalogInput = {}): Promise<ToolSnap
   })
 }
 
-async function readToolSnapshot(toolDirectories: readonly string[] = [], expertSources: ExpertToolSource[] = []): Promise<ToolSnapshot> {
+async function readToolSnapshot(toolDirectories: readonly ResourceDirectory[] = [], expertSources: ExpertToolSource[] = []): Promise<ToolSnapshot> {
   const config = await settings()
   const roots: ToolRoot[] = [
-    ...parseResourceDirectories(toolDirectories).map(path => ({
-      id: `project-tool-${createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)}`,
-      name: resourceDirectoryName(path, 'tools'), path, source: 'project' as const
-    })),
+    ...parseResourceDirectories(toolDirectories).map(directory => ({ ...directory, id: `project:${directory.id}`, source: 'project' as const })),
     { id: 'user', name: 'User', path: getToolsDir(), source: 'user' },
     ...config.externalDirectories.map(directory => ({ ...directory, source: 'external' as const })),
     { id: 'system', name: 'System', path: join(getBundledDataDir(), 'tools'), source: 'system' }
@@ -270,12 +273,12 @@ async function readToolSnapshot(toolDirectories: readonly string[] = [], expertS
       || !Array.isArray(source.directories)) throw new Error('Invalid expert tool source identity.')
     sourceIds.add(source.id)
     if (source.packageDirectory !== undefined) {
-      const [path] = parseResourceDirectories([source.packageDirectory])
+      const path = source.packageDirectory
+      if (!isAbsolute(path)) throw new Error('Invalid expert package directory.')
       roots.push({ id: `expert:${source.id}:tool:package`, name: 'tools', path, source: 'expert' })
     }
-    for (const path of parseResourceDirectories(source.directories)) {
-      const hash = createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex').slice(0, 16)
-      roots.push({ id: `expert:${source.id}:tool:${hash}`, name: resourceDirectoryName(path, 'tools'), path, source: 'expert' })
+    for (const directory of parseResourceDirectories(source.directories)) {
+      roots.push({ ...directory, id: `expert:${source.id}:tool:${directory.id}`, source: 'expert' })
     }
   }
   const tools = (await Promise.all(roots.map(root => scan(root, config)))).flat()
@@ -296,8 +299,8 @@ export async function withToolPackageDirectory<T>(definition: CustomToolDefiniti
         activeDirectories.set(directory, (activeDirectories.get(directory) ?? 0) + 1)
         return directory
       })
-    } else if (definition.id.includes(':') && !definition.id.startsWith('project-')
-      && !/^expert:[A-Za-z0-9_-]{1,100}:tool:(?:[a-f0-9]{16}|package):[A-Za-z0-9_-]{1,100}$/.test(definition.id)) {
+    } else if (definition.id.includes(':') && !definition.id.startsWith('project:')
+      && !/^expert:[A-Za-z0-9_-]{1,100}:tool:[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{1,100}$/.test(definition.id)) {
       current = (await readToolSnapshot()).tools.find(tool => tool.id === definition.id && tool.enabled !== false)?.definition?.directory
     }
     if (!current) throw new Error(`Tool package is unavailable: ${definition.id}`)
@@ -332,42 +335,88 @@ async function editableToolRoot(snapshot: ToolSnapshot, rootId: string | undefin
   return root
 }
 
+async function verifyToolDestination(root: ToolRoot, destination: string): Promise<void> {
+  const path = root.source === 'user' ? getToolsDir()
+    : (await settings()).externalDirectories.find(directory => directory.id === root.id)?.path
+  if (!path || !samePath(await realpath(path), destination)) throw new Error('Tool directory changed during preparation. Select it again before saving.')
+  await assertUserResourceDirectory(path)
+}
+
+function sameToolDefinition(current: CustomToolDefinition | undefined, expected: CustomToolDefinition | undefined): boolean {
+  if (!current || !expected) return current === expected
+  return Boolean(current.directory && expected.directory && samePath(current.directory, expected.directory))
+    && isDeepStrictEqual({ ...current, directory: undefined }, { ...expected, directory: undefined })
+}
+
 export async function saveToolPackage(input: CustomToolSave): Promise<void> {
   return mutate(async config => {
     const catalog = await readToolSnapshot()
-    const existing = input.id === undefined ? undefined : catalog.tools.find(tool => tool.id === input.id)
-    if (input.id !== undefined && (!existing || !existing.definition)) throw new Error('Only valid tools can be edited here.')
+    const existing = input.originalId === undefined ? undefined : catalog.tools.find(tool => tool.id === input.originalId)
+    if (input.originalId !== undefined && (!existing || !existing.definition)) throw new Error('Only valid tools can be edited here.')
     if (existing && input.rootId !== undefined && input.rootId !== existing.rootId) throw new Error('Editing cannot move a tool to another source.')
     const targetRoot = await editableToolRoot(catalog, existing?.rootId ?? input.rootId)
-    if (existing) await assertUserResourceDirectory(existing.directory)
-    const id = existing?.definition?.id.slice(targetRoot.id.length + 1) ?? randomUUID()
-    const definition = validateCustomTool({ ...input, id, directory: undefined })
-    if ((!existing || existing.name !== definition.name) && catalog.tools.some(tool => tool.rootId === targetRoot.id && tool.id !== existing?.id && tool.name.toLowerCase() === definition.name.toLowerCase())) {
-      throw new Error(`Tool name already exists in this source: ${definition.name}`)
+    const root = await realpath(targetRoot.path)
+    const expected = input.expected
+    if (!expected || typeof expected.rootPath !== 'string' || !isAbsolute(expected.rootPath)
+      || !samePath(root, expected.rootPath)
+      || (existing ? !sameToolDefinition(existing.definition, expected.definition)
+        : expected.definition !== undefined)) {
+      throw new Error('This tool or its source changed since editing began. Reopen the editor before saving.')
     }
-    const document = serializeCustomTool(definition)
+    if (existing) await assertUserResourceDirectory(existing.directory)
+    const definition = validateCustomTool({ ...input, id: input.name, directory: undefined })
+    const name = definition.name
+    if (catalog.tools.some(tool => tool.rootId === targetRoot.id && tool.id !== existing?.id && tool.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Tool name already exists in this source: ${name}`)
+    }
+    const document = serializeToolManifest(definition)
     if (Buffer.byteLength(`${JSON.stringify(document, null, 2)}\n`, 'utf8') > maxManifestBytes) throw new Error('TOOL.json exceeds 128 KiB.')
-    const directory = existing && existing.name === definition.name ? existing.directory : join(targetRoot.path, definition.name)
+    const originalEntry = existing ? join(root, basename(existing.directory)) : undefined
+    const directory = existing && existing.name === name ? originalEntry! : join(root, name)
     await assertUserResourceDirectory(directory)
     if (!existing && await exists(directory)) throw new Error(`Tool directory already exists: ${definition.name}`)
-    if (existing && directory !== existing.directory) {
+    let saveExisting: (() => Promise<void>) | undefined
+    if (existing) {
+      // Compare the opening definition with the same file read that supplies the
+      // CAS revision. A catalog read alone cannot protect the eventual replace.
+      const originalDirectory = await realpath(originalEntry!)
+      const originalInfo = await lstat(originalEntry!)
+      const original = await readPackageFile(originalEntry!, manifestName)
+      const current = { ...parseToolManifest(JSON.parse(original.content ?? '')), id: existing.id, directory: originalDirectory }
+      if (!sameToolDefinition(current, expected.definition)) throw new Error('This tool changed since editing began. Reopen the editor before saving.')
+      const destination = directory === originalEntry || originalInfo.isSymbolicLink()
+        ? originalDirectory : join(dirname(originalDirectory), basename(directory))
+      const manifestRelativePath = relative(originalDirectory, original.resolvedPath)
+      const manifestMoves = !originalInfo.isSymbolicLink() && directory !== originalEntry
+        && manifestRelativePath !== '..' && !manifestRelativePath.startsWith(`..${sep}`) && !isAbsolute(manifestRelativePath)
+      const resolvedPath = manifestMoves ? join(destination, manifestRelativePath) : original.resolvedPath
+      saveExisting = async () => {
+        await verifyToolDestination(targetRoot, root)
+        if (!samePath(await realpath(directory), destination)) throw new Error('This tool directory changed before saving.')
+        await savePackageFile(directory, manifestName, { content: `${JSON.stringify(document, null, 2)}\n`, revision: original.revision!, resolvedPath })
+      }
+    }
+    if (existing && directory !== originalEntry) {
       assertDirectoryIdle(existing.definition!.directory!)
-      await renamePackageDirectory(existing.directory, directory, () => writeAtomic(join(directory, manifestName), document))
-    } else if (existing) await writeAtomic(join(directory, manifestName), document)
+      await renamePackageDirectory(originalEntry!, directory, saveExisting!)
+    } else if (existing) await saveExisting!()
     else {
-      if ((await readdir(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Tool source cannot exceed ${maxSourceEntries} entries.`)
-      const stage = join(targetRoot.path, `.new-${randomUUID()}`)
+      if ((await readdir(root)).length >= maxSourceEntries) throw new Error(`Tool source cannot exceed ${maxSourceEntries} entries.`)
+      const stage = join(root, `.new-${randomUUID()}`)
       const previous = structuredClone(config)
       let settingsSaved = false
       try {
         await mkdir(stage)
         await writeAtomic(join(stage, manifestName), document)
+        await verifyToolDestination(targetRoot, root)
         const currentIds = catalog.tools.filter(tool => tool.rootId === targetRoot.id).map(tool => tool.id)
-        config.order = [...config.order.filter(id => !id.startsWith(`${targetRoot.id}:`)), ...currentIds, `${targetRoot.id}:${id}`]
+        config.order = [...config.order.filter(id => !id.startsWith(`${targetRoot.id}:`)), ...currentIds, `${targetRoot.id}:${name}`]
         // Commit the index before exposing the package. An orphan index entry
         // cannot make a half-created tool available to a concurrent reader.
         await saveSettings(config)
         settingsSaved = true
+        await verifyToolDestination(targetRoot, root)
+        if (await exists(directory)) throw new Error(`Tool directory already exists: ${definition.name}`)
         await rename(stage, directory)
       } catch (reason) {
         if (settingsSaved) await saveSettings(previous)
@@ -377,17 +426,22 @@ export async function saveToolPackage(input: CustomToolSave): Promise<void> {
   })
 }
 
-export async function deleteToolPackage(id: string): Promise<void> {
+export async function deleteToolPackage(id: string, expected: Pick<ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void> {
   return mutate(async config => {
     const tool = (await readToolSnapshot()).tools.find(tool => tool.id === id)
     if (!tool || (tool.source !== 'user' && tool.source !== 'external')) throw new Error('Only user and added-directory tools can be deleted here.')
-    await assertUserResourceDirectory(tool.directory)
-    const directory = await realpath(tool.directory).catch(reason => {
+    const parent = await realpath(dirname(tool.directory))
+    if (!expected || typeof expected.directory !== 'string' || !samePath(tool.directory, expected.directory)
+      || typeof expected.rootPath !== 'string' || !isAbsolute(expected.rootPath) || !samePath(parent, expected.rootPath)
+      || !sameToolDefinition(tool.definition, expected.definition)) throw new Error('This tool changed before deletion. Select it again before deleting.')
+    const entry = join(parent, basename(tool.directory))
+    await assertUserResourceDirectory(entry)
+    const directory = await realpath(entry).catch(reason => {
       if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw reason
     })
     if (directory) assertDirectoryIdle(directory)
-    await shell.trashItem(tool.directory)
+    await shell.trashItem(entry)
     config.order = config.order.filter(candidate => candidate !== id)
     await saveSettings(config)
   })
@@ -409,7 +463,7 @@ export async function moveToolPackage(id: string, direction: -1 | 1): Promise<vo
 }
 
 export async function validateRestoredTools(root: string): Promise<void> {
-  normalizeToolSettings(JSON.parse(await readFile(join(root, 'config', customToolsConfigFileName), 'utf8')))
+  normalizeToolSettings(JSON.parse(await readFile(join(root, 'config', customToolsConfigFileName), 'utf8')), true)
   const directory = join(root, 'tools')
   if (!await exists(directory)) return
   if (!(await lstat(directory)).isDirectory()) throw new Error('Restored tools must be a directory.')
@@ -426,16 +480,16 @@ export function addExternalToolDirectory(path: string): Promise<void> {
     for (const candidate of reserved) {
       if (resolve(candidate) === resolve(path) || await realpath(candidate).catch(() => undefined) === canonical) throw new Error('Tool directory is already managed.')
     }
-    config.externalDirectories.push({ id: `external-${randomUUID()}`, name: basename(path), path: resolve(path) })
+    config.externalDirectories.push({ id: newResourceDirectoryId(config.externalDirectories), name: basename(path), path: resolve(path) })
     await saveSettings(config)
   })
 }
 
-export function updateExternalToolDirectory(id: string, name: string): Promise<void> {
+export function updateExternalToolDirectory(id: string, update: import('@shared/resourceIdentity').ResourceDirectoryUpdate): Promise<void> {
   return mutate(async config => {
     const directory = config.externalDirectories.find(d => d.id === id)
-    if (!directory || typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw new Error('Invalid tool directory name.')
-    directory.name = name.trim()
+    if (!directory) throw new Error('Tool directory was not found.')
+    Object.assign(directory, normalizeResourceDirectory({ ...directory, ...update }))
     await saveSettings(config)
   })
 }
@@ -461,48 +515,69 @@ export function moveExternalToolDirectory(id: string, direction: -1 | 1): Promis
   })
 }
 
-async function findToolPackage(id: string, toolDirectories: readonly string[]) {
+async function findToolPackage(id: string, toolDirectories: readonly ResourceDirectory[]) {
   const tool = (await readToolSnapshot(toolDirectories)).tools.find(t => t.id === id)
   if (!tool) throw new Error('Tool package was not found.')
   return tool
 }
 
-export function listToolFiles(id: string, relativePath?: string, toolDirectories: readonly string[] = []) {
+export function listToolFiles(id: string, relativePath?: string, toolDirectories: readonly ResourceDirectory[] = []) {
   return serialize(async () => listPackageFiles((await findToolPackage(id, toolDirectories)).directory, relativePath))
 }
 
-export function readToolFile(id: string, relativePath: string, toolDirectories: readonly string[] = []) {
+export function readToolFile(id: string, relativePath: string, toolDirectories: readonly ResourceDirectory[] = []) {
   return serialize(async () => {
     const tool = await findToolPackage(id, toolDirectories)
     return readPackageFile(tool.directory, relativePath)
   })
 }
 
-export function createToolFile(id: string, relativePath: string, toolDirectories: readonly string[] = []) {
+export function createToolFile(id: string, relativePath: string, expectedDirectory: string, toolDirectories: readonly ResourceDirectory[] = []) {
   return serialize(async () => {
     const tool = await findToolPackage(id, toolDirectories)
-    return { ...await createPackageFile(tool.directory, relativePath), editable: true }
+    const directory = await realpath(tool.directory)
+    if (typeof expectedDirectory !== 'string' || !isAbsolute(expectedDirectory) || !samePath(directory, expectedDirectory)) {
+      throw new Error('This tool changed before file creation. Select it again before creating the file.')
+    }
+    return { ...await createPackageFile(directory, relativePath), editable: true }
   })
 }
 
-export function toolFileExists(id: string, relativePath: string, toolDirectories: readonly string[] = []) {
+export function toolFileExists(id: string, relativePath: string, toolDirectories: readonly ResourceDirectory[] = []) {
   return serialize(async () => packageFileExists((await findToolPackage(id, toolDirectories)).directory, relativePath))
 }
 
-export function saveToolFile(id: string, relativePath: string, update: import('@shared/packageFiles').PackageFileUpdate, toolDirectories: readonly string[] = []) {
+/** Match declared manifests by their real file, retaining the declaring source across links. */
+export async function validateToolManifestFileEdit(sourceDirectory: string, resolvedPath: string, content: string, source: ToolRoot['source']): Promise<void> {
+  const entries = await readdir(sourceDirectory, { withFileTypes: true }).catch(reason => {
+    if (['ENOENT', 'ENOTDIR'].includes((reason as NodeJS.ErrnoException).code ?? '')) return []
+    throw reason
+  })
+  const matches = (await Promise.all(entries.filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink())).map(async entry => {
+    const directory = join(sourceDirectory, entry.name)
+    const manifest = await realpath(join(directory, manifestName)).catch(() => undefined)
+    return manifest && samePath(manifest, resolvedPath) ? directory : undefined
+  }))).filter((directory): directory is string => directory !== undefined)
+  if (!matches.length) return
+  if (matches.length > 1) throw new Error('This manifest is shared by multiple tool packages; remove the duplicate declaration before editing it.')
+  if (typeof content !== 'string' || Buffer.byteLength(content) > maxManifestBytes) throw new Error('TOOL.json exceeds 128 KiB.')
+  const definition = parseToolManifest(JSON.parse(content))
+  const directory = matches[0]
+  const root: ToolRoot = { id: 'package', name: 'tools', path: sourceDirectory, source }
+  const tools = await scan(root, { version: 0, order: [], externalDirectories: [] })
+  if (root.error) throw new ToolLoadFailure(root.error)
+  const current = tools.find(tool => samePath(tool.directory, directory))
+  if (current?.definition && definition.name !== current.name) throw new Error('Edit the tool name in its settings to rename the package directory.')
+  if (tools.some(tool => !samePath(tool.directory, directory) && (tool.definition || tool.error?.code === 'duplicate_name')
+    && tool.name.toLowerCase() === definition.name.toLowerCase())) throw new Error(`Tool name already exists in this source: ${definition.name}`)
+}
+
+export function saveToolFile(id: string, relativePath: string, update: import('@shared/packageFiles').PackageFileUpdate, toolDirectories: readonly ResourceDirectory[] = []) {
   return serialize(async () => {
     const tool = await findToolPackage(id, toolDirectories)
-    const definitionPath = await realpath(join(tool.directory, manifestName)).catch(reason => {
-      if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-      throw reason
-    })
-    if (definitionPath && update?.resolvedPath === definitionPath) {
-      if (typeof update.content !== 'string' || Buffer.byteLength(update.content) > maxManifestBytes) throw new Error('TOOL.json exceeds 128 KiB.')
-      const raw = JSON.parse(update.content)
-      if (typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(raw.id)) throw new Error('Invalid tool package ID.')
-      parseCustomTools([{ ...raw, directory: undefined }])
-      if (tool.definition && `${tool.rootId}:${raw.id}` !== tool.id) throw new Error('Changing the tool package ID would break existing selections.')
-    }
+    validatePackageFileUpdate(update)
+    const current = await readPackageFile(tool.directory, relativePath)
+    await validateToolManifestFileEdit(dirname(tool.directory), current.resolvedPath, update.content, tool.source)
     return { ...await savePackageFile(tool.directory, relativePath, update), editable: true }
   })
 }

@@ -393,7 +393,7 @@ describe('expert loading activity labels', () => {
     ['running', false], ['completed', false], ['running', true], ['completed', true]
   ] as const)('shows requested IDs in the %s activity (subagent=%s)', (status, child) => {
     const source = activity(status)
-    source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { names: ['research', 'docs', 'research'] } },
+    source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { ids: ['research', 'docs', 'research'] } },
       startedAt: '2026-11-28T00:00:00.000Z', ...(status === 'completed' ? { completedAt: '2026-11-28T00:00:00.030Z' } : {}) }
     source.models = [{ id: 'm', sequence: 0, status: 'completed', text: '', reasoning: '', toolCallIds: ['tool-1'], subagentId: child ? 'child' : undefined }]
     if (child) {

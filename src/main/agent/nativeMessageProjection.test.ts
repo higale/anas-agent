@@ -116,7 +116,7 @@ describe('native message publication transaction', () => {
     const h = fixture()
     try {
       await h.owner.enter('input', h.identity)
-      const config = { capabilities: structuredClone(defaultCapabilities), index: 0, name: 'helper', enabled: true, builtIn: false,
+      const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false,
         description: 'Fixture helper', systemPrompt: 'Inspect the fixture' }
       const child = h.owner.createSubagentCall({ id: 'child', ownerThreadId: h.identity.threadId, parentThreadId: h.identity.threadId,
         parentRunId: 'run', childThreadId: 'child-thread', childRunId: 'child-run', config, description: 'Inspect', childThread: { title: 'Child' } })

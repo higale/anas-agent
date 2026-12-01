@@ -10,7 +10,7 @@ export function McpStartupLabel({ toolName }: { toolName: string }) {
   useEffect(() => {
     let disposed = false, updated = false
     const update = (status: McpToolStatus | null) => {
-      if (!disposed) setName(status?.servers.find(server => ['starting', 'recovering'].includes(server.state)
+      if (!disposed) setName(status?.servers.find(server => server.state === 'starting'
         && server.toolNames.includes(toolName))?.name)
     }
     const api = contentServices().mcp

@@ -1,7 +1,11 @@
+import { mcpDefinitionKey, mcpSaveConflict } from '@shared/mcpConfigIdentity'
+import type { AppConfigChange, McpServerConfigDetail } from '@shared/types'
 import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
 import { mcpConfigKey } from './mcpServerConfigMapper'
 // Skill settings keep their domain store and serialized mutation queue.
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { subagentSaveConflict } from '@shared/subagentPackages'
 import { dirname } from 'node:path'
 import type { CustomToolSave } from '@shared/customTools'
 import { listToolSnapshot, saveToolPackage, deleteToolPackage, moveToolPackage } from '../toolsStore'
@@ -39,12 +43,6 @@ export interface McpRuntimeConfigSnapshot {
 
 let configMutationTail: Promise<void> = Promise.resolve()
 const appConfigChangeListeners = new Set<(change: AppConfigChange) => void>()
-
-export interface AppConfigChange {
-  config: 'settings' | 'models'
-  key: string
-  snapshot: AppConfigSnapshot
-}
 
 export interface ConfigValueUpdateResult {
   changed: boolean
@@ -132,13 +130,13 @@ function assertUniqueModelConfigIds(providers: NonNullable<RawAppConfig['provide
   })
 }
 
-function assertUniqueSubagentNames(subagents: NonNullable<RawAppConfig['subagents']>): void {
+function assertUniqueSubagentIds(subagents: NonNullable<RawAppConfig['subagents']>): void {
   const seen = new Map<string, number>()
   subagents.forEach((subagent, index) => {
-    const name = normalizeSubagent(subagent, index).name
+    const name = normalizeSubagent(subagent, index).id.toLowerCase()
     const existingIndex = seen.get(name)
     if (existingIndex !== undefined) {
-      throw new Error(`Subagent name "${name}" is already used by subagent ${existingIndex + 1}.`)
+      throw new Error(`Subagent ID "${name}" is already used by subagent ${existingIndex + 1}.`)
     }
     seen.set(name, index)
   })
@@ -303,7 +301,7 @@ export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot
   const providerDetails = providers.map(modelProviderConfigDetail)
   const resolvedModels = providers.flatMap((provider) => provider.models.map((model) => resolveModelConfig(provider, model)))
   const subagents = (raw.subagents ?? []).map(normalizeSubagent)
-  assertUniqueSubagentNames(raw.subagents ?? [])
+  assertUniqueSubagentIds(raw.subagents ?? [])
   assertUniqueMcpServerIds(raw.mcp_servers ?? [])
   const mcpServers = (raw.mcp_servers ?? []).map(mcpServerConfigDetail)
   const defaultModelId = raw.settings?.default_model_id ?? undefined
@@ -686,58 +684,59 @@ export async function moveProviderModel(
   })
 }
 
-export async function saveSubagent(subagent: SubagentConfigSave, createRootId?: string): Promise<AppConfigSnapshot> {
+function expectedSubagentIndex(subagents: readonly import('./rawAppConfig').RawSubagentConfig[], id: string, expected: import('@shared/types').SubagentConfig): number {
+  if (!expected || typeof expected !== 'object' || id !== expected.id) throw new Error(subagentSaveConflict)
+  const index = subagents.findIndex(item => item.id === id)
+  if (index < 0) throw new Error(subagentSaveConflict)
+  // Index is a catalog position; the baseline owns the source and definition.
+  const { index: _expectedIndex, ...baseline } = expected
+  const { index: _currentIndex, ...current } = normalizeSubagent(subagents[index], index)
+  if (!isDeepStrictEqual(current, baseline)) throw new Error(subagentSaveConflict)
+  return index
+}
+
+export async function saveSubagent(subagent: SubagentConfigSave, expected: import('@shared/types').SubagentConfig | null, createSource?: { id: string; path: string }): Promise<import('@shared/types').SubagentConfig> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const subagents = Array.isArray(raw.subagents) ? [...raw.subagents] : []
-    if (subagent.id) {
-      const index = subagents.findIndex(item => item.id === subagent.id)
-      if (index < 0) throw new Error(`Agent package is unavailable: ${subagent.id}`)
-      subagent = { ...subagent, index }
-    }
-    if (subagent.index === undefined) {
+    if (expected === null) {
+      if (subagent.originalId !== undefined || subagent.index !== undefined) throw new Error(subagentSaveConflict)
       subagents.push(rawSubagentFromSave(subagent))
     } else {
-      if (subagent.index < 0 || subagent.index >= subagents.length) {
-        throw new Error(`Subagent index ${subagent.index} is out of range.`)
-      }
-      subagents[subagent.index] = rawSubagentFromSave(subagent, subagents[subagent.index])
+      const index = expectedSubagentIndex(subagents, subagent.originalId!, expected)
+      subagents[index] = rawSubagentFromSave(subagent, subagents[index])
     }
-    assertUniqueSubagentNames(subagents)
-    await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [], createRootId)
-    return getAppConfigSnapshot()
+    assertUniqueSubagentIds(subagents)
+    const committed = await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [], createSource)
+    const index = committed.findIndex(agent => agent.id === subagent.id)
+    return normalizeSubagent(committed[index], index)
   })
 }
 
-export async function saveCustomTool(input: CustomToolSave): Promise<AppConfigSnapshot> {
+export async function saveCustomTool(input: CustomToolSave): Promise<void> {
   await saveToolPackage(input)
-  return getAppConfigSnapshot()
 }
-export async function deleteCustomTool(id: string): Promise<AppConfigSnapshot> {
-  await deleteToolPackage(id)
-  return getAppConfigSnapshot()
+export async function deleteCustomTool(id: string, expected: Pick<import('@shared/toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void> {
+  await deleteToolPackage(id, expected)
 }
-export async function moveCustomTool(id: string, direction: -1 | 1): Promise<AppConfigSnapshot> {
+export async function moveCustomTool(id: string, direction: -1 | 1): Promise<void> {
   await moveToolPackage(id, direction)
-  return getAppConfigSnapshot()
 }
 
-export async function deleteSubagent(target: number | string): Promise<AppConfigSnapshot> {
+export async function deleteSubagent(id: string, expected: import('@shared/types').SubagentConfig): Promise<void> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const subagents = Array.isArray(raw.subagents) ? [...raw.subagents] : []
-    const index = typeof target === 'string' ? subagents.findIndex(a => a.id === target) : target
-    if (index < 0 || index >= subagents.length) throw new Error(`Subagent index ${index} is out of range.`)
+    const index = expectedSubagentIndex(subagents, id, expected)
     if (normalizeSubagent(subagents[index], index).builtIn) {
       throw new Error('Built-in subagents cannot be deleted.')
     }
     subagents.splice(index, 1)
     await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [])
-    return getAppConfigSnapshot()
   })
 }
 
-export async function moveSubagent(target: number | string, direction: -1 | 1): Promise<AppConfigSnapshot> {
+export async function moveSubagent(target: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const subagents = Array.isArray(raw.subagents) ? [...raw.subagents] : []
@@ -749,10 +748,10 @@ export async function moveSubagent(target: number | string, direction: -1 | 1): 
       (agent.directory ? dirname(agent.directory) : undefined) === parent)
     const siblingIndex = siblings.findIndex(item => item.position === index)
     const nextIndex = siblings[siblingIndex + direction]?.position
-    if (nextIndex === undefined) return getAppConfigSnapshot()
+    if (nextIndex === undefined) return subagents.map(normalizeSubagent)
     ;[subagents[index], subagents[nextIndex]] = [subagents[nextIndex], subagents[index]]
-    await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [])
-    return getAppConfigSnapshot()
+    const committed = await writeRawSubagentsConfig({ ...raw, subagents }, raw.subagents ?? [])
+    return committed.map(normalizeSubagent)
   })
 }
 
@@ -1023,70 +1022,76 @@ function assertMcpEnablingHasTools(previous: unknown, next: RawMcpServer, index:
   }
 }
 
-export async function updateMcpServer(index: number, update: McpServerUpdate): Promise<AppConfigSnapshot> {
+function mcpServerIndex(servers: unknown[], id: string): number {
+  const index = servers.findIndex((server, index) => normalizeMcpServer(server, index).id === id)
+  if (index < 0) throw new Error(mcpSaveConflict)
+  return index
+}
+
+function verifyMcpDefinition(servers: unknown[], expected: McpServerConfigDetail): number {
+  if (!expected || typeof expected.id !== 'string') throw new Error(mcpSaveConflict)
+  const index = mcpServerIndex(servers, expected.id)
+  if (mcpDefinitionKey(mcpServerConfigDetail(servers[index], index)) !== mcpDefinitionKey(expected)) throw new Error(mcpSaveConflict)
+  return index
+}
+
+export async function updateMcpServer(id: string, update: McpServerUpdate): Promise<McpServerConfigDetail> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
-    if (index < 0 || index >= servers.length) throw new Error(`MCP server index ${index} is out of range.`)
+    const index = mcpServerIndex(servers, id)
     const server = asRecord(servers[index])
-    servers[index] = {
-      ...server,
-      enabled: update.enabled ?? server.enabled,
-      timeout_ms: update.timeoutMs ?? server.timeout_ms
-    }
+    servers[index] = { ...server, enabled: update.enabled ?? server.enabled }
     assertMcpEnablingHasTools(server, servers[index] as RawMcpServer, index)
     assertUniqueMcpServerIds(servers)
     raw.mcp_servers = servers
     await writeRawMcpServersConfig(raw)
-    return getAppConfigSnapshot()
+    return mcpServerConfigDetail(servers[index], index)
   })
 }
 
-export async function saveMcpServer(server: McpServerConfigSave): Promise<AppConfigSnapshot> {
+export async function saveMcpServer(server: McpServerConfigSave, expected: McpServerConfigDetail | null): Promise<McpServerConfigDetail> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
-    if (server.index === undefined) {
-      const created = rawMcpServerFromSave(server)
-      assertMcpEnablingHasTools(undefined, created, servers.length)
-      servers.push(created)
-    } else {
-      if (server.index < 0 || server.index >= servers.length) throw new Error(`MCP server index ${server.index} is out of range.`)
-      const previous = servers[server.index]
-      servers[server.index] = rawMcpServerFromSave(server, asRecord(previous) as RawMcpServer)
-      assertMcpEnablingHasTools(previous, servers[server.index] as RawMcpServer, server.index)
-    }
+    const index = expected === null ? servers.length : verifyMcpDefinition(servers, expected)
+    const previous = servers[index]
+    const next = rawMcpServerFromSave(server, previous === undefined ? undefined : asRecord(previous) as RawMcpServer)
+    assertMcpEnablingHasTools(previous, next, index)
+    servers[index] = next
     assertUniqueMcpServerIds(servers)
     raw.mcp_servers = servers
     await writeRawMcpServersConfig(raw)
-    return getAppConfigSnapshot()
+    return mcpServerConfigDetail(next, index)
   })
 }
 
-export async function deleteMcpServer(index: number): Promise<AppConfigSnapshot> {
+export async function deleteMcpServer(id: string, expected: McpServerConfigDetail): Promise<void> {
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
-    if (index < 0 || index >= servers.length) throw new Error(`MCP server index ${index} is out of range.`)
+    if (expected?.id !== id) throw new Error(mcpSaveConflict)
+    const index = verifyMcpDefinition(servers, expected)
     servers.splice(index, 1)
     raw.mcp_servers = servers
     await writeRawMcpServersConfig(raw)
-    return getAppConfigSnapshot()
   })
 }
 
-export async function moveMcpServer(index: number, direction: -1 | 1): Promise<AppConfigSnapshot> {
+export async function moveMcpServer(id: string, direction: -1 | 1): Promise<string[]> {
   return serializeConfigMutation(async () => {
+    if (direction !== -1 && direction !== 1) throw new Error('Invalid MCP move direction.')
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
+    const index = mcpServerIndex(servers, id)
     const nextIndex = index + direction
-    if (index < 0 || index >= servers.length) throw new Error(`MCP server index ${index} is out of range.`)
-    if (nextIndex < 0 || nextIndex >= servers.length) return getAppConfigSnapshot()
-    const [server] = servers.splice(index, 1)
-    servers.splice(nextIndex, 0, server)
-    raw.mcp_servers = servers
-    await writeRawMcpServersConfig(raw)
-    return getAppConfigSnapshot()
+    if (nextIndex >= 0 && nextIndex < servers.length) {
+      const [server] = servers.splice(index, 1)
+      servers.splice(nextIndex, 0, server)
+      raw.mcp_servers = servers
+      await writeRawMcpServersConfig(raw)
+    }
+    return servers.map((server, index) => normalizeMcpServer(server, index).id)
   })
 }
 

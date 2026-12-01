@@ -3,7 +3,7 @@ import type { BuiltinPanel } from '@shared/panels'
 /** Bind data reads to the page's own context, independently of main-window selection. */
 export function builtinPanelCanInvoke(panel: BuiltinPanel, channel: string, args: unknown[]): boolean {
   if (panel.kind === 'memory') return ['memory:document:read', 'memory:activity'].includes(channel)
-  if (['app:readHelp', 'app:openExternalUrl', 'files:showItemInFolder', 'files:readFileIcon'].includes(channel)) return true
+  if (['app:readHelp', 'app:openExternalUrl', 'files:showItemInFolder', 'files:readFileIcon', 'files:saveImage'].includes(channel)) return true
   if (channel === 'files:readAttachmentPreview') {
     const options = args[1] as { projectId?: string } | undefined
     return !options?.projectId || (panel.kind !== 'document' && options.projectId === panel.projectId)

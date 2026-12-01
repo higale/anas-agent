@@ -1,3 +1,4 @@
+import { requireResourceName } from '@shared/resourceIdentity'
 import { displayTransaction } from './activityDisplayProjection'
 import type Database from 'better-sqlite3'
 import type { AgentThreadCreate, AgentSubagentActivity } from '../../shared/agentTypes'
@@ -58,7 +59,6 @@ export type SubagentCallRow = {
   updated_at: string
 }
 
-const subagentConfigNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const subagentConfigPresets = new Set<SubagentPreset>(subagentPresetIds)
 
 export function normalizeSubagentConfigSnapshot(value: unknown): SubagentConfig {
@@ -69,10 +69,7 @@ export function normalizeSubagentConfigSnapshot(value: unknown): SubagentConfig 
   if (!Number.isSafeInteger(raw.index) || (raw.index as number) < 0) {
     throw new Error('Stored subagent config index is invalid.')
   }
-  const name = typeof raw.name === 'string' ? raw.name.trim() : ''
-  if (!subagentConfigNamePattern.test(name) || name.length > 64) {
-    throw new Error('Stored subagent config name is invalid.')
-  }
+  const name = requireResourceName(raw.name)
   if (typeof raw.enabled !== 'boolean' || typeof raw.builtIn !== 'boolean') {
     throw new Error('Stored subagent config flags are invalid.')
   }
@@ -93,7 +90,7 @@ export function normalizeSubagentConfigSnapshot(value: unknown): SubagentConfig 
     throw new Error('Stored subagent config text must not be empty.')
   }
   return {
-    ...(raw.id === undefined ? {} : { id: requireSubagentPackageId(raw.id) }),
+    id: requireSubagentPackageId(raw.id),
     index: raw.index as number,
     name,
     enabled: raw.enabled,

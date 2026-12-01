@@ -124,6 +124,7 @@ async function verifyCustomTools(launchApplication) {
     await timeout.fill('0')
     await expect(timeout).toHaveValue('')
     await editor.getByLabel('Tool name', { exact: true }).fill('ask_custom')
+    await expect(editor.getByLabel('ID', { exact: true })).toHaveCount(0)
     const toolDescription = ['Ask a question through a terminal.', ...Array.from({ length: 7 }, (_, index) => `Additional description line ${index + 1}.`)].join('\n')
     await editor.getByLabel('Description', { exact: true }).fill(toolDescription)
     await editor.getByRole('radiogroup', { name: 'Tool editor section' }).getByText('Parameters', { exact: true }).click()
@@ -184,9 +185,9 @@ async function verifyCustomTools(launchApplication) {
     assert.equal(JSON.parse(await readFile(join(profile, 'config/tools.json'), 'utf8')).tools, undefined)
     const projectToolDir = join(workspace, '.agents/tools/question')
     await mkdir(projectToolDir, { recursive: true })
-    await writeFile(join(projectToolDir, 'TOOL.json'), JSON.stringify({ ...stored, id: 'project-question' }))
+    await writeFile(join(projectToolDir, 'TOOL.json'), JSON.stringify(stored))
     await writeFile(join(projectToolDir, 'question.cjs'), `console.log('PACKAGE_SOURCE:project');` + questionScript)
-    const catalogs = await page.evaluate(async workspace => ({ global: await globalThis.gale.tools.get(), project: await globalThis.gale.tools.get({ toolDirectories: [workspace] }) }), join(workspace, '.agents/tools'))
+    const catalogs = await page.evaluate(async workspace => ({ global: await globalThis.gale.tools.get(), project: await globalThis.gale.tools.get({ toolDirectories: [{ id: 'workspace', name: 'Workspace', path: workspace }] }) }), join(workspace, '.agents/tools'))
     assert.equal(catalogs.global.tools.length, 1 + systemTools.length)
     const selectedIds = catalogs.global.tools.map(tool => tool.id)
     assert.equal(catalogs.project.tools.length, 2 + systemTools.length)
@@ -221,7 +222,7 @@ async function verifyCustomTools(launchApplication) {
     await expect(editor).not.toBeVisible()
     await expect(page.locator('.settings-skill-tree-select').filter({ hasText: /^renamed_custom(?:\s*User)?$/ })).toBeVisible()
     const renamed = JSON.parse(await readFile(join(profile, 'tools/renamed_custom/TOOL.json'), 'utf8'))
-    assert.equal(renamed.id, stored.id)
+    assert.equal(renamed.id, undefined)
     assert.equal(renamed.name, 'renamed_custom')
     await assert.rejects(readFile(join(profile, 'tools/ask_custom/TOOL.json')), { code: 'ENOENT' })
     const afterRename = await page.evaluate(async () => (await globalThis.gale.projects.list()).find(project => project.name === 'Custom tool selections'))
@@ -241,10 +242,10 @@ async function verifyCustomTools(launchApplication) {
         maxContextTokens: 128000, maxOutputTokens: 4096, contextCompressionThreshold: 0.8, contextCompressionEnabled: false })
       const modelConfigId = models.providers.find(provider => provider.id === providerId).models[0].id
       const base = (await api.projects.list()).find(project => project.id === 'default-workspace')
-      const project = await api.projects.create({ ...base, name: 'Custom terminal fixture', sourceFolders: [workspace], toolDirectories: [toolRoot],
+      const project = await api.projects.create({ ...base, name: 'Custom terminal fixture', sourceFolders: [workspace], toolDirectories: [{ id: 'workspace', name: 'Workspace', path: toolRoot }],
         codingMode: false, prompt: '',
         capabilities: { ...base.capabilities, profile: false, environment: false, workspace: false, memory: false,
-          applicationEnvironment: false, backgroundTools: true, subagents: { mode: 'off', names: [] }, planning: false,
+          applicationEnvironment: false, backgroundTools: true, subagents: { mode: 'off', ids: [] }, planning: false,
           toolMode: 'selected', tools: [], customTools: { project: false, entries: toolIds },
           mcp: { defaultMode: 'selected', servers: [] }, skills: { mode: 'off', project: false, entries: [] } } })
       if (project.status !== 'ok') throw new Error(JSON.stringify(project.error))
@@ -286,11 +287,11 @@ async function verifyCustomTools(launchApplication) {
     if (process.env.ANAS_E2E_CUSTOM_TOOL_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_CUSTOM_TOOL_SCREENSHOT + '.imports.png' })
     await page.getByRole('button', { name: /^User\s*3$/ }).click()
     await importTools.click()
-    await expect(page.getByText('Tool or directory read_text_raw already exists. Nothing was imported.', { exact: true })).toBeVisible()
+    await expect(page.getByText('Tool read_text_raw already exists. Nothing was imported.', { exact: true })).toBeVisible()
     assert.equal(await readFile(join(profile, 'tools/read_text_raw/TOOL.json'), 'utf8'), importedManifest)
     const externalRoot = join(root, 'external-tools')
     await mkdir(join(externalRoot, 'external_read'), { recursive: true })
-    await writeFile(join(externalRoot, 'external_read/TOOL.json'), JSON.stringify({ ...stored, id: 'external-read', name: 'external_read', interactive: false, command: 'scripts/new_script.py {{args}}' }))
+    await writeFile(join(externalRoot, 'external_read/TOOL.json'), JSON.stringify({ ...stored, name: 'external_read', interactive: false, command: 'scripts/new_script.py {{args}}' }))
     await writeFile(join(externalRoot, 'external_read/README.md'), 'External tool preview')
     await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, externalRoot)
     await page.getByRole('button', { name: 'Add directory', exact: true }).click()

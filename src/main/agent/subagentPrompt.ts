@@ -15,7 +15,7 @@ export function buildSubagentSystemPrompt(
     '</subagent_context>'
   ].join('\n')
   const instruction = [
-    `<subagent_instruction name="${subagent.name}">`,
+    `<subagent_instruction id="${subagent.id}">`,
     subagent.systemPrompt.trim(),
     '</subagent_instruction>'
   ].join('\n')

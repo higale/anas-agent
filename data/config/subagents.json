@@ -8,7 +8,7 @@
       "background_tools": false,
       "subagents": {
         "mode": "off",
-        "names": []
+        "ids": []
       },
       "planning": false,
       "tool_mode": "selected",

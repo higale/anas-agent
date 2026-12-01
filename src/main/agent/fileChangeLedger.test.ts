@@ -140,7 +140,7 @@ describe('durable file change ledger', () => {
     const value = await fixture(), ledger = value.database.resources.fileChanges
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(),
-      config: { index: 0, name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) },
+      config: { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) },
       description: 'Child', childThread: {} })
     await value.complete(value.run.id, 'completed')
     value.database.resourceCleanup.acknowledgeFileEditCleanup(value.run.id)
@@ -172,7 +172,7 @@ describe('durable file change ledger', () => {
     const empty = value.newRun(value.run.threadId, 'agent', 'No files')
     await value.complete(empty.id, 'cancelled')
     const latest = value.newRun(value.run.threadId, 'agent', 'Latest edits')
-    const config = { index: 0, name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: latest.id, childThreadId: randomUUID(), childRunId: randomUUID(),
       config, description: 'Child', childThread: {} })
@@ -233,7 +233,7 @@ describe('durable file change ledger', () => {
 
   it('does not identify a subagent run or compression as a selectable main round', async () => {
     const value = await fixture()
-    const config = { index: 0, name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(),
       config, description: 'Child', childThread: {} })
@@ -390,7 +390,7 @@ describe('durable file change ledger', () => {
 
   it('includes only actual nested descendants, retains actors, and de-duplicates parent activity projections', async () => {
     const value = await fixture()
-    const config = { index: 0, name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(), config, description: 'Child', childThread: {} })
     const nested = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
@@ -471,7 +471,7 @@ describe('durable file change ledger', () => {
 
   it('bounds descendant traversal and always includes the selected root', async () => {
     const value = await fixture()
-    const config = { index: 0, name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
     for (let index = 0; index < 257; index++) value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(), config, description: 'Child', childThread: {} })
     const result = value.database.resources.fileChanges.query({ runId: value.run.id }, value.root)

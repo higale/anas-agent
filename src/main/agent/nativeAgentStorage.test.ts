@@ -95,7 +95,7 @@ it('routes native submissions, hidden children and queues from committed notific
   const childThreadId = randomUUID(), childRunId = randomUUID()
   database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: thread.id, parentThreadId: thread.id, parentRunId: run.runId,
     childThreadId, childRunId, description: 'Inspect', childThread: { projectId: thread.projectId },
-    config: { index: 0, name: 'inspector', enabled: true, builtIn: false, description: 'Inspect', systemPrompt: 'Inspect',
+    config: { index: 0, id: 'inspector', name: 'inspector', enabled: true, builtIn: false, description: 'Inspect', systemPrompt: 'Inspect',
       capabilities: structuredClone(defaultCapabilities) } })
   database.queue.createQueuedInput({ id: 'queued', threadId: thread.id, text: 'Next' }, [])
   await Promise.resolve()
