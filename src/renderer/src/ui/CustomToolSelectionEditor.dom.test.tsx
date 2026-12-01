@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ToolPackage, ToolRoot, ToolSelection } from '@shared/toolPackages'
+import { resolveToolSelection, type ToolPackage, type ToolRoot, type ToolSelection } from '@shared/toolPackages'
 import { CustomToolSelectionEditor } from './CustomToolSelectionEditor'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
@@ -55,10 +55,10 @@ it('disables incomplete catalog selections while keeping the expert directory pi
     expertTools={{ onAddDirectories: add, onRemoveDirectory: vi.fn() }} onChange={changed} />)
   await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   expect(screen.getByText('capabilities.loading')).toBeVisible()
-  expect(toggle('pending:tool')).toBeDisabled()
+  expect(toggle('tool')).toBeDisabled()
   for (const button of screen.getAllByRole('button', { name: /capabilities\.(select|clear)_group_all/ })) expect(button).toBeDisabled()
   expect(screen.getByRole('radio', { name: 'capabilities.all' })).toBeDisabled()
-  await userEvent.click(toggle('pending:tool'))
+  await userEvent.click(toggle('tool'))
   expect(changed).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
   expect(add).toHaveBeenCalledOnce()
@@ -199,12 +199,63 @@ it('retains unavailable choices for removal and displays project root and packag
   expect(toggle('User format')).toHaveAccessibleDescription('custom_tools.load_error_invalid_json')
   expect(screen.getByRole('region', { name: 'project.local_tools' })).toHaveAccessibleDescription(expect.stringContaining('custom_tools.load_error_permission_denied'))
   expect(screen.queryByRole('button', { name: 'gone:tool' })).not.toBeInTheDocument()
-  await userEvent.click(toggle('gone:tool'))
-  expect(screen.queryByRole('checkbox', { name: 'gone:tool' })).not.toBeInTheDocument()
+  await userEvent.click(toggle('tool'))
+  expect(screen.queryByRole('checkbox', { name: 'tool' })).not.toBeInTheDocument()
   expect(toggle('User format')).toBeEnabled()
   await userEvent.click(toggle('User format'))
   expect(toggle('User format')).toBeDisabled()
   expect(changed.mock.lastCall![0].entries).toEqual([])
+})
+
+it.each([
+  ['external', 'library', 'renamed-library', false],
+  ['project', 'project:library', 'project:renamed-library', false],
+  ['expert', 'expert:reader:tool:library', 'expert:reader:tool:renamed-library', false],
+  ['external', 'library', 'renamed-library', true]
+] as const)('groups references invalidated by an external tool directory ID edit (%s, %s → %s, subagent %s)', async (source, oldRootId, newRootId, subagent) => {
+  const root: ToolRoot = { id: oldRootId, name: 'Reference library', source, path: '/reference' }
+  const previous = tool(root, 'lookup')
+  const initial: ToolSelection = { mode: 'custom', project: false, entries: [tools[0].id, previous.id, `${oldRootId}:second`] }
+  const changed = vi.fn()
+  function Editor({ currentRoot }: { currentRoot: ToolRoot }) {
+    const [value, setValue] = useState(initial)
+    const controls = { onAddDirectories: vi.fn(), onRemoveDirectory: vi.fn() }
+    return <CustomToolSelectionEditor value={value} tools={[tools[0], tool(currentRoot, 'lookup')]} roots={[roots[0], currentRoot]} backgroundTools subagent={subagent}
+      projectTools={source === 'project' ? controls : undefined} expertTools={source === 'expert' ? controls : undefined}
+      onChange={next => { setValue(next); changed(next) }} />
+  }
+  const view = render(<Editor currentRoot={root} />)
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  const currentRoot = { ...root, id: newRootId }
+  view.rerender(<Editor currentRoot={currentRoot} />)
+  const missing = within(screen.getByRole('region', { name: oldRootId }))
+  expect(missing.getByText('library · capabilities.missing_references')).toBeVisible()
+  expect(missing.getAllByRole('checkbox')).toHaveLength(2)
+  expect(missing.getByRole('checkbox', { name: 'lookup' })).toBeChecked()
+  expect(missing.getByRole('checkbox', { name: 'lookup' }).closest('label')).toHaveAttribute('data-tooltip', expect.stringContaining(previous.id))
+  expect(screen.queryByText(previous.id)).toBeNull()
+  expect(screen.queryByText('capabilities.other_tools')).toBeNull()
+  expect(toggle('Reference library lookup')).not.toBeChecked()
+  expect(resolveToolSelection(initial, [tool(currentRoot, 'lookup')], subagent).entries).toEqual([])
+  expect(changed).not.toHaveBeenCalled()
+  await userEvent.click(missing.getByRole('button', { name: 'capabilities.clear_group_all' }))
+  expect(screen.queryByRole('region', { name: oldRootId })).toBeNull()
+  expect(changed.mock.lastCall![0].entries).toEqual([tools[0].id])
+})
+
+it.each(['all', 'custom', 'off'] as const)('removes only the targeted missing tool group while preserving %s mode', async mode => {
+  const changed = vi.fn()
+  function Editor() {
+    const [value, setValue] = useState<ToolSelection>({ mode, project: true, package: { local: false },
+      entries: [tools[0].id, 'expert:first:tool:docs:lookup', 'expert:first:tool:docs:second', 'expert:second:tool:docs:lookup'] })
+    return <CustomToolSelectionEditor value={value} tools={[tools[0]]} roots={[roots[0]]} backgroundTools
+      onChange={next => { setValue(next); changed(next) }} />
+  }
+  render(<Editor />)
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  await userEvent.click(within(screen.getByRole('region', { name: 'expert:first:tool:docs' })).getByRole('button', { name: 'capabilities.remove_missing_group' }))
+  expect(screen.queryByRole('region', { name: 'expert:first:tool:docs' })).toBeNull()
+  expect(changed.mock.lastCall![0]).toEqual({ mode, project: true, package: { local: false }, entries: [tools[0].id, 'expert:second:tool:docs:lookup'] })
 })
 
 it('shows all entries as on in all mode while retaining availability warnings and custom choices', async () => {

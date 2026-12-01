@@ -79,6 +79,7 @@ function UserInputForm({ request, pendingCount }: { request: UserInputRequest; p
       <Dialog.Portal>
         <Dialog.Overlay className="ui-backdrop" />
         <Dialog.Content asChild aria-describedby={undefined} onInteractOutside={event => event.preventDefault()}
+          onOpenAutoFocus={event => { event.preventDefault(); formRef.current?.focus({ preventScroll: true }) }}
           onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }}>
           <form ref={formRef} className="ui-dialog ui-dialog-medium ui-dialog-centered ui-dialog-fixed-footer ui-popover"
             onPointerDownCapture={interact} onKeyDownCapture={interact} onChangeCapture={interact}

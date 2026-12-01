@@ -1,4 +1,4 @@
-import { normalizeResourceDirectory, type ResourceDirectory } from '@shared/resourceIdentity'
+import { normalizeResourceDirectory, renameResourceDirectoryEntries, type ResourceDirectory } from '@shared/resourceIdentity'
 import { copyPackageContents } from './copyPackageContents'
 import { renamePackageDirectory } from './packageDirectory'
 import { newResourceDirectoryId, parseResourceDirectories } from './resourceDirectories'
@@ -490,6 +490,8 @@ export function updateExternalToolDirectory(id: string, update: import('@shared/
     const directory = config.externalDirectories.find(d => d.id === id)
     if (!directory) throw new Error('Tool directory was not found.')
     Object.assign(directory, normalizeResourceDirectory({ ...directory, ...update }))
+    config.order = renameResourceDirectoryEntries(config.order.map(id => ({ id })), id, directory.id).map(entry => entry.id)
+    config.disabledTools = renameResourceDirectoryEntries((config.disabledTools ?? []).map(id => ({ id })), id, directory.id).map(entry => entry.id)
     await saveSettings(config)
   })
 }

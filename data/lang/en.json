@@ -32,6 +32,8 @@
     "other_tools": "Other tools",
     "other_skills": "Other skills",
     "remove_missing_skill": "Remove missing skill",
+    "remove_missing_group": "Remove missing references in this group",
+    "missing_references": "Missing references",
     "tool_not_selected": "This tool is not enabled in the current project's capabilities.",
     "environment_hint": "Inject application .env variables into this Agent's shell processes. Does not change shared MCP server environments.",
     "deleted": "Deleted",
@@ -599,7 +601,6 @@
     "subagent_mcp_tool_unavailable": "This MCP tool is not currently running or loaded.",
     "subagent_skills": "Skills",
     "subagent_skills_hint": "Explicitly selected skills are available to this subagent regardless of their shortcut and model availability settings.",
-    "subagent_skills_require_file_read": "Skills require file-reading capability",
     "subagent_inherit_skills": "Inherit",
     "subagent_inherit_skills_hint": "Skills visible to the main-agent model are also available to this subagent.",
     "subagent_no_skills": "No skills are currently available to select.",
@@ -1650,7 +1651,7 @@
     "save_failed": "Could not save the resource identity",
     "name": "Name",
     "id": "ID",
-    "id_hint": "Used in configuration references. Changing this invalidates existing references.",
+    "id_hint": "Used in configuration references. Changing this invalidates existing references in other configuration files.",
     "invalid_id": "Use 1–64 letters, numbers, underscores or hyphens, excluding reserved directory names."
   }
 }

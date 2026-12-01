@@ -100,6 +100,49 @@ afterEach(async () => {
 })
 
 describe('skillsStore', () => {
+  it.each(['rename', 'remove'] as const)('preserves plugin usage when an external directory with the same ID is changed: %s', async operation => {
+    const h = await loadSkillsStore()
+    const external = join(h.root, 'external')
+    await writeSkill(external, 'guide')
+    const directory = await h.store.addExternalSkillDirectory(external)
+    await h.store.updateExternalSkillDirectory(directory.id, { id: 'shared', name: 'Library' })
+    const settings = JSON.parse(await readFile(h.configFile, 'utf8'))
+    const pluginUsage = { 'shared:skill:guide': { model_available: false, user_available: false },
+      'renamed:skill:guide': { model_available: false, user_available: true } }
+    const localUsage = { model_available: true, user_available: false }
+    settings.availability = { ...pluginUsage, 'shared:guide': localUsage, 'renamed:guide': { model_available: false, user_available: false } }
+    await writeFile(h.configFile, JSON.stringify(settings))
+    if (operation === 'rename') await h.store.updateExternalSkillDirectory('shared', { id: 'renamed', name: 'Library' })
+    else await h.store.removeExternalSkillDirectory('shared')
+    const saved = JSON.parse(await readFile(h.configFile, 'utf8'))
+    expect(saved.availability).toEqual({ ...pluginUsage,
+      'renamed:guide': operation === 'rename' ? localUsage : settings.availability['renamed:guide'] })
+    expect(await readFile(join(external, 'guide/SKILL.md'), 'utf8')).toBe(skillText('guide'))
+  })
+
+  it('preserves local usage choices when editing a root ID without changing project references or source files', async () => {
+    const h = await loadSkillsStore()
+    const external = join(h.root, 'external')
+    await writeSkill(external, 'guide')
+    await writeSkill(external, 'notes')
+    const directory = await h.store.addExternalSkillDirectory(external)
+    const oldId = `${directory.id}:guide`
+    const settings = JSON.parse(await readFile(h.configFile, 'utf8'))
+    settings.availability = { [oldId]: { model_available: false, user_available: true },
+      'renamed:guide': { model_available: true, user_available: false },
+      'renamed:notes': { model_available: false, user_available: false },
+      'user:guide': { model_available: false, user_available: false } }
+    await writeFile(h.configFile, JSON.stringify(settings))
+    h.projectCapabilities.skills = { mode: 'custom', project: false, entries: [{ id: oldId, model: true, shortcut: false }] }
+    await h.store.updateExternalSkillDirectory(directory.id, { id: 'renamed', name: 'Library' })
+    const saved = JSON.parse(await readFile(h.configFile, 'utf8'))
+    expect(saved.external_directories).toEqual([{ ...directory, id: 'renamed', name: 'Library' }])
+    expect(saved.availability).toEqual({ 'renamed:guide': settings.availability[oldId], 'user:guide': settings.availability['user:guide'] })
+    expect((await h.store.listSkillSnapshot()).skills.find(item => item.id === 'renamed:guide')).toMatchObject({ modelAvailable: false, userAvailable: true })
+    expect((await h.store.listSkillSnapshot()).skills.find(item => item.id === 'renamed:notes')).toMatchObject({ modelAvailable: true, userAvailable: true })
+    expect(h.projectCapabilities.skills.entries).toEqual([{ id: oldId, model: true, shortcut: false }])
+    expect(await readFile(join(external, 'guide/SKILL.md'), 'utf8')).toBe(skillText('guide'))
+  })
   it.each(['add', 'remove', 'move', 'update', 'availability'] as const)('acknowledges committed %s edits without rereading an unrelated Skill catalog', async operation => {
     const h = await loadSkillsStore()
     const first = join(h.root, 'first'), second = join(h.root, 'second'), third = join(h.root, 'third')

@@ -1,10 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { isResourceId, normalizeResourceDirectories, readResourceDirectories, updateResourceDirectory } from './resourceIdentity'
+import { isResourceId, normalizeResourceDirectories, readResourceDirectories, updateResourceDirectory, renameResourceDirectoryEntries } from './resourceIdentity'
 import { normalizeSubagentPackageSettings } from './subagentPackages'
 import { normalizeExpertPackageSettings } from './expertPackages'
 import { normalizeToolSettings } from './toolPackages'
 
 describe('public resource identities', () => {
+  it('rewrites only the edited directory namespace and retains current choices over stale target entries', () => {
+    const entries = [
+      { id: 'expert:reader:skill:new:guide', model: true, shortcut: true },
+      { id: 'expert:reader:skill:old:guide', model: false, shortcut: false },
+      { id: 'expert:reader:skill:old:notes', model: true, shortcut: false },
+      { id: 'expert:reader:skill:older:guide', model: true, shortcut: true },
+      { id: 'expert:other:skill:old:guide', model: false, shortcut: true },
+      { id: 'expert:reader:tool:old:guide', model: false, shortcut: false },
+      { id: 'expert:reader:skill:new:default-choice', model: true, shortcut: true }
+    ]
+    const before = structuredClone(entries)
+    expect(renameResourceDirectoryEntries(entries, 'expert:reader:skill:old', 'expert:reader:skill:new')).toEqual([
+      { ...entries[1], id: 'expert:reader:skill:new:guide' },
+      { ...entries[2], id: 'expert:reader:skill:new:notes' }, ...entries.slice(3, 6)
+    ])
+    expect(entries).toEqual(before)
+    expect(renameResourceDirectoryEntries(entries, 'old', 'old')).toEqual(entries)
+  })
   it.each(['con', 'x'.repeat(65)])('ignores unsupported stored package references without accepting them in new settings: %s', id => {
     const original = { order: [id, 'reader'], disabled: [id, 'reader'], external_directories: [
       { id, name: 'Old source', path: '/old' }, { id: 'docs', name: 'Documents', path: '/current' }

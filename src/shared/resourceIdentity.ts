@@ -56,3 +56,13 @@ export function mergeResourceDirectories(current: ResourceDirectory[], incoming:
 export function updateResourceDirectory(current: ResourceDirectory[], path: string, update: ResourceDirectoryUpdate): ResourceDirectory[] {
   return normalizeResourceDirectories(current.map(item => item.path === path ? { ...item, ...update } : item))
 }
+
+/** Rewrite local references during an explicit directory edit. Current choices win over stale target IDs. */
+export function renameResourceDirectoryEntries<T extends { id: string }>(entries: readonly T[], before: string, after: string): T[] {
+  if (before === after) return [...entries]
+  const prefix = `${before}:`
+  const renamedId = (id: string) => `${after}:${id.slice(prefix.length)}`
+  // Missing source entries are meaningful defaults too; stale target choices must not override them.
+  return entries.filter(entry => entry.id.startsWith(prefix) || !entry.id.startsWith(`${after}:`))
+    .map(entry => entry.id.startsWith(prefix) ? { ...entry, id: renamedId(entry.id) } : entry)
+}

@@ -57,6 +57,30 @@ beforeEach(async () => {
 afterEach(async () => { vi.doUnmock('./config/dataDir'); vi.doUnmock('node:fs/promises'); await rm(root, { recursive: true, force: true }) })
 
 describe('tool directory imports', () => {
+  it('preserves local disabling and order when editing a root ID and leaves external selections invalid', async () => {
+    const external = join(root, 'external')
+    await packageAt(join(external, 'first'), 'first')
+    await packageAt(join(external, 'second'), 'second')
+    await store.addExternalToolDirectory(external)
+    const before = (await store.listToolSnapshot()).tools
+    const rootId = before[0].rootId
+    const configPath = join(root, 'config/tools.json')
+    const config = JSON.parse(await readFile(configPath, 'utf8'))
+    config.order = [`${rootId}:second`, 'user:keep', `${rootId}:first`, 'renamed:second']
+    config.disabled_tools = [`${rootId}:first`, 'user:keep', 'renamed:second']
+    await writeFile(configPath, JSON.stringify(config))
+    await store.updateExternalToolDirectory(rootId, { id: 'renamed', name: 'Library' })
+    const saved = JSON.parse(await readFile(configPath, 'utf8'))
+    expect(saved.order).toEqual(['renamed:second', 'user:keep', 'renamed:first'])
+    expect(saved.disabled_tools).toEqual(['renamed:first', 'user:keep'])
+    const after = (await store.listToolSnapshot()).tools
+    expect(after.map(item => [item.id, item.enabled])).toEqual([['renamed:second', true], ['renamed:first', false]])
+    expect(resolveToolSelection(selectedTools(before.map(item => item.id)), after).entries).toEqual([])
+    expect(await readFile(join(external, 'first/TOOL.json'), 'utf8')).toContain('first')
+    const snapshot = await readFile(configPath, 'utf8')
+    await expect(store.updateExternalToolDirectory('renamed', { id: 'user', name: 'Invalid' })).rejects.toThrow()
+    expect(await readFile(configPath, 'utf8')).toBe(snapshot)
+  })
   it('ignores unsupported stored Tool directory references without rewriting them and keeps later edits usable', async () => {
     await store.initializeToolsStore()
     await packageAt(join(root, 'tools/reader'))

@@ -84,7 +84,7 @@ describe('embedded resource directory identity edits', () => {
     getTools.mockImplementation(async input => { await pending; return catalog('project', 'tool', input.toolDirectories?.[0] ?? directories.tool) as ToolSnapshot })
     render(<ProjectDialog open project={value.project} config={value.config} onClose={vi.fn()} onSave={saveProject} />)
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
-    const selection = await screen.findByRole('checkbox', { name: 'project:library:lookup' })
+    const selection = await screen.findByRole('checkbox', { name: 'lookup' })
     expect(selection).toBeChecked()
     expect(selection).toBeDisabled()
     await userEvent.click(selection)
@@ -210,7 +210,7 @@ describe('embedded resource directory identity edits', () => {
       await waitFor(() => expect(directory.closest('[inert]')).toBeNull())
       expect(screen.getByRole('region', { name: directories[kind].path })).toBe(directory)
       expect(within(directory).getByRole('textbox', { name: 'resource.id' })).toBe(input)
-      expect(within(directory).getByRole('checkbox')).not.toBeChecked()
+      expect(within(directory).getByRole('checkbox')).toBeChecked()
     })
 
   it.each([false, true])('refreshes expert package resources without collapsing the directory editor (failed read: %s)', async failRead => {
@@ -285,6 +285,7 @@ describe('embedded resource directory identity edits', () => {
       expect(directory.querySelector('.ui-grid-auto')).toBe(grid)
       expect(item).toBeInTheDocument()
       expect(item).not.toBeDisabled()
+      expect(item).toBeChecked()
       expect(directory.closest('[inert]')).not.toBeNull()
       await act(async () => release())
       await waitFor(() => expect(directory.closest('[inert]')).toBeNull())
@@ -292,14 +293,20 @@ describe('embedded resource directory identity edits', () => {
       expect(within(directory).getByRole('textbox', { name: `resource.${field}` })).toBe(input)
       expect(input).toHaveValue(next[field])
       expect(directory.querySelector('.ui-grid-auto')).toBe(grid)
-      expect(within(directory).getByRole('checkbox')).toHaveProperty('checked', field === 'name')
+      expect(within(directory).getByRole('checkbox')).toBeChecked()
+      expect(screen.queryByText('capabilities.missing_references')).toBeNull()
+      const expectedCapabilities = structuredClone(value.project.capabilities)
+      if (field === 'id') {
+        if (kind === 'skill') expectedCapabilities.skills.entries[0].id = `${sourceId(host, kind, next.id)}:guide`
+        else expectedCapabilities.customTools.entries[0] = `${sourceId(host, kind, next.id)}:lookup`
+      }
       if (host === 'project') {
         await user.click(screen.getByRole('button', { name: 'common.save' }))
         await waitFor(() => expect(saveProject).toHaveBeenCalled())
-        expect(saveProject.mock.calls[0][0].capabilities).toEqual(value.project.capabilities)
+        expect(saveProject.mock.calls[0][0].capabilities).toEqual(expectedCapabilities)
       } else {
         await waitFor(() => expect(config.experts?.[0][kind === 'skill' ? 'skillDirectories' : 'toolDirectories']).toEqual([next]))
-        expect(config.experts?.[0].capabilities).toEqual(value.config.experts?.[0].capabilities)
+        expect(config.experts?.[0].capabilities).toEqual(expectedCapabilities)
       }
     })
 })

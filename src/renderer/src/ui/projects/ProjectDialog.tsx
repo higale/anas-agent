@@ -1,4 +1,4 @@
-import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectory } from '@shared/resourceIdentity'
+import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
 import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
 import { expertSelection } from '@shared/expert'
 import * as Tabs from '@radix-ui/react-tabs'
@@ -20,7 +20,7 @@ import { findProviderModelConfig } from '@shared/modelConfig'
 import { unwrapProjectResult } from '@shared/projectOperation'
 import { getAvailableProjectName } from '@shared/projectName'
 import { projectErrorDescription } from './projectErrorDescription'
-import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections } from '@shared/agentCapabilities'
+import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections, renameCapabilityDirectory } from '@shared/agentCapabilities'
 import type { SkillSnapshot, McpToolStatus, RuntimeToolStatus } from '@shared/types'
 import { CapabilityEditor } from '../CapabilityEditor'
 import { notice } from '../notice'
@@ -185,6 +185,15 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const skills = skillCatalog.value, projectTools = toolCatalog.value
   const catalogPending = Boolean((skills && skillCatalog.stale) || (projectTools && toolCatalog.stale))
 
+  function editDirectory(kind: 'skill' | 'tool', path: string, update: ResourceDirectoryUpdate): void {
+    const directories = kind === 'skill' ? skillDirectories : toolDirectories
+    const before = directories.find(directory => directory.path === path)
+    if (!before) return
+    const next = updateResourceDirectory(directories, path, update)
+    if (kind === 'skill') setSkillDirectories(next)
+    else setToolDirectories(next)
+    setCapabilities(current => renameCapabilityDirectory(current, kind, `project:${before.id}`, `project:${update.id}`))
+  }
 
   function appendSourceFolders(folders: string[]): void {
     setSourceFolders((current) => Array.from(new Set([...current, ...folders])))
@@ -483,13 +492,13 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
                   projectTools={{
                     disabled: choosingTools,
                     onAddDirectories: () => void chooseDirectories('tool'),
-                    onUpdateDirectory: (path, update) => setToolDirectories(updateResourceDirectory(toolDirectories, path, update)),
+                    onUpdateDirectory: (path, update) => editDirectory('tool', path, update),
                     onRemoveDirectory: path => setToolDirectories(current => current.filter(directory => directory.path !== path))
                   }}
                   projectSkills={{
                     disabled: choosingSkills,
                     onAddDirectories: () => void chooseDirectories('skill'),
-                    onUpdateDirectory: (path, update) => setSkillDirectories(updateResourceDirectory(skillDirectories, path, update)),
+                    onUpdateDirectory: (path, update) => editDirectory('skill', path, update),
                     onRemoveDirectory: path => setSkillDirectories(current => current.filter(directory => directory.path !== path))
                   }}
                   onSetAll={(capabilities, checked) => { setCapabilities(capabilities); setExpert(current => ({ ...current, mode: checked ? 'all' : 'off' })) }} />

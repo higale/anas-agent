@@ -24,7 +24,7 @@ describe('shared capability editor', () => {
     const props = { value, skills, expertTools: { onAddDirectories: add, onRemoveDirectory: remove }, onChange: changed }
     const view = render(<CapabilityEditor {...props} />)
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
-    expect(screen.getByRole('checkbox', { name: tool.id })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: tool.name })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
     expect(add).toHaveBeenCalledOnce()
     view.rerender(<CapabilityEditor {...props} customTools={[tool]} customToolRoots={[root]} />)
@@ -155,12 +155,70 @@ describe('shared capability editor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
     for (const id of ['deleted:off', 'deleted:on']) {
       expect(screen.queryByRole('button', { name: id })).not.toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: `capabilities.remove_missing_skill: ${id}` }))
+      await userEvent.click(screen.getByRole('button', { name: `capabilities.remove_missing_skill: ${id.split(':').at(-1)}` }))
       expect(screen.queryByText(id)).toBeNull()
     }
     expect(screen.queryByText('capabilities.other_skills')).toBeNull()
     expect(onChange.mock.lastCall?.[0].skills).toEqual({ mode: 'custom', project: true, entries: [retained] })
     expect(screen.queryByRole('button', { name: /capabilities.remove_missing_skill/ })).toBeNull()
+  })
+
+  it.each([
+    ['external', 'library', 'renamed-library', false],
+    ['project', 'project:library', 'project:renamed-library', false],
+    ['expert', 'expert:reader:skill:library', 'expert:reader:skill:renamed-library', false],
+    ['external', 'library', 'renamed-library', true]
+  ] as const)('groups references invalidated by an external directory ID edit (%s, %s → %s, subagent %s)', async (source, oldRootId, newRootId, subagent) => {
+    const root = { ...skills.roots[0], id: oldRootId, kind: source, name: 'Reference library', path: '/reference' }
+    const skill = { ...skills.skills[0], id: `${root.id}:guide`, rootId: root.id, rootName: root.name, source, name: 'guide' }
+    const retained = { id: skills.skills[0].id, model: true, shortcut: true }
+    const initial: AgentCapabilities = { ...defaultCapabilities, skills: { mode: 'custom', project: false, entries: [retained,
+      { id: skill.id, model: true, shortcut: false }, { id: `${oldRootId}:second`, model: false, shortcut: false }] } }
+    const changed = vi.fn()
+    function Editor({ catalog }: { catalog: SkillSnapshot }) {
+      const [value, setValue] = useState(initial)
+      const controls = { onAddDirectories: vi.fn(), onRemoveDirectory: vi.fn() }
+      return <CapabilityEditor value={value} skills={catalog} subagent={subagent}
+        projectSkills={source === 'project' ? controls : undefined} expertSkills={source === 'expert' ? controls : undefined}
+        onChange={next => { setValue(next); changed(next) }} />
+    }
+    const view = render(<Editor catalog={{ roots: [...skills.roots, root], skills: [...skills.skills, skill] }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    const currentSkill = { ...skill, id: `${newRootId}:guide`, rootId: newRootId }
+    const catalog = { roots: [...skills.roots, { ...root, id: newRootId }], skills: [...skills.skills, currentSkill] }
+    view.rerender(<Editor catalog={catalog} />)
+    const missing = within(screen.getByRole('region', { name: oldRootId }))
+    expect(missing.getByText('library · capabilities.missing_references')).toBeVisible()
+    expect(missing.getAllByRole('checkbox')).toHaveLength(2)
+    expect(missing.getByRole('checkbox', { name: 'guide' })).toBeChecked()
+    expect(missing.getByRole('checkbox', { name: 'second' })).toBeEnabled()
+    expect(missing.getByRole('checkbox', { name: 'guide' }).closest('label')).toHaveAttribute('data-tooltip', expect.stringContaining(skill.id))
+    expect(screen.queryByText(skill.id)).toBeNull()
+    expect(screen.queryByText('capabilities.other_skills')).toBeNull()
+    expect(screen.getAllByRole('checkbox', { name: 'guide' }).filter(item => !(item as HTMLInputElement).checked)).toHaveLength(1)
+    expect(resolveSkillSelection(initial.skills, catalog.skills, false, subagent).entries.map(item => item.id)).not.toContain(skill.id)
+    expect(changed).not.toHaveBeenCalled()
+    await userEvent.click(missing.getByRole('button', { name: 'capabilities.select_group_all' }))
+    for (const checkbox of missing.getAllByRole('checkbox')) expect(checkbox).toBeChecked()
+    await userEvent.click(missing.getByRole('button', { name: 'capabilities.clear_group_all' }))
+    for (const checkbox of missing.getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
+    await userEvent.click(missing.getByRole('button', { name: 'capabilities.select_group_all' }))
+    for (const checkbox of missing.getAllByRole('checkbox')) expect(checkbox).toBeChecked()
+    expect(resolveSkillSelection(changed.mock.lastCall![0].skills, catalog.skills, false, subagent).entries.map(item => item.id)).not.toContain(skill.id)
+    await userEvent.click(missing.getByRole('button', { name: 'capabilities.remove_missing_group' }))
+    expect(screen.queryByRole('region', { name: oldRootId })).toBeNull()
+    expect(changed.mock.lastCall![0].skills.entries).toEqual([retained])
+  })
+
+  it.each(['default', 'off'] as const)('removes a missing skill group without changing %s mode or other groups', async mode => {
+    const retained = { id: 'other:guide', model: true, shortcut: true }
+    const changed = vi.fn()
+    render(<Harness onChange={changed} initial={{ ...defaultCapabilities,
+      skills: { mode, project: true, package: { local: false }, entries: [retained, { id: 'gone:guide', model: false, shortcut: false }] } }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    await userEvent.click(within(screen.getByRole('region', { name: 'gone' })).getByRole('button', { name: 'capabilities.remove_missing_group' }))
+    expect(screen.queryByRole('region', { name: 'gone' })).toBeNull()
+    expect(changed.mock.lastCall![0].skills).toEqual({ mode, project: true, package: { local: false }, entries: [retained] })
   })
 
   it.each([false, true])('controls user input independently in subagent mode %s', async (subagent) => {

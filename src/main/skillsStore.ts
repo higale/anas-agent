@@ -1,4 +1,4 @@
-import { normalizeResourceDirectory, normalizeResourceDirectories, type ResourceDirectory } from '@shared/resourceIdentity'
+import { normalizeResourceDirectory, normalizeResourceDirectories, renameResourceDirectoryEntries, type ResourceDirectory } from '@shared/resourceIdentity'
 import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
 import { findSubagentPackage } from './subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
@@ -16,7 +16,7 @@ import { runtimeLog } from './runtimeLogger'
 import { inspectSkillText } from './skillDefinition'
 import { nextAvailableAgentPackageName, selectWritablePackageRoot, renamePackageDirectory, assertPackageDirectoryAvailable } from './packageDirectory'
 import { pluginRuntime, pluginToolMapping } from './plugins/pluginRuntime'
-import { pluginToolId } from '@shared/pluginTools'
+import { isPluginSkillId, pluginToolId } from '@shared/pluginTools'
 import type {
   SkillAvailabilityUpdate,
   SkillFileNode,
@@ -828,7 +828,7 @@ export async function removeExternalSkillDirectory(rootId: string): Promise<void
     const index = config.external_directories.findIndex((directory) => directory.id === rootId)
     if (index < 0) throw new Error('External Skill directory was not found.')
     config.external_directories.splice(index, 1)
-    for (const id of Object.keys(config.availability)) if (id.startsWith(`${rootId}:`)) delete config.availability[id]
+    for (const id of Object.keys(config.availability)) if (!isPluginSkillId(id) && id.startsWith(`${rootId}:`)) delete config.availability[id]
     await writeSkillsConfig(config)
   })
 }
@@ -839,6 +839,12 @@ export async function updateExternalSkillDirectory(rootId: string, update: Skill
     if (index < 0) throw new Error('External Skill directory was not found.')
     config.external_directories[index] = normalizeResourceDirectory({ ...config.external_directories[index], ...update })
     normalizeResourceDirectories(config.external_directories)
+    const usage = Object.entries(config.availability).map(([id, value]) => ({ id, value }))
+    // Plugin and external-directory IDs may match, but their skill settings have different owners.
+    config.availability = Object.fromEntries([
+      ...usage.filter(entry => isPluginSkillId(entry.id)),
+      ...renameResourceDirectoryEntries(usage.filter(entry => !isPluginSkillId(entry.id)), rootId, config.external_directories[index].id)
+    ].map(({ id, value }) => [id, value]))
     await writeSkillsConfig(config)
     return config.external_directories[index]
   })

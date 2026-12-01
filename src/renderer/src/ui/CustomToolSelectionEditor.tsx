@@ -5,6 +5,7 @@ import { resolveToolSelection, withToolShadows, type ToolPackage, type ToolRoot,
 import { CapabilitySection } from './CapabilitySection'
 import { CapabilityResourceGroup } from './CapabilityResourceGroup'
 import { CapabilityResourceRow } from './CapabilityResource'
+import { MissingResourceGroups } from './MissingResourceGroups'
 
 export function CustomToolSelectionEditor({ value, tools, roots = [], subagent = false, backgroundTools, disabled, selectionPending, projectTools, expertTools, onChange }: {
   value: ToolSelection; tools: readonly ToolPackage[]; roots?: readonly ToolRoot[]; subagent?: boolean
@@ -58,7 +59,7 @@ export function CustomToolSelectionEditor({ value, tools, roots = [], subagent =
       tool.error && [t(`custom_tools.load_error_${tool.error.code}`), tool.error.detail].filter(Boolean).join('\n'),
       tool.shadowedBy && t('custom_tools.shadowed_by', { source: tool.shadowedBy }),
       capabilityIssue && t(capabilityIssue)].filter(Boolean).join('\n')
-    return <CapabilityResourceRow key={tool.id} name={tool.name} id={tool.id} description={tool.description} directory={tool.directory}
+    return <CapabilityResourceRow key={tool.id} name={tool.name} description={tool.description} directory={tool.directory}
       inactiveReason={inactiveReason}
       label={`${tool.rootName} ${tool.name}`} enabled={selected(tool.id)}
         disabled={selectionDisabled || (tool.source === directorySource && directoryControls?.disabled) || (!tool.definition && !selected(tool.id))} onChange={enabled => setSelected(tool.id, enabled)} />
@@ -98,12 +99,15 @@ export function CustomToolSelectionEditor({ value, tools, roots = [], subagent =
           label={t('custom_tools.project_tools')} enabled={mode === 'all' || (mode === 'custom' && value.project)}
             disabled={selectionDisabled} onChange={project => onChange({ ...value, mode: 'custom', entries: [...new Set([...tools.map(tool => tool.id), ...value.entries])].filter(selected), project })} />}
         {groups.filter(group => group.id !== 'project' && group.id !== 'expert').map(renderGroup)}
-        {missing.length > 0 && <CapabilityResourceGroup label={t('capabilities.other_tools')} count={missing.length} allSelected={missing.every(selected)}
-          onSelectionChange={mode === 'custom' ? checked => setSelections(checked ? missing.filter(selected) : missing, checked) : undefined}
-          selectionDisabled={selectionDisabled}>
-          <div className="ui-grid-auto">{missing.map(id => <CapabilityResourceRow key={id} name={id} inactiveReason={t('capabilities.deleted')}
-            label={id} enabled={selected(id)} disabled={selectionDisabled} onChange={enabled => setSelected(id, enabled)} />)}</div>
-        </CapabilityResourceGroup>}
+        <MissingResourceGroups items={missing.map(id => ({ id }))} roots={[...rootMap.values()]} fallbackLabel={t('capabilities.other_tools')}
+          isAllSelected={members => members.every(item => selected(item.id))}
+          onSelectionChange={mode === 'custom' ? (members, checked) => setSelections(members.map(item => item.id).filter(id => !checked || selected(id)), checked) : undefined}
+          onRemove={members => {
+            const ids = new Set(members.map(item => item.id))
+            onChange({ ...value, entries: value.entries.filter(id => !ids.has(id)) })
+          }}
+          selectionDisabled={selectionDisabled} renderItem={({ id, name }) => <CapabilityResourceRow key={id} name={name} description={id}
+            inactiveReason={t('capabilities.missing_references')} enabled={selected(id)} disabled={selectionDisabled} onChange={enabled => setSelected(id, enabled)} />} />
         {directoryControls && <ProjectResourceGroup kind="tool" source={directorySource} {...directoryControls} disabled={disabled || directoryControls.disabled}
           isAllSelected={isGroupSelected} onSelectionChange={mode === 'custom' ? setGroupSelected : undefined}
           selectionDisabled={selectionDisabled}

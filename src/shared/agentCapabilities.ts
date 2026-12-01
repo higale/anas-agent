@@ -1,4 +1,4 @@
-import { normalizeResourceDirectories, readResourceDirectories, isResourceId, requireResourceName, type ResourceDirectory } from './resourceIdentity'
+import { normalizeResourceDirectories, readResourceDirectories, isResourceId, requireResourceName, renameResourceDirectoryEntries, type ResourceDirectory } from './resourceIdentity'
 import type { ExpertSnapshot, ExpertSkillSource } from './expert'
 import { pluginCapabilityEnabled } from './pluginCapabilities'
 import { isPluginSkillId, validatePluginToolSelection, validatePluginPromptSelection } from './pluginTools'
@@ -258,6 +258,14 @@ export function setSkillEnabled(selection: SkillSelection, skills: readonly Skil
   const next = editableSkillSelection(selection, skills)
   const shortcut = enabled && skills.find(skill => skill.id === id)?.source !== 'expert'
   return { ...next, entries: [...next.entries.filter(entry => entry.id !== id), { id, model: enabled, shortcut }] }
+}
+
+export function renameCapabilityDirectory(value: AgentCapabilities, kind: 'skill' | 'tool', before: string, after: string): AgentCapabilities {
+  if (before === after) return value
+  return kind === 'skill'
+    ? { ...value, skills: { ...value.skills, entries: renameResourceDirectoryEntries(value.skills.entries, before, after) } }
+    : { ...value, customTools: { ...value.customTools,
+      entries: renameResourceDirectoryEntries(value.customTools.entries.map(id => ({ id })), before, after).map(entry => entry.id) } }
 }
 
 /** Resolve current declarations once before freezing a run. No global capability inheritance. */

@@ -7,8 +7,8 @@ import { SegmentedControl } from './SegmentedControl'
 
 export type CapabilityMode = 'all' | 'custom' | 'off'
 
-export function CapabilitySection({ label, selected, total, countSuffix, reason, actions, mode, disabled, onChange, onSelectionChange, allSelected = selected === total, selectionDisabled, children }: {
-  label: string; selected: number; total: number; countSuffix?: ReactNode; reason?: string
+export function CapabilitySection({ label, selected, total, countSuffix, actions, mode, disabled, onChange, onSelectionChange, allSelected = selected === total, selectionDisabled, children }: {
+  label: string; selected: number; total: number; countSuffix?: ReactNode
   mode: CapabilityMode; disabled?: boolean; onChange(mode: CapabilityMode): void
   actions?: ReactNode; children: ReactNode
   onSelectionChange?(checked: boolean): void
@@ -21,16 +21,14 @@ export function CapabilitySection({ label, selected, total, countSuffix, reason,
     <div className="ui-form-row ui-form-row-inline">
       <div className="ui-row">
         <button className="ui-disclosure-trigger ui-row" type="button" aria-label={label}
-          data-tooltip={reason} aria-describedby={reason ? `${contentId}-reason` : undefined}
           aria-expanded={expanded} aria-controls={contentId} onClick={() => setExpanded(value => !value)}>
-          <span className={reason ? 'ui-resource-unavailable' : undefined}>{label}</span><small>{selected}/{total}{countSuffix}</small>
+          <span>{label}</span><small>{selected}/{total}{countSuffix}</small>
           <ChevronRight className="ui-disclosure-chevron" size={UI_ICON_SIZE_SMALL} aria-hidden="true" />
         </button>
         {mode === 'custom' && onSelectionChange && <CapabilityGroupActions allSelected={allSelected}
           disabled={disabled || (selectionDisabled ?? total === 0)} onChange={onSelectionChange} />}
         {actions}
       </div>
-      {reason && <span id={`${contentId}-reason`} hidden>{reason}</span>}
       <SegmentedControl ariaLabel={label} value={mode} disabled={disabled}
         options={(['all', 'custom', 'off'] as const).map(value => ({ value, label: t(`capabilities.${value}`) }))}
         onChange={onChange} />

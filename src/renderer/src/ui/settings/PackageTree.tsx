@@ -22,7 +22,7 @@ export function PackageList({ items, label, emptyLabel, onSelect, disabled, pend
     {items.map(item => <div role="listitem" key={item.id}>
       <button className="ui-list-item ui-list-item-split" type="button" disabled={disabled} onClick={() => { if (!pending) onSelect(item.id) }}>
         <span>
-          <strong><ResourceLabel name={item.name} id={item.id} /></strong>
+          <strong><ResourceLabel name={item.name} /></strong>
           {item.description && <small>{item.description}</small>}
           {item.detail && <small>{item.detail}</small>}
         </span>

@@ -1,6 +1,6 @@
 import { directoryReference } from '../../../../test/resourceFixtures'
 import { useState } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot, SkillSnapshot } from '@shared/types'
@@ -56,7 +56,7 @@ beforeEach(() => {
   chooseToolDirectories.mockReset().mockResolvedValue({ status: 'ok', value: [] })
   vi.stubGlobal('gale', { experts: { nextName: vi.fn(async () => nextAgentPackageName((server.experts ?? []).map(item => ({ name: item.id })), 'custom-expert')), save: saveExpert, roots: vi.fn(async () => [{ id: 'user', kind: 'user', name: 'User', path: 'D:/experts', available: true, expertIds: server.experts?.map(item => item.id), errors: [] }]), delete: vi.fn(async (id: string) => { server = { ...server, experts: server.experts?.filter(item => item.id !== id) }; return server }), move: vi.fn(async (id: string, direction: number) => { const entries = [...server.experts!], index = entries.findIndex(item => item.id === id); [entries[index], entries[index + direction]] = [entries[index + direction], entries[index]]; server = { ...server, experts: entries }; return server }) }, config: { get: vi.fn(async () => server) }, skills: { get: getSkills }, tools: { get: getTools }, projects: { chooseSkillDirectories, chooseToolDirectories } })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 function Harness() {
   const [config, setConfig] = useState(server)
   const [target, setTarget] = useState<HTMLDivElement | null>(null)
@@ -1007,6 +1007,43 @@ describe('expert settings autosave', () => {
     await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', name: 'sources', capabilities: { memory: true } }))
     await user.click(await screen.findByRole('button', { name: /^sources/, pressed: false }))
     expect(nameInput()).toHaveValue('sources')
+  })
+
+  it.each(['custom', 'default', 'off'] as const)('renames its own skill and tool references atomically with the package ID in %s mode', async mode => {
+    const original: Expert = { ...server.experts![0],
+      skillDirectories: [{ id: 'docs', name: 'Docs', path: '/skills' }],
+      toolDirectories: [{ id: 'commands', name: 'Commands', path: '/tools' }],
+      capabilities: { ...server.experts![0].capabilities,
+        skills: { mode, project: true, package: { local: false }, entries: [
+          { id: 'expert:reader:skill:docs:guide', model: true, shortcut: false },
+          { id: 'expert:reader:skill:other:notes', model: false, shortcut: false },
+          { id: 'expert:reader-extra:skill:docs:guide', model: true, shortcut: false },
+          { id: 'user:guide', model: true, shortcut: true },
+          { id: 'expert:renamed:skill:stale:guide', model: true, shortcut: false }
+        ] },
+        customTools: { mode: mode === 'default' ? 'all' : mode, project: true, package: { local: false }, entries: [
+          'expert:reader:tool:commands:lookup', 'expert:writer:tool:commands:lookup', 'user:format', 'expert:renamed:tool:stale:lookup'
+        ] }
+      } }
+    const other = { ...server.experts![1], capabilities: structuredClone(original.capabilities) }
+    server = { ...server, experts: [structuredClone(original), other] }
+    render(<Harness />)
+    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    fireEvent.change(id, { target: { value: 'renamed' } }); fireEvent.blur(id)
+    await waitFor(() => expect(server.experts![0].id).toBe('renamed'))
+    const expected = { ...original, id: 'renamed', capabilities: { ...original.capabilities,
+      skills: { ...original.capabilities.skills, entries: [
+        { id: 'expert:renamed:skill:docs:guide', model: true, shortcut: false },
+        { id: 'expert:renamed:skill:other:notes', model: false, shortcut: false },
+        ...original.capabilities.skills.entries.slice(2, 4)
+      ] },
+      customTools: { ...original.capabilities.customTools, entries: [
+        'expert:renamed:tool:commands:lookup', 'expert:writer:tool:commands:lookup', 'user:format'
+      ] }
+    } }
+    expect(saveExpert).toHaveBeenCalledExactlyOnceWith(expected, original)
+    expect(server.experts).toEqual([expected, other])
+    expect(original.capabilities.skills.entries[0].id).toBe('expert:reader:skill:docs:guide')
   })
 
   it('uses the acknowledged definition when an ID change waits for a pending name save', async () => {

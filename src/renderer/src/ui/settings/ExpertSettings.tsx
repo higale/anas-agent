@@ -1,5 +1,6 @@
 import { ResourceIdentityFields } from '../ResourceIdentityFields'
 import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
+import { renameCapabilityDirectory } from '@shared/agentCapabilities'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ListTree } from 'lucide-react'
 import { ExpertIcon } from '../ExpertIcon'
@@ -170,9 +171,13 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
       const current = editorBaseline.current?.id === id ? editorBaseline.current.definition : savedRef.current.find(item => item.id === id)
       if (!current) throw new Error(t('expert.save_conflict'))
       const before = definitionKey(configRef.current.experts?.find(item => item.id === id))
+      let capabilities = current.capabilities
+      for (const kind of ['skill', 'tool'] as const) {
+        capabilities = renameCapabilityDirectory(capabilities, kind, `expert:${id}:${kind}`, `expert:${value.id}:${kind}`)
+      }
       let result: Expert
       try {
-        result = await window.gale.experts.save({ ...current, ...value }, current)
+        result = await window.gale.experts.save({ ...current, ...value, capabilities }, current)
         verifyAcknowledgement({ expert: result, previousId: id, before })
       }
       catch (reason) { conflict.current = isExpertSaveConflict(reason); throw reason }
@@ -220,7 +225,12 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     const current = entriesRef.current.find(item => item.id === selected?.id)
     if (!current) return
     const key = kind === 'skill' ? 'skillDirectories' : 'toolDirectories'
-    update(current.id, { [key]: updateResourceDirectory(current[key] ?? [], path, value) })
+    const directories = current[key] ?? []
+    const before = directories.find(directory => directory.path === path)
+    if (!before) return
+    const next = updateResourceDirectory(directories, path, value)
+    update(current.id, { [key]: next, capabilities: renameCapabilityDirectory(current.capabilities, kind,
+      `expert:${current.id}:${kind}:${before.id}`, `expert:${current.id}:${kind}:${value.id}`) })
   }
   function removeSkillDirectory(path: string) {
     const current = entriesRef.current.find(item => item.id === selected?.id)

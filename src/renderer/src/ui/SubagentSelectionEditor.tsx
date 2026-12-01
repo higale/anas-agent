@@ -26,7 +26,7 @@ export function SubagentSelectionEditor({ value, definitions, onChange, disabled
       onSelectionChange={checked => onChange({ ...value, ids: checked ? items.filter(item => !item.missing || selected.has(item.id)).map(item => item.id) : [] })}
       onChange={mode => onChange({ ...value, mode: mode === 'all' ? 'default' : mode })}>
       <div className="ui-capability-list ui-grid-auto">
-        {items.map((item) => <CapabilityResourceRow key={item.id} name={item.name} id={item.id} description={item.description} directory={item.directory}
+        {items.map((item) => <CapabilityResourceRow key={item.id} name={item.name} description={item.description} directory={item.directory}
           inactiveReason={item.status ? t(item.status) : undefined}
           label={item.name} enabled={selected.has(item.id)}
             disabled={disabled || (item.missing && !selected.has(item.id))}

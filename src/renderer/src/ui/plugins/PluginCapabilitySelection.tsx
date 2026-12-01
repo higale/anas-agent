@@ -22,8 +22,7 @@ export function PluginCapabilitySelection({ value: storedValue, plugins, error, 
       mode={pluginGroupMode(value)} disabled={disabled} onChange={pluginGroupMode => onChange({ ...value, pluginGroupMode })}
       allSelected={[...ids].every(id => !plugins.some(plugin => plugin.id === id) || selected(id))}
       onSelectionChange={checked => onChange([...ids].filter(id => !checked || plugins.some(plugin => plugin.id === id) || selected(id))
-        .reduce((next, id) => setPluginEnabled(next, id, checked), value))}
-      reason={error ? t('plugins.load_failed') : undefined}>
+        .reduce((next, id) => setPluginEnabled(next, id, checked), value))}>
       <div className="ui-capability-list ui-grid-auto">
         {error && <small role="alert" className="ui-status-danger">{t('plugins.load_failed')} {error}</small>}
         {[...ids].map(id => {

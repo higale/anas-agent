@@ -15,7 +15,7 @@ export function ExpertSelectionEditor({ entries, value, subagent, disabled, onCh
   return <CapabilitySection label={t('expert.title')} total={choices.length} selected={selected.length} mode={selection.mode} disabled={disabled}
     onChange={mode => onChange({ ...selection, mode })} onSelectionChange={checked => onChange({ mode: 'custom', ids: checked ? choices.map(item => item.id) : [] })}>
     <p className="ui-field-hint">{t(subagent ? 'expert.subagent_hint' : 'expert.project_hint')}</p>
-    <div className="ui-grid-auto">{choices.map(item => <CheckboxField key={item.id} aria-label={item.name} label={<ResourceLabel name={item.name} id={item.id} />} checked={expertSelected(selection, item.id)} disabled={disabled}
+    <div className="ui-grid-auto">{choices.map(item => <CheckboxField key={item.id} aria-label={item.name} label={<ResourceLabel name={item.name} />} checked={expertSelected(selection, item.id)} disabled={disabled}
       tooltip={item.description} inactiveReason={!known.has(item.id) ? t('capabilities.deleted') : item.enabled ? undefined : t('expert.disabled')}
       onChange={checked => onChange({ mode: 'custom', ids: [...selected.filter(other => other.id !== item.id).map(other => other.id), ...(checked ? [item.id] : [])] })} />)}</div>
   </CapabilitySection>

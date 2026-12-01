@@ -65,11 +65,14 @@ async function watchScopedDirectory(page, directory) {
     }
     const observed = [...inputs, ...element.querySelectorAll('button')].map(node => ({ node, style: appearance(node) }))
     const listStyle = appearance(list?.firstElementChild)
+    const choices = () => [...(list?.querySelectorAll('input[type="checkbox"]') ?? [])].map(input => input.checked).join(',')
+    const checked = choices()
     const issues = new Set()
     const sample = () => {
       if (!element.isConnected || inputs.some(input => !input.isConnected)) issues.add('Scoped directory editor was remounted')
       if (!list?.isConnected || !list.firstElementChild) issues.add('Scoped directory contents disappeared')
       else if (appearance(list.firstElementChild) !== listStyle) issues.add('Scoped directory contents changed appearance')
+      if (choices() !== checked) issues.add('Scoped directory selections changed while editing its identity')
       for (const { node, style } of observed) if (!node.isConnected || appearance(node) !== style) issues.add('Scoped directory controls changed appearance')
     }
     const observer = new globalThis.MutationObserver(sample)
@@ -138,6 +141,17 @@ async function verifyResourceIdentity(launch) {
       const directory = section.getByRole('region', { name: path, exact: true })
       const directoryId = directory.getByRole('textbox', { name: 'ID', exact: true })
       await expect(directoryId).toHaveValue(/^[a-f0-9]{12}$/)
+      const resourceKind = sectionName === 'Skills' ? 'skill' : 'tool'
+      const oldRootId = `expert:reference:${resourceKind}:${await directoryId.inputValue()}`
+      const resourceName = resourceKind === 'skill' ? 'guide' : 'lookup'
+      const oldSelectionId = `${oldRootId}:${resourceName}`
+      await section.getByRole('radiogroup', { name: sectionName, exact: true }).getByText('Custom', { exact: true }).click()
+      await directory.getByRole('checkbox').first().check()
+      await expect.poll(async () => {
+        const capabilities = (await snapshot()).experts[0].capabilities
+        return resourceKind === 'skill' ? capabilities.skills.entries.some(item => item.id === oldSelectionId && item.model)
+          : capabilities.customTools.entries.includes(oldSelectionId)
+      }).toBe(true)
       const directoryNameBox = await directory.getByRole('textbox', { name: 'Name', exact: true }).boundingBox()
       const directoryIdBox = await directoryId.boundingBox()
       assert.ok(Math.abs(directoryNameBox.y - directoryIdBox.y) < 2, 'Scoped directory fields should remain side by side in the narrower nested editor.')
@@ -151,6 +165,64 @@ async function verifyResourceIdentity(launch) {
         await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
         await stop()
       }
+      await expect(section.getByRole('region', { name: oldRootId, exact: true })).toHaveCount(0)
+      await expect(directory.getByRole('checkbox').first()).toBeChecked()
+      const saved = (await snapshot()).experts[0].capabilities
+      const selectedIds = resourceKind === 'skill' ? saved.skills.entries.map(item => item.id) : saved.customTools.entries
+      assert.ok(selectedIds.includes(`expert:reference:${resourceKind}:private-${resourceKind === 'skill' ? 'skills' : 'tools'}:${resourceName}`))
+      assert.ok(!selectedIds.includes(oldSelectionId))
+      if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await section.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-retained-${resourceKind}.png` })
+    }
+    for (const nextId of ['reference-renamed', 'reference']) {
+      await id.fill(nextId); await id.press('Tab')
+      await expect.poll(async () => (await snapshot()).experts[0].id).toBe(nextId)
+      const saved = (await snapshot()).experts[0]
+      assert.equal(basename(saved.directory), nextId)
+      assert.deepEqual(saved.capabilities.skills.entries, [{ id: `expert:${nextId}:skill:private-skills:guide`, model: true, shortcut: false }])
+      assert.deepEqual(saved.capabilities.customTools.entries, [`expert:${nextId}:tool:private-tools:lookup`])
+      const manifest = JSON.parse(await readFile(join(saved.directory, 'EXPERT.json'), 'utf8'))
+      assert.deepEqual(manifest.capabilities.skills.entries, saved.capabilities.skills.entries)
+      assert.deepEqual(manifest.capabilities.custom_tools.entries, saved.capabilities.customTools.entries)
+      for (const [sectionName, path] of [['Skills', skillRoot], ['Custom tools', toolRoot]]) {
+        const section = editor.getByRole('region', { name: sectionName, exact: true })
+        const toggle = section.getByRole('button', { name: sectionName, exact: true })
+        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+        await expect(section.getByRole('region', { name: path, exact: true }).getByRole('checkbox').first()).toBeChecked()
+        await expect(section.getByText('Missing references', { exact: false })).toHaveCount(0)
+      }
+    }
+    await page.evaluate(async () => {
+      const previous = (await globalThis.gale.config.get()).experts[0]
+      await globalThis.gale.experts.save({ ...previous, capabilities: { ...previous.capabilities,
+        skills: { ...previous.capabilities.skills, entries: [...previous.capabilities.skills.entries,
+          { id: 'expert:former:skill:gone:guide', model: true, shortcut: false },
+          { id: 'expert:former:skill:gone:notes', model: false, shortcut: false }] },
+        customTools: { ...previous.capabilities.customTools, entries: [...previous.capabilities.customTools.entries,
+          'expert:former:tool:gone:lookup', 'expert:former:tool:gone:second'] }
+      } }, previous)
+    })
+    await page.locator('.ui-list-pane-header').getByRole('button', { name: 'Refresh', exact: true }).click()
+    for (const [sectionName, kind] of [['Skills', 'skill'], ['Custom tools', 'tool']]) {
+      const section = editor.getByRole('region', { name: sectionName, exact: true })
+      const toggle = section.getByRole('button', { name: sectionName, exact: true })
+      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+      const missing = section.getByRole('region', { name: `expert:former:${kind}:gone`, exact: true })
+      await expect(missing.getByRole('checkbox')).toHaveCount(2)
+      if (kind === 'skill') {
+        for (const selected of [true, false, true]) {
+          await missing.getByRole('button', { name: selected ? 'Select all' : 'Deselect all', exact: true }).click()
+          await expect.poll(async () => (await snapshot()).experts[0].capabilities.skills.entries
+            .filter(entry => entry.id.startsWith('expert:former:skill:gone:')).every(entry => entry.model === selected && !entry.shortcut)).toBe(true)
+          for (const checkbox of await missing.getByRole('checkbox').all()) await expect(checkbox).toBeChecked({ checked: selected })
+        }
+      }
+      if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await section.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-missing-${kind}.png` })
+      await missing.getByRole('button', { name: 'Remove missing references in this group', exact: true }).click()
+      await expect(missing).toHaveCount(0)
+      await expect.poll(async () => {
+        const capabilities = (await snapshot()).experts[0].capabilities
+        return kind === 'skill' ? capabilities.skills.entries.map(entry => entry.id) : capabilities.customTools.entries
+      }).toEqual([kind === 'skill' ? 'expert:reference:skill:private-skills:guide' : 'expert:reference:tool:private-tools:lookup'])
     }
     const screenshot = process.env.ANAS_E2E_RESOURCE_SCREENSHOT
     if (screenshot) await page.screenshot({ path: screenshot })
@@ -228,6 +300,10 @@ async function verifyResourceIdentity(launch) {
       const section = projectDialog.getByRole('region', { name: sectionName, exact: true })
       await section.getByRole('button', { name: sectionName, exact: true }).click()
       const directory = section.getByRole('region', { name: path, exact: true })
+      if (sectionName === 'Skills') {
+        await section.getByRole('radiogroup', { name: sectionName, exact: true }).getByText('Custom', { exact: true }).click()
+        await directory.getByRole('checkbox').first().check()
+      }
       for (const [field, value] of [['name', `Project ${sectionName}`], ['id', publicId]]) {
         const stop = await watchScopedDirectory(page, directory)
         const input = directory.getByRole('textbox', { name: field === 'id' ? 'ID' : 'Name', exact: true })
@@ -237,6 +313,16 @@ async function verifyResourceIdentity(launch) {
         await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
         await stop()
       }
+      const oldRootId = sectionName === 'Skills' ? 'project:selected-skills' : 'project:selected-tools'
+      const missing = section.getByRole('region', { name: oldRootId, exact: true })
+      if (sectionName === 'Skills') {
+        await expect(missing).toHaveCount(0)
+        await expect(directory.getByRole('checkbox').first()).toBeChecked()
+      } else {
+        await expect(missing.getByRole('checkbox', { name: 'lookup', exact: true })).toBeChecked()
+        await expect(missing.getByRole('checkbox', { name: 'lookup', exact: true })).toHaveAccessibleDescription('Missing references')
+        await expect(directory.getByRole('checkbox').first()).not.toBeChecked()
+      }
     }
     if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-project.png` })
     await projectDialog.getByRole('button', { name: 'Save', exact: true }).click()
@@ -244,7 +330,8 @@ async function verifyResourceIdentity(launch) {
     const editedProject = await page.evaluate(async id => (await globalThis.gale.projects.list()).find(project => project.id === id), projectId)
     assert.equal(editedProject.skillDirectories[0].id, 'project-skills')
     assert.equal(editedProject.toolDirectories[0].id, 'project-tools')
-    assert.deepEqual(editedProject.capabilities.customTools.entries, ['project:selected-tools:lookup'], 'Editing a directory ID must not retarget existing tool selections.')
+    assert.deepEqual(editedProject.capabilities.skills.entries, [{ id: 'project:project-skills:guide', model: true, shortcut: true }])
+    assert.deepEqual(editedProject.capabilities.customTools.entries, ['project:selected-tools:lookup'], 'Editing one directory must not retarget references to a different, missing directory.')
     assert.deepEqual(errors, [])
     await closeElectronTestApplication(application); application = undefined
     const projectPath = join(home, 'db/projects', projectId, 'project.json')

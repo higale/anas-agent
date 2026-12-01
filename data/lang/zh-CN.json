@@ -32,6 +32,8 @@
     "other_tools": "其他工具",
     "other_skills": "其他技能",
     "remove_missing_skill": "移除失效技能",
+    "remove_missing_group": "移除本组失效引用",
+    "missing_references": "失效引用",
     "tool_not_selected": "当前项目的能力设置未启用此工具。",
     "environment_hint": "向此 Agent 的 Shell 进程注入应用 .env 变量，不改变共享 MCP 服务器的环境配置。",
     "deleted": "已删除",
@@ -597,7 +599,6 @@
     "subagent_mcp_tool_unavailable": "此 MCP 工具当前未运行或未加载。",
     "subagent_skills": "技能",
     "subagent_skills_hint": "明确选择的技能可供此子 Agent 使用，不受快捷和模型可用开关限制。",
-    "subagent_skills_require_file_read": "Skill 功能需要文件读取能力支持",
     "subagent_inherit_skills": "继承",
     "subagent_inherit_skills_hint": "主 Agent 模型可见的技能，此子 Agent 也可用。",
     "subagent_no_skills": "当前没有可选择的技能。",
@@ -1642,7 +1643,7 @@
     "save_failed": "保存名称或 ID 失败",
     "name": "名称",
     "id": "ID",
-    "id_hint": "用于配置引用。修改后原有引用失效。",
+    "id_hint": "用于配置引用。修改后，其他配置文件中的原有引用失效。",
     "invalid_id": "ID 只能使用 1–64 位字母、数字、下划线和连字符，且不能为系统保留目录名。"
   }
 }

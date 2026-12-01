@@ -7,7 +7,7 @@ import { notice } from './notice'
 
 const trimIdentityValue = (value: string) => value.trim()
 
-/** Names are presentation only; changing an ID deliberately leaves existing references unresolved. */
+/** Names are presentation only; each owner applies its local reference updates on explicit ID edits. */
 export function ResourceIdentityFields({ value, disabled, onCommit }: {
   value: ResourceDirectoryUpdate
   disabled?: boolean

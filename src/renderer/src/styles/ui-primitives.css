@@ -664,6 +664,7 @@ details[open] > .ui-disclosure-trigger .ui-disclosure-count > .ui-disclosure-che
   gap: var(--ui-dialog-gap);
   width: var(--ui-dialog-width);
   padding: var(--ui-dialog-padding);
+  outline: none;
 }
 
 .ui-backdrop {
@@ -2765,20 +2766,13 @@ html.ui-tab-dragging, html.ui-tab-dragging * { cursor: grabbing !important; user
 .ui-resource-label {
   display: inline-flex;
   align-items: baseline;
-  gap: 8px;
   max-width: 100%;
   min-width: 0;
 }
 
-.ui-resource-label > span,
-.ui-resource-label > small {
+.ui-resource-label > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-
-.ui-resource-label > small {
-  color: var(--text-muted);
-  font-weight: normal;
 }
