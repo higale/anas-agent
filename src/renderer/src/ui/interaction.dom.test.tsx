@@ -216,7 +216,7 @@ describe('renderer interaction accessibility', () => {
     expect(screen.getByRole('textbox', { name: 'project.name' })).toBeVisible()
     expect(header.closest('label')).toBeNull()
     expect(screen.getByRole('textbox', { name: 'project.project_prompt' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'chat.access_mode' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'chat.access_mode_current' })).toBeVisible()
   })
 
   it.each([false, true])('keeps the %s project dialog and edits when clicking outside, but allows explicit dismissal', async (codingMode) => {
@@ -340,7 +340,7 @@ describe('renderer interaction accessibility', () => {
     )
 
     expect(screen.getByText('chat.access_smart_approval')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: 'chat.access_mode' }))
+    await userEvent.click(screen.getByRole('button', { name: 'chat.access_mode_current' }))
     expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
       `chat.access_strict_approvalchat.access_strict_approval_hint`,
       `chat.access_smart_approvalchat.access_smart_approval_hint`,
@@ -1510,7 +1510,7 @@ describe('renderer interaction accessibility', () => {
     const onSave = vi.fn().mockResolvedValue(project)
     const onClose = vi.fn()
     const view = render(<ProjectDialog open project={project} config={modelPickerConfig(true)} onClose={onClose} onSave={onSave} />)
-    const access = screen.getByRole('button', { name: 'chat.access_mode' })
+    const access = screen.getByRole('button', { name: 'chat.access_mode_current' })
     expect(access).toHaveTextContent('chat.access_smart_approval')
     await user.click(access)
     await user.keyboard('{Escape}')

@@ -3,6 +3,7 @@ const { createServer } = require('node:http')
 const { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { basename, dirname, join } = require('node:path')
+const { pathToFileURL } = require('node:url')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 const settingsDefaults = require('../data/config/settings.json')
@@ -40,7 +41,7 @@ async function verifyAttachmentPreviews(launchApplication) {
   const root = await mkdtemp(join(tmpdir(), 'anas-image-preview-e2e-'))
   if (dirname(root) !== tmpdir() || !basename(root).startsWith('anas-image-preview-e2e-')) throw new Error('Unexpected test directory.')
   const photo = join(root, '照片 #1 %.bmp')
-  const tiny = join(root, '小图.bmp')
+  const tiny = join(root, '小图 空格.bmp')
   const large = join(root, '超大 # %.bmp')
   const generatedName = 'generated 猫.bmp'
   const generated = join(root, generatedName)
@@ -75,6 +76,9 @@ async function verifyAttachmentPreviews(launchApplication) {
         content = `Photo received.\n\n![Generated cat](${encodeURIComponent(generatedName)})`
           + `\n\n![Absolute cat](<${generated}>)`
           + `\n\n![Absolute photo](<${photo.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
+          + `\n\n[Local file](<${tiny.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
+          + `\n\n[Encoded file](<${photo.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
+          + `\n\n[File URL](${pathToFileURL(tiny).href})\n\n[Empty link]()`
       } else if (requests === 1) {
         assert.equal(images.length, 0)
         assert.ok(input.messages.some(message => Array.isArray(message.content) && message.content.some(block =>
@@ -163,7 +167,7 @@ async function verifyAttachmentPreviews(launchApplication) {
       await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, tiny)
       if (chinese) await dropNativeFile(page, tiny)
       else await attach.click()
-      const warning = page.locator('[data-sonner-toast]').filter({ hasText: `小图.bmp: ${dimensions}` })
+      const warning = page.locator('[data-sonner-toast]').filter({ hasText: `${basename(tiny)}: ${dimensions}` })
       await expect(warning).toBeVisible()
       await expect(tile).toHaveCount(0)
       await expect(input).toHaveValue('保留已有内容')
@@ -177,7 +181,7 @@ async function verifyAttachmentPreviews(launchApplication) {
       await expect(tile).toHaveCount(1)
       await selectModel('Photo model')
       await send.click()
-      await expect(page.getByText(`小图.bmp: ${dimensions}`, { exact: true })).toBeVisible()
+      await expect(page.getByText(`${basename(tiny)}: ${dimensions}`, { exact: true })).toBeVisible()
       await selectModel('Zero images')
       await send.click()
       await expect(page.getByText(chinese ? '本次请求包含 1 张内嵌图片，超过 0 张的上限。'
@@ -268,6 +272,18 @@ async function verifyAttachmentPreviews(launchApplication) {
       await page.keyboard.press('Escape')
     }
     await page.screenshot({ path: join(tmpdir(), 'anas-markdown-local-images.png') })
+
+    await input.fill('Keep this draft when opening local files.')
+    await page.evaluate(() => { globalThis.__anasLocalLinkPage = 'unchanged' })
+    for (const [name, path] of [['Local file', tiny], ['Encoded file', photo], ['File URL', tiny]]) {
+      const previousCount = await application.evaluate(() => globalThis.__anasRevealedImages.length)
+      await page.getByRole('link', { name, exact: true }).click()
+      await expect.poll(() => application.evaluate(() => globalThis.__anasRevealedImages.length)).toBe(previousCount + 1)
+      assert.equal(await application.evaluate(() => globalThis.__anasRevealedImages.at(-1)), path)
+    }
+    await page.getByText('Empty link', { exact: true }).click()
+    assert.equal(await page.evaluate(() => globalThis.__anasLocalLinkPage), 'unchanged')
+    await expect(input).toHaveValue('Keep this draft when opening local files.')
 
     // Historical image bytes and archive paths stay out of model context,
     // while the original path remains even if its file has disappeared.

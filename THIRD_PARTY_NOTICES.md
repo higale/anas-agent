@@ -15,7 +15,7 @@ Anas 使用 `LICENSE` 中的 MIT 协议。第三方代码和资源保留各自�
 - LangChain Anthropic 1.5.10：`src/providers/anthropicInput.ts` 的媒体和消息映射、`anthropicParameters.ts` 的参数规则参考导入版本行为；`anthropicProfiles.json` 保留其能力数据，用户配置的容量仍优先。代码改为普通数据和官方 SDK，原生响应聚合由项目实现。版权属于 LangChain, Inc.，MIT 协议位于 `data/licenses/langchain/LICENSE`。
 - `patches/` 中的依赖补丁会修改对应的上游包；重新分发时须保留这些包的协议声明。
 
-源码分发包含 `data/licenses/` 下的内置声明。打包应用将其放在 `resources/data/licenses/` 下（macOS 上位于 `Contents/Resources/` 内）。应用归档中的依赖包在 `node_modules/` 下保留各自的声明。编译进渲染进程资源的构建时组件，其声明位于该归档的 `licenses/monaco-editor/`、`licenses/dompurify/` 和 `licenses/marked/` 下。
+源码分发包含 `data/licenses/` 下的内置声明。打包应用将其放在 `resources/data/licenses/` 下（macOS 上位于 `Contents/Resources/` 内）。应用归档中的依赖包在 `node_modules/` 下保留各自的声明。编译进渲染进程资源的构建时组件，其声明位于该归档的 `licenses/monaco-editor/`、`licenses/dompurify/`、`licenses/marked/` 和 `licenses/vscode-diff/` 下。
 
 安装依赖或添加第三方 Skills、工具、模型和服务不会改变其协议条款。请查阅所分发内容附带的协议。
 
@@ -38,7 +38,7 @@ Anas is licensed under the MIT License in `LICENSE`. Third-party code and assets
 - LangChain Anthropic 1.5.10: media and message mappings in `src/providers/anthropicInput.ts` and parameter rules in `anthropicParameters.ts` retain imported product behavior; `anthropicProfiles.json` retains its capability data, with user-configured capacities taking precedence. Implementations use plain data and the official SDK; native response aggregation is application-owned. Copyright LangChain, Inc.; the MIT license is in `data/licenses/langchain/LICENSE`.
 - Dependency patches in `patches/` modify the corresponding upstream packages; retain those packages' license notices when redistributing them.
 
-Source distributions include the bundled notices under `data/licenses/`. Packaged applications place them under `resources/data/licenses/` (under `Contents/Resources/` on macOS). Package dependencies retain their notices under `node_modules/` in the application archive. Build-time components shipped in renderer bundles have notices under `licenses/monaco-editor/`, `licenses/dompurify/`, and `licenses/marked/` in that archive.
+Source distributions include the bundled notices under `data/licenses/`. Packaged applications place them under `resources/data/licenses/` (under `Contents/Resources/` on macOS). Package dependencies retain their notices under `node_modules/` in the application archive. Build-time components shipped in renderer bundles have notices under `licenses/monaco-editor/`, `licenses/dompurify/`, `licenses/marked/`, and `licenses/vscode-diff/` in that archive.
 
 - Document conversion uses Mammoth, Turndown, pdf-parse, PDFium (@embedpdf/pdfium), @mdgate/pptx, dwml-ts, fflate and @xmldom/xmldom. The Apache-2.0 license for dwml-ts is included under `data/licenses/document-conversion/`. Dependency versions are recorded in `package-lock.json`.
 

@@ -1,6 +1,6 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronDown, Shield, ShieldCheck, ShieldQuestion } from 'lucide-react'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { DropdownMenuContent, DropdownMenuRoot } from '../DropdownMenuShell'
 import type { AgentAccessMode } from '@shared/agentTypes'
@@ -24,7 +24,6 @@ export function ComposerAccessPicker({
   const [open, setOpen] = useState(false)
   const slot = useRef<HTMLSpanElement>(null)
   const button = useRef<HTMLButtonElement>(null)
-  const labelId = useId()
   const keyboardOpened = useRef(false)
   const key = accessMode === 'full_access' ? 'access_full' : `access_${accessMode}`
   const label = t(`chat.${key}`)
@@ -59,8 +58,7 @@ export function ComposerAccessPicker({
         className={`composer-access-trigger${accessMode === 'full_access' ? ' composer-access-trigger-full' : ''}`}
         type="button"
         disabled={disabled}
-        aria-label={t('chat.access_mode')}
-        aria-describedby={labelId}
+        aria-label={tooltip}
         data-tooltip={open ? undefined : tooltip}
         onKeyDown={() => { keyboardOpened.current = true }}
         onPointerDown={() => { keyboardOpened.current = false }}
@@ -71,7 +69,7 @@ export function ComposerAccessPicker({
           : accessMode === 'strict_approval'
             ? <ShieldQuestion size={14} />
             : <Shield size={14} />}
-        <span id={labelId}>{label}</span>
+        <span>{label}</span>
         <ChevronDown size={12} />
       </button>
     </DropdownMenu.Trigger>

@@ -1,5 +1,5 @@
 diff --git a/node_modules/@radix-ui/react-dismissable-layer/dist/index.js b/node_modules/@radix-ui/react-dismissable-layer/dist/index.js
-index 3fef516..d5a24f2 100644
+index 402fee1..65cbaf6 100644
 --- a/node_modules/@radix-ui/react-dismissable-layer/dist/index.js
 +++ b/node_modules/@radix-ui/react-dismissable-layer/dist/index.js
 @@ -125,9 +125,9 @@ var DismissableLayer = /* @__PURE__ */ React.forwardRef(
@@ -29,7 +29,7 @@ index 3fef516..d5a24f2 100644
        if (!node) return;
        if (disableOutsidePointerEvents) {
 diff --git a/node_modules/@radix-ui/react-dismissable-layer/dist/index.mjs b/node_modules/@radix-ui/react-dismissable-layer/dist/index.mjs
-index b30bb95..eeac139 100644
+index 8b8b80f..14042c1 100644
 --- a/node_modules/@radix-ui/react-dismissable-layer/dist/index.mjs
 +++ b/node_modules/@radix-ui/react-dismissable-layer/dist/index.mjs
 @@ -87,9 +87,9 @@ var DismissableLayer = /* @__PURE__ */ React.forwardRef(

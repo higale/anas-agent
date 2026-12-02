@@ -42,6 +42,8 @@ npm run test:e2e -- --workspace-only
 
 构建、打包与后端测试共用生成文件和原生依赖，请串行运行。
 
+依赖升级保留项（2026-12-02）：`openai` 暂留 `7.5.0`。`7.68.0` 提前返回取消清理，并将损坏的 SSE 尾帧报告为 `SyntaxError`，会改变当前未完成响应的自动恢复语义；后续升级须验证 `providerHttpTrace.test.ts`、`responsesConversationOutput.test.ts` 与模型恢复流程，不能只放宽断言。`mediainfo.js` 保留 `0.3.8`，新版 AVIF 回归见[媒体测试样本](src/main/testFixtures/media/README.md)。
+
 | 目录 | 职责 |
 | --- | --- |
 | `src/main/agent/` | Agent 构建、持久化、生命周期与 IPC |

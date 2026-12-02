@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const previewMocks = vi.hoisted(() => ({
   loadAttachmentPreview: vi.fn(),
-  showItemInFolder: vi.fn()
+  showItemInFolder: vi.fn(),
+  openExternalUrl: vi.fn()
 }))
 
 vi.mock('./attachmentPreviewLoader', () => previewMocks)
@@ -13,7 +14,10 @@ import { MarkdownText, MarkdownWorkspaceProjectProvider } from './MarkdownText'
 beforeEach(() => {
   Object.defineProperty(window, 'gale', {
     configurable: true,
-    value: { files: { showItemInFolder: previewMocks.showItemInFolder.mockReset().mockResolvedValue('') } }
+    value: {
+      files: { showItemInFolder: previewMocks.showItemInFolder.mockReset().mockResolvedValue('') },
+      app: { openExternalUrl: previewMocks.openExternalUrl.mockReset().mockResolvedValue('') }
+    }
   })
   previewMocks.loadAttachmentPreview.mockReset().mockResolvedValue({
     path: '/workspace/images/avatar.png',
@@ -22,7 +26,7 @@ beforeEach(() => {
   })
 })
 
-describe('Markdown workspace images', () => {
+describe('Markdown local files and images', () => {
   it('resolves document-relative images against the Markdown file, including encoded filename characters', async () => {
     render(<MarkdownText text="![Local](./images/photo%20%231.png)" documentPath="/skills/demo/SKILL.md" />)
     await waitFor(() => expect(previewMocks.loadAttachmentPreview).toHaveBeenCalledWith(
@@ -35,6 +39,35 @@ describe('Markdown workspace images', () => {
     fireEvent.click(view.getByRole('link', { name: 'Guide' }))
     await waitFor(() => expect(previewMocks.showItemInFolder).toHaveBeenCalledWith('/skills/guide.md'))
   })
+
+  it.each([
+    ['C:\\Users\\user\\Desktop\\职业装全身照.png', 'C:\\Users\\user\\Desktop\\职业装全身照.png'],
+    ['<C:/Pictures/职业装 %23 100%25.png>', 'C:/Pictures/职业装 # 100%.png'],
+    ['file:///C:/Pictures/%E8%81%8C%E4%B8%9A%E8%A3%85%20%231.png', 'C:\\Pictures\\职业装 #1.png'],
+    ['file://server/share/report.pdf', '\\\\server\\share\\report.pdf'],
+    ['/home/user/report.pdf?raw=1#page', '/home/user/report.pdf']
+  ])('reveals an explicit local file link without navigating the chat: %s', async (destination, expectedPath) => {
+    const view = render(<MarkdownText text={`- **文件**：[职业装全身照.png](${destination})`} />)
+    const link = view.getByRole('link', { name: '职业装全身照.png' })
+    expect(fireEvent.click(link)).toBe(false)
+    await waitFor(() => expect(previewMocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(expectedPath))
+    expect(previewMocks.openExternalUrl).not.toHaveBeenCalled()
+  })
+
+  it.each(['', 'javascript:alert%281%29'])('prevents an empty or filtered link from reloading the chat: %s', (destination) => {
+    const view = render(<MarkdownText text={`[Invalid link](${destination})`} />)
+    expect(fireEvent.click(view.getByText('Invalid link'))).toBe(false)
+    expect(previewMocks.showItemInFolder).not.toHaveBeenCalled()
+    expect(previewMocks.openExternalUrl).not.toHaveBeenCalled()
+  })
+
+  it('keeps web links on the external URL action', async () => {
+    const view = render(<MarkdownText text="[Website](https://example.com/report.pdf)" />)
+    expect(fireEvent.click(view.getByRole('link', { name: 'Website' }))).toBe(false)
+    await waitFor(() => expect(previewMocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/report.pdf'))
+    expect(previewMocks.showItemInFolder).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['C:\\Users\\user\\Pictures\\002.png', 'C:\\Users\\user\\Pictures\\002.png'],
     ['<C:\\Pictures\\鱼缸 %23 100%25.png>', 'C:\\Pictures\\鱼缸 # 100%.png'],

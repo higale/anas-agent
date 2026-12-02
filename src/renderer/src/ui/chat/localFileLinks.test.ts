@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { localFilePathFromHref, remarkLocalFileLinks } from './localFileLinks'
+import { localFileHref, localFilePathFromHref, remarkLocalFileLinks } from './localFileLinks'
 
 interface TestNode {
   type: string
@@ -18,6 +18,20 @@ function transform(value: string): TestNode {
 }
 
 describe('local file links', () => {
+  it('preserves filename punctuation and percent escapes in internal links', () => {
+    const path = 'C:\\Users\\user\\report # 100% literal%20.txt'
+    expect(localFilePathFromHref(localFileHref(path))).toBe(path)
+    expect(localFilePathFromHref('C:%5CUsers%5Cuser%5Creport%20%23%20100%25%20literal%2520.txt?download=1#page')).toBe(path)
+  })
+
+  it.each([
+    undefined, '', 'https://example.com/file.txt', '//example.com/file.txt',
+    'mailto:user@example.com', 'javascript:alert(1)', './report.txt', '#section',
+    'C:%5Cbad%ZZ.txt', 'anas-local-file:javascript%3Aalert(1)', 'file://server/%ZZ'
+  ])('leaves non-local or malformed destinations out of the local file action: %s', (href) => {
+    expect(localFilePathFromHref(href)).toBeUndefined()
+  })
+
   it('links a labeled Windows file path and preserves its label', () => {
     const tree = transform('文件路径：C:\\Users\\user\\Desktop\\cute cat.png')
     const children = tree.children?.[0].children ?? []

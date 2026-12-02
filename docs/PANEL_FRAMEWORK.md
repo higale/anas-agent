@@ -57,12 +57,14 @@ Windows 的原生全屏事件可能早于 `isFullScreen()` 标志更新。窗口
 
 ## macOS 窗口上限与缩放状态
 
-`panelPages.ts` 对 Electron 42.9.3 的两个 macOS 行为做显式兼容，均使用公开 BrowserWindow API。依据为固定版本的 [NativeWindowMac 实现](https://github.com/electron/electron/blob/v42.9.3/shell/browser/native_window_mac.mm)：
+`panelPages.ts` 对 Electron 的两个 macOS 行为做显式兼容，均使用公开 BrowserWindow API。2026-12-02 升级时核对 [Electron 45.6.0 的 NativeWindowMac 实现](https://github.com/electron/electron/blob/v45.6.0/shell/browser/native_window_mac.mm)，下列分支仍然存在，继续保留适配：
 
 - 窗口按程序尺寸恰好达到系统缩放状态时，`unmaximize()` 可以直接返回，不发出 `unmaximize` 事件。macOS 的明确适配直接用 `setContentSize` 替换普通／缩放窗口几何，不等待此事件；真正的全屏仍等待退出动画。Windows 保留退出最大化的等待。
 - `setMaximumSize(0, 0)` 清除 Electron 内部上限时，不会重置 NSWindow 已有的最大尺寸。因此在 macOS 上先将原生上限设为 `gfx::Size` 可表达的最大整数尺寸，再传零清除逻辑上限，避免重新开启自适应后仍被旧上限限制。重新设置上限时也走同一解除过程，以便正确调整最小尺寸。
 
 回归测试模拟上述无完成事件和零值不清除原生约束的行为；本轮通过 Windows Electron 窗口切换验证；用户反馈 macOS 连接中切换自适应已恢复正常，但未记录系统架构及完整场景，不能视为全面的 macOS 验收。升级 Electron 后需在 macOS 验证程序适配至屏幕尺寸、连接中反复切换自适应、拖动边框和退出全屏；上游修复零值清除语义后，删除两步解除上限的兼容代码及对应测试假设。
+
+本次依赖升级仅执行 Windows 验证，未完成 macOS 窗口上限、缩放状态或上一节双屏原生拖拽复测。
 
 ## 验证
 

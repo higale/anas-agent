@@ -9,7 +9,7 @@ import type { AttachmentPreview } from '@shared/types'
 import { NoFocusButton } from '../NoFocusButton'
 import { notice } from '../notice'
 import { loadAttachmentPreview } from './attachmentPreviewLoader'
-import { fileUrlToPath, normalizeLocalImagePath, resolveMarkdownDocumentUrl } from './markdownImagePaths'
+import { normalizeLocalImagePath, resolveMarkdownDocumentUrl } from './markdownImagePaths'
 import { localFileHref, localFilePathFromHref, remarkLocalFileLinks } from './localFileLinks'
 import { ImageLightbox } from './ImageLightbox'
 
@@ -104,8 +104,9 @@ function MarkdownLink({ children, href, node: _node, onClick, onMouseDown, ...pr
 
   function handleClick(event: MouseEvent<HTMLAnchorElement>): void {
     onClick?.(event)
-    if (event.defaultPrevented || !href) return
+    if (event.defaultPrevented) return
     event.preventDefault()
+    if (!href) return
     void openLink(href)
   }
 
@@ -253,12 +254,9 @@ export function MarkdownText({ text, compact = false, onNavigate, documentPath }
         remarkPlugins={onNavigate ? [remarkGfm] : [remarkGfm, remarkLocalFileLinks]}
         rehypePlugins={onNavigate ? [[rehypeSlug, { prefix: 'document-' }]] : []}
         urlTransform={(url, key) => {
-          if (documentPath) {
-            url = resolveMarkdownDocumentUrl(url, documentPath)
-            const path = key === 'href' ? fileUrlToPath(url) : null
-            if (path) return localFileHref(path)
-          }
-          if (key === 'href' && localFilePathFromHref(url)) return url
+          if (documentPath) url = resolveMarkdownDocumentUrl(url, documentPath)
+          const localPath = key === 'href' ? localFilePathFromHref(url) : undefined
+          if (localPath) return localFileHref(localPath)
           return key === 'src' && normalizeLocalImagePath(url) ? url : defaultUrlTransform(url)
         }}
         components={{

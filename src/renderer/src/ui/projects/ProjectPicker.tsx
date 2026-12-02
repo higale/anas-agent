@@ -38,7 +38,7 @@ export function ProjectPicker({
           className="project-picker-trigger"
           type="button"
           disabled={disabled}
-          aria-label={t('project.select')}
+          aria-label={selectedProject ? `${t('project.select')}: ${selectedProject.name}` : t('project.select')}
         >
           {selectedProject
             ? <ProjectIcon

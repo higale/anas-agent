@@ -30,6 +30,10 @@ files:
     to: licenses/marked
     filter:
       - LICENSE.md
+  - from: node_modules/@vscode/diff
+    to: licenses/vscode-diff
+    filter:
+      - LICENSE
 asar: true
 # Native preparation is owned by this hook for every package target. Do not
 # use beforeBuild=false: that also bypasses production dependency collection.

@@ -27,3 +27,5 @@ avifenc --jobs 1 --speed 10 --crop 0,0,48,16 --irot 1 rgba.png cropped-rotated.a
 裁剪样本保留 64×32 的编码图像，可显示区域为 48×16；旋转后的版本显示为 16×48。无效裁剪测试会将样本的可显示区域宽度改为 100，验证程序能明确报告无效尺寸。
 
 仅重新生成这些样本时需要 `avifenc`。
+
+依赖升级回归：`mediainfo.js 0.3.9`（MediaInfoLib 26.10）读取 `cropped-rotated.avif` 时报告容器元素大小错误，丢失裁剪与旋转属性；当前保留 `0.3.8`。后续升级需重新通过 `fileMetadata.test.ts` 的裁剪与旋转用例。

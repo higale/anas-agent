@@ -1,3 +1,5 @@
+import { fileUrlToPath } from './markdownImagePaths'
+
 const localFileHrefPrefix = 'anas-local-file:'
 const absoluteLocalPathPattern = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+|\/(?!\/))/
 const labeledPathPattern = /^(\s*(?:文件路径|file path)\s*[:：]\s*)(.*)$/i
@@ -30,10 +32,13 @@ export function localFileHref(path: string): string {
 }
 
 export function localFilePathFromHref(href: string | undefined): string | undefined {
-  if (!href?.startsWith(localFileHrefPrefix)) return undefined
+  if (!href) return undefined
   try {
-    const path = decodeURIComponent(href.slice(localFileHrefPrefix.length))
-    return absoluteLocalPathPattern.test(path) ? path : undefined
+    // Internal links encode the whole path; Markdown destinations also have URL suffixes.
+    const path = href.startsWith(localFileHrefPrefix)
+      ? decodeURIComponent(href.slice(localFileHrefPrefix.length))
+      : /^file:/i.test(href) ? fileUrlToPath(href) : decodeURIComponent(href.split(/[?#]/, 1)[0])
+    return path && absoluteLocalPathPattern.test(path) ? path : undefined
   } catch {
     return undefined
   }

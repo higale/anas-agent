@@ -6,11 +6,13 @@
 
 | 依赖版本 | 修复范围 | 回归入口 |
 | --- | --- | --- |
-| `@radix-ui/react-dismissable-layer@1.1.19` | 嵌套弹层的 Escape 分发 | [项目预览 E2E](../scripts/electron-project-previews.cjs) |
+| `@radix-ui/react-dismissable-layer@1.2.1` | 嵌套弹层的 Escape 分发 | [项目预览 E2E](../scripts/electron-project-previews.cjs) |
 
 ### 嵌套弹层的 Escape
 
 Radix 原实现按渲染时的最高层状态管理 Escape 监听，嵌套弹层显示后、effect 更新前，底层监听仍可能关闭项目设置并丢失草稿。补丁在键盘事件发生时查询 Radix 的当前层集合，只允许最高层处理 Escape；焦点和弹窗生命周期仍由 Radix 管理。
+
+2026-12-02 核对官方 `1.2.1` 的 ESM 和 CommonJS 发布代码，两者仍按渲染时的最高层状态注册监听，尚未包含这项修复。未打补丁的目标版本通过了本次项目预览回归，但单次通过不能排除该时序问题；升级后继续维护此补丁。
 
 ## 安装与升级
 

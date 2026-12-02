@@ -35,7 +35,7 @@ function panelCancellation(signal?: AbortSignal): Error {
   return new Error(signal?.reason === 'PANEL_LOAD_FAILED' ? 'PANEL_LOAD_FAILED' : 'PANEL_CLOSED')
 }
 function clearWindowMaximumSize(window: BrowserWindow): void {
-  // Electron 42 macOS skips NSWindow.setMaxSize when both dimensions are zero.
+  // Electron macOS skips NSWindow.setMaxSize when both dimensions are zero.
   // First release the native cap using the largest gfx::Size dimensions, then
   // clear Electron's logical limit. See docs/PANEL_FRAMEWORK.md.
   if (process.platform === 'darwin') window.setMaximumSize(0x7fffffff, 0x7fffffff)

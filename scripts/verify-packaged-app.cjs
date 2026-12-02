@@ -18,6 +18,7 @@ const requiredEntries = [
   '/licenses/dompurify/LICENSE',
   '/licenses/dompurify/LICENSE-MPL',
   '/licenses/marked/LICENSE.md',
+  '/licenses/vscode-diff/LICENSE',
   '/node_modules/image-dimensions/index.js',
   '/node_modules/mediainfo.js/dist/cjs/index.cjs',
   '/node_modules/mediainfo.js/dist/MediaInfoModule.wasm',
@@ -92,16 +93,7 @@ function packagePaths(unpackedDirectory) {
     root,
     executable,
     resources,
-    asar,
-    native: join(
-      resources,
-      'app.asar.unpacked',
-      'node_modules',
-      'better-sqlite3',
-      'build',
-      'Release',
-      'better_sqlite3.node'
-    )
+    asar
   }
 }
 
@@ -120,7 +112,7 @@ function packageManifest(unpackedDirectory) {
     || pluginEntries.some(entry => !entry.isFile() || !/\.(zip|md)$/i.test(entry.name))) {
     throw new Error('Packaged plugin examples must contain only ZIP packages and documentation.')
   }
-  for (const path of [paths.executable, paths.asar, paths.native]) {
+  for (const path of [paths.executable, paths.asar]) {
     if (!existsSync(path)) throw new Error(`Packaged application file is missing: ${path}`)
   }
   const rawEntries = listPackage(paths.asar)
@@ -136,11 +128,13 @@ function packageManifest(unpackedDirectory) {
   }
   const ptyNativeEntries = entries.filter((entry) => /^\/node_modules\/node-pty\/(?:build\/Release|prebuilds\/[^/]+)\/[^/]+\.node$/.test(entry))
   if (!ptyNativeEntries.length) throw new Error('Packaged node-pty native bindings are missing.')
+  const sqliteNativeEntries = entries.filter((entry) => /^\/node_modules\/better-sqlite3\/(?:build\/(?:Release|Debug)\/better_sqlite3|prebuilds\/[^/]+)\.node$/.test(entry))
+  if (!sqliteNativeEntries.length) throw new Error('Packaged SQLite native bindings are missing.')
   const ptyExecutables = entries.filter((entry) => /^\/node_modules\/node-pty\/.*(?:spawn-helper|\.exe|\.dll)$/.test(entry))
-  for (const entry of [...ptyNativeEntries, ...ptyExecutables]) {
+  for (const entry of [...ptyNativeEntries, ...ptyExecutables, ...sqliteNativeEntries]) {
     if (statFile(paths.asar, rawEntryByNormalized.get(entry).slice(1)).unpacked !== true
       || !existsSync(join(paths.resources, 'app.asar.unpacked', ...entry.slice(1).split('/')))) {
-      throw new Error(`Packaged PTY binary must exist outside ASAR: ${entry}`)
+      throw new Error(`Packaged native binary must exist outside ASAR: ${entry}`)
     }
   }
   const retiredFramework = entries.find(entry => /\/node_modules\/(?:@langchain\/|(?:langchain|deepagents)\/)/.test(entry))
@@ -189,7 +183,7 @@ function packageManifest(unpackedDirectory) {
     asarBytes: statSync(paths.asar).size,
     unpackedBytes: directoryBytes(paths.root),
     executableBytes: statSync(paths.executable).size,
-    nativeSqliteBytes: statSync(paths.native).size,
+    nativeSqliteBytes: sqliteNativeEntries.reduce((bytes, entry) => bytes + statSync(join(paths.resources, 'app.asar.unpacked', ...entry.slice(1).split('/'))).size, 0),
     nativeKoffiBytes: statSync(nativeKoffi).size,
     largestAsarFiles: asarFiles.slice(0, 50)
   }
