@@ -3,7 +3,7 @@ import { normalizeResourceDirectory, requireResourceName } from '@shared/resourc
 import { copyPackageContents } from './copyPackageContents'
 import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { expertSaveConflict, normalizeExpertPackageSettings, requireExpertPackageId, type ExpertPackageSettings, type ExpertRootSummary, type ExpertDirectoryUpdate, type ExpertPackageSource } from '@shared/expertPackages'
 import { validateExpert, serializeExpert, type Expert, type ExpertSave } from '@shared/expert'
@@ -243,7 +243,10 @@ async function recover(root: string, mode: 'recover' | 'abort' | 'commit' = 'rec
       await rename(previous, target)
     } else if (!record.hadPackage && !await packageExists(incoming) && await packageExists(target)) {
       const entries = await readdir(target)
-      if (entries.length !== 1 || entries[0] !== 'EXPERT.json' || (await lstat(target)).isSymbolicLink()
+      const prompt = entries.includes('PROMPT.md') ? await lstat(join(target, 'PROMPT.md')) : undefined
+      if (!entries.includes('EXPERT.json') || entries.some(name => name !== 'EXPERT.json' && name !== 'PROMPT.md')
+        || prompt && (!prompt.isFile() || prompt.isSymbolicLink() || prompt.size !== 0)
+        || (await lstat(target)).isSymbolicLink()
         || (await lstat(join(target, 'EXPERT.json'))).isSymbolicLink()
         || await readFile(join(target, 'EXPERT.json'), 'utf8') !== record.manifest_after) {
         throw new Error('New Expert package changed during recovery; retained files need repair.')
@@ -540,6 +543,7 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     if (external) await mkdir(payload)
     if (!removed.length) {
       await writeExpertDefinition(join(payload, 'incoming'), expert)
+      if (!old) await writeFile(join(payload, 'incoming', 'PROMPT.md'), '', { flag: 'wx' })
     }
     await assertExpertSettingsUnchanged(root, before)
     if (old && shape(await readExpertPackage(target)) !== shape(old)) throw new Error('Expert files changed during save; refresh before saving.')

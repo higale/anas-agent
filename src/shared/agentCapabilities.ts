@@ -315,11 +315,13 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
   }
   if (expert !== undefined && (!Array.isArray(expert) || expert.length > 100 || new Set(expert.map(e => e?.id)).size !== expert.length
     || expert.some(e => !e || typeof e.id !== "string" || !e.id
-      || !isResourceId(e.id) || !requireResourceName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined))) throw new Error("Invalid run expert catalog.")
+      || !isResourceId(e.id) || !requireResourceName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined
+      || e.additionalPrompt !== undefined && (typeof e.additionalPrompt !== 'string' || e.additionalPrompt.length > 1024 * 1024 || e.additionalPrompt.includes('\0'))))) throw new Error("Invalid run expert catalog.")
   const subagentLimit = raw.subagentLimit === undefined ? undefined : validateCapabilities(raw.subagentLimit)
   if (typeof raw.codingMode !== 'boolean') throw new Error('Invalid run coding mode.')
   const compressionPrompt = normalizeCompressionPrompt(raw.compressionPrompt)
-  return { ...(expert ? { expert: expert.map(e => ({ id: e.id, name: e.name, description: e.description, configuration: validateRunConfiguration(e.configuration) })) } : {}),
+  return { ...(expert ? { expert: expert.map(e => ({ id: e.id, name: e.name, description: e.description,
+    ...(e.additionalPrompt?.trim() ? { additionalPrompt: e.additionalPrompt } : {}), configuration: validateRunConfiguration(e.configuration) })) } : {}),
     ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: normalizeResourceDirectories(source.directories), ...(source.packageDirectory === undefined ? {} : { packageDirectory: source.packageDirectory }) })) } : {}),
     ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools), ...(subagentLimit ? { subagentLimit } : {}),
     ...(raw.subagentSelectionLimit === undefined ? {} : { subagentSelectionLimit: validateSubagentSelection(raw.subagentSelectionLimit) }) }
@@ -332,13 +334,14 @@ type StoredRunConfiguration = {
   compression_prompt?: string
   subagent_limit?: ReturnType<typeof serializeCapabilities>
   subagent_selection_limit?: SubagentSelection
-  expert?: Array<{ id: string; name: string; description: string; configuration: StoredRunConfiguration }>
+  expert?: Array<{ id: string; name: string; description: string; additional_prompt?: string; configuration: StoredRunConfiguration }>
   expert_skill_sources?: Array<{ id: string; directories: ResourceDirectory[]; package_directory?: string }>
 }
 export function serializeRunConfiguration(value: RunConfiguration): StoredRunConfiguration {
   const config = validateRunConfiguration(value)
   return {
-    ...(config.expert ? { expert: config.expert.map(e => ({ ...e, configuration: serializeRunConfiguration(e.configuration) })) } : {}),
+    ...(config.expert ? { expert: config.expert.map(({ additionalPrompt, ...e }) => ({ ...e,
+      ...(additionalPrompt === undefined ? {} : { additional_prompt: additionalPrompt }), configuration: serializeRunConfiguration(e.configuration) })) } : {}),
     ...(config.expertSkillSources ? { expert_skill_sources: config.expertSkillSources.map(({ packageDirectory, ...source }) => ({ ...source, ...(packageDirectory === undefined ? {} : { package_directory: packageDirectory }) })) } : {}),
     coding_mode: config.codingMode,
     ...(config.compressionPrompt ? { compression_prompt: config.compressionPrompt } : {}),
@@ -354,7 +357,7 @@ export function parseRunConfiguration(value: unknown): RunConfiguration {
   return validateRunConfiguration({
     ...(raw.expert === undefined ? {} : { expert: (() => {
       if (!Array.isArray(raw.expert) || raw.expert.length > 100) throw new Error("Invalid run expert catalog.")
-      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { id: e.id, name: e.name, description: e.description, configuration: parseRunConfiguration(e.configuration) } })
+      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { id: e.id, name: e.name, description: e.description, additionalPrompt: e.additional_prompt, configuration: parseRunConfiguration(e.configuration) } })
     })() }),
     codingMode: raw.coding_mode,
     expertSkillSources: raw.expert_skill_sources === undefined ? undefined : (() => {

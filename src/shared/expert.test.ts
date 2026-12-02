@@ -4,6 +4,24 @@ import { emptyExpertCapabilities, expertSelection, expertSelected, validateExper
 import { parseRunConfiguration, serializeRunConfiguration } from './agentCapabilities'
 
 describe('expert configuration', () => {
+  it('round trips frozen instruction text without persisting it in expert definitions and rejects malformed text', () => {
+    const base = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }
+    const item = { id: 'review', name: '审核', description: 'Review changes', configuration: base }
+    const additionalPrompt = '# Rules\n\n  Keep Markdown formatting.\n'
+    const config = { ...base, expert: [{ ...item, additionalPrompt }] }
+    const stored = serializeRunConfiguration(config)
+    expect(stored.expert![0].additional_prompt).toBe(additionalPrompt)
+    expect(stored.expert![0]).not.toHaveProperty('additionalPrompt')
+    expect(parseRunConfiguration(stored)).toEqual(config)
+    expect(serializeExpert([{ ...item, ...base, additionalPrompt, enabled: true }])[0]).not.toHaveProperty('additionalPrompt')
+    for (const empty of [undefined, '', ' \n\t']) {
+      expect(parseRunConfiguration({ ...stored, expert: [{ ...stored.expert![0], additional_prompt: empty }] }).expert![0]).toEqual(item)
+    }
+    for (const invalid of [null, 42, {}, 'bad\0text', 'x'.repeat(1024 * 1024 + 1)]) {
+      expect(() => parseRunConfiguration({ ...stored, expert: [{ ...stored.expert![0], additional_prompt: invalid }] })).toThrow()
+      expect(() => serializeRunConfiguration({ ...base, expert: [{ ...item, additionalPrompt: invalid }] } as never)).toThrow()
+    }
+  })
   it('defaults to an empty catalog and all project entries without replacing an explicit empty selection', () => {
     expect(validateExpert(undefined)).toEqual([])
     expect(expertSelected(undefined, 'research')).toBe(true)

@@ -20,6 +20,43 @@ let skills: typeof import('./skillsStore')
 const userSource = () => ({ id: 'user', path: join(root, 'experts') })
 const definition = (id: string): Expert => ({ id, name: id, description: 'Private resources', enabled: true, capabilities: structuredClone(defaultCapabilities) })
 
+it('creates an empty prompt, edits it through the file editor and preserves it across settings saves, renames and imports', async () => {
+  let expert = await packages.saveExpertPackage(definition('prompted'), null, userSource())
+  const preview = await files.readExpertFile(expert.id, 'PROMPT.md')
+  expect(preview.content).toBe('')
+  expect(preview.editable).toBe(true)
+  const content = '# Instructions\n\nKeep the original formatting.\n'
+  await files.saveExpertFile(expert.id, 'PROMPT.md', { content, revision: preview.revision!, resolvedPath: preview.resolvedPath })
+  await expect(files.saveExpertFile(expert.id, 'PROMPT.md', { content: 'stale', revision: preview.revision!, resolvedPath: preview.resolvedPath })).rejects.toThrow('changed outside')
+  expert = await packages.saveExpertPackage({ ...expert, id: 'renamed', description: 'Updated purpose' }, expert)
+  expect(await files.readExpertPrompt(expert.directory!)).toBe(content)
+  expect(await readFile(join(expert.directory!, 'EXPERT.json'), 'utf8')).not.toContain(content)
+  const source = join(root, 'import-prompt')
+  await packages.writeExpertDefinition(source, definition('imported'))
+  await writeFile(join(source, 'PROMPT.md'), content)
+  await packages.importExpertPackages([source], userSource())
+  await writeFile(join(source, 'PROMPT.md'), 'Changed source')
+  expect(await files.readExpertPrompt((await packages.findExpertPackage('imported')).directory!)).toBe(content)
+})
+
+it('treats an absent prompt as empty without creating it on reads or settings saves', async () => {
+  const directory = join(root, 'experts/no-prompt')
+  await packages.writeExpertDefinition(directory, definition('no-prompt'))
+  expect(await files.readExpertPrompt(directory)).toBe('')
+  const expert = await packages.findExpertPackage('no-prompt')
+  await packages.saveExpertPackage({ ...expert, description: 'Updated' }, expert)
+  expect(await packages.packageExists(join(directory, 'PROMPT.md'))).toBe(false)
+})
+
+it.each(['blank', 'invalid-utf8', 'binary', 'oversized', 'directory'] as const)('reads an optional expert prompt without silently ignoring invalid content: %s', async kind => {
+  const directory = join(root, 'prompt-content'), path = join(directory, 'PROMPT.md')
+  await mkdir(directory)
+  if (kind === 'directory') await mkdir(path)
+  else await writeFile(path, kind === 'blank' ? ' \n\t' : kind === 'invalid-utf8' ? Buffer.from([0xff, 0xfe]) : kind === 'binary' ? 'a\0b' : 'x'.repeat(1024 * 1024 + 1))
+  if (kind === 'blank') expect(await files.readExpertPrompt(directory)).toBe(' \n\t')
+  else await expect(files.readExpertPrompt(directory)).rejects.toThrow()
+})
+
 it.each(['create', 'import'] as const)('does not %s an Expert in a replacement path that reused the selected source ID', async action => {
   const first = join(root, 'first-library'), next = join(root, 'next-library')
   await mkdir(first); await mkdir(next)
@@ -544,13 +581,13 @@ it('retains a committed manifest when transaction cleanup fails and recovers on 
   expect(await packages.packageExists(stage)).toBe(false)
 })
 
-it.each(['create', 'delete'] as const)('retains externally added files when a published %s is aborted', async action => {
+it.each(['create', 'create-prompt', 'delete'] as const)('retains externally added files when a published %s is aborted', async action => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
   const config = join(root, 'config/experts.json'), stage = join(root, 'experts/.transaction')
   const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
-  const note = join(root, 'experts', action === 'create' ? 'new-reader' : 'reader', 'notes.md')
+  const note = join(root, 'experts', action === 'delete' ? 'reader' : 'new-reader', action === 'create-prompt' ? 'PROMPT.md' : 'notes.md')
   await interceptWrites(async (path, commit) => {
     if (path === config) {
       await text(note, 'Concurrent user notes')
@@ -558,7 +595,7 @@ it.each(['create', 'delete'] as const)('retains externally added files when a pu
     }
     await commit()
   })
-  await expect(action === 'create' ? packages.saveExpertPackage(definition('new-reader'), null, userSource()) : packages.deleteExpertPackage('reader', expert)).rejects.toThrow()
+  await expect(action !== 'delete' ? packages.saveExpertPackage(definition('new-reader'), null, userSource()) : packages.deleteExpertPackage('reader', expert)).rejects.toThrow()
   expect(await readFile(note, 'utf8')).toBe('Concurrent user notes')
   expect(await readFile(config, 'utf8')).toBe(changed)
   expect(await packages.packageExists(stage)).toBe(true)
@@ -569,7 +606,7 @@ it.each(['create', 'delete'] as const)('retains externally added files when a pu
   expect(result.readyToRestart).toBe(true)
   await packages.initializeExpertPackages()
   expect(await readFile(note, 'utf8')).toBe('Concurrent user notes')
-  if (action === 'create') expect((await packages.findExpertPackage('new-reader')).name).toBe('new-reader')
+  if (action !== 'delete') expect((await packages.findExpertPackage('new-reader')).name).toBe('new-reader')
   else {
     const retained = (await readdir(join(root, 'experts'))).find(name => name.startsWith('.recovery-'))!
     expect(await readFile(join(root, 'experts', retained, 'previous/tools/query/report.txt'), 'utf8')).toBe('keep')

@@ -7,7 +7,7 @@ export type ExpertSave = Omit<Expert, 'directory'>
 export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
 export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
 export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
-export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { configuration: RunConfiguration }
+export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { additionalPrompt?: string; configuration: RunConfiguration }
 
 export function expertSelection(value: unknown): ExpertSelection {
   if (value === undefined) return { mode: 'all', ids: [] }

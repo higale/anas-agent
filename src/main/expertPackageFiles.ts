@@ -1,6 +1,6 @@
 import { parseResourceDirectories } from './resourceDirectories'
 import { join, relative } from 'node:path'
-import { listPackageFiles, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
+import { listPackageFiles, packageFileExists, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
 import { withExpertPackage, normalizeExpertDefinition } from './expertPackages'
 import { validateExpert } from '@shared/expert'
 import type { PackageFileUpdate } from '@shared/packageFiles'
@@ -9,6 +9,13 @@ import { assertToolDirectoryTreeIdle, validateToolManifestFileEdit } from './too
 
 export const listExpertFiles = (id: string, path?: string) => withExpertPackage(id, expert => listPackageFiles(expert.directory!, path))
 export const readExpertFile = (id: string, path: string) => withExpertPackage(id, expert => readPackageFile(expert.directory!, path))
+/** Read once when freezing a new task; editing remains owned by the package file editor. */
+export async function readExpertPrompt(directory: string): Promise<string> {
+  if (!await packageFileExists(directory, 'PROMPT.md')) return ''
+  const file = await readPackageFile(directory, 'PROMPT.md')
+  if (file.content === undefined) throw new Error(`Expert prompt must be UTF-8 text: ${file.path}`)
+  return file.content
+}
 export async function saveExpertFile(id: string, path: string, update: PackageFileUpdate) {
   return withExpertPackage(id, async (expert, catalog) => {
     validatePackageFileUpdate(update)

@@ -24,8 +24,11 @@ it('lets each child load its own expert independently of the project and release
   await writeSkill(skillDirectory, 'child-guide', 'CHILD_PRIVATE_SKILL', 'Child skill instructions.')
   const toolDirectory = join(fixtures.root, 'child-tools')
   await writeTool(toolDirectory)
+  const directory = join(fixtures.root, 'child-expert')
+  await mkdir(directory)
+  await writeFile(join(directory, 'PROMPT.md'), 'CHILD_EXPERT_INSTRUCTIONS')
   snapshot.experts = [
-    { id: 'reader-id', name: 'reader', description: 'Read delegated files', enabled: true, skillDirectories: [directoryReference(skillDirectory)], toolDirectories: [directoryReference(toolDirectory)],
+    { id: 'reader-id', name: 'reader', description: 'Read delegated files', enabled: true, directory, skillDirectories: [directoryReference(skillDirectory)], toolDirectories: [directoryReference(toolDirectory)],
       capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] }, skills: { mode: 'default', project: false, entries: [] } } },
     { id: 'disabled', name: 'disabled', description: 'Globally disabled', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
@@ -64,6 +67,7 @@ it('lets each child load its own expert independently of the project and release
         expect(result.observationErrors).toEqual([])
         const names = requests.map(request => request.tools?.map(tool => tool.function.name) ?? [])
         expect(JSON.stringify(requests[0].messages)).not.toContain('CHILD_PRIVATE_SKILL')
+        expect(JSON.stringify(requests[0].messages)).not.toContain('CHILD_EXPERT_INSTRUCTIONS')
         expect(names[0]).not.toContain('read_file')
         expect(names[0]).not.toContain('private_probe')
         if (expert) {
@@ -73,6 +77,7 @@ it('lets each child load its own expert independently of the project and release
           expect(names[1]).toContain('read_file')
           expect(names[1]).toContain('private_probe')
           expect(JSON.stringify(requests[1].messages)).toContain('CHILD_PRIVATE_SKILL')
+          expect(requests[1].messages[0].content).toContain('<expert_instruction id="reader-id" name="reader">\nCHILD_EXPERT_INSTRUCTIONS\n</expert_instruction>')
           expect(JSON.stringify(requests[2].messages)).toContain('CHILD_EXPERT_CONTENT')
           expect(JSON.stringify(requests[0].messages)).toContain('delegated task')
           expect(JSON.stringify(requests[0].messages)).not.toContain('Globally disabled')
@@ -99,8 +104,10 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
   await writeTool(replacementTools, 'replacement_probe')
   const skillFile = await writeSkill(skillsDirectory, 'frozen-guide', 'FROZEN_PRIVATE_SKILL', 'FROZEN_EXPERT_CONTENT')
   await writeSkill(replacementDirectory, 'replacement-guide', 'REPLACEMENT_PRIVATE_SKILL', 'Replacement instructions.')
+  await mkdir(packageDirectory, { recursive: true })
+  await writeFile(join(packageDirectory, 'PROMPT.md'), 'FROZEN_EXPERT_INSTRUCTIONS')
   snapshot.experts = [{ id: publicId, name: 'read-files', description: 'Read frozen project files',
-    enabled: true, ...(packaged ? { directory: packageDirectory } : { skillDirectories: [directoryReference(skillsDirectory)], toolDirectories: [directoryReference(toolsDirectory)] }), capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] },
+    enabled: true, directory: packageDirectory, ...(!packaged ? { skillDirectories: [directoryReference(skillsDirectory)], toolDirectories: [directoryReference(toolsDirectory)] } : {}), capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] },
       skills: { mode: 'default', project: false, entries: [] } } }]
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   const global = new Database(':memory:')
@@ -132,7 +139,8 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
     const initial = await createConversationInstance(thread, database.resources, snapshot,
       { requestId: 'frozen', prepareWorkspace: false, managedCalls, providerFetch }, database.execution)
     await initial.dispose(); await managedCalls.shutdown(); database.close()
-    snapshot.experts[0] = { ...snapshot.experts[0], name: 'renamed-reader', directory: undefined, skillDirectories: [directoryReference(replacementDirectory)], toolDirectories: [directoryReference(replacementTools)], capabilities: emptyExpertCapabilities() }
+    snapshot.experts[0] = { ...snapshot.experts[0], name: 'renamed-reader', skillDirectories: [directoryReference(replacementDirectory)], toolDirectories: [directoryReference(replacementTools)], capabilities: emptyExpertCapabilities() }
+    await writeFile(join(packageDirectory, 'PROMPT.md'), 'LATE_EXPERT_INSTRUCTIONS')
     await writeTool(toolsDirectory, 'changed_probe')
     await writeSkill(skillsDirectory, 'late-guide', 'ADDED_AFTER_FREEZE', 'Not in the frozen selection.')
     database = open(); managedCalls = new ManagedCallService(database.managed, database.results)
@@ -154,6 +162,7 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
     expect(firstPrompt).toContain(publicId)
     expect(firstPrompt).not.toContain('renamed-reader')
     expect(firstPrompt).not.toContain('FROZEN_PRIVATE_SKILL')
+    expect(firstPrompt).not.toContain('FROZEN_EXPERT_INSTRUCTIONS')
     expect(requests[0].tools?.map(tool => tool.function.name)).not.toContain('private_probe')
     expect(JSON.stringify(requests[1].messages)).toContain('Requested expert is not available')
     const loaded = requests[2].messages.find(message => message.role === 'tool' && message.content.includes('"loaded"'))
@@ -164,6 +173,8 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
     expect(requests[2].tools?.map(tool => tool.function.name)).not.toContain('replacement_probe')
     const loadedPrompt = JSON.stringify(requests[2].messages[0])
     expect(loadedPrompt).toContain('FROZEN_PRIVATE_SKILL')
+    expect(loadedPrompt).toContain('FROZEN_EXPERT_INSTRUCTIONS')
+    expect(loadedPrompt).not.toContain('LATE_EXPERT_INSTRUCTIONS')
     expect(loadedPrompt).not.toContain('REPLACEMENT_PRIVATE_SKILL')
     expect(loadedPrompt).not.toContain('ADDED_AFTER_FREEZE')
     expect(JSON.stringify(requests[3].messages)).toContain('FROZEN_EXPERT_CONTENT')
@@ -172,7 +183,60 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
     expect(requests[4].tools?.map(tool => tool.function.name)).not.toContain('read_file')
     expect(requests[4].tools?.map(tool => tool.function.name)).not.toContain('private_probe')
     expect(JSON.stringify(requests[4].messages[0])).not.toContain('FROZEN_PRIVATE_SKILL')
+    expect(JSON.stringify(requests[4].messages)).not.toContain('FROZEN_EXPERT_INSTRUCTIONS')
+    expect(JSON.stringify(requests[4].messages)).not.toContain('LATE_EXPERT_INSTRUCTIONS')
+    expect(JSON.stringify(requests[4].messages)).not.toContain('<expert_instruction ')
     expect(project.expert?.ids).toEqual([publicId])
+  } finally { await managedCalls.shutdown(); database.close(); global.close() }
+})
+
+it('loads prompt-only experts once per request and requires a new load on the next turn', async () => {
+  const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], capabilities: emptyExpertCapabilities() }
+  const snapshot = previewConfig(), directory = join(fixtures.root, 'prompt-only')
+  await mkdir(directory)
+  await writeFile(join(directory, 'PROMPT.md'), 'FIRST_TURN_INSTRUCTIONS')
+  snapshot.experts = [{ id: 'style', name: '写作风格', description: 'Writing instructions', directory, enabled: true, capabilities: emptyExpertCapabilities() }]
+  fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
+  const global = new Database(':memory:')
+  const database = NativeConversationDatabase.open(join(fixtures.root, 'prompt-only.sqlite'), {
+    attachmentRoot: join(fixtures.root, 'attachments'), memoryStore: new SqliteMemoryStore(global), fileEditStore: new FileEditStore(join(fixtures.root, 'edits')) })
+  const managedCalls = new ManagedCallService(database.managed, database.results)
+  const thread = database.createThread({ modelConfigId: 'preview-model' })
+  const observer: RunObserver = { started: vi.fn(), startModel: () => 'observation', discardModel: vi.fn(), model: vi.fn(), tool: vi.fn(), approval: vi.fn(), committed: async () => {} }
+  try {
+    for (const runId of ['first', 'next', 'blank']) {
+      const expected = runId === 'first' ? 'FIRST_TURN_INSTRUCTIONS' : runId === 'next' ? 'NEXT_TURN_INSTRUCTIONS' : ''
+      if (runId !== 'first') await writeFile(join(directory, 'PROMPT.md'), expected || ' \n\t')
+      database.runs.createRun({ threadId: thread.id, runId, operation: 'agent', message: { id: runId + '-input',
+        value: { id: runId + '-input', kind: 'user', content: 'Write a paragraph.', context: { runId } } } })
+      const requests: { messages: { role: string; content: string }[] }[] = []
+      const providerFetch: typeof fetch = async (_url, init) => {
+        requests.push(JSON.parse(String(init?.body)))
+        if (requests.length === 1) await writeFile(join(directory, 'PROMPT.md'), 'EDITED_DURING_TURN')
+        const load = requests.length < 3
+        return Response.json({ id: randomUUID(), object: 'chat.completion', created: 1, model: 'preview-model',
+          choices: [{ index: 0, finish_reason: load ? 'tool_calls' : 'stop', message: { role: 'assistant', content: load ? '' : 'Done',
+            ...(load ? { tool_calls: [{ id: randomUUID(), type: 'function', function: { name: 'load_expert', arguments: JSON.stringify({ ids: ['style'] }) } }] } : {}) } }] })
+      }
+      const instance = await createConversationInstance(thread, database.resources, snapshot,
+        { requestId: runId, prepareWorkspace: false, managedCalls, providerFetch }, database.execution)
+      try {
+        const result = await instance.execution.execute('input', { threadId: thread.id, runId, signal: new AbortController().signal }, observer)
+        expect(result.result.status).toBe('fulfilled')
+        expect(result.observationErrors).toEqual([])
+        expect(requests).toHaveLength(3)
+        expect(JSON.stringify(requests[0].messages)).not.toContain('_INSTRUCTIONS')
+        expect(requests[0].messages[0].content).not.toContain('<expert_instruction ')
+        for (const request of requests.slice(1)) {
+          const prompt = request.messages[0].content
+          expect(prompt.match(/<expert_instruction /g) ?? []).toHaveLength(expected ? 1 : 0)
+          if (expected) expect(prompt).toContain(expected)
+          expect(prompt).not.toContain('EDITED_DURING_TURN')
+          expect(JSON.stringify(request.messages.slice(1))).not.toContain('_INSTRUCTIONS')
+        }
+        expect(database.runs.store.load(thread.id)?.context.loadedExpert).toBeUndefined()
+      } finally { await instance.dispose() }
+    }
   } finally { await managedCalls.shutdown(); database.close(); global.close() }
 })
 

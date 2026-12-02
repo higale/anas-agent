@@ -1,7 +1,8 @@
 import { join } from 'node:path'
 import { expertSelected, effectiveExpertConfiguration, type Expert, type ExpertSkillSource } from '@shared/expert'
 import { subagentExpertSelection } from '@shared/subagentConfig'
-import { expertPrompt } from '../../runtime/expert'
+import { expertPrompt, expertInstructionPrompt } from '../../runtime/expert'
+import { readExpertPrompt } from '../expertPackageFiles'
 import { updateMemoryToolSpec } from '../../runtime/preferenceMemoryTool'
 import { defineContentTool } from '../../runtime/toolDefinition'
 import { mkdir } from 'node:fs/promises'
@@ -258,8 +259,11 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
     runConfiguration = await resolveConfiguration(activeSubagent ? activeSubagent.capabilities : project.capabilities)
     const selection = activeSubagent ? subagentExpertSelection(activeSubagent.expert) : project.expert
     const available = (config.experts ?? []).filter(item => item.enabled && expertSelected(selection, item.id))
-    if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => ({ id: item.id, name: item.name, description: item.description,
-      configuration: await resolveConfiguration(item.capabilities, item) })))
+    if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => {
+      const additionalPrompt = item.directory ? await readExpertPrompt(item.directory) : ''
+      return { id: item.id, name: item.name, description: item.description,
+        ...(additionalPrompt.trim() ? { additionalPrompt } : {}), configuration: await resolveConfiguration(item.capabilities, item) }
+    }))
     context.onConfigurationResolved?.(runConfiguration)
   }
   const baseConfiguration = runConfiguration
@@ -456,7 +460,8 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       if (activeSubagent) prompt.text = buildSubagentSystemPrompt(activeSubagent, prompt)
     }
     const provider = model.protocol === 'anthropic_messages' ? 'anthropic' : 'openai'
-    const suffix = [model.capabilities.toolUse ? expertPrompt(baseConfiguration.expert ?? [], context.loadedExpert ?? []) : '', modelSystemGuidance(provider, model.model),
+    const suffix = [model.capabilities.toolUse ? expertPrompt(baseConfiguration.expert ?? [], context.loadedExpert ?? []) : '',
+      expertInstructionPrompt(baseConfiguration.expert ?? [], context.loadedExpert ?? []), modelSystemGuidance(provider, model.model),
       model.capabilities.toolUse && accessMode() === 'smart_approval'
         ? smartApprovalPrompt(safeApprovalFolders(workspace.trustedFolders, accessMode(), approvalDirectories)) : ''
     ].filter(Boolean).join('\n\n')
