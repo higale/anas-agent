@@ -901,7 +901,7 @@ describe('skillsStore', () => {
   it('uses plugin files in place, preserves ordinary skill precedence and checks tool dependencies for explicit calls', async () => {
     const h = await loadSkillsStore()
     const source = join(h.root, 'plugin-source')
-    const original = skillText('duplicate', 'Plugin instructions', 'Keep this exact body.')
+    const original = skillText('duplicate', 'Plugin instructions', 'Keep this exact body. Use plugin__skill-fixture__echo for supplied text.')
     await writeText(join(source, 'skills/duplicate/SKILL.md'), original)
     await writeText(join(source, 'skills/duplicate/script.py'), 'print(1)')
     await writeText(join(source, 'backend.cjs'), 'throw new Error("Static discovery must not execute this backend.")')
@@ -940,10 +940,14 @@ describe('skillsStore', () => {
     h.projectCapabilities.pluginTools = ['skill-fixture:tool:echo']
     const invocation = await h.store.buildUserSkillInvocation('project', 'duplicate', 'plugin:skill-fixture', 'check')
     expect(invocation.promptText).toContain(original)
-    expect(invocation.promptText).toContain('skill-fixture:tool:echo: plugin__skill-fixture__echo')
+    expect(invocation.promptText.endsWith(`\n${original}\n</skill>`)).toBe(true)
+    expect(invocation.promptText).not.toContain('skill-fixture:tool:echo')
     const selection = h.projectCapabilities.skills
     expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: selection })).toBe('')
-    expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: selection, pluginTools: h.projectCapabilities.pluginTools })).toContain('Plugin instructions')
+    const prompt = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: selection, pluginTools: h.projectCapabilities.pluginTools })
+    expect(prompt).toContain(`- duplicate: Plugin instructions (file: ${join(skill.dirPath, 'SKILL.md')})`)
+    expect(prompt).not.toContain('skill-fixture:tool:echo')
+    expect(prompt).not.toContain('plugin__skill-fixture__echo')
     await plugins.setEnabled('skill-fixture', false)
     expect((await h.store.listSkillSnapshot({ projectId: 'project' })).skills.some(skill => skill.source === 'plugin')).toBe(false)
     await plugins.setEnabled('skill-fixture', true)

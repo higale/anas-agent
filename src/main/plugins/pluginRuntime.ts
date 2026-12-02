@@ -59,16 +59,11 @@ export async function resolvePluginTools(selection: readonly string[]): Promise<
   return store.exclusive(() => store.resolveTools(selection))
 }
 
-export async function pluginToolMapping(selection: readonly string[]): Promise<string> {
-  if (!selection.length) return ''
-  return (await resolvePluginTools([...new Set(selection)])).map(tool => `${pluginToolId(tool.pluginId, tool.id)}: ${tool.name}`).join('\n')
-}
-
 export async function buildPluginPrompts(selection: readonly string[], selectedTools: readonly string[], agent: 'main' | 'subagent'): Promise<string> {
   if (!selection.length) return ''
   const { store } = pluginRuntime()
   return store.exclusive(async () => {
-    const fragments: string[] = [], usedTools = new Set<string>()
+    const fragments: string[] = []
     let bytes = 0
     for (const id of [...new Set(selection)].sort()) {
       const [pluginId, , localId] = id.split(':')
@@ -82,12 +77,9 @@ export async function buildPluginPrompts(selection: readonly string[], selectedT
       const contents = await store.promptText(pluginId, prompt.path)
       bytes += Buffer.byteLength(contents)
       if (bytes > 64 * 1024) throw new Error('Selected plugin prompts exceed 64 KiB.')
-      fragments.push(`### ${id}\n${contents}`)
-      for (const dependency of dependencies) usedTools.add(dependency)
+      fragments.push(contents)
     }
-    if (!fragments.length) return ''
-    const mapping = (await store.resolveTools([...usedTools])).map(tool => `${pluginToolId(tool.pluginId, tool.id)}: ${tool.name}`)
-    return ['<plugin_instructions>', ...fragments, ...(mapping.length ? ['Tool names:', ...mapping] : []), '</plugin_instructions>'].join('\n\n')
+    return fragments.join('\n\n')
   })
 }
 

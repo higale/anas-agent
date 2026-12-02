@@ -15,7 +15,7 @@ import { copyPackageContents } from './copyPackageContents'
 import { runtimeLog } from './runtimeLogger'
 import { inspectSkillText } from './skillDefinition'
 import { nextAvailableAgentPackageName, selectWritablePackageRoot, renamePackageDirectory, assertPackageDirectoryAvailable } from './packageDirectory'
-import { pluginRuntime, pluginToolMapping } from './plugins/pluginRuntime'
+import { pluginRuntime } from './plugins/pluginRuntime'
 import { isPluginSkillId, pluginToolId } from '@shared/pluginTools'
 import type {
   SkillAvailabilityUpdate,
@@ -900,8 +900,7 @@ export async function buildUserSkillInvocation(projectId: string | undefined, na
       `<name>${skill.summary.name}</name>`,
       `<path>${skillPath}</path>`,
       contents,
-      '</skill>',
-      ...(skill.summary.requiredTools?.length ? [await pluginToolMapping(skill.summary.requiredTools)] : [])
+      '</skill>'
     ].join('\n')
   }
 }
@@ -925,8 +924,6 @@ export async function buildSkillsPrompt(request: SkillCatalogRequest): Promise<s
     skillsIntro,
     '### Available skills',
     ...winners.map(({ summary: skill }) => `- ${skill.name}: ${skill.description} (file: ${join(skill.dirPath, 'SKILL.md')})`),
-    ...(winners.some(skill => skill.summary.requiredTools?.length)
-      ? ['### Tool names', await pluginToolMapping(winners.flatMap(skill => skill.summary.requiredTools ?? []))] : []),
     '### How to use skills',
     skillsUsage,
     '',

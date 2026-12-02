@@ -77,15 +77,18 @@ it('assembles selected static prompts without a backend, gates dependencies and 
   const manifest = JSON.parse(await readFile(path, 'utf8'))
   const root = await store.packageDirectory('example-text-tools')
   await mkdir(join(root, 'prompts'))
-  await writeFile(join(root, 'prompts/help.md'), 'Use the echo tool for the supplied text.')
+  const instructions = 'Use plugin__example-text-tools__echo for the supplied text.'
+  await writeFile(join(root, 'prompts/help.md'), instructions)
   manifest.prompts = [{ id: 'help', path: 'prompts/help.md', description: 'Help', scope: 'subagent', tools: ['echo'] }]
   await writeFile(path, JSON.stringify(manifest))
   const own = ['example-text-tools:prompt:help'], tools = ['example-text-tools:tool:echo']
   expect(await runtime.buildPluginPrompts(own, [], 'subagent')).toBe('')
   expect(await runtime.buildPluginPrompts(own, tools, 'main')).toBe('')
   const text = await runtime.buildPluginPrompts([...own, ...own], tools, 'subagent')
-  expect(text.match(/Use the echo tool/g)).toHaveLength(1)
-  expect(text).toContain('example-text-tools:tool:echo: plugin__example-text-tools__echo')
+  expect(text).toBe(instructions)
+  expect(await runtime.buildPluginPrompts([...selected, ...own, ...selected], tools, 'subagent')).toBe(
+    instructions + '\n\n' + await store.promptText('writing-helper', 'prompts/tone.md'))
+  expect((await runtime.resolvePluginTools(tools)).map(tool => tool.name)).toEqual(['plugin__example-text-tools__echo'])
   expect(state.fork).not.toHaveBeenCalled()
   await store.setCapabilityEnabled('example-text-tools', 'prompt', ['help'], false)
   expect(await runtime.buildPluginPrompts(own, tools, 'subagent')).toBe('')

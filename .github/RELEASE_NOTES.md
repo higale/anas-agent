@@ -1,13 +1,13 @@
-## Anas v5.2.36
+## Anas v5.2.37
 
 ### 中文
 
-- 专家支持通过包内 `PROMPT.md` 添加提示词，直接使用现有文件编辑器；新建专家附带空文件，已有专家没有该文件时继续按无附加提示词使用。
-- 附加提示词仅在加载专家后、本轮对话或子 Agent 当前任务内生效，结束后停止添加；空白文件不生成标签，重复加载不重复注入。
-- 提示词在任务开始时冻结，审批等待及重启恢复保留原正文；编辑在新任务生效，包改名、导入和事务恢复保留文件。配置及数据库版本不变，无需迁移。
+- 简化插件提供给模型的上下文：技能进入统一技能目录，工具使用工具区的实际注册名称，附加提示词仅加入原文。
+- 移除技能目录、技能快捷调用和附加提示词中的工具 ID 映射，以及插件包装标签与资源 ID 标题；保留启停、依赖检查和主／子 Agent 的作用范围。
+- 配置与工具注册名称不变。自定义技能或提示词如需指定工具，请使用工具区的实际名称；宿主不转换正文中的旧引用。
 
 ### English
 
-- Experts support additional instructions in an optional package `PROMPT.md`, editable with the existing file editor. New experts include an empty file; existing packages without it continue to work without additional instructions.
-- Instructions apply only after loading an expert and last for the current user turn or subagent task. Injection stops when the task ends; blank files produce no wrapper, and repeated loads do not duplicate instructions.
-- Instruction text freezes when a task starts and survives approval waits and restart recovery. Edits apply to new tasks; package renames, imports, and transaction recovery preserve the file. Configuration and database versions are unchanged, with no migration required.
+- Simplified plugin context for models: skills join the shared skill catalog, tools use their registered names in tool declarations, and additional instructions contribute only their original text.
+- Removed tool ID mappings from skill catalogs, skill shortcuts, and additional instructions, along with generated plugin wrappers and resource ID headings. Enablement, dependency checks, and main/subagent scope remain unchanged.
+- Configuration and registered tool names are unchanged. Custom skills or instructions that name a tool should use its actual registered name; the host does not convert old references in authored text.

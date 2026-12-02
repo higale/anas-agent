@@ -39,9 +39,12 @@ async function verifyPluginTools(launchApplication) {
       requests.push(input)
       const last = input.messages.at(-1)
       const toolName = input.tools.find(tool => tool.function.name === `plugin__example-text-tools__${mode}`)?.function.name
+      const system = JSON.stringify(input.messages.filter(message => ['system', 'developer'].includes(message.role)))
+      assert.equal(/(?:example-text-tools|writing-helper):(?:tool|prompt):/.test(system), false, 'Configuration resource IDs must not be added to model instructions.')
+      assert.equal(system.includes('<plugin_instructions>'), false)
+      assert.equal(system.includes('Tool names:'), false)
       if (mode === 'instructions') {
-        const system = JSON.stringify(input.messages.filter(message => ['system', 'developer'].includes(message.role)))
-        assert.ok(system.includes('writing-helper:prompt:writing-tone') && system.includes('preserve the author'))
+        assert.ok(system.includes('preserve the author'))
         assert.ok(system.replace(/\\+/g, '/').includes('proofread/SKILL.md'), 'Plugin skills must join the ordinary skill catalog.')
       } else assert.ok(toolName, 'The selected plugin declaration must reach the model.')
       const calls = mode === 'instructions' || last.role === 'tool' || (Array.isArray(last.content) && last.content.some(block => block.type === 'image_url')) ? undefined : [{ id: `plugin-${requests.length}`, type: 'function',
@@ -60,7 +63,7 @@ async function verifyPluginTools(launchApplication) {
     fixtureManifest.skills = [{ id: 'echo-guide', path: 'skills/echo-guide/SKILL.md', tools: ['echo'] }]
     fixtureManifest.prompts = [{ id: 'echo-hint', path: 'echo-hint.md', description: 'Echo dependency fixture.', tools: ['echo'] }]
     await mkdir(join(fixture, 'skills/echo-guide'), { recursive: true })
-    await writeFile(join(fixture, 'skills/echo-guide/SKILL.md'), '---\nname: echo-guide\ndescription: Echo dependency fixture.\n---\nUse the echo tool.\n')
+    await writeFile(join(fixture, 'skills/echo-guide/SKILL.md'), '---\nname: echo-guide\ndescription: Echo dependency fixture.\n---\nUse plugin__example-text-tools__echo for supplied text.\n')
     await writeFile(join(fixture, 'echo-hint.md'), 'ECHO_DEPENDENCY_HINT')
     await writeFile(join(fixture, 'PLUGIN.json'), JSON.stringify(fixtureManifest))
     await appendFile(join(fixture, 'backend.cjs'), `
@@ -332,7 +335,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
       await globalThis.gale.skills.updateAvailability(undefined, 'writing-helper:skill:proofread', { userAvailable: false, modelAvailable: false })
     })
     const withoutInstructions = await previewCapabilities()
-    assert.equal(withoutInstructions.includes('writing-helper:prompt:writing-tone'), false)
+    assert.equal(withoutInstructions.includes('preserve the author'), false)
     assert.equal(withoutInstructions.includes('proofread/SKILL.md'), false)
     const disabledInvocation = await page.evaluate(async () => {
       const project = (await globalThis.gale.projects.list()).find(item => item.name === 'Plugin capability fixture')
@@ -344,11 +347,12 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
     await page.locator('[data-settings-tab="skills"]').click()
     await page.getByRole('button', { name: /^Writing helper/ }).click()
-    await page.locator('.settings-skill-viewer').getByRole('button', { name: /^proofread/ }).click()
-    await expect(page.locator('.settings-skill-viewer').getByRole('checkbox')).toHaveCount(0)
+    const skillViewer = page.locator('.settings-skill-viewer:visible')
+    await skillViewer.getByRole('button', { name: /^proofread/ }).click()
+    await expect(skillViewer.getByRole('checkbox')).toHaveCount(0)
     await page.getByRole('button', { name: 'Expand Skill “proofread”', exact: true }).click()
     await page.getByRole('button', { name: 'SKILL.md', exact: true }).click()
-    await expect(page.locator('.settings-skill-viewer')).toContainText('Read the supplied text and identify its intended audience.')
+    await expect(skillViewer).toContainText('Read the supplied text and identify its intended audience.')
     await page.locator('.settings-skill-tree-select').filter({ hasText: /^proofread/ }).click()
     await page.getByRole('button', { name: 'Plugin settings', exact: true }).click()
     const usage = page.getByRole('group', { name: 'proofread', exact: true })
