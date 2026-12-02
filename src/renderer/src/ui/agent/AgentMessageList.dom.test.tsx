@@ -295,7 +295,7 @@ it('displays the model summary for document conversion and keeps its format mark
   const content = () => <AgentMessageList title="Thread" messages={messages} activities={[{ ...run, tools: [...run.tools] }]}
     panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
   const view = render(content())
-  const runningLabel = () => view.container.querySelector('.agent-tool-running > summary .agent-activity-summary-label')
+  const runningLabel = () => view.container.querySelector('.agent-activity-running > summary .agent-activity-summary-label')
   expect(runningLabel()).toHaveTextContent(/^document_to_markdown\s*读取季度报告中的收入明细$/)
   run.tools[0] = { ...run.tools[0], call: { ...run.tools[0].call, args: paths } }
   view.rerender(content())
@@ -391,9 +391,9 @@ describe('sleep countdown', () => {
 describe('expert loading activity labels', () => {
   it.each([
     ['running', false], ['completed', false], ['running', true], ['completed', true]
-  ] as const)('shows requested IDs in the %s activity (subagent=%s)', (status, child) => {
+  ] as const)('shows expert names and icon in the %s activity (subagent=%s)', (status, child) => {
     const source = activity(status)
-    source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { ids: ['research', 'docs', 'research'] } },
+    source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { summary: '资料检索, 文档阅读' } },
       startedAt: '2026-11-28T00:00:00.000Z', ...(status === 'completed' ? { completedAt: '2026-11-28T00:00:00.030Z' } : {}) }
     source.models = [{ id: 'm', sequence: 0, status: 'completed', text: '', reasoning: '', toolCallIds: ['tool-1'], subagentId: child ? 'child' : undefined }]
     if (child) {
@@ -406,22 +406,69 @@ describe('expert loading activity labels', () => {
         followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     if (status === 'running') {
-      expect(group.querySelector('summary')).toHaveTextContent('agent.load_expert')
-      expect(group.querySelector('summary')).toHaveTextContent('research, docs')
+      expect(group.querySelector('summary code')).toHaveTextContent('load_expert')
+      expect(group.querySelector('summary')).toHaveTextContent('资料检索, 文档阅读')
+      expect(group.querySelector('summary .lucide-expert')).toBeVisible()
     }
     expand(group)
     const summary = view.container.querySelector('.agent-activity-tool > summary')!
-    expect(summary).toHaveTextContent('agent.load_expert')
-    expect(summary).toHaveTextContent('research, docs')
-    expect(summary.querySelector('code')).toBeNull()
+    expect(summary.querySelector('code')).toHaveTextContent('load_expert')
+    expect(summary).toHaveTextContent('资料检索, 文档阅读')
+    expect(summary.querySelector('.lucide-expert')).toBeVisible()
     if (status === 'completed') expect(summary).toHaveTextContent('30 ms')
+  })
+})
+
+describe.each([false, true])('model waiting status (subagent=%s)', child => {
+  const props = { title: 'Thread', messages, panelRef: { current: null }, followOutputRef: { current: true },
+    speech: { status: 'idle' as const }, onSpeak: vi.fn() }
+  const content = (run: AgentRunActivity) => <ActivityPreferences value={{ runningProcessDisplay: 'expanded', showModelRounds: true }}>
+    {child ? <SubagentPanel run={run} subagentId="child" /> : <MessageList {...props} activities={[run]} />}
+  </ActivityPreferences>
+  const waitingRun = () => {
+    const run = activity('running')
+    run.tools = []
+    if (child) run.subagents = [{ id: 'child', name: 'Child', sequence: 0, status: 'running' }]
+    run.models = [{ id: 'model', subagentId: child ? 'child' : undefined, sequence: 0, round: 4, status: 'running',
+      text: '', reasoning: '', toolCallIds: [] }]
+    return run
+  }
+
+  it.each(['text', 'reasoning', 'hasText', 'hasReasoning', 'toolCallProgress', 'toolCallIds', 'hasToolCalls'] as const)(
+    'removes the waiting caption and round shimmer on %s while keeping only the group spinner', field => {
+      const run = waitingRun(), view = render(content(run))
+      expect(view.container.querySelector('.agent-activity-model > header')).toHaveTextContent('round 4· agent.process_waiting')
+      expect(view.container.querySelector('.agent-activity-model')).toHaveClass('agent-activity-running')
+      expect(view.container.querySelectorAll('.virtual-timeline .agent-spin')).toHaveLength(1)
+      expect(view.container.querySelector('.agent-activity-process > summary .agent-spin')).toBeVisible()
+      const model = { ...run.models[0] }
+      if (field === 'text' || field === 'reasoning') model[field] = 'First content'
+      else if (field === 'toolCallProgress') model.toolCallProgress = [{ index: 0, name: 'read_file', characterCount: 1, complete: false }]
+      else if (field === 'toolCallIds') model.toolCallIds = ['call']
+      else model[field] = true
+      view.rerender(content({ ...run, models: [model] }))
+      const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+      if (!group.open) expand(group)
+      expect(view.container.querySelector('.agent-activity-model > header')).toHaveTextContent(/^round 4$/)
+      expect(view.container.querySelector('.agent-activity-model')).not.toHaveClass('agent-activity-running')
+      expect(view.container.querySelector('.agent-activity-model .agent-spin')).toBeNull()
+    }
+  )
+
+  it.each(['completed', 'cancelled', 'failed'] as const)('stops waiting and shimmering when the scope is %s', status => {
+    const run = waitingRun(), view = render(content(run))
+    if (child) run.subagents[0] = { ...run.subagents[0], status }
+    else run.status = status
+    view.rerender(content({ ...run }))
+    expect(view.container.querySelector('.agent-activity-running')).toBeNull()
+    expect(view.container).not.toHaveTextContent('agent.process_waiting')
   })
 })
 
 describe('running tool shimmer', () => {
   beforeEach(() => vi.stubGlobal('gale', { mcp: { status: async () => null, onStatus: () => () => {} } }))
   afterEach(() => vi.unstubAllGlobals())
-  const runningContent = '.agent-tool-running > summary'
+  const runningContent = '.agent-activity-running > summary'
   const props = { title: 'Thread', messages, panelRef: { current: null }, followOutputRef: { current: true },
     speech: { status: 'idle' as const }, onSpeak: vi.fn() }
 
@@ -434,7 +481,7 @@ describe('running tool shimmer', () => {
       expect(view.container.querySelector(runningContent)).toHaveTextContent(name)
       expect(view.container.querySelector(runningContent)).toHaveTextContent('Working on the request')
       expect(view.container.querySelector(runningContent)?.querySelector('.agent-activity-summary-icon')).not.toBeNull()
-      expect(view.container.querySelector(runningContent)?.querySelector('.agent-activity-summary-status')).not.toBeNull()
+      expect(view.container.querySelector(runningContent)?.querySelector('.agent-spin')).toBeNull()
       view.rerender(<AgentMessageList {...props} activities={[{ ...run, tools: [{ ...run.tools[0], call: { ...run.tools[0].call, args: {} } }] }]} />)
       expect(view.container.querySelectorAll(runningContent)).toHaveLength(1)
       expect(view.container.querySelector(runningContent)).toHaveTextContent(name)
@@ -455,14 +502,17 @@ describe('running tool shimmer', () => {
     }
   )
 
-  it('does not animate tool names while arguments are still being received', () => {
+  it('animates argument reception without a second spinner or enabling expansion', () => {
     const run = activity('running')
     run.tools = []
     run.models = [{ id: 'model', sequence: 0, status: 'running', text: '', reasoning: '', toolCallIds: [],
       toolCallProgress: [{ index: 0, name: 'read_file', characterCount: 20, complete: false }] }]
     const view = render(<AgentMessageList {...props} activities={[run]} />)
     expect(view.container.querySelector('.agent-activity-process > summary')).toHaveTextContent('read_file')
-    expect(view.container.querySelector(runningContent)).toBeNull()
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(view.container.querySelector(runningContent)).toHaveTextContent('read_file')
+    expect(view.container.querySelector(runningContent)).toHaveAttribute('aria-disabled', 'true')
+    expect(view.container.querySelectorAll('.agent-spin')).toHaveLength(1)
   })
 })
 
@@ -816,8 +866,10 @@ describe('AgentMessageList tool disclosure', () => {
     expectReportAfterReply()
     expect(disclosure().open).toBe(false)
     expect(disclosure().querySelector('pre')).toBeNull()
-    const spinner = screen.getByRole('status', { name: 'agent.background_cleanup_started' })
-    expect(disclosure().querySelector('summary')).toContainElement(spinner)
+    const status = screen.getByRole('status', { name: 'agent.background_cleanup_started' })
+    expect(disclosure().querySelector('summary')).toContainElement(status)
+    expect(disclosure()).toHaveClass('agent-activity-running')
+    expect(disclosure().querySelector('.agent-spin')).toBeNull()
     expand(disclosure())
     expect(disclosure().querySelector('pre')).toHaveTextContent('agent.background_cleanup_started')
     const completed: AgentRunActivity = { ...run, status: 'completed',
@@ -964,7 +1016,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools = [{ ...tool, status: 'completed' }]
     run.models.push({ ...run.models[0], id: 'm2', round: 2, sequence: 2, status: 'running', reasoning: 'Thinking', reasoningSummary: 'Consider next action', toolCallIds: [] })
     update()
-    expect(icon('brain')).toBeVisible()
+    expect(icon('reasoning')).toBeVisible()
     expect(header).toHaveTextContent('reasoning')
     expect(header).toHaveTextContent('Consider next action')
     expect(header).not.toHaveTextContent('Inspect the workspace')

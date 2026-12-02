@@ -177,6 +177,7 @@ export interface AgentModelActivity {
   detail?: AgentActivityDetailReference
   hasText?: boolean
   hasReasoning?: boolean
+  hasToolCalls?: boolean
   recovery?: import('./modelRecovery').ModelRecoveryState
   id: string
   messageId?: string

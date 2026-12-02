@@ -1269,7 +1269,6 @@
     "process_tools": "Called tools",
     "process_waiting": "Waiting for model response…",
     "tool_call": "Tool call",
-    "load_expert": "Load expert",
     "tool_call_freeform": "Freeform",
     "tool_call_freeform_hint": "Patch text passed directly, without JSON arguments.",
     "sleep_remaining": "{{seconds}} s remaining",

@@ -2,9 +2,12 @@ import type Database from 'better-sqlite3'
 import type { AgentModelActivity, AgentToolActivity, AgentToolCall, AgentToolCallProgress, AgentSubagentActivity, AgentContextSummary } from '../../shared/agentTypes'
 import type { ActivityAtom } from '../../shared/activityView'
 import { activityReference, displayTool } from '../../shared/activityDisplay'
+import { toolCallSummary } from '../../shared/agentActivity'
 import { decodeExecutionValue } from '../../runtime/executionValue'
 import { ActivityGroupIndex, type DisplayScope } from './activityGroupIndex'
 import type { ActivityMessageHeader } from './activityDirectoryIndex'
+import { NativeExecutionStore } from './nativeExecutionStore'
+import { presentConversationMessage } from './conversationPresentation'
 
 interface Run { id: string; thread_id: string; status: string; updated_at: string }
 interface LightModel {
@@ -89,8 +92,19 @@ export class ActivityDisplayProjection {
   }
   observeTool(runId: string, call: AgentToolCall, subagentId?: string) {
     const key = `tool:${subagentId ?? 'root'}:${call.id}`
-    const { call: header, freeform } = displayTool('', runId, { call, status: 'running', sequence: 0 })
+    const sourceId = call.name === 'load_expert' && subagentId ? this.source(this.run(runId)!, subagentId).id : runId
+    const { call: header, freeform } = this.toolHeader(sourceId, call)
     this.set(this.tools, this.identity(runId, key), { call: header, freeform }); this.mark(runId, `activity:${key}`)
+  }
+  private toolHeader(runId: string, call: AgentToolCall) {
+    const header = displayTool('', runId, { call, status: 'running', sequence: 0 })
+    if (call.name === 'load_expert') {
+      // Names belong to the frozen run, including when the package is later renamed or removed.
+      const experts = this.database.prepare(`SELECT json_extract(expert.value,'$.id') AS id,json_extract(expert.value,'$.name') AS name
+        FROM agent_runs run,json_each(run.configuration_json,'$.expert') expert WHERE run.id=?`).all(runId) as { id: string; name: string }[]
+      header.call.args = { summary: toolCallSummary(call, 240, new Map(experts.map(expert => [expert.id, expert.name]))) || undefined }
+    }
+    return header
   }
   release(runId: string) {
     const clear = <T>(values: Map<string, T>) => { for (const [key, value] of values) if ((JSON.parse(key) as string[])[0] === runId) {
@@ -132,6 +146,7 @@ export class ActivityDisplayProjection {
     const model: AgentModelActivity = { id, messageId: header ? row.message_id! : undefined, sequence: row.sequence, round: row.round,
       subagentId: scope.agentId || undefined, status: header ? 'completed' : 'running', text: '', reasoning: '', toolCallIds: [],
       hasText: header?.hasText ?? observed?.hasText ?? false, hasReasoning: header?.hasReasoning ?? observed?.hasReasoning ?? false,
+      hasToolCalls: ids.length > 0 || (!header && Boolean(observed?.progress?.length)),
       hasImageLimitWarnings: header?.hasImageLimitWarnings ?? observed?.hasImageLimitWarnings,
       reasoningSummary: header?.reasoningSummary ?? observed?.reasoningSummary, recovery: observed?.recovery,
       startedAt: row.started_at ?? undefined, completedAt: header ? row.completed_at ?? undefined : undefined,
@@ -187,10 +202,19 @@ export class ActivityDisplayProjection {
     if (!model && pending) itemKey = `model-tool:${scope.agentId || 'root'}:${pending.modelId}:${pending.index}`
     const observed = this.tools.get(this.identity(source.id, `tool:root:${row.id}`)) ?? this.tools.get(this.identity(run.id, key))
     const tool: AgentToolActivity = { call: call?.call ?? observed?.call ?? { id: row.id, name: row.name, args: {} },
-      freeform: call?.freeform ?? observed?.freeform, status: link?.tool_message_id ? 'completed' : 'running', sequence: row.sequence,
+      freeform: call ? call.freeform : observed?.freeform, status: link?.tool_message_id ? 'completed' : 'running', sequence: row.sequence,
       subagentId: scope.agentId || undefined, startedAt: row.started_at ?? undefined, completedAt: link?.tool_message_id ? row.completed_at ?? undefined : undefined,
       ...(!link?.tool_message_id && row.interrupt_id && row.action_index !== null ? { approval: { status: 'pending_approval', interruptId: row.interrupt_id, actionIndex: row.action_index } } : {}),
       detail: activityReference(run.thread_id, run.id, 'tool', row.id, scope.agentId || undefined) }
+    if (call?.call.name === 'load_expert') {
+      // Resolve before truncation from the committed call, only while writing the display index.
+      // Message headers keep their existing, message-only derivation and timeline reads stay body-free.
+      const payload = this.database.prepare('SELECT record_id FROM agent_message_payloads WHERE thread_id=? AND message_id=?')
+        .get(source.thread_id, link!.model_message_id) as { record_id: string }
+      const record = new NativeExecutionStore(this.database).readMessageRecord(source.thread_id, payload.record_id)
+      const original = presentConversationMessage(record.value, record.id).toolCalls![callIndex]
+      tool.call = this.toolHeader(source.id, { ...original, id: row.id }).call
+    }
     if (delegationOnly) return [this.entry(scope, { type: 'tool', key: itemKey, tool }, row.sequence)]
     const effect = row.name === 'start_subagent' ? this.database.prepare('SELECT resources_value FROM execution_effects WHERE thread_id=? AND run_id=? AND call_id=?')
       .get(source.thread_id, source.id, row.id) as { resources_value: Uint8Array } | undefined : undefined

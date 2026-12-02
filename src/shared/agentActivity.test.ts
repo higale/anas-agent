@@ -61,6 +61,14 @@ describe('agent activity presentation', () => {
     }
   )
 
+  it('resolves expert captions by ID before truncating and preserves distinct experts with the same name', () => {
+    const names = new Map([['research', '资料检索'], ['review', '资料检索'], ['long', '名'.repeat(300)]])
+    const call = { name: 'load_expert', args: { ids: ['research', 'missing', 'review', 'research'] } }
+    expect(toolCallSummary(call, 240, names)).toBe('资料检索, missing, 资料检索')
+    expect(call.args.ids).toEqual(['research', 'missing', 'review', 'research'])
+    expect(toolCallSummary({ name: 'load_expert', args: { ids: ['long'] } }, 240, names)).toBe('名'.repeat(240))
+  })
+
   it('keeps ordinary tool captions and already projected expert captions', () => {
     expect(toolCallSummary({ name: 'lookup', args: { ids: ['research'], query: 'Search sources' } })).toBe('Search sources')
     expect(toolCallSummary({ name: 'load_expert', args: { summary: 'research, code-review' } })).toBe('research, code-review')

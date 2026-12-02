@@ -128,11 +128,11 @@ export function toolArgumentSummary(args: unknown, maxLength?: number): string {
   ) ?? ''
 }
 
-export function toolCallSummary(call: Pick<AgentToolCall, 'name' | 'args'>, maxLength?: number): string {
+export function toolCallSummary(call: Pick<AgentToolCall, 'name' | 'args'>, maxLength?: number, expertNames?: ReadonlyMap<string, string>): string {
   if (call.name === 'load_expert' && call.args && typeof call.args === 'object' && !Array.isArray(call.args)) {
-    const names = (call.args as Record<string, unknown>).ids
-    if (Array.isArray(names) && names.length > 0 && names.every(name => typeof name === 'string' && name.trim())) {
-      return compactToolArgument({ summary: [...new Set(names)].join(', ') }, ['summary'], maxLength) ?? ''
+    const ids = (call.args as Record<string, unknown>).ids
+    if (Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && id.trim())) {
+      return compactToolArgument({ summary: [...new Set(ids)].map(id => expertNames?.get(id) ?? id).join(', ') }, ['summary'], maxLength) ?? ''
     }
   }
   return toolArgumentSummary(call.args, maxLength)

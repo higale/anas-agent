@@ -2,7 +2,6 @@ import type { AgentModelRetryState } from '@shared/agentTypes'
 import {
   Activity,
   AudioLines,
-  Brain,
   Braces,
   Check,
   ChevronRight,
@@ -23,6 +22,8 @@ import {
 } from 'lucide-react'
 import { McpStartupLabel } from '../mcp/McpStartupLabel'
 import { ToolsIcon } from '../ToolsIcon'
+import { ExpertIcon } from '../ExpertIcon'
+import { ReasoningIcon } from '../ReasoningIcon'
 import { memo, type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NoFocusButton } from '../NoFocusButton'
@@ -375,10 +376,10 @@ function ContextSummaryItem({
     : undefined
   return (
     <div className="agent-context-summary-row">
-      <details className="agent-context-summary" {...disclosure}>
+      <details className={`agent-context-summary${summary.status === 'running' ? ' agent-activity-running' : ''}`} {...disclosure}>
         <summary tabIndex={-1} onMouseDown={(event) => event.preventDefault()}>
           {summary.status === 'running'
-            ? <LoaderCircle className="agent-spin" size={13} />
+            ? <Clock size={13} />
             : <Check size={13} />}
           <span>
             {summary.status === 'running'
@@ -521,11 +522,10 @@ function BackgroundCleanupDisclosure({ entry }: { entry: TurnTimelineCleanupItem
   return (
     <ActivityDisclosure
       stateKey={entry.key}
+      className={cleanup.status === 'running' ? 'agent-activity-running' : undefined}
       icon={<Info size={13} />}
-      label={t(label)}
-      statusIndicator={cleanup.status === 'running'
-        ? <LoaderCircle className="agent-spin" size={13} role="status" aria-label={t('agent.background_cleanup_started')} />
-        : undefined}
+      label={<span role={cleanup.status === 'running' ? 'status' : undefined}
+        aria-label={cleanup.status === 'running' ? t('agent.background_cleanup_started') : undefined}>{t(label)}</span>}
     >
       {() => <ActivityTraceBody value={localizeAgentError(cleanup.report, t)} />}
     </ActivityDisclosure>
@@ -535,6 +535,7 @@ function BackgroundCleanupDisclosure({ entry }: { entry: TurnTimelineCleanupItem
 function toolActivityIcon(name: string) {
   if (isCommandShellToolName(name)) return <Terminal size={13} />
   switch (name.toLowerCase()) {
+    case 'load_expert': return <ExpertIcon size={13} />
     case 'sleep': return <Clock size={13} />
     case 'http_request': return <Globe size={13} />
     default: return <ToolsIcon size={13} />
@@ -657,8 +658,7 @@ function ToolActivityLabel({ tool, progress, active }: Pick<ToolDisclosureInput,
   const summary = toolCallSummary(tool.call)
   const duration = activityDuration(tool.startedAt, tool.completedAt)
   return <>
-    {tool.call.name === 'load_expert' ? <span>{t('agent.load_expert')}</span>
-      : tool.call.name ? <code>{tool.call.name}</code> : <span>{t('agent.tool_call')}</span>}
+    {tool.call.name ? <code>{tool.call.name}</code> : <span>{t('agent.tool_call')}</span>}
     {freeform && <span className="ui-badge ui-badge-inline" data-tooltip={t('agent.tool_call_freeform_hint')}>{t('agent.tool_call_freeform')}</span>}
     {summary && <span className="agent-activity-argument">{summary}</span>}
     {active && !progress && tool.approval?.status !== 'pending_approval' && tool.call.name.startsWith('mcp__') && <McpStartupLabel toolName={tool.call.name} />}
@@ -670,21 +670,19 @@ function ToolActivityLabel({ tool, progress, active }: Pick<ToolDisclosureInput,
 function ToolActivityDisclosure({ tool, progress, active, standalone = false, processActive }: ToolDisclosureInput) {
   const waitingForApproval = tool.approval?.status === 'pending_approval'
   const executing = active && tool.status === 'running' && !tool.completedAt && !progress && !waitingForApproval
-  const shimmer = executing && tool.call.name !== 'request_user_input'
+  const shimmer = active && tool.status === 'running' && !tool.completedAt && !waitingForApproval && tool.call.name !== 'request_user_input'
   const deadline = executing ? sleepDeadline(tool) : undefined
   return (
     <ActivityDisclosure
       stateKey={`tool:${tool.call.id}`}
       phase={processActive}
-      className={`agent-activity-tool${shimmer ? ' agent-tool-running' : ''}`}
+      className={`agent-activity-tool${shimmer ? ' agent-activity-running' : ''}`}
       bodyClassName="agent-activity-tool-body"
       disabled={Boolean(progress)}
-      icon={standalone && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name)}
+      icon={standalone && tool.call.name !== 'load_expert' && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name)}
       statusIndicator={waitingForApproval
         ? <ShieldAlert size={13} />
-        : active && tool.status === 'running'
-          ? deadline !== undefined ? <SleepCountdown key={`${tool.call.id}:${deadline}`} deadline={deadline} /> : <LoaderCircle className="agent-spin" size={13} />
-          : undefined}
+        : deadline !== undefined ? <SleepCountdown key={`${tool.call.id}:${deadline}`} deadline={deadline} /> : undefined}
       label={<ToolActivityLabel tool={tool} progress={progress} active={executing} />}
       renderWhenEmpty
     >
@@ -739,17 +737,17 @@ function ModelActivityDetails({ item, run }: { item: ModelItem; run: AgentRunAct
   const { showModelRounds } = useContext(ActivityPreferences)
   const duration = activityDuration(item.model.startedAt, item.model.completedAt)
   const active = modelIsActive(run, item.model)
+  const waiting = active && !item.model.recovery
+    && !item.model.hasText && !item.model.text && !item.model.hasReasoning && !item.model.reasoning
+    && !item.model.hasToolCalls && !item.model.toolCallIds.length && !item.model.toolCallProgress?.length
   return (
-    <section className="agent-activity-model">
+    <section className={`agent-activity-model${waiting ? ' agent-activity-running' : ''}`}>
       {showModelRounds && <header>
         <span>{item.round === undefined ? 'round' : `round ${item.round}`}</span>
+        {waiting && <small>· {t('agent.process_waiting')}</small>}
         {duration && <small>· {duration}</small>}
         {item.model.recovery && active && item.model.id === run.models.at(-1)?.id && (
           <small role="status">{t(`agent.model_recovery_${item.model.recovery.reason}`, { count: item.model.recovery.attempts })}</small>
-        )}
-        {active
-          && (!item.model.recovery || item.model.id === run.models.at(-1)?.id) && (
-          <LoaderCircle className="agent-spin" size={13} />
         )}
       </header>}
       {(item.model.hasImageLimitWarnings || item.model.imageLimitWarnings?.length) && <ActivityDisclosure
@@ -763,7 +761,7 @@ function ModelActivityDetails({ item, run }: { item: ModelItem; run: AgentRunAct
           stateKey={`reasoning:${item.model.id}`}
           className="agent-activity-reasoning"
           defaultOpen={item.model.status === 'running'}
-          icon={<Brain size={13} />}
+          icon={<ReasoningIcon size={13} />}
           label={<ReasoningActivityLabel model={item.model} />}
         >
           {() => item.model.detail
@@ -788,7 +786,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   let icon: ReactNode = <Activity size={13} />
   if (recovery) icon = <RotateCcw size={13} />
   else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name)
-  else if (active?.type === 'model') icon = thinking ? <Brain size={13} /> : <Clock size={13} />
+  else if (active?.type === 'model') icon = thinking ? <ReasoningIcon size={13} /> : <Clock size={13} />
   return <details className="agent-activity-disclosure agent-activity-process" open={expanded}
     onToggle={event => { if (event.target === event.currentTarget && event.currentTarget.open !== expanded) onExpanded(event.currentTarget.open) }}>
     <summary tabIndex={-1} onMouseDown={event => event.preventDefault()}>

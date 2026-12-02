@@ -1,6 +1,6 @@
-import { Brain } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { ModelParameterPresetMode } from '@shared/types'
+import { ReasoningIcon } from '../ReasoningIcon'
 
 interface ModelParameterPresetBadgeProps {
   mode: ModelParameterPresetMode
@@ -19,7 +19,7 @@ export function ModelParameterPresetBadge({ mode, presetCount }: ModelParameterP
       data-model-status-badge
       data-tooltip={label}
     >
-      <Brain size={13} aria-hidden="true" />
+      <ReasoningIcon size={13} aria-hidden="true" />
     </span>
   )
 }

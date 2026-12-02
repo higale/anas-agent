@@ -40,7 +40,8 @@ async function verifyActivityWindow(launchApplication, { positionOnly = false } 
         const key = `tool:${index}`, position = { sequence: index, part: 1, key }
         return { type: 'entry', key, start: position, end: position, position,
           item: { type: 'tool', key, tool: { sequence: index, status: 'completed',
-            call: { id: String(index), name: 'pwsh', args: { summary: `TOOL_ROW_${index}` } },
+            call: { id: String(index), name: index === 2 ? 'load_expert' : 'pwsh',
+              args: { summary: index === 2 ? '资料阅读, 任务规划' : `TOOL_ROW_${index}` } },
             detail: { threadId, runId, kind: 'tool', id: String(index) } } } }
       }
       const group = { type: 'process', key: 'process:tool:0', start: tool(0).start, end: tool(9999).end,
@@ -112,6 +113,11 @@ async function verifyActivityWindow(launchApplication, { positionOnly = false } 
     assert.equal(await app.evaluate(() => globalThis.__activityReads), 1)
     await group.locator('summary').click()
     await expect(page.getByText('TOOL_ROW_0', { exact: true })).toBeVisible()
+    const expertSummary = page.locator('[data-activity-item="tool:2"] .agent-activity-tool > summary')
+    await expect(expertSummary).toContainText('资料阅读, 任务规划')
+    await expect(expertSummary.locator('code')).toHaveText('load_expert')
+    await expect(expertSummary.locator('.lucide-expert')).toBeVisible()
+    await page.screenshot({ path: join(__dirname, '../tmp/expert-activity-names.png') })
     assert.equal(await app.evaluate(() => globalThis.__activityReads), 2, 'Opening a group reads only that group')
     assert.equal(await app.evaluate(() => globalThis.__activityDetails), 0)
     assert.ok(await page.locator('[data-timeline-row]').count() < 150, 'Only viewport rows mount')

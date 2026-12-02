@@ -1,13 +1,15 @@
-## Anas v5.2.37
+## Anas v5.2.38
 
 ### 中文
 
-- 简化插件提供给模型的上下文：技能进入统一技能目录，工具使用工具区的实际注册名称，附加提示词仅加入原文。
-- 移除技能目录、技能快捷调用和附加提示词中的工具 ID 映射，以及插件包装标签与资源 ID 标题；保留启停、依赖检查和主／子 Agent 的作用范围。
-- 配置与工具注册名称不变。自定义技能或提示词如需指定工具，请使用工具区的实际名称；宿主不转换正文中的旧引用。
+- 加载专家活动显示本轮冻结的专家名称，主 Agent 与子 Agent 使用各自的名称；保留实际工具名 `load_expert`，并使用专家专用图标。
+- 优化推理图标，统一用于推理过程和模型推理参数标记。
+- 精简活动区运行提示：总分组保留旋转圈，内部运行项改用流光；模型轮次等待首段内容时显示“等待模型响应…”，收到正文、推理或工具调用内容后立即撤下文案和轮次流光。
+- 配置及数据库版本不变。
 
 ### English
 
-- Simplified plugin context for models: skills join the shared skill catalog, tools use their registered names in tool declarations, and additional instructions contribute only their original text.
-- Removed tool ID mappings from skill catalogs, skill shortcuts, and additional instructions, along with generated plugin wrappers and resource ID headings. Enablement, dependency checks, and main/subagent scope remain unchanged.
-- Configuration and registered tool names are unchanged. Custom skills or instructions that name a tool should use its actual registered name; the host does not convert old references in authored text.
+- Expert-loading activities show expert names frozen for the current task, using each main agent or subagent's own catalog. The actual tool name `load_expert` remains visible alongside a dedicated expert icon.
+- Refined the reasoning icon and reused it for reasoning activities and model reasoning-parameter indicators.
+- Simplified activity indicators: process groups retain a spinner while running entries use a shimmer. Model rounds show “Waiting for model response…” before the first output; the caption and round shimmer stop as soon as text, reasoning, or tool-call content arrives.
+- Configuration and database versions are unchanged.

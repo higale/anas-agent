@@ -107,7 +107,7 @@ async function verifyToolArguments(launchApplication) {
     await page.mouse.move(initialBounds.x + initialBounds.width / 2, initialBounds.y + initialBounds.height / 2)
     await page.mouse.wheel(0, -100)
     await page.evaluate(() => new Promise((resolve) => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))))
-    const model = { id: 'model', round: 1, startedAt: now, sequence: 0, status: 'running', text: '', reasoning: 'Thinking line\n'.repeat(100), toolCallIds: [] }
+    const model = { id: 'model', round: 1, startedAt: now, sequence: 0, status: 'running', text: '', reasoning: '', toolCallIds: [] }
     await send({ ...common, type: 'model_started', model })
     const runStatus = page.locator('.agent-activity-range-status')
     await expect(runStatus).toBeVisible()
@@ -123,6 +123,15 @@ async function verifyToolArguments(launchApplication) {
     await expect(roundHeader).toHaveCount(0)
     await page.locator('.agent-activity-process > summary').click()
     await expect(roundHeader).toBeVisible()
+    await expect(roundHeader).toContainText(/round 1· (等待模型响应|Waiting for model response)/)
+    await expect(panel.locator('.agent-spin')).toHaveCount(1)
+    await expect(roundHeader.locator('.agent-spin')).toHaveCount(0)
+    assert.equal(await roundHeader.evaluate(element => element.getAnimations().filter(animation => animation.animationName === 'agent-activity-shimmer').length), 1)
+    if (process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT })
+    model.reasoning = 'Thinking line\n'.repeat(100)
+    await send({ ...common, type: 'model_delta', modelId: model.id, delta: { type: 'reasoning', text: model.reasoning } })
+    await expect(roundHeader).toHaveText('round 1')
+    assert.equal(await roundHeader.evaluate(element => element.getAnimations().length), 0, 'The round stops shimmering at the first output, while the model is still running.')
     await expect(page.locator('.agent-activity-reasoning[open] pre')).toBeVisible()
     // Opening the group can leave the reader at the top of the long detail.
     if ((await position()).gap > 2) await page.getByRole('button', { name: /^(滚动到底部|Scroll to bottom)$/ }).click()
@@ -134,7 +143,8 @@ async function verifyToolArguments(launchApplication) {
     const card = page.locator('.agent-activity-tool')
     const summary = card.locator(':scope > summary')
     await expect(summary).toHaveAttribute('aria-disabled', 'true')
-    await expect(card.locator(':scope.agent-tool-running > summary')).toHaveCount(0)
+    await expect(card.locator(':scope.agent-activity-running > summary')).toHaveCount(1)
+    await expect(card.locator('.agent-spin')).toHaveCount(0)
     // Native details activation is tested in Chromium for both mouse and keyboard.
     await summary.click({ force: true })
     for (const key of ['Enter', 'Space']) {
@@ -164,8 +174,8 @@ async function verifyToolArguments(launchApplication) {
     await send({ ...common, type: 'tool_started', call, sequence: 1, startedAt: now })
     await expect(summary).not.toHaveAttribute('aria-disabled')
     await expect(card).toHaveCount(1)
-    await expect(card.locator(':scope.agent-tool-running > summary')).toHaveText('apply_patch')
-    assert.equal(await card.locator(':scope.agent-tool-running > summary').evaluate(element => element.getAnimations().filter(animation => animation.animationName === 'agent-tool-shimmer').length), 1)
+    await expect(card.locator(':scope.agent-activity-running > summary')).toHaveText('apply_patch')
+    assert.equal(await card.locator(':scope.agent-activity-running > summary').evaluate(element => element.getAnimations().filter(animation => animation.animationName === 'agent-activity-shimmer').length), 1)
     assert.equal(await card.evaluate((element) => element.open), false)
     await expect(card.locator('pre')).toHaveCount(0)
     const nextModel = { ...model, id: 'model-next', round: 2, sequence: 2 }
@@ -279,7 +289,7 @@ async function verifyToolArguments(launchApplication) {
     await expect(card.locator('.agent-activity-result')).toBeVisible()
     await expect(args.locator('pre')).toHaveText(JSON.stringify(call.args, null, 2))
     await expect(card.locator('.agent-activity-result pre')).toHaveCount(0)
-    await expect(card.locator(':scope.agent-tool-running > summary')).toHaveCount(0)
+    await expect(card.locator(':scope.agent-activity-running > summary')).toHaveCount(0)
     const result = card.locator('.agent-activity-result')
     await expect(result.getByRole('button', { name: /^(复制|Copy)$/ })).toHaveCount(0)
     await result.locator('summary').click()
@@ -312,7 +322,7 @@ async function verifyToolArguments(launchApplication) {
     await expect(countdown).toHaveText('剩余 9 秒')
     const nextBounds = await countdown.boundingBox()
     assert.ok(Math.abs(firstBounds.x - nextBounds.x) < 1, 'Countdown stays beside the text as digits change.')
-    const shimmer = sleepCard.locator(':scope.agent-tool-running > summary')
+    const shimmer = sleepCard.locator(':scope.agent-activity-running > summary')
     await expect(shimmer).toContainText('sleep')
     await expect(shimmer).toContainText('等待新回复')
     await expect(shimmer.locator('.agent-activity-summary-icon svg')).toBeVisible()
@@ -320,7 +330,7 @@ async function verifyToolArguments(launchApplication) {
     assert.equal(await countdown.evaluate(element => element.getAnimations().length), 0)
     const freezeShimmer = async () => {
       const positions = await shimmer.evaluate(element => {
-        const animation = element.getAnimations().find(animation => animation.animationName === 'agent-tool-shimmer')
+        const animation = element.getAnimations().find(animation => animation.animationName === 'agent-activity-shimmer')
         animation.pause()
         animation.currentTime = 0
         const start = globalThis.getComputedStyle(element).maskPosition
@@ -332,7 +342,7 @@ async function verifyToolArguments(launchApplication) {
     await freezeShimmer()
     await sleepCard.screenshot({ path: join(tmpdir(), 'anas-sleep-dark.png') })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    const reduced = await shimmer.evaluate(element => ({ animations: element.getAnimations().filter(animation => animation.animationName === 'agent-tool-shimmer').length,
+    const reduced = await shimmer.evaluate(element => ({ animations: element.getAnimations().filter(animation => animation.animationName === 'agent-activity-shimmer').length,
       color: globalThis.getComputedStyle(element).color, mask: globalThis.getComputedStyle(element).maskImage }))
     assert.deepEqual({ animations: reduced.animations, mask: reduced.mask }, { animations: 0, mask: 'none' })
     assert.notEqual(reduced.color, 'rgba(0, 0, 0, 0)', 'Reduced motion keeps the text readable.')
@@ -398,17 +408,15 @@ async function verifyToolArguments(launchApplication) {
     const expertCall = { id: 'expert-load', name: 'load_expert', args: { ids: ['research', 'docs'], summary: 'research, docs' } }
     const expertEvent = { ...common, call: expertCall, sequence: 8, startedAt: expertStarted }
     await send({ ...expertEvent, type: 'tool_started' })
-    await expect(processSummary).toContainText('Load expert')
+    await expect(processSummary.locator('code')).toHaveText('load_expert')
     await expect(processSummary).toContainText('research, docs')
-    await expect(processSummary).not.toContainText('load_expert')
     await processSummary.click()
     await settleScroll()
     if ((await position()).gap > 2) await page.getByRole('button', { name: /^(滚动到底部|Scroll to bottom)$/ }).click()
     const expertCard = page.locator('.agent-activity-tool').filter({ hasText: 'research, docs' })
     const expertSummary = expertCard.locator(':scope > summary')
-    await expect(expertSummary).toContainText('Load expert')
+    await expect(expertSummary.locator('code')).toHaveText('load_expert')
     await expect(expertSummary).toContainText('research, docs')
-    await expect(expertSummary).not.toContainText('load_expert')
     await send({ ...expertEvent, type: 'tool_completed', completedAt: new Date(Date.parse(expertStarted) + 30).toISOString(), output: { loaded: ['research', 'docs'] } })
     await expect(expertSummary).toContainText('research, docs')
     await expect(expertSummary).toContainText('· 30 ms')
@@ -418,15 +426,15 @@ async function verifyToolArguments(launchApplication) {
     await expect(expertCard).not.toHaveAttribute('open')
     await expertSummary.click()
     await expect(expertCard).toHaveAttribute('open')
-    await expect(expertSummary).toContainText('Load expert')
+    await expect(expertSummary.locator('code')).toHaveText('load_expert')
     await expect(expertSummary).toContainText('research, docs')
     await expect(expertSummary).toContainText('· 30 ms')
     await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'zh-CN' }))
-    await expect(expertSummary).toContainText('加载专家')
+    await expect(expertSummary.locator('code')).toHaveText('load_expert')
     await expect(expertSummary).toContainText('research, docs')
     if (process.env.ANAS_E2E_EXPERT_ACTIVITY_SCREENSHOT) await expertSummary.screenshot({ path: process.env.ANAS_E2E_EXPERT_ACTIVITY_SCREENSHOT })
     await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'en' }))
-    await expect(expertSummary).toContainText('Load expert')
+    await expect(expertSummary.locator('code')).toHaveText('load_expert')
     await processSummary.click()
     await expect(page.locator('.agent-activity-process')).not.toHaveAttribute('open')
     const finalThought = { ...model, id: 'final-thought', round: 3, sequence: 9, reasoning: 'Next step\n'.repeat(160) }
@@ -473,7 +481,7 @@ async function verifyToolArguments(launchApplication) {
     console.log('Sleep UI E2E passed: clock icon, countdown alignment, both themes and languages, completed duration.')
     console.log('Tool shimmer E2E passed: names, summaries, icons and countdown in one moving mask, reduced motion and completion cleanup.')
     console.log('Elapsed clock and reply folding passed: idle ticks do not reload data; a live reply closes its preceding process once and preserves manual reopening.')
-    console.log('Expert activity E2E passed: localized labels, visible IDs, completed duration and disclosure reopening.')
+    console.log('Expert activity E2E passed: raw tool names across languages, visible IDs, completed duration and disclosure reopening.')
   } finally {
     await app?.close()
     await rm(home, { recursive: true, force: true })

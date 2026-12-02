@@ -256,6 +256,8 @@
 
 .agent-activity-model > header {
   display: flex;
+  width: fit-content;
+  max-width: 100%;
   align-items: center;
   gap: 5px;
   color: var(--text-faint);
@@ -394,18 +396,18 @@
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .agent-tool-running > summary {
+  .agent-activity-running > :is(summary, header) {
     opacity: 1;
     color: var(--text-strong);
     mask-image: linear-gradient(100deg, rgb(0 0 0 / 55%) 40%, #000 48%, #000 52%, rgb(0 0 0 / 55%) 60%);
     mask-size: 300% 100%;
-    animation: agent-tool-shimmer 1.4s linear infinite;
+    animation: agent-activity-shimmer 1.4s linear infinite;
   }
 
-  .agent-tool-running > summary .agent-activity-argument { color: inherit; }
+  .agent-activity-running > summary .agent-activity-argument { color: inherit; }
 }
 
-@keyframes agent-tool-shimmer {
+@keyframes agent-activity-shimmer {
   from { mask-position: 100% 0; }
   to { mask-position: 0% 0; }
 }

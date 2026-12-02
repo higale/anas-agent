@@ -15,6 +15,7 @@ import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
 import { FileEditStore } from '../fileEditStore'
 import { displayTransaction } from './activityDisplayProjection'
 import { rebuildActivityDirectory } from './activityDirectoryIndex'
+import { validateNativeExecutionStorage } from './nativeStorageValidation'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'anas-native-activity-window-')), memory = new Database(':memory:')
@@ -63,6 +64,11 @@ function config(): SubagentConfig {
     index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review a file.', systemPrompt: 'Review the assigned file.',
     capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true, memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } }
   }
+}
+
+function expertConfiguration(entries: [string, string][]) {
+  const configuration = { capabilities: structuredClone(defaultCapabilities), customTools: [], codingMode: false }
+  return { ...configuration, expert: entries.map(([id, name]) => ({ id, name, description: 'Expert', configuration })) }
 }
 
 describe('run activity windows', () => {
@@ -118,7 +124,7 @@ describe('run activity windows', () => {
       expect(after.items.filter(item => item.type === 'reply')).toMatchObject([{ model: { messageId: 'saved' } }])
       const group = after.items.filter(item => item.type === 'process').at(-1)!
       const members = await reopened.activityDirectory.read({ ...input, parentId: group.key }, signal)
-      expect(members.items).toMatchObject([{ type: 'entry', item: { type: 'model', model: { id: 'streaming', hasText: false, hasReasoning: false } } }])
+      expect(members.items).toMatchObject([{ type: 'entry', item: { type: 'model', model: { id: 'streaming', hasText: false, hasReasoning: false, hasToolCalls: false } } }])
       expect(reopened.messages.activities.getDisplayDetail({ ...input, kind: 'model', id: 'message:saved' })).toMatchObject({ text: 'Saved reply', reasoning: 'Saved reasoning' })
     } finally { h.close() }
   })
@@ -272,6 +278,7 @@ describe('run activity windows', () => {
       const signal = new AbortController().signal
       const before = await database.activityDirectory.read(input, signal)
       const members = await database.activityDirectory.read({ ...input, parentId: before.items[0].key }, signal)
+      expect(members.items[0]).toMatchObject({ item: { model: { hasText: false, hasReasoning: false, hasToolCalls: true, toolCallIds: [] } } })
       const call = { id: 'accepted-call', name: 'lookup', args: { query: 'value' } }
       database.messages.observations.recordModel(run.id, { ...model, status: 'completed', messageId: 'request', toolCallIds: [call.id] })
       await putMessages(database, thread.id, [
@@ -282,15 +289,38 @@ describe('run activity windows', () => {
       const settled = await database.activityDirectory.read({ ...input, parentId: after.items[0].key }, signal)
       expect(after.items[0].key).toBe(before.items[0].key)
       expect(settled.items.map(item => item.key)).toEqual(members.items.map(item => item.key))
+      expect(settled.items[0]).toMatchObject({ item: { model: { hasToolCalls: true } } })
       expect(settled.items[1]).toMatchObject({ item: { tool: { status: 'completed', call: { id: call.id } } } })
     } finally { h.close() }
   })
 
-  it('keeps expert ID captions in live, committed and reopened activity directories', async () => {
+  it('uses the committed response when transient tool arguments are discarded', async () => {
+    const h = fixture(), { database } = h
+    try {
+      const thread = database.createThread(), run = await createRun(database, thread.id, 'discarded-draft')
+      const model = { id: 'draft-model', status: 'running' as const, text: '', reasoning: '', toolCallIds: [] }
+      database.messages.observations.recordModel(run.id, model)
+      database.activityProjection.rememberToolCallProgress({ type: 'model_tool_calls', threadId: thread.id, runId: run.id,
+        modelId: model.id, progress: [{ index: 0, name: 'lookup', characterCount: 9, complete: false }] })
+      database.messages.observations.recordModel(run.id, { ...model, status: 'completed', messageId: 'answer', text: 'No call needed' })
+      await putMessages(database, thread.id, [{ id: 'answer', value: { kind: 'assistant', content: 'No call needed', context: { runId: run.id } } }], run.id)
+      const input = { threadId: thread.id, runId: run.id, requestId: 'test' }, signal = new AbortController().signal
+      const page = await database.activityDirectory.read(input, signal)
+      expect(page.items).toMatchObject([{ type: 'reply', model: { hasText: true, hasToolCalls: false } }])
+      database.messages.observations.releaseCommitted(run.id)
+      expect((await database.activityDirectory.read(input, signal)).items).toEqual(page.items)
+    } finally { h.close() }
+  })
+
+  it.each([false, true])('keeps frozen expert captions in live, committed and reopened directories (catalog=%s)', async catalog => {
     const h = fixture(), { database } = h
     try {
       const thread = database.createThread(), run = await createRun(database, thread.id, 'expert-caption')
-      const call = { id: 'load-call', name: 'load_expert', args: { ids: ['read-files', 'plan-work', 'read-files'] } }
+      const configuration = expertConfiguration([['read-files', '资料阅读'], ['plan-work', '任务规划']])
+      if (catalog) database.runs.resolveRunConfiguration({ threadId: thread.id, runId: run.id }, configuration)
+      configuration.expert[0].name = 'Changed after freezing'
+      const call = { id: 'load-call', name: 'load_expert', args: { ids: ['read-files', 'plan-work', 'read-files', 'missing'] } }
+      const caption = catalog ? '资料阅读, 任务规划, missing' : 'read-files, plan-work, missing'
       database.messages.observations.recordTool(run.id, call, 'running')
       const input = { threadId: thread.id, runId: run.id, requestId: 'expert-caption' }, signal = new AbortController().signal
       const readTools = async (owner: NativeConversationDatabase) => {
@@ -299,16 +329,76 @@ describe('run activity windows', () => {
         const members = await Promise.all(groups.map(group => owner.activityDirectory.read({ ...input, parentId: group.key }, signal)))
         return members.flatMap(group => group.items).flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : [])
       }
-      expect(await readTools(database)).toMatchObject([{ status: 'running', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      expect(await readTools(database)).toMatchObject([{ status: 'running', call: { name: 'load_expert', args: { summary: caption } } }])
       await putMessages(database, thread.id, [
         { id: 'request', value: { kind: 'assistant', content: '', calls: [call], context: { runId: run.id } } },
         { id: 'result', value: { kind: 'tool', resultFor: call.id, content: JSON.stringify({ loaded: [{ id: 'read-files', name: 'Reader' }] }), context: { runId: run.id } } }
       ], run.id)
       database.runs.store.finish(scope(database, thread.id, run.id), 'completed')
-      expect(await readTools(database)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      expect(await readTools(database)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: caption } } }])
+      h.sql(raw => {
+        validateNativeExecutionStorage(raw)
+        expect(rebuildActivityDirectory(raw)).toBe(false)
+      })
       const reopened = h.reopen()
-      expect(await readTools(reopened)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: 'read-files, plan-work' } } }])
+      expect(await readTools(reopened)).toMatchObject([{ status: 'completed', call: { name: 'load_expert', args: { summary: caption } } }])
       expect(reopened.messages.activities.getDisplayDetail({ ...input, kind: 'tool', id: call.id })).toMatchObject({ args: call.args })
+    } finally { h.close() }
+  })
+
+  it('uses the child run expert names in its own and ancestor activity directories', async () => {
+    const h = fixture(), { database } = h
+    try {
+      const thread = database.createThread(), run = await createRun(database, thread.id, 'expert-parent')
+      database.runs.resolveRunConfiguration({ threadId: thread.id, runId: run.id }, expertConfiguration([['reader', '父任务名称']]))
+      const child = database.runs.createSubagentCall({ id: 'expert-child', ownerThreadId: thread.id, parentThreadId: thread.id, parentRunId: run.id,
+        childThreadId: 'child-thread', childRunId: 'child-run', config: config(), description: 'Review', childThread: {} })
+      const owner = { threadId: child.childThreadId, runId: child.childRunId }
+      await database.runs.enter('input', owner)
+      database.runs.resolveRunConfiguration(owner, expertConfiguration([['reader', '子任务名称']]))
+      const call = { id: 'child-load', name: 'load_expert', args: { ids: ['reader'] } }
+      database.messages.observations.recordTool(child.childRunId, call, 'running')
+      database.messages.observations.recordTool(run.id, call, 'running', child.id)
+      const inputs = [{ ...owner, requestId: 'child' }, { threadId: thread.id, runId: run.id, subagentId: child.id, requestId: 'ancestor' }]
+      const readCaptions = async (db: NativeConversationDatabase) => {
+        for (const input of inputs) {
+          const signal = new AbortController().signal
+          const page = await db.activityDirectory.read(input, signal)
+          const groups = page.items.filter(item => item.type === 'process')
+          const members = (await Promise.all(groups.map(group => db.activityDirectory.read({ ...input, parentId: group.key }, signal)))).flatMap(page => page.items)
+          expect(members).toContainEqual(expect.objectContaining({ type: 'entry', item: expect.objectContaining({ type: 'tool',
+            tool: expect.objectContaining({ call: { ...call, args: { summary: '子任务名称' } } }) }) }))
+        }
+      }
+      await readCaptions(database)
+      await putMessages(database, owner.threadId, [
+        { id: 'child-request', value: { kind: 'assistant', content: '', calls: [call], context: { runId: owner.runId } } },
+        { id: 'child-result', value: { kind: 'tool', resultFor: call.id, content: 'Loaded', context: { runId: owner.runId } } }
+      ], owner.runId)
+      database.runs.store.finish(scope(database, owner.threadId, owner.runId), 'completed')
+      await readCaptions(database)
+      h.sql(raw => { validateNativeExecutionStorage(raw); expect(rebuildActivityDirectory(raw)).toBe(false) })
+      await readCaptions(h.reopen())
+    } finally { h.close() }
+  })
+
+  it('resolves all requested expert names before the ID-only display header is truncated', async () => {
+    const h = fixture(), { database } = h
+    try {
+      const thread = database.createThread(), run = await createRun(database, thread.id, 'long-expert-ids')
+      const entries: [string, string][] = Array.from({ length: 6 }, (_, index) => [`expert-${index}-${'x'.repeat(48)}`, `专家${index}`])
+      database.runs.resolveRunConfiguration({ threadId: thread.id, runId: run.id }, expertConfiguration(entries))
+      const call = { id: 'load-long-ids', name: 'load_expert', args: { ids: entries.map(([id]) => id) } }
+      await putMessages(database, thread.id, [
+        { id: 'long-request', value: { kind: 'assistant', content: '', calls: [call], context: { runId: run.id } } },
+        { id: 'long-result', value: { kind: 'tool', resultFor: call.id, content: 'Loaded', context: { runId: run.id } } }
+      ], run.id)
+      const input = { threadId: thread.id, runId: run.id, requestId: 'long-ids' }, signal = new AbortController().signal
+      const page = await database.activityDirectory.read(input, signal)
+      const groups = page.items.filter(item => item.type === 'process')
+      const members = (await Promise.all(groups.map(group => database.activityDirectory.read({ ...input, parentId: group.key }, signal)))).flatMap(page => page.items)
+      expect(members).toContainEqual(expect.objectContaining({ type: 'entry', item: expect.objectContaining({ type: 'tool',
+        tool: expect.objectContaining({ call: { ...call, args: { summary: entries.map(([, name]) => name).join(', ') } } }) }) }))
     } finally { h.close() }
   })
 

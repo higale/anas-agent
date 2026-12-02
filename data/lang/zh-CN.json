@@ -1267,7 +1267,6 @@
     "process_tools": "进行了工具调用",
     "process_waiting": "等待模型响应…",
     "tool_call": "工具调用",
-    "load_expert": "加载专家",
     "tool_call_freeform": "Freeform",
     "tool_call_freeform_hint": "直接传入补丁文本，未使用 JSON 参数。",
     "sleep_remaining": "剩余 {{seconds}} 秒",
