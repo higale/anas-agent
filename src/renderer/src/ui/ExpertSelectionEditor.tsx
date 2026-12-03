@@ -9,8 +9,8 @@ export function ExpertSelectionEditor({ entries, value, subagent, disabled, onCh
 }) {
   const { t } = useTranslation()
   const selection = expertSelection(value)
-  const known = new Set(entries.map(item => item.id))
-  const choices = [...entries, ...selection.ids.filter(id => !known.has(id)).map(id => ({ id, name: id, description: '', enabled: false }))]
+  const known = new Set(entries.map(item => item.key!))
+  const choices = [...entries.map(item => ({ ...item, id: item.key! })), ...selection.ids.filter(id => !known.has(id)).map(id => ({ id, name: t('capabilities.deleted'), description: '', enabled: false }))]
   const selected = choices.filter(item => expertSelected(selection, item.id))
   return <CapabilitySection label={t('expert.title')} total={choices.length} selected={selected.length} mode={selection.mode} disabled={disabled}
     onChange={mode => onChange({ ...selection, mode })} onSelectionChange={checked => onChange({ mode: 'custom', ids: checked ? choices.map(item => item.id) : [] })}>

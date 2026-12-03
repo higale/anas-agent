@@ -1,22 +1,17 @@
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { ProjectOperationFailure } from '@shared/projectOperation'
 import { samePath } from './pathContainment'
-import { randomBytes } from 'node:crypto'
+import { newResourceKey } from './resourceRegistration'
 import { normalizeResourceDirectories, type ResourceDirectory } from '@shared/resourceIdentity'
+import { discoverResourceDirectories } from './resourceSourceDiscovery'
 
-export function newResourceDirectoryId(existing: readonly { id: string }[] = []): string {
-  let id: string
-  do { id = randomBytes(6).toString('hex') } while (existing.some(item => item.id.toLowerCase() === id))
-  return id
-}
-
-export function createResourceDirectories(paths: readonly string[], kind: 'skills' | 'tools'): ResourceDirectory[] {
+export async function createResourceDirectories(paths: readonly string[], kind: 'skills' | 'tools'): Promise<ResourceDirectory[]> {
   const result: ResourceDirectory[] = []
   for (const path of paths) {
     const normalized = resolve(path)
-    if (!result.some(item => samePath(item.path, normalized))) result.push({ id: newResourceDirectoryId(result), name: resourceDirectoryName(normalized, kind), path: normalized })
+    if (!result.some(item => samePath(item.path, normalized))) result.push({ id: newResourceKey(result.map(item => ({ key: item.id }))), name: resourceDirectoryName(normalized, kind), path: normalized })
   }
-  return result
+  return discoverResourceDirectories(result, kind === 'skills' ? 'skill' : 'tool')
 }
 
 export function resourceDirectoryName(path: string, kind: 'skills' | 'tools'): string {

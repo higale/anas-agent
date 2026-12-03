@@ -547,7 +547,6 @@ export interface AgentApi {
     update(threadId: string, input: AgentThreadUpdate): Promise<AgentThread>
     setAccessMode(threadId: string, accessMode: AgentAccessMode): Promise<AgentThread>
     delete(threadId: string): Promise<void>
-    cleanup(): Promise<AgentThreadCleanupResult>
   }
   queuedInputs: {
     list(): Promise<AgentQueuedInput[]>
@@ -557,7 +556,6 @@ export interface AgentApi {
     retry(threadId: string, queuedInputId: string): Promise<AgentQueuedInput>
   }
   maintenance: {
-    compactDatabase(): Promise<void>
     getStorageUsage(): Promise<AgentStorageUsageSnapshot>
   }
   runs: {

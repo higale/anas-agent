@@ -1,4 +1,4 @@
-import { directoryReference } from '../../test/resourceFixtures'
+import { directoryReference, fixtureKey } from '../../test/resourceFixtures'
 import { mockPreferenceReader } from '../../test/preferenceFixture'
 import { createConversationInstance } from './conversationInstance'
 import type { RunObserver } from '../../runtime/runExecution'
@@ -22,14 +22,14 @@ import { beforeAll, afterAll, afterEach, beforeEach, describe, expect, it, vi } 
 import type { AgentThread } from '@shared/agentTypes'
 import type { AppConfigSnapshot, Project } from '@shared/types'
 import { resolveProviderModelConfig } from '@shared/modelConfig'
-import { defaultCapabilities, capabilityFeatures } from '@shared/agentCapabilities'
-import { config, thread, defaultWorkspaceProject, previewProvider, previewConfig } from '../../test/agentConfigurationFixture'
+import { defaultCapabilities, capabilityFeatures, serializeRunConfiguration, parseRunConfiguration } from '@shared/agentCapabilities'
+import { seedBuiltinAgentRegistration, config, thread, defaultWorkspaceProject, previewProvider, previewConfig } from '../../test/agentConfigurationFixture'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
 import { FileEditStore } from '../fileEditStore'
 import { ManagedCallService } from './managedCallService'
 import { captureAgentSystemPrompt, captureAgentModelRequest } from './conversationPreview'
-import { prepareAgentSystemPrompt, shouldIncludeCommandShell } from './agentRuntimeResources'
+import { prepareAgentRuntimeResources, prepareAgentSystemPrompt, shouldIncludeCommandShell } from './agentRuntimeResources'
 import { buildSubagentSystemPrompt } from './subagentPrompt'
 
 const testPaths = vi.hoisted(() => ({ root: '' }))
@@ -41,12 +41,15 @@ vi.mock('../config/dataDir', async importOriginal => ({ ...await importOriginal<
   getDataDir: () => testPaths.root, getConfigFile: (name: string) => join(testPaths.root, 'config', name),
   getSkillsDir: () => join(testPaths.root, 'skills'), getSystemSkillsDir: () => resolve('data/skills'),
   getSkillExamplesDir: () => join(testPaths.root, 'examples/skills') }))
-vi.mock('../projectStore', () => ({ getProject: projectStoreMocks.getProject }))
+vi.mock('../projectStore', () => ({ getProject: projectStoreMocks.getProject, registerProjectResources: async (id: string, kind: 'skill' | 'tool') => {
+  const project = await projectStoreMocks.getProject(id)
+  return project?.[kind === 'skill' ? 'skillDirectories' : 'toolDirectories'] ?? []
+} }))
 vi.mock('../config/appConfig', async importOriginal => ({ ...await importOriginal<typeof import('../config/appConfig')>(), getAppConfigSnapshot: appConfigMocks.getAppConfigSnapshot }))
 vi.mock('./conversationMemory', async importOriginal => ({ ...await importOriginal<typeof import('./conversationMemory')>(), buildMemoryRulesPrompt: memoryStoreMocks.buildMemoryRulesPrompt }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: languageStoreMocks.resolveConfiguredLanguage }))
 vi.mock('../toolsStore', async importOriginal => ({ ...await importOriginal<typeof import('../toolsStore')>(), listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })) }))
-beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-agent-resources-')); await (await import('../subagentPackages')).initializeSubagentPackages() })
+beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-agent-resources-')); await seedBuiltinAgentRegistration(testPaths.root); await (await import('../subagentPackages')).initializeSubagentPackages() })
 afterAll(async () => { await rm(testPaths.root, { recursive: true, force: true }) })
 const memories: Database.Database[] = []
 const serverMcpTool = { type: 'mcp', server_protocol: 'sse', server_label: 'fixture-mcp',
@@ -245,6 +248,27 @@ describe('general-purpose subagent context', () => {
 })
 
 describe('captureAgentSystemPrompt', () => {
+  it('freezes discovered project skill keys and locations without changing the preview draft', async () => {
+    const directory = join(testPaths.root, 'frozen-project-skills')
+    await mkdir(join(directory, 'frozen-guide'), { recursive: true })
+    const file = join(directory, 'frozen-guide/SKILL.md')
+    await writeFile(file, '---\nname: frozen-guide\ndescription: Frozen project guide\n---\nRead this guide.')
+    const project = { ...defaultWorkspaceProject(), sourceFolders: [testPaths.root], skillDirectories: [directoryReference(directory)] }
+    const before = structuredClone(project)
+    const database = openDatabase(), resolved = vi.fn()
+    const options = { persistent: false, prepareWorkspace: false, project, requestSubagentApproval: async () => { throw new Error('Unexpected approval') } }
+    try {
+      const first = await prepareAgentRuntimeResources(thread(project.id), database.resources, previewConfig(), { onConfigurationResolved: resolved }, options)
+      const frozen = parseRunConfiguration(serializeRunConfiguration(resolved.mock.lastCall![0]))
+      expect(frozen.projectSkillSources?.[0].entries).toEqual([expect.objectContaining({ relativePath: 'frozen-guide', key: expect.stringMatching(/^[a-f0-9]{12}$/) })])
+      expect(first.requestSystemPrompt(first.initialModel).text).toContain(file)
+      expect(project).toEqual(before)
+      project.skillDirectories = []
+      const resumed = await prepareAgentRuntimeResources(thread(project.id), database.resources, previewConfig(), { configuration: frozen }, options)
+      expect(resumed.requestSystemPrompt(resumed.initialModel).text).toContain(file)
+      expect(resumed.runConfiguration).toEqual(frozen)
+    } finally { database.close() }
+  })
   it('assembles the unsaved project prompt and folders without reading the saved project', async () => {
     const project = defaultWorkspaceProject()
 
@@ -576,12 +600,12 @@ describe('native model request preview', () => {
       snapshot.customTools = ['second', 'first', 'hidden'].map((id) => toolPackageFixture({ ...customToolDefaults, id, name: `submit_${id}`, description: 'Submit data.', command: 'python /preview-only.py {{args}}', inputSchema: { type: 'object', properties: {} } }))
       vi.mocked(toolsStore.listToolSnapshot).mockResolvedValue({ roots: [], tools: snapshot.customTools })
       snapshot.mcpServers = ['beta', 'alpha'].map((id, index) => ({
-        id, index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', url: '', httpHeaders: {}
+        id, key: fixtureKey(id), index, name: id, enabled: true, type: 'stdio', command: 'unused', args: [], env: {}, workingDir: '', url: '', httpHeaders: {}
       }))
       projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
         capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'off' as const, ids: [] }, planning: true,
           toolMode: 'selected', tools: ['http_request', 'run_shell', 'read_file'], customTools: selectedTools(['first', 'second']),
-          mcp: { defaultMode: 'all', servers: [{ id: 'alpha', mode: 'selected', tools: ['mcp_alpha_only'] }] } } })
+          mcp: { defaultMode: 'all', servers: [{ id: fixtureKey('alpha'), mode: 'selected', tools: ['mcp_alpha_only'] }] } } })
       const names = ['mcp_alpha_only', 'mcp_alpha_hidden', 'mcp_beta_second', 'mcp_beta_first']
       vi.spyOn(mcpRuntimeService, 'getCachedMcpRuntime').mockResolvedValue({
         tools: names.map(name => defineContentTool({ name, description: name, inputSchema: z.object({}), execute: async () => 'ok' })),
@@ -671,10 +695,10 @@ describe('native model request preview', () => {
     { mode: 'default' as const, ids: [], expected: ['general-purpose', 'researcher'] }
   ])('advertises only project-selected subagents ($mode, names $names)', async ({ mode, ids, expected }) => {
     const snapshot = previewConfig()
-    snapshot.subagents = [snapshot.subagents[0], { ...snapshot.subagents[0], id: 'researcher', name: 'researcher', description: 'Research only' },
-      { ...snapshot.subagents[0], id: 'disabled-agent', name: 'disabled-agent', enabled: false }]
+    snapshot.subagents = [snapshot.subagents[0], { ...snapshot.subagents[0], id: 'researcher', key: fixtureKey('researcher'), name: 'researcher', description: 'Research only' },
+      { ...snapshot.subagents[0], id: 'disabled-agent', key: fixtureKey('disabled-agent'), name: 'disabled-agent', enabled: false }]
     projectStoreMocks.getProject.mockResolvedValue({ ...defaultWorkspaceProject(),
-      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, ids } } })
+      capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode, ids: ids.map(fixtureKey) } } })
     const database = openDatabase()
     try {
       const owner = configuredThread(database, { title: 'Selected agents' })

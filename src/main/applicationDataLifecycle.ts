@@ -1,19 +1,25 @@
+import { hasApplicationDataWork, withApplicationDataMutation } from './applicationDataSnapshot'
+import { applicationDataBusyMessage } from '../shared/applicationData'
+
 type ApplicationDataLifecycleState = 'open' | 'transitioning'
 
 const activeOperations = new Set<Promise<unknown>>()
 let state: ApplicationDataLifecycleState = 'open'
 
+export function assertApplicationDataIdle(): void {
+  if (state !== 'open' || activeOperations.size > 0 || hasApplicationDataWork()) throw new Error(applicationDataBusyMessage)
+}
+
 export function runApplicationDataOperation<T>(
-  operation: () => T | Promise<T>,
-  options: { snapshot?: boolean } = {}
+  operation: () => T | Promise<T>
 ): Promise<T> {
   if (state !== 'open') {
-    return Promise.reject(new Error('Application data is unavailable while it is being restored.'))
+    return Promise.reject(new Error('Application data is unavailable during backup, restore or cleanup.'))
   }
 
   let result: Promise<T>
   try {
-    result = options.snapshot ? Promise.resolve(operation()) : withApplicationDataMutation(operation)
+    result = withApplicationDataMutation(operation)
   } catch (error) {
     result = Promise.reject(error)
   }
@@ -37,4 +43,3 @@ export function finishApplicationDataTransition(): void {
   }
   state = 'open'
 }
-import { withApplicationDataMutation } from './applicationDataSnapshot'

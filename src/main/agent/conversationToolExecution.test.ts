@@ -98,9 +98,9 @@ async function fileApprovalFixture() {
 
 async function shellFixture(commands = ['rg -n needle .']) {
   const h = await fixture()
-  let mode: AgentAccessMode = 'strict_approval', target = '/project/original', supported = true, skillScript: NonNullable<ShellAuthorizationReceipt['plan']>['skillScript']
+  let mode: AgentAccessMode = 'strict_approval', target = '/project/original', supported = true
   const inspect = vi.fn(async (args: Readonly<Record<string, unknown>>): Promise<ShellAuthorizationReceipt['plan']> => supported && args.command !== 'unknown command'
-    ? { workingDir: '/project', executable: '/shell', paths: [target], ...(skillScript ? { skillScript } : {}) } : undefined)
+    ? { workingDir: '/project', executable: '/shell', paths: [target] } : undefined)
   const execute = vi.fn(async (args: Record<string, unknown>) => {
     await new Promise<void>(resolve => setImmediate(resolve))
     await verifyCurrentShellAuthorization()
@@ -110,7 +110,7 @@ async function shellFixture(commands = ['rg -n needle .']) {
   h.options.definitions = [tool]; h.options.accessMode = () => mode
   h.options.shell = { toolName: 'shell', analyzer: { inspect, requiresApproval: vi.fn() }, accessMode: h.options.accessMode }
   const calls = commands.map((command, index) => call(`shell-${index}`, 'shell', { command, working_dir: '.' }))
-  return { ...h, tool, calls, execute, inspect, skill: (value: NonNullable<ShellAuthorizationReceipt['plan']>['skillScript']) => { skillScript = value },
+  return { ...h, tool, calls, execute, inspect,
     mode: (value: AgentAccessMode) => { mode = value }, target: (value: string) => { target = value }, supported: (value: boolean) => { supported = value } }
 }
 
@@ -182,15 +182,6 @@ describe('native capability dispatch and durable effects', () => {
     expect(store.readHistory('thread')!.messages.find(message => message.id === 'model')?.value.calls?.[0].args)
       .toEqual({ command: 'Get-Date', keep_processes: true })
     expect(shellRunner).not.toHaveBeenCalled()
-  })
-
-  it('reads historical Skill grants but rejects them at delayed dispatch after reopening', async () => {
-    const h = await shellFixture(['python scripts/query.py --month 2026-09'])
-    const binding = { skillId: 'user:query', root: '/skills/query', script: '/skills/query/scripts/query.py', executor: '/python' }
-    h.skill(binding); await h.begin(h.calls)
-    const store = reopen(h)
-    expect(store.load('thread')!.calls[0].authorization?.shell).toMatchObject({ humanApproved: false, plan: { skillScript: binding } })
-    await expect(dispatchSavedCalls(h, store, [h.tool])).rejects.toThrow('targets changed')
   })
 
   it('reopens original Shell commands and separate read bindings before delayed runner verification', async () => {

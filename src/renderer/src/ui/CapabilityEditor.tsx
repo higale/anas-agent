@@ -36,7 +36,7 @@ interface Props {
   value: AgentCapabilities
   skills?: SkillSnapshot
   mcpStatus?: McpToolStatus
-  mcpServers?: readonly Pick<McpServerConfigDetail, 'id' | 'name' | 'enabled'>[]
+  mcpServers?: readonly Pick<McpServerConfigDetail, 'id' | 'key' | 'name' | 'enabled'>[]
   runtimeToolStatus?: RuntimeToolStatus
   subagents?: SubagentSelectionProps['definitions']
   subagent?: boolean
@@ -76,11 +76,8 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
   const skillSelectionPending = Boolean(skillDirectories && !skills)
   const { plugins, error: pluginsError } = usePlugins()
   const ordinaryTools = builtinToolCatalog.filter((tool) => tool.feature !== 'backgroundTools')
-  const servers = new Map(mcpServers.map((server) => [server.id, server]))
+  const servers = new Map(mcpServers.map((server) => [server.key!, { ...server, callId: server.id, id: server.key! }]))
   const runtimeServers = new Map(mcpStatus?.servers.map((server) => [server.id, server]))
-  for (const server of runtimeServers.values()) {
-    if (!servers.has(server.id)) servers.set(server.id, { id: server.id, name: server.name, enabled: true })
-  }
   const configuredIds = new Set(servers.keys())
   const value = removeEmptyMissingMcpSelections(normalizeCapabilityChoices(storedValue), configuredIds)
   function onChange(next: AgentCapabilities): void {
@@ -88,10 +85,10 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
     onValueChange(removeEmptyMissingMcpSelections(normalizeCapabilityChoices(next), configuredIds))
   }
   for (const server of value.mcp.servers) {
-    if (!servers.has(server.id)) servers.set(server.id, { id: server.id, name: server.id, enabled: false })
+    if (!servers.has(server.id)) servers.set(server.id, { id: server.id, callId: '', name: t('capabilities.deleted'), enabled: false })
   }
   const mcpGroups = [...servers.values()].map((server) => {
-    const runtime = runtimeServers.get(server.id)
+    const runtime = runtimeServers.get(server.callId)
     const inactiveReason = !configuredIds.has(server.id) ? t('capabilities.deleted')
       : !server.enabled ? t('capabilities.globally_disabled')
         : runtime?.lastError || (!runtime?.toolNames.some(name => !runtime.disabledTools?.includes(name)) ? t('capabilities.mcp_not_ready') : undefined)
@@ -138,7 +135,7 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
   const skillRootIds = new Set(skills?.roots.map((root) => root.id))
   const missingSkills = [
     ...visibleSkills.filter((skill) => !skillRootIds.has(skill.rootId)).map((skill) => ({ ...skill, unavailable: true })),
-    ...value.skills.entries.filter((entry) => !isPluginSkillId(entry.id) && !skills?.skills.some((skill) => skill.id === entry.id)).map((entry) => ({ id: entry.id, description: entry.id, unavailable: true, missing: Boolean(skills) }))
+    ...value.skills.entries.filter((entry) => !isPluginSkillId(entry.id) && !skills?.skills.some((skill) => skill.id === entry.id)).map((entry) => ({ id: entry.id, description: '', unavailable: true, missing: Boolean(skills) }))
   ]
   const projectSkillsSelected = subagent && (value.skills.mode === 'default' || (value.skills.mode === 'custom' && value.skills.project))
   const skillIds = new Set([...visibleSkills, ...missingSkills].map(skill => skill.id))

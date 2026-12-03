@@ -373,6 +373,7 @@ it('executes separate native conversations concurrently while rejecting a duplic
   })
   try {
     const first = await submissions[0].pending, second = await submissions[1].pending
+    expect(coordinator.hasLiveWork()).toBe(true)
     expect(entered.sort()).toEqual(submissions.map(item => item.input.threadId).sort())
     await expect(submissions[0].runtime.submitRunWithAttachments({ ...submissions[0].input, runId: randomUUID(), submissionId: randomUUID() }, submissions[0].create)).rejects.toThrow()
     release[1]()
@@ -386,6 +387,7 @@ it('executes separate native conversations concurrently while rejecting a duplic
     expect((await coordinator.getSnapshot(submissions[1].input.threadId)).messages.at(-1)?.content).toEqual([{ type: 'text', text: 'Answer 1' }])
     release[0]()
     expect((await first.handle!.completed).status).toBe('completed'); await first.handle!.drained
+    await vi.waitFor(() => expect(coordinator.hasLiveWork()).toBe(false))
     expect((await coordinator.getSnapshot(submissions[0].input.threadId)).messages.at(-1)?.content).toEqual([{ type: 'text', text: 'Answer 0' }])
     expect(storage.listThreads()).toHaveLength(2)
   } finally { releaseDisposal(); for (const finish of release) finish() }
@@ -411,7 +413,7 @@ it('cleans idle native owners and hidden children while retaining pinned, active
   const parent = database.runs.store.load(owner.id)!
   const child = database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: owner.id, parentThreadId: owner.id, parentRunId: parent.runId,
     childThreadId: randomUUID(), childRunId: randomUUID(), childThread: {}, description: 'Hidden child',
-    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
   const childOwner = { threadId: child.childThreadId, runId: child.childRunId }
   database.runs.requestCancellation(childOwner); database.runs.completeCancellation(childOwner)
   database.runs.reconcileSubagent(child.id, owner.id)

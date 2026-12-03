@@ -1,7 +1,7 @@
 import type { PackageFilePreview } from './packageFiles'
 import type { HelpDocumentId } from './helpDocuments'
 import type { ProjectOperationResult } from './projectOperation'
-import type { AgentAccessMode, AgentApi } from './agentTypes'
+import type { AgentAccessMode, AgentApi, AgentThreadCleanupResult } from './agentTypes'
 import type { AgentCapabilities } from './agentCapabilities'
 import type { ExpertSelection, ExpertSkillSource } from './expert'
 import type { ProjectIconColor, ProjectIconName } from './projectAppearance'
@@ -72,7 +72,7 @@ export interface ProjectCreateRequest extends ProjectModelSelection {
   capabilities: AgentCapabilities
 }
 
-export type ProjectUpdateRequest = ProjectCreateRequest
+export type ProjectUpdateRequest = ProjectCreateRequest & { expected?: Project }
 
 export interface ProjectStateUpdate {
   pinned?: boolean
@@ -216,8 +216,11 @@ export interface SubagentDefaults {
 }
 
 export interface SubagentConfig extends ProjectModelSelection {
+  key?: string
+  packageSkillSource?: import('./resourceIdentity').ResourceDirectory
+  packageToolSource?: import('./resourceIdentity').ResourceDirectory
   expert?: ExpertSelection
-  /** Public package ID, used in calls and configuration references. */
+  /** Public invocation ID; persisted selections use key. */
   id: string
   directory?: string
   index: number
@@ -232,6 +235,7 @@ export interface SubagentConfig extends ProjectModelSelection {
 }
 
 export interface SubagentConfigSave extends ProjectModelSelection {
+  key?: string
   expert?: ExpertSelection
   id: string
   originalId?: string
@@ -244,6 +248,7 @@ export interface SubagentConfigSave extends ProjectModelSelection {
 }
 
 export interface McpServerConfigDetail {
+  key?: string
   index: number
   name: string
   enabled: boolean
@@ -343,6 +348,7 @@ export interface InputHistorySnapshot {
 }
 
 export interface DataBackupResult {
+  warnings?: string[]
   path: string
   backupDir: string
   fileCount: number
@@ -371,10 +377,10 @@ export type DataCleanupTarget =
   | 'developer_http_trace'
   | 'unknown_files'
 
-export type DataCleanupRequest = Partial<Record<DataCleanupTarget, boolean>> & { unknown_file_paths?: string[] }
+export type DataCleanupRequest = Partial<Record<DataCleanupTarget | 'agent_unpinned_threads' | 'memories', boolean>> & { unknown_file_paths?: string[] }
 
 export interface DataCleanupResultItem {
-  target: DataCleanupTarget
+  target: DataCleanupTarget | 'agent_unpinned_threads' | 'memories'
   path?: string
   ok: boolean
   skipped?: boolean
@@ -383,6 +389,8 @@ export interface DataCleanupResultItem {
 
 export interface DataCleanupResult {
   items: DataCleanupResultItem[]
+  threads?: AgentThreadCleanupResult
+  warnings?: string[]
 }
 
 export interface AppDataStorageUsageSnapshot {
@@ -643,6 +651,8 @@ export type SkillRootKind = 'system' | 'user' | 'project' | 'external' | 'plugin
 
 export interface SkillRootSummary {
   id: string
+  entries?: import('./resourceTree').ResourceEntry[]
+  packageOwned?: boolean
   kind: SkillRootKind
   name: string
   path: string
@@ -655,6 +665,7 @@ export interface SkillRootSummary {
 
 export interface SkillSummary {
   id: string
+  packageOwned?: boolean
   rootId: string
   name: string
   description: string
@@ -803,7 +814,7 @@ export interface GaleApi {
     addProviderModels(models: ProviderModelConfigSave[]): Promise<AppConfigSnapshot>
     deleteProviderModel(providerId: string, modelConfigId: string): Promise<AppConfigSnapshot>
     moveProviderModel(providerId: string, modelConfigId: string, direction: -1 | 1): Promise<AppConfigSnapshot>
-    saveCustomTool(tool: import('./customTools').CustomToolSave): Promise<void>
+    saveCustomTool(tool: import('./customTools').CustomToolSave): Promise<string>
     deleteCustomTool(id: string, expected: Pick<import('./toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void>
     moveCustomTool(id: string, direction: -1 | 1): Promise<void>
     listSubagentRoots(): Promise<import('./subagentPackages').SubagentRootSummary[]>

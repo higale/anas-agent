@@ -11,7 +11,6 @@ import {
   type AgentRun,
   type AgentRuntimeEvent,
   type AgentThread,
-  type AgentThreadCleanupResult,
   type AgentThreadSnapshot,
   type AgentWorkspaceState
 } from '@shared/agentTypes'
@@ -782,25 +781,6 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     if (activeThreadId === threadId) startNewThread()
   }, [activeThreadId, queuedMessages, startNewThread])
 
-  const cleanupThreads = useCallback(async (): Promise<AgentThreadCleanupResult> => {
-    const result = await window.gale.agent.threads.cleanup()
-    const deleted = new Set(result.deletedThreadIds)
-    if (deleted.size === 0) return result
-    threadProjectionRevisionRef.current += 1
-    for (const threadId of deleted) snapshotReadinessRef.current.forget(threadId)
-    for (const threadId of deleted) queuedMessages.forgetThread(threadId)
-    setThreads((current) => current.filter((thread) => !deleted.has(thread.id)))
-    setSnapshots((current) => Object.fromEntries(
-      Object.entries(current).filter(([threadId]) => !deleted.has(threadId))
-    ))
-    setRuns((current) => Object.fromEntries(
-      Object.entries(current).filter(([threadId]) => !deleted.has(threadId))
-    ))
-    setErrors((current) => forgetThreadErrors(current, deleted))
-    if (activeThreadId && deleted.has(activeThreadId)) startNewThread()
-    return result
-  }, [activeThreadId, queuedMessages, startNewThread])
-
   const truncateFromMessage = useCallback(async (
     threadId: string,
     messageId: string
@@ -930,7 +910,6 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     activeThreadId,
     cancel,
     compressContext,
-    cleanupThreads,
     deleteThread,
     draftProjectId,
     loadingThreads,
@@ -969,7 +948,6 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     activeThreadId,
     cancel,
     compressContext,
-    cleanupThreads,
     deleteThread,
     draftProjectId,
     loadingThreads,

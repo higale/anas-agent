@@ -1,32 +1,30 @@
 import { executionResetEntries, projectResetEntries, rename, writeRestoreJournal, rollbackRestore, swapRestoredData, recoverInterruptedDataRestoreExcept, enqueueDataReplacement, type RestoreJournal } from './dataReplacement'
 export { replaceProjectData } from './dataReplacement'
-import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
+import { constants, createReadStream, createWriteStream, type ReadStream } from 'node:fs'
 import type { Readable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
 import { inspectZipForExport } from './zipArchive'
 import { app } from 'electron'
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { isProjectStorageEntry } from './projectStorageEntries'
 import { hostname } from 'node:os'
-import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { ZipFile } from 'yazl'
 import type { DataBackupResult, DataRestoreResult } from '@shared/types'
-import { configDirName, configFileNames, getDataDir, getProgramName, getProjectStoreFile, getProjectsDir, getProjectDir } from './config/dataDir'
+import { configDirName, configFileNames, getDataDir, getTempDir, getProgramName, getProjectStoreFile, getProjectsDir, getProjectDir } from './config/dataDir'
 import { readRawConfig } from './config/rawAppConfig'
 import { normalizeAppProfile } from './config/profileConfig'
-import { snapshotAgentStorage } from './agent/agentDatabaseBackup'
 import {
   backupArchiveLimits, backupManifest, backupManifestFileName, extractBackupArchive,
   shouldSkipBackupRelativePath
 } from './backupArchive'
 import { validateRestoredDataDirectory } from './dataRestoreValidation'
-import { upgradeStagedConversationStorage } from './migrations'
 import { runtimeLog } from './runtimeLogger'
 import { withApplicationDataSnapshot } from './applicationDataSnapshot'
 import { createPreservationDirectory } from './recoveryData'
 import { readProjectStoreFile } from './projectStore'
 import type { RecoveryResetTarget } from '@shared/recovery'
+import { withInactiveApplicationData, type DataOperationLifecycle } from './dataOperationLifecycle'
 
 const requiredRestoreFiles = new Set(configFileNames.filter(file => file !== 'experts.json').map((fileName) => `${configDirName}/${fileName}`))
 const windowsReservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
@@ -83,10 +81,6 @@ function ensureZipExtension(path: string): string {
   return path.toLowerCase().endsWith('.zip') ? path : `${path}.zip`
 }
 
-function shouldSkipRelativePath(relPath: string): boolean {
-  return shouldSkipBackupRelativePath(relPath)
-}
-
 function isInsideDirectory(parent: string, child: string): boolean {
   const parentPath = resolve(parent)
   const childPath = resolve(child)
@@ -100,23 +94,19 @@ async function regularBackupFile(absPath: string, relPath: string): Promise<Back
   return { absPath, relPath, size, mode, mtime }
 }
 
-async function collectFiles(root: string, excludePath: string, current = root, includedConversations: ReadonlySet<string> = new Set()): Promise<BackupSourceEntry[]> {
+async function collectFiles(root: string, excludePath: string, current = root): Promise<BackupSourceEntry[]> {
   const entries = await readdir(current, { withFileTypes: true })
   const files: BackupSourceEntry[] = []
   for (const entry of entries) {
     const absPath = join(current, entry.name)
     if (resolve(absPath).toLowerCase() === excludePath.toLowerCase()) continue
     const relPath = relative(root, absPath)
-    if (!relPath || shouldSkipRelativePath(relPath)) continue
+    if (!relPath || shouldSkipBackupRelativePath(relPath)) continue
     const normalizedRelPath = relPath.split(sep).join('/')
     if (normalizedRelPath === backupManifestFileName) continue
-    if (/^db\/(?:catalog|memory)\.sqlite(?:-(?:wal|shm|journal))?$/i.test(normalizedRelPath)
-      || /^db\/projects\/[^/]+\/conversations\/[^/]+\/conversation\.sqlite(?:-(?:wal|shm|journal))?$/i.test(normalizedRelPath)) continue
-    const [directory, collection, , conversations, ownerId] = normalizedRelPath.split('/')
-    if (directory.toLowerCase() === 'db' && collection?.toLowerCase() === 'projects' && conversations === 'conversations' && ownerId && !includedConversations.has(ownerId)) continue
     if (entry.isDirectory()) {
       files.push({ absPath, relPath: normalizedRelPath, size: 0, kind: 'directory' })
-      files.push(...await collectFiles(root, excludePath, absPath, includedConversations))
+      files.push(...await collectFiles(root, excludePath, absPath))
     } else if (entry.isSymbolicLink()) {
       // Store self-contained links without traversing them or copying external
       // resources. Resolve chains so restored links do not depend on aliases.
@@ -168,8 +158,11 @@ async function writeBackupArchive(path: string, files: BackupSourceEntry[], stor
   }
 }
 
-export async function createDataBackupZip(targetPath: string): Promise<DataBackupResult> {
-  return withApplicationDataSnapshot(() => createDataBackupSnapshot(targetPath))
+/** A caller without a lifecycle must already have stopped all data writers. */
+export async function createDataBackupZip(targetPath: string, lifecycle?: DataRestoreLifecycle): Promise<DataBackupResult> {
+  lifecycle?.assertIdle?.()
+  return enqueueDataReplacement(() => withInactiveApplicationData(lifecycle,
+    () => withApplicationDataSnapshot(() => createDataBackupArchive(targetPath))))
 }
 
 async function removeBackupTemporaryDirectory(path: string): Promise<void> {
@@ -178,47 +171,56 @@ async function removeBackupTemporaryDirectory(path: string): Promise<void> {
   })
 }
 
-async function createDataBackupSnapshot(targetPath: string): Promise<DataBackupResult> {
+async function createDataBackupArchive(targetPath: string): Promise<DataBackupResult> {
   const dataDir = resolve(getDataDir())
+  for (const file of ['skills.json.edit', 'tools.json.edit']) {
+    const pending = await lstat(join(dataDir, 'config', file)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (pending) throw new Error('An unfinished resource edit must be recovered before creating a backup.')
+  }
   const zipPath = ensureZipExtension(targetPath)
   const resolvedZipPath = resolve(zipPath)
-  const snapshotDir = await mkdtemp(join(tmpdir(), 'anas-backup-'))
+  const temporaryRoot = getTempDir()
+  await mkdir(temporaryRoot, { recursive: true })
+  const staging = await mkdtemp(join(temporaryRoot, 'backup-'))
   try {
-    const databaseSnapshots = await snapshotAgentStorage(dataDir, snapshotDir)
-    const includedConversations = new Set(databaseSnapshots.flatMap(file => file.conversationIds ?? []))
-    const entries = await collectFiles(dataDir, resolvedZipPath, dataDir, includedConversations)
-    for (const file of databaseSnapshots) entries.push(await regularBackupFile(file.absPath, file.relPath))
+    const entries = await collectFiles(dataDir, resolvedZipPath)
     const includedTargets = new Set(entries.filter(entry => entry.linkTarget === undefined).map(entry => entry.relPath))
     const files = entries.filter(entry => entry.linkTarget === undefined || includedTargets.has(entry.linkTarget))
 
-    await mkdir(dirname(resolvedZipPath), { recursive: true })
-    const staging = await mkdtemp(join(dirname(resolvedZipPath), '.anas-backup-'))
-    try {
-      const staged = join(staging, 'backup.zip')
-      const storeUncompressed = new Set<string>()
+    const staged = join(staging, 'backup.zip')
+    const storeUncompressed = new Set<string>()
+    await writeBackupArchive(staged, files, storeUncompressed)
+    await inspectZipForExport(staged, backupArchiveLimits, storeUncompressed)
+    if (storeUncompressed.size) {
       await writeBackupArchive(staged, files, storeUncompressed)
-      await inspectZipForExport(staged, backupArchiveLimits, storeUncompressed)
-      if (storeUncompressed.size) {
-        await writeBackupArchive(staged, files, storeUncompressed)
-        await inspectZipForExport(staged, backupArchiveLimits)
-      }
-      const { size } = await stat(staged)
-      await rename(staged, resolvedZipPath)
-      return { path: resolvedZipPath, backupDir: dirname(resolvedZipPath),
-        fileCount: files.filter(file => file.kind !== 'directory').length, size }
-    } finally {
-      await removeBackupTemporaryDirectory(staging)
+      await inspectZipForExport(staged, backupArchiveLimits)
     }
+    const { size } = await stat(staged)
+    await mkdir(dirname(resolvedZipPath), { recursive: true })
+    try { await rename(staged, resolvedZipPath) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error
+      // No staging files in the destination (often a synchronized folder).
+      // Across volumes we cannot atomically replace an existing backup.
+      try { await copyFile(staged, resolvedZipPath, constants.COPYFILE_EXCL) }
+      catch (copyError) {
+        if ((copyError as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw Object.assign(new Error('A backup with this name already exists on another volume. Choose a new backup filename.', { cause: copyError }), { code: 'EEXIST' })
+        }
+        throw copyError
+      }
+    }
+    return { path: resolvedZipPath, backupDir: dirname(resolvedZipPath),
+      fileCount: files.filter(file => file.kind !== 'directory').length, size }
   } finally {
-    await removeBackupTemporaryDirectory(snapshotDir)
+    await removeBackupTemporaryDirectory(staging)
   }
 }
 
-export interface DataRestoreLifecycle {
-  deactivate(): Promise<void>
-  activate(): Promise<void>
+export interface DataRestoreLifecycle extends DataOperationLifecycle {
   reactivatePrevious?(): Promise<void>
-  finish?(): void
   stateChanged?(state: 'committed' | 'rolled_back', details: { path: string; error?: unknown }): void
 }
 
@@ -255,17 +257,17 @@ async function restoreDataBackupZipExclusive(
         throw new Error(`Backup archive is missing ${fileName}.`)
       }
     }
-    if (!extracted.entryNames.has(backupManifestFileName)) throw new Error('Unsupported backup storage layout; Anas 4.0 or later backup required.')
+    if (!extracted.entryNames.has(backupManifestFileName)) throw new Error('Unsupported backup storage layout; a current-format backup is required.')
     const manifest = JSON.parse(await readFile(join(restoreDir, backupManifestFileName), 'utf8'))
     if (!manifest || typeof manifest !== 'object' || manifest.version !== backupManifest.version || manifest.storage_layout !== backupManifest.storage_layout) {
       throw new Error('Unsupported backup storage layout.')
     }
     await rm(join(restoreDir, backupManifestFileName))
-    await upgradeStagedConversationStorage(restoreDir)
     await validateRestoredDataDirectory(restoreDir)
     await writeRestoreJournal(join(tempRoot, 'transaction.json'), journal)
 
     if (lifecycle) {
+      lifecycle.assertIdle?.()
       // Mark before awaiting: a failed deactivation may still have closed one
       // of several runtime resources and therefore requires reactivation.
       deactivationAttempted = true
@@ -279,7 +281,7 @@ async function restoreDataBackupZipExclusive(
     const preRestoreBackupDir = await createPreservationDirectory(dataDir, join(defaultBackupDirectory(), 'before-restore'))
     let preRestoreBackupPath: string
     try {
-      preRestoreBackupPath = (await createDataBackupZip(join(preRestoreBackupDir, await preRestoreBackupFileName()))).path
+      preRestoreBackupPath = (await createDataBackupArchive(join(preRestoreBackupDir, await preRestoreBackupFileName()))).path
     } catch (error) {
       await rm(preRestoreBackupDir, { recursive: true, force: true }).catch(() => undefined)
       throw error
@@ -299,7 +301,7 @@ async function restoreDataBackupZipExclusive(
     } catch (error) {
       runtimeLog('warn', 'backup', 'A data restore commit observer failed.', { error })
     }
-    lifecycle?.finish?.()
+    await lifecycle?.finish?.()
     return {
       path: resolvedSourcePath,
       preRestoreBackupPath,
@@ -350,7 +352,7 @@ async function restoreDataBackupZipExclusive(
           : 'Data restore failed and its transaction could not be rolled back safely.'
       )
     }
-    if (deactivationAttempted && rolledBack) lifecycle?.finish?.()
+    if (deactivationAttempted && rolledBack) await lifecycle?.finish?.()
     throw reason
   } finally {
     if (cleanupTransaction) {
@@ -364,10 +366,11 @@ async function restoreDataBackupZipExclusive(
   }
 }
 
-export function restoreDataBackupZip(
+export async function restoreDataBackupZip(
   sourcePath: string,
   lifecycle?: DataRestoreLifecycle
 ): Promise<DataRestoreResult> {
+  lifecycle?.assertIdle?.()
   return enqueueDataReplacement(() => restoreDataBackupZipExclusive(sourcePath, lifecycle))
 }
 

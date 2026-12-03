@@ -10,7 +10,6 @@ import projectDefaults from '../../data/config/projects.json'
 import { serializeCapabilities, defaultCapabilities } from '../shared/agentCapabilities'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '../shared/types'
 import { AgentStorage } from './agent/agentStorage'
-import { snapshotAgentStorage } from './agent/agentDatabaseBackup'
 import { NativeConversationDatabase } from './agent/nativeConversationDatabase'
 import { configFileNames, getAgentAttachmentsDir, getAgentCatalogFile, getAgentConversationDatabaseFile } from './config/dataDir'
 import { validateRestoredDataDirectory } from './dataRestoreValidation'
@@ -79,10 +78,11 @@ it('preserves unsupported legacy execution databases during explicit repair inst
   expect(await readFile(file)).toEqual(conversation.bytes)
 })
 
-it('backs up committed native WAL with history, queued attachments, memory and unaccepted input without executing it', async () => {
+it('copies closed native storage with history, queued attachments, memory and unaccepted input without executing it', async () => {
   const f = await fixture(), destination = await directory()
   await cp(join(f.root, 'config'), join(destination, 'config'), { recursive: true })
-  await snapshotAgentStorage(f.root, destination)
+  f.storage.close()
+  await cp(join(f.root, 'db'), join(destination, 'db'), { recursive: true })
   await writeProjectFixture(destination, JSON.parse(f.projects))
   await cp(getAgentAttachmentsDir(f.thread.id, f.root), getAgentAttachmentsDir(f.thread.id, destination), { recursive: true })
   await expect(validateRestoredDataDirectory(destination)).resolves.toBeUndefined()
@@ -115,11 +115,22 @@ it('restores supported formats without checking missing bodies or attachments, l
   expect(await readFile(f.file)).toEqual(before)
 })
 
-it('rejects a mixed execution version instead of converting a conversation while validating a backup', async () => {
+it.each([0, 3])('rejects conversation v%s at open and restore without rewriting it', async version => {
   const f = await fixture(); f.storage.close()
-  mutate(f.pendingFile, 'PRAGMA user_version=0')
+  mutate(f.pendingFile, `ALTER TABLE agent_attachments DROP COLUMN source_path;
+    ALTER TABLE agent_queued_attachments DROP COLUMN source_path; PRAGMA user_version=${version}`)
   const before = await readFile(f.pendingFile)
   await expect(validateRestoredDataDirectory(f.root)).rejects.toThrow('Unsupported native conversation database version')
+  expect(() => open(f.root).conversationForThread(f.pending.id)).toThrow(/Unsupported.*version/)
+  expect(await readFile(f.pendingFile)).toEqual(before)
+})
+
+it('preserves a v3 schema during manual repair without adding current attachment columns', async () => {
+  const f = await fixture(); f.storage.close()
+  mutate(f.pendingFile, 'ALTER TABLE agent_attachments DROP COLUMN source_path; ALTER TABLE agent_queued_attachments DROP COLUMN source_path; PRAGMA user_version=3')
+  const before = await readFile(f.pendingFile), preserved = await directory()
+  const result = await repairProjectStorage(f.root, f.projects, f.projects, () => preserveRecoveryData(f.root, preserved))
+  expect(result.unresolved.join('\n')).toContain('Invalid native conversation schema')
   expect(await readFile(f.pendingFile)).toEqual(before)
 })
 

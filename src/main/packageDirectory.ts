@@ -17,12 +17,14 @@ async function exists(path: string): Promise<boolean> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
 }
 
+export class PackageDirectoryOccupied extends Error {}
+
 export async function assertPackageDirectoryAvailable(source: string, target: string): Promise<void> {
   if (!await exists(target)) return
   const [sourceInfo, targetInfo] = await Promise.all([lstat(source), lstat(target)])
   const sameEntry = source.toLowerCase() === target.toLowerCase()
     && sourceInfo.dev === targetInfo.dev && sourceInfo.ino === targetInfo.ino
-  if (!sameEntry) throw new Error(`Package directory already exists: ${basename(target)}`)
+  if (!sameEntry) throw new PackageDirectoryOccupied(`Package directory already exists: ${basename(target)}`)
 }
 
 /** Keep files at a visible path and restore that path if the associated save fails. */

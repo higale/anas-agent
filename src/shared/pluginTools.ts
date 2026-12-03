@@ -1,5 +1,6 @@
 import { validateCustomToolSchema } from './customTools'
-import type { PluginBackendCallContext, PluginViewOptions } from './plugins'
+import type { PluginBackendCallContext, PluginViewOptions, PluginSummary } from './plugins'
+import { requireResourceKey } from './resourceTree'
 
 /** Static declarations never execute the plugin or resolve a page identity. */
 export interface PluginToolDefinition {
@@ -34,18 +35,21 @@ export interface PluginBackendHost {
 export type PluginContentResult = Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: 'image/png' | 'image/jpeg' }>
 
 const localId = /^[a-z][a-z0-9_]{0,63}$/
-export function pluginToolId(pluginId: string, id: string): string { return `${pluginId}:tool:${id}` }
+export function pluginResourceRef(plugin: Pick<PluginSummary, 'key' | 'resourceKeys'>, kind: 'skill' | 'tool' | 'prompt', id: string): string {
+  return `plugin:${requireResourceKey(plugin.key)}:${kind}:${requireResourceKey(plugin.resourceKeys?.[kind][id])}`
+}
+export function pluginToolId(pluginKey: string, key: string): string { return `plugin:${requireResourceKey(pluginKey)}:tool:${requireResourceKey(key)}` }
 /** Shared with capability lists so the displayed name is the model's exact name. */
 export function pluginToolName(pluginId: string, id: string): string {
   return `plugin__${pluginId}__${id}`
 }
-export function isPluginSkillId(id: string): boolean { return /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*:skill:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) }
-export function pluginPromptId(pluginId: string, id: string): string { return `${pluginId}:prompt:${id}` }
+export function isPluginSkillId(id: string): boolean { return /^plugin:[a-f0-9]{12}:skill:[a-f0-9]{12}$/.test(id) }
+export function pluginPromptId(pluginKey: string, key: string): string { return `plugin:${requireResourceKey(pluginKey)}:prompt:${requireResourceKey(key)}` }
 
 export function validatePluginPromptSelection(value: unknown): string[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 2048 || value.some(id => typeof id !== 'string' || id.length > 136
-    || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*:prompt:[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))) throw new Error('Invalid plugin prompt selection.')
+    || !/^plugin:[a-f0-9]{12}:prompt:[a-f0-9]{12}$/.test(id))) throw new Error('Invalid plugin prompt selection.')
   return [...new Set(value)]
 }
 
@@ -67,7 +71,7 @@ export function parsePluginTools(value: unknown, hasBackend = true): PluginToolD
 
 export function validatePluginToolSelection(value: unknown): string[] {
   if (value === undefined) return []
-  if (!Array.isArray(value) || value.length > 2048 || value.some(id => typeof id !== 'string' || id.length > 134 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*:tool:[a-z][a-z0-9_]{0,63}$/.test(id))) throw new Error('Invalid plugin tool selection.')
+  if (!Array.isArray(value) || value.length > 2048 || value.some(id => typeof id !== 'string' || !/^plugin:[a-f0-9]{12}:tool:[a-f0-9]{12}$/.test(id))) throw new Error('Invalid plugin tool selection.')
   return [...new Set(value)]
 }
 

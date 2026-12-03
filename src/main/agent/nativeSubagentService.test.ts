@@ -19,7 +19,7 @@ import { maximumConcurrentSubagents, maximumSubagentDepth, subagentToolDefinitio
 
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 afterEach(() => vi.useRealTimers())
-const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help with the task.' }
+const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help with the task.' }
 const identity = () => ({ subagentId: randomUUID(), childThreadId: randomUUID(), childRunId: randomUUID() })
 function deferred() {
   let resolve!: () => void

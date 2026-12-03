@@ -39,6 +39,8 @@ export class NativeRuntimeCoordinator extends ConversationRuntimeDirectory<Nativ
   }
   onMemoryChanged?: () => void
 
+  override hasLiveWork(): boolean { return super.hasLiveWork() || this.memory.hasLiveWork() }
+
   private async memorySources(barrier = false, currentThreadId?: string, interrupted?: () => boolean): Promise<PreferenceSource<AsyncIterable<PreferenceMessage>>[]> {
     const sources: PreferenceSource<AsyncIterable<PreferenceMessage>>[] = []
     const ids = this.memory.store.dirtyThreads()

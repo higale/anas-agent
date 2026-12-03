@@ -174,9 +174,8 @@ function validCall(call: ExecutionToolCall): ExecutionToolCall {
     || patch.error !== undefined && typeof patch.error !== 'string')) throw new Error('Invalid persisted patch authorization targets.')
   const plan = authorization?.shell?.plan
   if (plan !== undefined && (!plan || typeof plan.workingDir !== 'string' || typeof plan.executable !== 'string'
-    || !Array.isArray(plan.paths) || plan.paths.some(path => typeof path !== 'string')
-    || plan.skillScript !== undefined && (!plan.skillScript || ['skillId', 'root', 'script', 'executor'].some(key =>
-      typeof plan.skillScript![key as keyof typeof plan.skillScript] !== 'string')))) throw new Error('Invalid persisted Shell authorization plan.')
+    || Object.keys(plan).some(key => !['workingDir', 'executable', 'paths'].includes(key))
+    || !Array.isArray(plan.paths) || plan.paths.some(path => typeof path !== 'string'))) throw new Error('Invalid persisted Shell authorization plan.')
   return call
 }
 
@@ -189,9 +188,7 @@ function authorizationValue(authorization: NonNullable<ExecutionToolCall['author
       targets: authorization.patch.targets.map(target => ({ path: target.path, lexical_path: target.lexicalPath, locator: target.locator, kind: target.kind, access: target.access })),
       ...(authorization.patch.error === undefined ? {} : { error: authorization.patch.error }) } } : {}),
     ...(authorization.shell ? { shell: { ...common(authorization.shell), ...(authorization.shell.plan ? { plan: {
-      working_dir: authorization.shell.plan.workingDir, executable: authorization.shell.plan.executable, paths: authorization.shell.plan.paths,
-      ...(authorization.shell.plan.skillScript ? { skill_script: { skill_id: authorization.shell.plan.skillScript.skillId,
-        root: authorization.shell.plan.skillScript.root, script: authorization.shell.plan.skillScript.script, executor: authorization.shell.plan.skillScript.executor } } : {})
+      working_dir: authorization.shell.plan.workingDir, executable: authorization.shell.plan.executable, paths: authorization.shell.plan.paths
     } } : {}) } } : {}) }
 }
 
@@ -202,12 +199,10 @@ function readAuthorization(value: unknown): ExecutionToolCall['authorization'] {
   type Receipt = { id: string; name: string; input_hash: string; requires_approval: boolean; human_approved: boolean }
   const source = value as { approval?: 'pending' | 'granted';
     patch?: Receipt & { targets: Array<{ path: string; lexical_path: string; locator: (string | number)[]; kind: 'file' | 'temporary' | 'directory'; access: 'read' | 'write' }>; error?: string };
-    shell?: Receipt & { plan?: { working_dir: string; executable: string; paths: string[];
-      skill_script?: { skill_id: string; root: string; script: string; executor: string } } } }
+    shell?: Receipt & { plan?: { working_dir: string; executable: string; paths: string[] } } }
   for (const receipt of [source.patch, source.shell]) if (receipt !== undefined && (!receipt || typeof receipt !== 'object')) throw new Error('Invalid persisted authorization receipt.')
-  if (source.shell?.plan !== undefined && (!source.shell.plan || typeof source.shell.plan !== 'object')) throw new Error('Invalid persisted Shell authorization plan.')
-  const skill = source.shell?.plan?.skill_script
-  if (skill !== undefined && (!skill || typeof skill !== 'object')) throw new Error('Invalid persisted Shell skill authorization.')
+  if (source.shell?.plan !== undefined && (!source.shell.plan || typeof source.shell.plan !== 'object'
+    || Object.keys(source.shell.plan).some(key => !['working_dir', 'executable', 'paths'].includes(key)))) throw new Error('Invalid persisted Shell authorization plan.')
   const common = (receipt: Receipt) => ({ id: receipt.id, name: receipt.name, inputHash: receipt.input_hash,
     requiresApproval: receipt.requires_approval, humanApproved: receipt.human_approved })
   return { ...(source.approval === undefined ? {} : { approval: source.approval }),
@@ -215,9 +210,7 @@ function readAuthorization(value: unknown): ExecutionToolCall['authorization'] {
       lexicalPath: target.lexical_path, locator: target.locator, kind: target.kind, access: target.access })),
       ...(source.patch.error === undefined ? {} : { error: source.patch.error }) } } : {}),
     ...(source.shell ? { shell: { ...common(source.shell), ...(source.shell.plan ? { plan: {
-      workingDir: source.shell.plan.working_dir, executable: source.shell.plan.executable, paths: source.shell.plan.paths,
-      ...(source.shell.plan.skill_script ? { skillScript: { skillId: source.shell.plan.skill_script.skill_id,
-        root: source.shell.plan.skill_script.root, script: source.shell.plan.skill_script.script, executor: source.shell.plan.skill_script.executor } } : {})
+      workingDir: source.shell.plan.working_dir, executable: source.shell.plan.executable, paths: source.shell.plan.paths
     } } : {}) } } : {}) }
 }
 

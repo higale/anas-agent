@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKSPACE_PROJECT_ID, type Project, type ProjectCreateRequest } from '@shared/types'
 import { serializeCapabilities } from '@shared/agentCapabilities'
+import { sourceFromDirectory } from '@shared/resourceIdentity'
+import { serializeResourceSources } from '@shared/resourceTree'
 
 function storedProjectJson(value: unknown): string {
   return JSON.stringify(value, (_key, item) => {
@@ -72,6 +74,20 @@ afterEach(async () => {
 })
 
 describe('project store', () => {
+  it('rejects an outdated editor while allowing new discovery registrations to merge into the same draft', async () => {
+    const store = await import('./projectStore')
+    const directory = join(tempDir, 'skill-source')
+    await mkdir(directory)
+    const request = { ...projectSettings(), name: 'Editing', prompt: 'Initial', skillDirectories: [directoryReference(directory)] }
+    const baseline = await store.createProject(request)
+    await mkdir(join(directory, 'guide'))
+    await writeFile(join(directory, 'guide/SKILL.md'), '---\nname: guide\ndescription: Guide\n---\nRead this.')
+    const discovered = await store.registerProjectResources(baseline.id, 'skill')
+    const saved = await store.updateProject(baseline.id, { ...request, expected: baseline, prompt: 'Edited' })
+    expect(saved.skillDirectories![0].entries).toEqual(discovered[0].entries)
+    await expect(store.updateProject(baseline.id, { ...request, expected: baseline, prompt: 'Stale' })).rejects.toMatchObject({ issue: { code: 'save_conflict' } })
+    expect((await store.getProject(baseline.id)).prompt).toBe('Edited')
+  })
   it('defaults the workspace to House without rewriting missing icons or replacing explicit choices', async () => {
     const store = await import('./projectStore')
     const initial = await store.getProject(DEFAULT_WORKSPACE_PROJECT_ID)
@@ -194,7 +210,7 @@ describe('project store', () => {
     expect(await store.getProject(project.id)).toMatchObject({ [field]: [directory, missing].map(directoryReference), sourceFolders: [tempDir] })
     const updated = JSON.parse(await readSnapshot())
     expect(updated.version).toBe(0)
-    expect(updated.projects.find((p: Project) => p.id === project.id)).toMatchObject({ [storedField]: [directory, missing].map(directoryReference) })
+    expect(updated.projects.find((p: Project) => p.id === project.id)).toMatchObject({ [storedField.replace('_directories', '_sources')]: serializeResourceSources([directory, missing].map(directoryReference).map(sourceFromDirectory)) })
     expect(updated.projects.find((p: Project) => p.id === project.id)).not.toHaveProperty(field)
     await expect(store.updateProject(project.id, { ...request, [field]: [directoryReference('relative')] })).rejects.toThrow('absolute')
     await store.updateProject(project.id, { ...request, [field]: [] })

@@ -1,5 +1,3 @@
-import { clearUsageRuntime } from './usage/usageRuntime'
-import { panelPages } from './panels/panelRegistry'
 import { readHelpDocument } from './helpDocuments'
 import { app, session, shell } from 'electron'
 import { mkdir, readFile, stat } from 'node:fs/promises'
@@ -7,29 +5,19 @@ import { dirname, join, resolve, sep } from 'node:path'
 import type { AppBuildInfo, AppDataStorageUsageSnapshot, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, LanguageResourcesSnapshot, RuntimeToolStatus, SpeechRendererDiagnostics, SpeechRendererWarningKind, SystemEnvironmentDetection } from '@shared/types'
 import { getAppConfigSnapshot, getBackupDirectory, updateBackupDirectory } from './config/appConfig'
 import { getDataDir, getDeveloperHttpTraceDir } from './config/dataDir'
-import { listApiKeyEnvironmentVariables, readDataEnvFile, reloadDataEnv, writeDataEnvFile } from './config/apiKeys'
+import { listApiKeyEnvironmentVariables, readDataEnvFile, writeDataEnvFile } from './config/apiKeys'
 import { backupDialogDefaultPath, createDataBackupZip, restoreDataBackupZip } from './backupService'
 import { cleanupData } from './dataCleanupService'
 import { getLanguageResources } from './languageStore'
-import {
-  closeCachedMcpRuntime,
-  loadMcpRuntimeForCurrentConfig,
-  reopenCachedMcpRuntime
-} from './mcpRuntimeService'
 import { configureRuntimeLogger, openRuntimeLogDir, openRuntimeLogViewer, runtimeLog } from './runtimeLogger'
-import { applyNativeTheme, configureApplicationMenu, openExternalUrl } from './appShell'
-import { closeAgentRuntime, initializeAgentRuntime } from './agent/agentIpcHandlers'
-import { closePluginHost } from './plugins/pluginHost'
-import { initializePluginsStore, withPluginBackendsStoppedForBackup } from './plugins/pluginRuntime'
-import { validateBundledExamples } from './bundledExamples'
+import { configureApplicationMenu, openExternalUrl } from './appShell'
 import { isDeveloperHttpTraceEnabled, setDeveloperHttpTraceEnabled } from './agent/developerHttpTraceState'
 import { dialogParentFromEvent, showModalOpenDialog, showModalSaveDialog } from './modalDialog'
 import { getRuntimeToolStatus } from './runtimeToolStatus'
 import { handleMainIpc } from './ipcSecurity'
-import {
-  beginApplicationDataTransition,
-  finishApplicationDataTransition
-} from './applicationDataLifecycle'
+import { runApplicationDataOperation } from './applicationDataLifecycle'
+import { applicationDataRuntime, applicationDataRestoreRuntime } from './applicationDataRuntime'
+import { panelPages } from './panels/panelRegistry'
 import { detectSystemEnvironment } from './systemEnvironmentDetection'
 import { getDataStorageUsage, getDeveloperHttpTraceUsage } from './dataStorageUsage'
 import { restartInConsole } from './consoleRestart'
@@ -195,20 +183,24 @@ export function registerAppIpcHandlers(): void {
     runtimeLog('warn', 'speech', speechWarningMessages[warningKind], speechDiagnostics(diagnostics))
   })
   handleMainIpc('app:backupData', async (event): Promise<DataBackupResult | null> => {
-    const result = await showModalSaveDialog(dialogParentFromEvent(event), {
-      title: 'Backup Anas data',
-      defaultPath: await backupDialogDefaultPath(await getBackupDirectory()),
-      filters: [
-        { name: 'Zip Archive', extensions: ['zip'] }
-      ]
+    applicationDataRuntime.assertIdle!()
+    const path = await runApplicationDataOperation(async () => {
+      const result = await showModalSaveDialog(dialogParentFromEvent(event), {
+        title: 'Backup Anas data',
+        defaultPath: await backupDialogDefaultPath(await getBackupDirectory()),
+        filters: [{ name: 'Zip Archive', extensions: ['zip'] }]
+      })
+      if (result.canceled || !result.filePath) return null
+      await updateBackupDirectory(dirname(result.filePath))
+      return result.filePath
     })
-    if (result.canceled || !result.filePath) return null
-    await updateBackupDirectory(dirname(result.filePath))
-    const backup = await withPluginBackendsStoppedForBackup(() => createDataBackupZip(result.filePath!))
+    if (!path) return null
+    const backup = await createDataBackupZip(path, applicationDataRuntime)
     runtimeLog('info', 'backup', 'Data backup created.', backup)
     return backup
   })
   handleMainIpc('app:selectDataRestoreBackup', async (event): Promise<string | null> => {
+    applicationDataRuntime.assertIdle!()
     const result = await showModalOpenDialog(dialogParentFromEvent(event), {
       title: 'Restore Anas data backup',
       properties: ['openFile'],
@@ -223,39 +215,8 @@ export function registerAppIpcHandlers(): void {
     if (typeof sourcePath !== 'string' || !sourcePath.trim()) {
       throw new Error('Invalid data restore source path.')
     }
-    const deactivate = async (): Promise<void> => {
-      clearUsageRuntime()
-      await beginApplicationDataTransition()
-      const stopped = await Promise.allSettled([
-        Promise.resolve().then(() => panelPages.closeAll()),
-        closePluginHost(),
-        closeAgentRuntime(),
-        closeCachedMcpRuntime()
-      ])
-      const failures = stopped.flatMap((result) => (
-        result.status === 'rejected' ? [result.reason] : []
-      ))
-      if (failures.length > 0) {
-        throw new AggregateError(failures, 'Application data could not be closed for restore.')
-      }
-    }
-    const activate = async (): Promise<void> => {
-      reloadDataEnv()
-      await validateBundledExamples()
-      await initializePluginsStore()
-      await Promise.all([
-        initializeAgentRuntime(),
-        reopenCachedMcpRuntime()
-      ])
-      const snapshot = await getAppConfigSnapshot()
-      configureRuntimeLogger(snapshot.settings.logLevel, snapshot.settings.logRetentionDays)
-      applyNativeTheme(snapshot.settings.theme)
-      await loadMcpRuntimeForCurrentConfig()
-    }
     const restore = await restoreDataBackupZip(sourcePath, {
-      deactivate,
-      activate,
-      finish: finishApplicationDataTransition,
+      ...applicationDataRestoreRuntime,
       stateChanged(state, details) {
         runtimeLog(state === 'committed' ? 'warn' : 'error', 'backup', `Data restore ${state}.`, details)
       }
@@ -265,7 +226,9 @@ export function registerAppIpcHandlers(): void {
   })
   handleMainIpc('app:cleanupData', async (_event, request: DataCleanupRequest): Promise<DataCleanupResult> => {
     const cleanupRequest = asRecord(request) as DataCleanupRequest
-    const cleanup = await cleanupData(cleanupRequest, { clearElectronCache })
+    const cleanup = await cleanupData(cleanupRequest, { clearElectronCache }, applicationDataRuntime)
+    const deleted = new Set(cleanup.threads?.deletedThreadIds)
+    if (deleted.size) panelPages.closeWhere(content => 'threadId' in content && !!content.threadId && deleted.has(content.threadId))
     if (cleanup.items.some(item => item.target === 'log_folder' && item.ok)) {
       const snapshot = await getAppConfigSnapshot()
       configureRuntimeLogger(snapshot.settings.logLevel, snapshot.settings.logRetentionDays)

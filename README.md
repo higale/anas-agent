@@ -2,11 +2,9 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-**原生执行：** 本仓库保留旧 Anas 的界面、操作与配置，执行、会话存储和恢复改用自有实现，已移除 LangChain、LangGraph 和 Deep Agents。默认数据目录为 `~/.anas`。5.0 起使用全新原生数据库，不迁移旧框架的对话、记忆或运行记录；只复制兼容配置和扩展资源，见 [复制说明](data/help/UPGRADE_TO_5.zh-CN.md)。安装包以 [GitHub Releases](https://github.com/higale/anas-agent/releases) 中实际发布的版本为准；当前验证范围见[交接文档](docs/HANDOFF.md)。
+**原生执行：** 执行、会话存储和恢复使用自有实现，已移除 LangChain、LangGraph 和 Deep Agents。默认数据目录为 `~/.anas`。安装包以 [GitHub Releases](https://github.com/higale/anas-agent/releases) 中实际发布的版本为准；当前验证范围见[交接文档](docs/HANDOFF.md)。
 
-**5.2.0 升级提醒：活动显示重构使用全新会话数据库 v3，v1／v2 对话不迁移，含旧会话库的备份不能恢复。仍使用 v1／v2 时，请先备份并自行清空旧对话；已有 v3 对话无需再次清空。配置、项目定义、扩展资源和独立记忆库保持原格式。** 详见 [5.2.0 数据影响](data/help/UPGRADE_TO_5.zh-CN.md#升级到-520活动显示重构)。
-
-**升级提醒：从 4.0 之前的版本升级到 4.x，旧对话和长期记忆不再可用；项目、输入历史、插件数据和头像可手动恢复。升级前请备份，详见 [4.x 升级数据说明](data/help/UPGRADE_TO_4.zh-CN.md)。** 此提醒针对跨入 4.x 的升级，并非每次 4.x 升级都会丢失数据。
+**下次发布为 6.0.0 正式版，不兼容旧数据。** 所有数据升级代码已移除，包括会话 v3 → v4。请从空数据目录开始，重新配置并导入资源；旧配置、任务和整包备份不迁移。详见[6.0.0 数据说明](data/help/UPGRADE_TO_6.zh-CN.md)。
 
 Anas 是本地桌面 AI Agent，支持多模型、项目、工具、技能和子 Agent。每个项目可以选择自己的工作目录、上下文和能力。配置与会话保存在本地；请求模型时，会将任务所需的内容发送给所选模型供应商。
 

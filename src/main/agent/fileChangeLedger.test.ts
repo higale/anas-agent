@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3'
 import { defaultCapabilities } from '@shared/agentCapabilities'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,6 @@ import { resolveFilePatchTargets } from '../filePatch'
 import { asPatchInput } from '../filePatchTestFixtures'
 import { captureFilePatchPreimages } from '../filePatchState'
 import { runWithCurrentAgentToolEffect } from './toolEffectScope'
-import { snapshotAgentDatabase } from './agentDatabaseBackup'
 import type { FilePatchEditRecord } from '../filePatchRecord'
 
 const roots: string[] = [], databases = new Set<NativeConversationDatabase>(), rawDatabases = new Set<Database.Database>()
@@ -140,7 +139,7 @@ describe('durable file change ledger', () => {
     const value = await fixture(), ledger = value.database.resources.fileChanges
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(),
-      config: { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) },
+      config: { index: 0, id: 'coder', name: 'coder', enabled: true, key: '111111111111', builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) },
       description: 'Child', childThread: {} })
     await value.complete(value.run.id, 'completed')
     value.database.resourceCleanup.acknowledgeFileEditCleanup(value.run.id)
@@ -172,7 +171,7 @@ describe('durable file change ledger', () => {
     const empty = value.newRun(value.run.threadId, 'agent', 'No files')
     await value.complete(empty.id, 'cancelled')
     const latest = value.newRun(value.run.threadId, 'agent', 'Latest edits')
-    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, key: '111111111111', builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: latest.id, childThreadId: randomUUID(), childRunId: randomUUID(),
       config, description: 'Child', childThread: {} })
@@ -233,7 +232,7 @@ describe('durable file change ledger', () => {
 
   it('does not identify a subagent run or compression as a selectable main round', async () => {
     const value = await fixture()
-    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, key: '111111111111', builtIn: false, description: 'Coding', systemPrompt: 'Code.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(),
       config, description: 'Child', childThread: {} })
@@ -390,7 +389,7 @@ describe('durable file change ledger', () => {
 
   it('includes only actual nested descendants, retains actors, and de-duplicates parent activity projections', async () => {
     const value = await fixture()
-    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, key: '111111111111', builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
     const child = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(), config, description: 'Child', childThread: {} })
     const nested = value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
@@ -471,7 +470,7 @@ describe('durable file change ledger', () => {
 
   it('bounds descendant traversal and always includes the selected root', async () => {
     const value = await fixture()
-    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
+    const config = { index: 0, id: 'coder', name: 'coder', enabled: true, key: '111111111111', builtIn: false, description: 'Coding', systemPrompt: 'Implement the assigned task.', capabilities: structuredClone(defaultCapabilities) }
     for (let index = 0; index < 257; index++) value.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: value.run.threadId,
       parentThreadId: value.run.threadId, parentRunId: value.run.id, childThreadId: randomUUID(), childRunId: randomUUID(), config, description: 'Child', childThread: {} })
     const result = value.database.resources.fileChanges.query({ runId: value.run.id }, value.root)
@@ -569,10 +568,12 @@ describe('durable file change ledger', () => {
     const record = await value.execute([{ type: 'move', path: 'old', destination: 'new', patch: '@@\n old' }])
     await value.scope(() => value.store.deleteFileEditRecordsForRequest(value.run.id), true)
     const backupPath = join(value.root, 'backup.sqlite')
-    await snapshotAgentDatabase(value.databasePath, backupPath)
+    const events = value.database.resources.fileChanges.events(value.run.id, record.operationId)
+    value.raw.close(); value.database.close()
+    await copyFile(value.databasePath, backupPath)
     const backup = value.open(backupPath); databases.add(backup)
     expect(await backup.resources.fileChanges.load(value.run.id, record.operationId)).toEqual(record)
-    expect(backup.resources.fileChanges.events(value.run.id, record.operationId)).toEqual(value.database.resources.fileChanges.events(value.run.id, record.operationId))
+    expect(backup.resources.fileChanges.events(value.run.id, record.operationId)).toEqual(events)
   })
 
   it('rejects changed content, definition, confirmed images and revision rollback', async () => {

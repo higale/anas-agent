@@ -4,6 +4,15 @@ import { resolveProviderModelConfig } from '../shared/modelConfig'
 import { defaultCapabilities } from '../shared/agentCapabilities'
 import { environmentContextFixture } from './environmentContextFixture'
 import { diffViewSettingsFixture } from './diffViewSettingsFixture'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+/** The synthetic config below and the real resource catalog share one isolated identity. */
+export async function seedBuiltinAgentRegistration(root: string): Promise<void> {
+  await mkdir(join(root, 'config'), { recursive: true })
+  await writeFile(join(root, 'config/subagents.json'), JSON.stringify({ version: 1, order: [], disabled: [], external_directories: [],
+    packages: [{ key: '111111111111', source_id: 'system', relative_path: 'general-purpose', skill_sources: [], tool_sources: [] }] }))
+}
 
 export function config(settings: Partial<AppConfigSnapshot['settings']> = {}): AppConfigSnapshot {
   return { customTools: [],
@@ -12,7 +21,7 @@ export function config(settings: Partial<AppConfigSnapshot['settings']> = {}): A
  capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true,
         memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } },
       index: 0,
-      id: 'general-purpose', name: 'general-purpose',
+      key: '111111111111', id: 'general-purpose', name: 'general-purpose',
       enabled: true,
       preset: 'general-purpose',
       builtIn: true,

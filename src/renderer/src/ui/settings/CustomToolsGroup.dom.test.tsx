@@ -79,7 +79,7 @@ describe('custom tool settings', () => {
       definition: { ...original.definition!, directory: '/tools/replacement', description: 'Replacement from notification' } }
     const roots: ToolSnapshot['roots'] = [{ id: 'user', source: 'user', name: 'User', path: '/tools' }]
     let snapshot: ToolSnapshot = { roots, tools: [original] }
-    const get = vi.fn(async () => snapshot), refresh = vi.fn(async () => ({ customTools: snapshot.tools })), saveCustomTool = vi.fn().mockResolvedValue(undefined)
+    const get = vi.fn(async () => snapshot), refresh = vi.fn(async () => ({ customTools: snapshot.tools })), saveCustomTool = vi.fn().mockResolvedValue(original.id)
     const onConfigChange = vi.fn()
     vi.stubGlobal('gale', { tools: { get, refresh }, config: { saveCustomTool } })
     const view = render(<CustomToolsGroup tools={[original]} onConfigChange={onConfigChange} />)
@@ -157,8 +157,9 @@ describe('custom tool settings', () => {
     const get = vi.fn(async () => ({ roots, tools: [tool] })), refresh = vi.fn(async () => ({ customTools: [tool] }))
     const saveCustomTool = vi.fn(async (input: CustomToolSave) => {
       expect(input.expected).toEqual({ rootPath: '/tools', definition: tool.definition })
-      const id = `user:${input.name}`, directory = `/tools/${input.name}`
+      const id = tool.id, directory = `/tools/${input.name}`
       tool = { ...tool, id, name: input.name, directory, definition: { ...tool.definition!, id, directory, name: input.name, description: input.description } }
+      return id
     })
     vi.stubGlobal('gale', { tools: { get, refresh }, config: { saveCustomTool } })
     render(<CustomToolsGroup tools={[tool]} onConfigChange={vi.fn()} />)
@@ -180,7 +181,7 @@ describe('custom tool settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(saveCustomTool).toHaveBeenCalledTimes(2)
-    expect(saveCustomTool.mock.calls[1][0].originalId).toBe('user:renamed')
+    expect(saveCustomTool.mock.calls[1][0].originalId).toBe('user:submit_result')
   })
   async function commandFixture(present = true) {
     const source = 'user' as const
@@ -313,7 +314,7 @@ describe('custom tool settings', () => {
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(screen.getByRole('list')).toBeVisible()
   })
-  it.each(['name', 'id'] as const)('keeps the directory editor and list mounted while saving its %s and reloading', async field => {
+  it.each(['name'] as const)('keeps the directory editor and list mounted while saving its %s and reloading', async field => {
     let source = { id: 'shared', name: 'Shared', source: 'external' as const, path: '/shared' }
     const tool = { ...toolPackageFixture(definition), rootId: source.id, id: `${source.id}:${definition.name}`, source: 'external' as const }
     let finishUpdate!: () => void, finishRead!: () => void
@@ -354,7 +355,7 @@ describe('custom tool settings', () => {
     expect(within(view.container.querySelector('.settings-skill-tree')!).getByRole('button', { expanded: true })).toBeInTheDocument()
   })
 
-  it('keeps a rejected directory identity draft and retries against the unchanged source', async () => {
+  it('keeps a rejected directory name draft and retries against the unchanged source', async () => {
     let source = { id: 'shared', name: 'Shared', source: 'external' as const, path: '/shared' }
     let fail!: () => void
     const pending = new Promise<void>(resolve => { fail = resolve })
@@ -365,21 +366,21 @@ describe('custom tool settings', () => {
     vi.stubGlobal('gale', { tools: { ...toolApi, get: vi.fn(async () => ({ roots: [source], tools: [] })), updateDirectory } })
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
     expect(input).toHaveAttribute('readonly')
     await act(async () => fail())
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
     expect(input).toHaveValue('updated')
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(notice.error).toHaveBeenLastCalledWith('resource.save_failed', { description: 'Directory update rejected' })
     await userEvent.click(input)
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
-    expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'updated', name: 'Shared' })
+    expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'shared', name: 'updated' })
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
   })
 
   it('retries only the catalog after a committed directory rename, keeping old tool IDs inert until confirmed', async () => {
@@ -394,7 +395,7 @@ describe('custom tool settings', () => {
     vi.stubGlobal('gale', { tools: { ...toolApi, get, updateDirectory } })
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await openGroup(await screen.findByRole('button', { name: /^Shared/ }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     const list = screen.getByRole('list', { name: 'custom_tools.title' })
     await userEvent.clear(input); await userEvent.type(input, 'updated{Enter}')
     expect(await screen.findByRole('alert')).toHaveTextContent('Catalog unavailable')
@@ -407,8 +408,8 @@ describe('custom tool settings', () => {
     failRead = false
     await userEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     await waitFor(() => expect(list).not.toHaveAttribute('inert'))
-    expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'updated', name: 'Shared' })
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'shared', name: 'updated' })
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     await userEvent.click(within(list).getByRole('button'))
     expect(screen.getByRole('button', { name: 'custom_tools.edit_information' })).toBeEnabled()
   })
@@ -1061,8 +1062,8 @@ describe('custom tool settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
     for (const name of ['settings.skill_group_user', 'Shared', 'capabilities.other_tools']) expect(screen.getByText(name)).toBeVisible()
     expect(Boolean(screen.queryByText('settings.skill_group_project'))).toBe(!subagent)
-    expect(capabilityToggle('missing')).toBeChecked()
-    fireEvent.click(capabilityToggle('missing'))
+    expect(capabilityToggle('capabilities.deleted')).toBeChecked()
+    fireEvent.click(capabilityToggle('capabilities.deleted'))
     expect(screen.queryByText('capabilities.other_tools')).toBeNull()
   })
   it.each([['', 0], ['0', 0], ['7200', 7200]] as const)('saves the timeout draft %s as %s seconds', async (value, timeoutSeconds) => {
@@ -1183,8 +1184,8 @@ describe('custom tool settings', () => {
   it.each(['user', 'external'] as const)('creates in %s with the current draft and keeps validation failures editable', async source => {
     const save = vi.fn().mockRejectedValueOnce(new Error('Schema required must be an array.')).mockImplementation(async (tool) => { serverTools = [
       { ...toolPackageFixture({ ...definition, id: 'discovered-id', name: 'another_tool' }), source, rootId: source },
-      { ...toolPackageFixture({ ...tool, id: `${source}:${tool.name}` }), source, rootId: source }
-    ]; return { customTools: serverTools } })
+      { ...toolPackageFixture({ ...tool, id: `${source}:abcdef123456` }), source, rootId: source }
+    ]; return `${source}:abcdef123456` })
     vi.stubGlobal('gale', { tools: { ...toolApi, get: vi.fn(async () => ({ roots: [{ id: source, name: 'Shared', source, path: '/tools' }], tools: serverTools })) }, config: { saveCustomTool: save } })
     render(<Harness />)
     fireEvent.click(await screen.findByRole('button', { name: source === 'user' ? /^settings.skill_group_user/ : /^Shared/ }))
@@ -1218,7 +1219,7 @@ describe('custom tool settings', () => {
     expect(capabilityToggle('User renamed')).toBeChecked()
     expect(capabilityToggle('User new_tool')).not.toBeChecked()
     rerender(<CapabilityEditor {...props} customTools={[]} />)
-    fireEvent.click(capabilityToggle(/stable/))
+    fireEvent.click(capabilityToggle('capabilities.deleted'))
     expect(onChange.mock.lastCall?.[0].customTools).toMatchObject(selectedTools())
   })
 })

@@ -5,7 +5,7 @@ import { notice } from '../notice'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginPromptPreview, PluginSummary } from '@shared/plugins'
-import { pluginToolName } from '@shared/pluginTools'
+import { pluginResourceRef, pluginToolName } from '@shared/pluginTools'
 import { errorDetail } from '@shared/recovery'
 import { ContentPreviewDialog } from './ContentPreviewDialog'
 import { PackageMarkdownPreview } from './PackageTree'
@@ -103,7 +103,7 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
     {groups.filter(group => group.items.length).map(group => {
       if (group.kind === 'skill') {
         const items = group.items.map(item => {
-          const skillId = `${plugin.id}:skill:${item.id}`
+          const skillId = pluginResourceRef(plugin, 'skill', item.id)
           const skill = skills?.skills.find(skill => skill.id === skillId)
           return { ...item, skillId, availability: skill?.configuredAvailability ?? skill }
         })

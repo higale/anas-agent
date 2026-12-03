@@ -2,18 +2,15 @@ import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
 import { BrowserWindow } from 'electron'
 import type { ResolvedPluginTool } from '@shared/pluginTools'
 import type { PluginBackendCallContext } from '@shared/plugins'
-import { pluginToolId } from '@shared/pluginTools'
+import { pluginResourceRef } from '@shared/pluginTools'
 import { getDataDir } from '../config/dataDir'
 import { isMainRendererWindow } from '../ipcSecurity'
 import { runApplicationDataOperation } from '../applicationDataLifecycle'
 import { PluginStore } from './pluginStore'
 import { PluginBackends, type PluginViewAction } from './pluginBackend'
-import { withApplicationDataSnapshot } from '../applicationDataSnapshot'
-import { runtimeLog } from '../runtimeLogger'
 
 let store: PluginStore | undefined
 let backends: PluginBackends | undefined
-let backupTail: Promise<unknown> = Promise.resolve()
 let changeNotificationsEnabled = true
 let viewAction: PluginViewAction | undefined
 export function setPluginBackendViewAction(action: PluginViewAction): void { viewAction = action }
@@ -65,13 +62,18 @@ export async function buildPluginPrompts(selection: readonly string[], selectedT
   return store.exclusive(async () => {
     const fragments: string[] = []
     let bytes = 0
-    for (const id of [...new Set(selection)].sort()) {
-      const [pluginId, , localId] = id.split(':')
-      const plugin = await store.read(pluginId, false)
+    const declarations = (await store.list()).filter(plugin => !plugin.error && plugin.enabled && plugin.manifest)
+      .flatMap(plugin => (plugin.manifest!.prompts ?? []).map(prompt => ({ plugin, prompt, ref: pluginResourceRef(plugin, 'prompt', prompt.id) })))
+    const selected = new Set(selection)
+    const ordered = declarations.filter(item => selected.has(item.ref)).sort((a, b) => {
+      const left = `${a.plugin.id}:prompt:${a.prompt.id}`, right = `${b.plugin.id}:prompt:${b.prompt.id}`
+      return left < right ? -1 : left > right ? 1 : 0
+    })
+    for (const { plugin, prompt } of ordered) {
+      const pluginId = plugin.id, localId = prompt.id
       if (!plugin.enabled || plugin.error || !pluginCapabilityEnabled(plugin.capabilityChoices, 'prompt', localId)) continue
-      const prompt = plugin.manifest?.prompts?.find(item => item.id === localId)
       if (!prompt || (prompt.scope !== 'all' && prompt.scope !== agent)) continue
-      const dependencies = prompt.tools.map(id => pluginToolId(pluginId, id))
+      const dependencies = prompt.tools.map(id => pluginResourceRef(plugin, 'tool', id))
       if (dependencies.some(id => !selectedTools.includes(id))
         || prompt.tools.some(id => !pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', id))) continue
       const contents = await store.promptText(pluginId, prompt.path)
@@ -112,34 +114,12 @@ export async function invokePluginTool(tool: ResolvedPluginTool, params: unknown
 
 export function notifyPluginViewsChanged(): void { backends?.viewsChanged() }
 
-export async function stopPluginBackends(): Promise<void> {
-  await backends?.stopAll()
+export function hasPluginWork(): boolean { return backends?.hasLiveWork() ?? false }
+
+export function pausePluginBackendsForDataOperation(): ReturnType<PluginBackends['pauseForDataOperation']> | undefined {
+  return backends?.pauseForDataOperation()
 }
 
-/** Serialize the entire pause/copy/restart cycle, including recovery after a failed copy. */
-export function withPluginBackendsStoppedForBackup<T>(operation: () => Promise<T>): Promise<T> {
-  const result = backupTail.then(async () => {
-    let pause: ReturnType<PluginBackends['pauseForBackup']> | undefined
-    let value!: T
-    const failures: unknown[] = []
-    try {
-      value = await withApplicationDataSnapshot(async () => {
-        pause = backends?.pauseForBackup()
-        await pause?.stopped
-        return operation()
-      })
-    } catch (error) { failures.push(error) }
-    // Activation may call host services that need the snapshot lock to be released.
-    try { await pause?.restore() } catch (error) {
-      runtimeLog('error', 'backup', 'Failed to restart plugin backends after backup.', {
-        error, failures: error instanceof AggregateError ? error.errors : [error]
-      })
-      failures.push(error)
-    }
-    if (failures.length === 1) throw failures[0]
-    if (failures.length > 1) throw new AggregateError(failures, 'Data backup and plugin backend recovery both failed.')
-    return value
-  })
-  backupTail = result.then(() => undefined, () => undefined)
-  return result
+export async function stopPluginBackends(): Promise<void> {
+  await backends?.stopAll()
 }

@@ -12,7 +12,9 @@ afterEach(() => vi.unstubAllGlobals())
 const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills',  removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', modelAvailable: true, userAvailable: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User',  }] }
 function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: { subagent?: boolean; onChange?: (value: AgentCapabilities) => void; mcpStatus?: McpToolStatus; initial?: AgentCapabilities }) {
   const [value, setValue] = useState<AgentCapabilities>(() => initial ?? ({ ...structuredClone(defaultCapabilities), skills: { mode: 'custom', project: false, entries: [] } }))
-  return <CapabilityEditor value={value} skills={skills} subagent={subagent} mcpStatus={mcpStatus} onChange={(next) => { setValue(next); onChange(next) }} />
+  return <CapabilityEditor value={value} skills={skills} subagent={subagent} mcpStatus={mcpStatus}
+    mcpServers={mcpStatus?.servers.map(server => ({ id: server.id, key: server.id, name: server.name, enabled: true }))}
+    onChange={(next) => { setValue(next); onChange(next) }} />
 }
 describe('shared capability editor', () => {
   it('binds expert tool directory controls and waits for their scoped catalog', async () => {
@@ -24,7 +26,7 @@ describe('shared capability editor', () => {
     const props = { value, skills, expertTools: { onAddDirectories: add, onRemoveDirectory: remove }, onChange: changed }
     const view = render(<CapabilityEditor {...props} />)
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
-    expect(screen.getByRole('checkbox', { name: tool.name })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'capabilities.deleted' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
     expect(add).toHaveBeenCalledOnce()
     view.rerender(<CapabilityEditor {...props} customTools={[tool]} customToolRoots={[root]} />)
@@ -103,7 +105,7 @@ describe('shared capability editor', () => {
     function Editor() {
       const [value, setValue] = useState(initial)
       return <CapabilityEditor subagent={subagent} value={value} skills={skills}
-        mcpServers={[{ id: 'alpha', name: 'Alpha', enabled: true }]}
+        mcpServers={[{ id: 'alpha', key: 'alpha', name: 'Alpha', enabled: true }]}
         onChange={next => { setValue(next); changed(next) }} />
     }
     render(<Editor />)
@@ -155,7 +157,7 @@ describe('shared capability editor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
     for (const id of ['deleted:off', 'deleted:on']) {
       expect(screen.queryByRole('button', { name: id })).not.toBeInTheDocument()
-      await userEvent.click(screen.getByRole('button', { name: `capabilities.remove_missing_skill: ${id.split(':').at(-1)}` }))
+      await userEvent.click(screen.getAllByRole('button', { name: 'capabilities.remove_missing_skill: capabilities.deleted' })[0])
       expect(screen.queryByText(id)).toBeNull()
     }
     expect(screen.queryByText('capabilities.other_skills')).toBeNull()
@@ -168,7 +170,7 @@ describe('shared capability editor', () => {
     ['project', 'project:library', 'project:renamed-library', false],
     ['expert', 'expert:reader:skill:library', 'expert:reader:skill:renamed-library', false],
     ['external', 'library', 'renamed-library', true]
-  ] as const)('groups references invalidated by an external directory ID edit (%s, %s → %s, subagent %s)', async (source, oldRootId, newRootId, subagent) => {
+  ] as const)('groups references to removed skill sources (%s, %s → %s, subagent %s)', async (source, oldRootId, newRootId, subagent) => {
     const root = { ...skills.roots[0], id: oldRootId, kind: source, name: 'Reference library', path: '/reference' }
     const skill = { ...skills.skills[0], id: `${root.id}:guide`, rootId: root.id, rootName: root.name, source, name: 'guide' }
     const retained = { id: skills.skills[0].id, model: true, shortcut: true }
@@ -187,14 +189,14 @@ describe('shared capability editor', () => {
     const currentSkill = { ...skill, id: `${newRootId}:guide`, rootId: newRootId }
     const catalog = { roots: [...skills.roots, { ...root, id: newRootId }], skills: [...skills.skills, currentSkill] }
     view.rerender(<Editor catalog={catalog} />)
-    const missing = within(screen.getByRole('region', { name: oldRootId }))
-    expect(missing.getByText('library · capabilities.missing_references')).toBeVisible()
+    const missing = within(screen.getByRole('region', { name: 'capabilities.other_skills' }))
+    expect(missing.getByText('capabilities.other_skills')).toBeVisible()
     expect(missing.getAllByRole('checkbox')).toHaveLength(2)
-    expect(missing.getByRole('checkbox', { name: 'guide' })).toBeChecked()
-    expect(missing.getByRole('checkbox', { name: 'second' })).toBeEnabled()
-    expect(missing.getByRole('checkbox', { name: 'guide' }).closest('label')).toHaveAttribute('data-tooltip', expect.stringContaining(skill.id))
+    expect(missing.getAllByRole('checkbox', { name: 'capabilities.deleted' })[0]).toBeChecked()
+    expect(missing.getAllByRole('checkbox', { name: 'capabilities.deleted' })[1]).toBeEnabled()
+    expect(missing.getAllByRole('checkbox', { name: 'capabilities.deleted' })[0].closest('label')).not.toHaveAttribute('data-tooltip', expect.stringContaining(skill.id))
     expect(screen.queryByText(skill.id)).toBeNull()
-    expect(screen.queryByText('capabilities.other_skills')).toBeNull()
+    expect(screen.getByText('capabilities.other_skills')).toBeVisible()
     expect(screen.getAllByRole('checkbox', { name: 'guide' }).filter(item => !(item as HTMLInputElement).checked)).toHaveLength(1)
     expect(resolveSkillSelection(initial.skills, catalog.skills, false, subagent).entries.map(item => item.id)).not.toContain(skill.id)
     expect(changed).not.toHaveBeenCalled()
@@ -206,7 +208,7 @@ describe('shared capability editor', () => {
     for (const checkbox of missing.getAllByRole('checkbox')) expect(checkbox).toBeChecked()
     expect(resolveSkillSelection(changed.mock.lastCall![0].skills, catalog.skills, false, subagent).entries.map(item => item.id)).not.toContain(skill.id)
     await userEvent.click(missing.getByRole('button', { name: 'capabilities.remove_missing_group' }))
-    expect(screen.queryByRole('region', { name: oldRootId })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'capabilities.other_skills' })).toBeNull()
     expect(changed.mock.lastCall![0].skills.entries).toEqual([retained])
   })
 
@@ -216,8 +218,8 @@ describe('shared capability editor', () => {
     render(<Harness onChange={changed} initial={{ ...defaultCapabilities,
       skills: { mode, project: true, package: { local: false }, entries: [retained, { id: 'gone:guide', model: false, shortcut: false }] } }} />)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
-    await userEvent.click(within(screen.getByRole('region', { name: 'gone' })).getByRole('button', { name: 'capabilities.remove_missing_group' }))
-    expect(screen.queryByRole('region', { name: 'gone' })).toBeNull()
+    await userEvent.click(within(screen.getAllByRole('region', { name: 'capabilities.other_skills' })[1]).getByRole('button', { name: 'capabilities.remove_missing_group' }))
+    expect(screen.getAllByRole('region', { name: 'capabilities.other_skills' })).toHaveLength(1)
     expect(changed.mock.lastCall![0].skills).toEqual({ mode, project: true, package: { local: false }, entries: [retained] })
   })
 
@@ -443,7 +445,7 @@ it.each(['settings.capability_mcp', 'settings.capability_subagents', 'settings.c
   function Editor() {
     const [value, setValue] = useState(initial)
     return <CapabilityEditor value={value} skills={skills}
-      mcpServers={[{ id: 'alpha', name: 'Alpha', enabled: false }, { id: 'beta', name: 'Beta', enabled: true }]}
+      mcpServers={[{ id: 'alpha', key: 'alpha', name: 'Alpha', enabled: false }, { id: 'beta', key: 'beta', name: 'Beta', enabled: true }]}
       subagents={[{ id: 'worker', name: 'worker', description: 'Work', systemPrompt: 'Work', enabled: true }]}
       onChange={next => { setValue(next); changed(next) }} />
   }

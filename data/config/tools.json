@@ -1,5 +1,5 @@
 {
-  "version": 0,
+  "version": 1,
   "order": [],
   "disabled_tools": [],
   "defaults": {
@@ -7,5 +7,5 @@
     "timeout_seconds": 0,
     "interactive": false
   },
-  "external_directories": []
+  "sources": []
 }

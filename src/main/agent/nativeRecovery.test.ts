@@ -26,7 +26,7 @@ function fixture() {
     child(id: string, parent: { threadId: string; runId: string }, ownerThreadId = parent.threadId, parentSubagentId?: string) {
       database.runs.createSubagentCall({ id, ownerThreadId, parentThreadId: parent.threadId, parentRunId: parent.runId, parentSubagentId,
         childThreadId: id, childRunId: `${id}-run`, childThread: {}, description: 'Child task',
-        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
       return { threadId: id, runId: `${id}-run` }
     },
     complete(identity: { threadId: string; runId: string }, text = 'Completed answer') {

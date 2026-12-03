@@ -12,7 +12,7 @@ export function PluginCapabilitySelection({ value: storedValue, plugins, error, 
   const { t, i18n } = useTranslation()
   const value = normalizeCapabilityChoices(storedValue)
   const ids = new Set([
-    ...plugins.filter(plugin => plugin.manifest && (plugin.manifest.tools.length || plugin.manifest.skills?.length || plugin.manifest.prompts?.length)).map(plugin => plugin.id),
+    ...plugins.filter(plugin => plugin.key && plugin.manifest && (plugin.manifest.tools.length || plugin.manifest.skills?.length || plugin.manifest.prompts?.length)).map(plugin => plugin.key!),
     ...(value.plugins ?? []).map(plugin => plugin.id)
   ])
   if (!ids.size && !error) return null
@@ -20,14 +20,14 @@ export function PluginCapabilitySelection({ value: storedValue, plugins, error, 
   return <div className="ui-form-section ui-form-section-divided">
     <CapabilitySection label={t('plugins.title')} selected={[...ids].filter(selected).length} total={ids.size}
       mode={pluginGroupMode(value)} disabled={disabled} onChange={pluginGroupMode => onChange({ ...value, pluginGroupMode })}
-      allSelected={[...ids].every(id => !plugins.some(plugin => plugin.id === id) || selected(id))}
-      onSelectionChange={checked => onChange([...ids].filter(id => !checked || plugins.some(plugin => plugin.id === id) || selected(id))
+      allSelected={[...ids].every(id => !plugins.some(plugin => plugin.key === id) || selected(id))}
+      onSelectionChange={checked => onChange([...ids].filter(id => !checked || plugins.some(plugin => plugin.key === id) || selected(id))
         .reduce((next, id) => setPluginEnabled(next, id, checked), value))}>
       <div className="ui-capability-list ui-grid-auto">
         {error && <small role="alert" className="ui-status-danger">{t('plugins.load_failed')} {error}</small>}
         {[...ids].map(id => {
-          const plugin = plugins.find(plugin => plugin.id === id)
-          const name = plugin ? pluginDisplayText(plugin, i18n.language) : id
+          const plugin = plugins.find(plugin => plugin.key === id)
+          const name = plugin ? pluginDisplayText(plugin, i18n.language) : t('capabilities.deleted')
           const inactiveReason = [!plugin && t('capabilities.deleted'), plugin && !plugin.enabled && t('capabilities.globally_disabled'),
             plugin?.error].filter(Boolean).join('\n')
           return <CheckboxField className="ui-checkbox-field-inline" key={id} checked={selected(id)} aria-label={name}

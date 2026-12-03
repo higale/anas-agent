@@ -115,8 +115,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
       if (generation !== catalogRequest.current) return
       setSnapshot(value); setChildren({}); setPreview(undefined); request.current++
       if (nextSelection) setSelection(nextSelection)
-      setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))
-        .map(key => nextSelection?.kind === 'root' && selection?.kind === 'root' && key === selection.id ? nextSelection.id : key)))
+      setExpanded(current => new Set([...current].filter(key => !key.startsWith('files:'))))
       const config = await window.gale.tools.refresh()
       if (generation === catalogRequest.current) onConfigChange(current => current ? { ...current, customTools: config.customTools } : current)
     } catch (reason) {
@@ -305,7 +304,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
   }
   function renderTool(tool: ToolPackage, showSource = false) {
     const isExpanded = expanded.has(`files:${packageNodeKey(tool.id)}`)
-    return <PackageTreeItem key={tool.id} name={tool.name} identifier={tool.id} icon={<ToolsIcon size={14} aria-hidden="true" />} depth={1} selected={selection?.kind === 'tool' && selection.id === tool.id && !catalogView}
+    return <PackageTreeItem key={tool.id} name={tool.name} icon={<ToolsIcon size={14} aria-hidden="true" />} depth={1} selected={selection?.kind === 'tool' && selection.id === tool.id && !catalogView}
       expanded={isExpanded} badge={showSource ? rootLabel(roots.find(root => root.id === tool.rootId)!) : undefined}
       status={<SettingsAvailabilityBadge disabled={tool.enabled === false} error={Boolean(tool.error)} />}
       expandLabel={t(isExpanded ? 'custom_tools.collapse' : 'custom_tools.expand', { name: tool.name })}
@@ -373,7 +372,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><button className="ui-link-button" type="button" disabled={Boolean(root.error)} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(root.path)}>{rootLabel(root)}</button><small>{root.path}</small></div></div>
           {root.error && renderLoadError(root.error)}
           {root.source === 'external' && <div key={root.path} className="settings-skill-root-editor" inert={Boolean(directoryRefresh)}>
-            <ResourceIdentityFields value={root} disabled={working} onCommit={value => updateDirectory(root.id, value)} />
+            <ResourceIdentityFields value={root} showId={false} disabled={working} onCommit={value => updateDirectory(root.id, value)} />
           </div>}
         </>}
         {selected && selection?.kind === 'tool' && <>
@@ -420,9 +419,8 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
       </>}
     </div>
     {editing && <CustomToolEditor key={'id' in editing ? editing.id : editing.rootId} tool={'id' in editing ? editing.definition : undefined} initialSection={editing.initialSection} onClose={() => setEditing(undefined)} onSave={async tool => {
-      await window.gale.config.saveCustomTool({ ...tool, rootId: editing.rootId, expected: editing.expected })
-      const id = `${editing.rootId}:${tool.name.trim()}`
-      if (id) select({ kind: 'tool', id }, editing.rootId)
+      const id = await window.gale.config.saveCustomTool({ ...tool, rootId: editing.rootId, expected: editing.expected })
+      select({ kind: 'tool', id }, editing.rootId)
       await refreshAfterWrite()
     }} />}
     <ConfirmDialog request={creating ? { title: t('custom_tools.command_file_create'),

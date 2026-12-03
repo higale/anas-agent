@@ -23,7 +23,7 @@ interface Props {
   disabled?: boolean
   revealSkillId?: string
   onSkillRevealed?: () => void
-  onOpenPluginSettings?: (pluginId: string) => void
+  onOpenPluginSettings?: (pluginKey: string) => void
   onMoveDirectory: (rootId: string, direction: -1 | 1) => void | Promise<void>
   onRefresh: () => void | Promise<void>
   onUpdateDirectory: (rootId: string, update: SkillRootUpdate) => void | Promise<void>
@@ -192,8 +192,6 @@ export function SkillsSettings({
     busyRef.current = true; setSavingDirectory(true)
     try {
       await onUpdateDirectory(root.id, normalized)
-      setSelection({ kind: 'root', rootId: normalized.id })
-      setExpanded(current => new Set([...current].map(key => key === `root:${root.id}` ? `root:${normalized.id}` : key)))
     }
     finally {
       if (pendingRootUpdates.current.get(root.id) === normalized) pendingRootUpdates.current.delete(root.id)
@@ -338,12 +336,12 @@ export function SkillsSettings({
 
         {selectedRoot && <>
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
-            <div><div className="ui-row"><button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button><small>@{selectedRoot.id}</small></div><small>{selectedRoot.path}</small></div>
+            <div><div className="ui-row"><button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button></div><small>{selectedRoot.path}</small></div>
           </div>
           {!selectedRoot.available && <div className="ui-note ui-note-danger">{rootIssue}</div>}
           {selectedRoot.removable && (
             <div key={selectedRoot.path} className="settings-skill-root-editor">
-              <ResourceIdentityFields value={selectedRoot} disabled={working || disabled} onCommit={value => updateRoot(selectedRoot, value)} />
+              <ResourceIdentityFields value={selectedRoot} showId={false} disabled={working || disabled} onCommit={value => updateRoot(selectedRoot, value)} />
             </div>
           )}
         </>}

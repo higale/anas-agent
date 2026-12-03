@@ -117,12 +117,11 @@ it('repairs databases with absent optional UI state and recreates it while retai
   }
 })
 
-async function archivedChangeFixture(version: number | undefined, databaseVersion = 3, restore = false, deletedInverse = false) {
+async function archivedChangeFixture(version: number | undefined, databaseVersion = 4, restore = false, deletedInverse = false) {
   const value = await fixture(0, deletedInverse ? 'deleted-inverse' : restore ? 'reversed' : 'forward')
   for (const [index, file] of value.databases.entries()) {
     const raw = new Database(file)
     raw.pragma(`user_version = ${index === 0 ? 2 : 4}`)
-    if (index !== 0) raw.exec('ALTER TABLE agent_attachments ADD COLUMN source_path TEXT; ALTER TABLE agent_queued_attachments ADD COLUMN source_path TEXT')
     raw.close()
   }
   const { run, inverseRunId, target: archivedTarget } = value.metadata
@@ -131,7 +130,7 @@ async function archivedChangeFixture(version: number | undefined, databaseVersio
   const target = join(value.root, 'edited.txt')
   await writeFile(target, restore ? 'before\n' : 'after\n')
   if (deletedInverse) {
-    if (version !== 0 || databaseVersion !== 3 || !value.metadata.operationId) throw new Error('Deleted inverse fixture must retain its valid saved evidence.')
+    if (version !== 0 || databaseVersion !== 4 || !value.metadata.operationId) throw new Error('Deleted inverse fixture must retain its valid saved evidence.')
     return { ...value, run, target, archivedTarget, inverseRunId, operationId: value.metadata.operationId }
   }
   const raw = new Database(value.databases[1])
@@ -286,7 +285,7 @@ describe('project version metadata recovery', () => {
   })
 
   it.each(['metadata', 'definition'])('handles a deleted inverse round during %s version repair', async field => {
-    const { root, data, databases, thread, run, operationId } = await archivedChangeFixture(0, 3, true, true)
+    const { root, data, databases, thread, run, operationId } = await archivedChangeFixture(0, 4, true, true)
     NativeConversationDatabase.validateBackup(databases[1], join(data, 'db', 'projects', 'default-workspace', 'conversations', thread.id, 'attachments'), new Set([thread.projectId]), thread.id)
     const raw = new Database(databases[1])
     let row: { definition_json: string; metadata_json: string }
@@ -491,9 +490,7 @@ describe('project version metadata recovery', () => {
     const inspected = await inspectRecoveryRepair(data)
     const status = inspected.files.find(file => file.name === 'projects.json')!
     expect(status.error).toBeUndefined()
-    expect(status.repairableFields).toHaveLength(version === 0 ? 5 : 6)
-    expect(status.repairableFields.join('\n')).toContain('agent_attachments.source_path')
-    expect(status.repairableFields.join('\n')).toContain('agent_queued_attachments.source_path')
+    expect(status.repairableFields).toHaveLength(version === 0 ? 3 : 4)
     for (const [index, path] of databases.entries()) expect(await readFile(path)).toEqual(before[index])
     const result = await repairRecoveryData(data, 'projects.json', () => preserveRecoveryData(data, root))
     expect(result.unresolved).toEqual([])

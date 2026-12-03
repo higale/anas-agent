@@ -15,6 +15,7 @@ beforeEach(() => {
   child = new FakeProcess()
   mocks.fork.mockReturnValue(child)
   backend = new PluginBackends({
+    exclusive: async (operation: () => Promise<unknown>) => operation(),
     requireEnabled: async () => ({ backend: 'backend.cjs' }), packageFile: async () => '/plugin/backend.cjs',
     packageDirectory: async () => '/plugin', directory: async (group: string, id: string) => `/data/${group}/${group === 'tmp' ? `anas-plugin-${id}` : id}`
   } as unknown as PluginStore, vi.fn(), 1000, 100)
@@ -95,6 +96,40 @@ describe('optional plugin backend', () => {
     child.emit('exit', 1)
     await secondAssertion
     expect(backend.status('test-plugin').backendStatus).toBe('failed')
+  })
+
+  it('distinguishes startup and active calls from an idle backend', async () => {
+    expect(backend.hasLiveWork()).toBe(false)
+    const starting = backend.start('test-plugin')
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledOnce())
+    expect(backend.hasLiveWork()).toBe(true)
+    child.emit('message', { ready: true })
+    await starting
+    expect(backend.hasLiveWork()).toBe(false)
+    const call = backend.call('test-plugin', 'work', {})
+    expect(backend.hasLiveWork()).toBe(true)
+    const sent = child.postMessage.mock.calls.at(-1)![0] as { id: number }
+    child.emit('message', { id: sent.id, result: 'done' })
+    await call
+    expect(backend.hasLiveWork()).toBe(false)
+    await backend.stopAll()
+    expect(backend.hasLiveWork()).toBe(false)
+  })
+
+  it('automatically restarts an idle backend after a maintenance pause', async () => {
+    await started()
+    const pause = backend.pauseForDataOperation()
+    await pause.stopped
+    expect(backend.status('test-plugin').backendStatus).toBe('stopped')
+    child = new FakeProcess()
+    mocks.fork.mockReturnValue(child)
+    const restoring = pause.restore()
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalledTimes(2))
+    child.emit('message', { ready: true })
+    await restoring
+    expect(backend.status('test-plugin').backendStatus).toBe('running')
+    expect(backend.canStartAutomatically('test-plugin')).toBe(true)
+    await backend.stopAll()
   })
 
   it('can stop a backend while its activation is still pending', async () => {

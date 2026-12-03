@@ -157,7 +157,7 @@ it('cancels and drains a live child before deleting its owning historical turn',
     const parent = await h.input(); await h.database.runs.enter('input', parent)
     const call = h.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: h.threadId, parentThreadId: h.threadId, parentRunId: parent.runId,
       childThreadId: randomUUID(), childRunId: randomUUID(), description: 'Old child', childThread: {},
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     h.database.runs.store.finish({ ...parent, expectedRevisionId: h.database.runs.store.load(h.threadId)!.revisionId }, 'completed')
     const childServices: ConversationExecutionServices = { ...h.services, prepareModel: async (_state, request) => ({ kind: 'model', invoke: async () => {
       childEntered.resolve()
@@ -180,7 +180,7 @@ it('waits for the cancellation owner created for an inactive saved child before 
     const parent = await h.input(); await h.database.runs.enter('input', parent)
     const call = h.database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: h.threadId, parentThreadId: h.threadId, parentRunId: parent.runId,
       childThreadId: randomUUID(), childRunId: randomUUID(), description: 'Unaccepted child', childThread: {},
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     h.database.runs.store.finish({ ...parent, expectedRevisionId: h.database.runs.store.load(h.threadId)!.revisionId }, 'completed')
     const cleanup = h.database.resources.fileEditStore.deleteFileEditRecordsForRequest.bind(h.database.resources.fileEditStore)
     vi.spyOn(h.database.resources.fileEditStore, 'deleteFileEditRecordsForRequest').mockImplementation(async (runId, retained) => {

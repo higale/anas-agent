@@ -404,8 +404,12 @@ describe('native execution storage transactions', () => {
     batch(store)
     const original = store.load('thread')!, args = { path: '/canonical/path' }
     const receipt = { id: 'left', name: 'fixture', inputHash: authorizationInputHash(args), requiresApproval: true, humanApproved: false,
-      plan: { workingDir: '/workspace', executable: '/shell', paths: ['/canonical/path'],
-        skillScript: { skillId: 'skill', root: '/skills', script: '/skills/script', executor: '/shell' } } }
+      plan: { workingDir: '/workspace', executable: '/shell', paths: ['/canonical/path'] } }
+    expect(() => store.prepareTools(scope(store), [{ callId: 'left', args,
+      authorization: { shell: { ...receipt, plan: { ...receipt.plan, unsupported: true } } as typeof receipt } },
+      { callId: 'right', args: call('right').args, result: result('right-result', 'invalid input') }], []))
+      .toThrow('Invalid persisted Shell authorization plan')
+    expect(store.load('thread')).toEqual(original)
     expect(() => store.prepareEffect({ threadId: 'thread', runId: 'run', callId: 'left' }, 'confirm')).toThrow('not completed preflight')
     store.prepareTools(scope(store), [
       { callId: 'left', args, authorization: { approval: 'pending', shell: receipt } },

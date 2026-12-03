@@ -38,6 +38,9 @@ import { validateExecutionStorageDirectory } from './executionStorageValidation'
 import { normalizeExpertPackageSettings } from '@shared/expertPackages'
 import expertDefaults from '../../data/config/experts.json'
 import { packageExists, repairExpertTransaction } from './expertPackages'
+import { repairResourcePackageEdit } from './resourcePackageEdit'
+import { parseGlobalResourceSources, parseResourceEntries, parseResourcePackages, parseResourceSources, requireResourceKey } from '@shared/resourceTree'
+import { newResourceKey } from './resourceRegistration'
 import { repairSubagentTransaction } from './subagentPackages'
 
 const { version: _projectDefaultsVersion, ...projectDefaults } = projectDefaultsDocument
@@ -50,7 +53,7 @@ const templates: Record<string, unknown> = {
   // Provider/model defaults belong to the bundled creation template, not the
   // user document written by writeRawModelsConfig.
   'models.json': { version: modelDefaults.version, providers: modelDefaults.providers },
-  'subagents.json': { version: subagentDefaults.version, order: subagentDefaults.order, disabled: [], external_directories: [] },
+  'subagents.json': { version: subagentDefaults.version, order: subagentDefaults.order, disabled: [], external_directories: [], packages: [] },
   'mcp_servers.json': mcpDefaults, 'skills.json': skillsDefaults, 'tools.json': toolsDefaults
 }
 
@@ -93,6 +96,24 @@ class Repair {
       if (!isObject(item)) throw new Error(`${path}[${index}]: invalid item; cannot infer its identity.`)
       return item
     })
+  }
+  resourceTree(owner: RecordValue, field: 'sources' | 'packages' | 'skill_sources' | 'tool_sources' | 'entries', path: string = field, required = false): void {
+    if (owner[field] === undefined && !required) return
+    const raw = owner[field]
+    if (!Array.isArray(raw)) { this.replace(owner, field, [], path); return }
+    const kept: RecordValue[] = []
+    const validate = field === 'entries' ? parseResourceEntries : field === 'packages' ? parseResourcePackages : field === 'sources' ? parseGlobalResourceSources : parseResourceSources
+    for (const [index, entry] of raw.entries()) {
+      if (isObject(entry)) {
+        if (field === 'packages') {
+          this.resourceTree(entry, 'skill_sources', `${path}[${index}].skill_sources`, true)
+          this.resourceTree(entry, 'tool_sources', `${path}[${index}].tool_sources`, true)
+        } else if (field !== 'entries') this.resourceTree(entry, 'entries', `${path}[${index}].entries`, true)
+        try { validate([...kept, entry]); kept.push(entry); continue } catch { /* Keep the damaged registration in the preservation copy. */ }
+      }
+      this.record(`${path}[${index}] (isolated unreadable registration)`)
+    }
+    if (kept.length !== raw.length) owner[field] = kept
   }
   capabilities(owner: RecordValue, defaults: RecordValue, path: string): void {
     const field = `${path}.capabilities`
@@ -140,7 +161,7 @@ class Repair {
 }
 
 function validateConfig(file: string, value: RecordValue): void {
-  requireDataVersion(value, file === 'subagents.json' ? 1 : 0, file)
+  requireDataVersion(value, ['subagents.json', 'skills.json', 'tools.json'].includes(file) ? 1 : 0, file)
   if (file === 'subagents.json') { normalizeSubagentPackageSettings(value, true); return }
   if (file === 'experts.json') { normalizeExpertPackageSettings(value, true); return }
   if (file === 'skills.json') { normalizeSkillsConfig(value, true); return }
@@ -162,7 +183,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
   const value = structuredClone(input)
   const repair = new Repair(file)
   const unresolved: string[] = []
-  const version = file === 'subagents.json' ? 1 : 0
+  const version = ['subagents.json', 'skills.json', 'tools.json'].includes(file) ? 1 : 0
   if (value.version !== version) {
     repair.replace(value, 'version', version, 'version')
   }
@@ -214,8 +235,10 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       repair.number(value.speech_reply as RecordValue, 'speed', 0.25, 4, settingsDefaults.speech_reply.speed, 'speech_reply', false)
     } else if (file === 'subagents.json') {
       if ('subagents' in value) throw new Error('Subagent array configuration is no longer supported. Create or import Agent packages; the original configuration is retained.')
+      repair.resourceTree(value, 'packages')
       repair.validated(value, templates[file] as RecordValue, value => normalizeSubagentPackageSettings(value, true))
     } else if (file === 'experts.json') {
+      repair.resourceTree(value, 'packages')
       repair.validated(value, expertDefaults, value => normalizeExpertPackageSettings(value, true))
     } else if (file === 'models.json') {
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
@@ -240,15 +263,32 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
         }
       }
     } else if (file === 'skills.json') {
+      repair.resourceTree(value, 'sources')
       for (const [id, availability] of Object.entries(value.availability as RecordValue)) {
         if (!isObject(availability)) repair.replace(value.availability as RecordValue, id, { model_available: true, user_available: true }, `availability[${JSON.stringify(id)}]`)
         else repair.fill(availability, { model_available: true, user_available: true }, `availability[${JSON.stringify(id)}]`)
       }
       // Directory IDs and paths have no safe replacement; validate rather than
       // inventing new roots or dropping existing directories.
+    } else if (file === 'tools.json') {
+      repair.resourceTree(value, 'sources')
     } else if (file === 'mcp_servers.json') {
-      for (const [index, server] of repair.list(value.mcp_servers, 'mcp_servers').entries()) {
+      const servers = repair.list(value.mcp_servers, 'mcp_servers')
+      const occupied = servers.flatMap(server => { try { return [{ key: requireResourceKey(server.key) }] } catch { return [] } })
+      const keys = new Set<string>()
+      for (const [index, server] of servers.entries()) {
         const path = `mcp_servers[${index}]`
+        if (server.key !== undefined) {
+          try {
+            const key = requireResourceKey(server.key)
+            if (keys.has(key)) throw new Error('Duplicate MCP key.')
+          } catch {
+            const key = newResourceKey(occupied)
+            repair.replace(server, 'key', key, `${path}.key`)
+            occupied.push({ key })
+          }
+          keys.add(server.key as string)
+        }
         repair.fill(server, { enabled: false, args: [], env: {} }, path)
         for (const field of ['startup_timeout_sec', 'tool_timeout_sec'] as const) {
           try { mcpTimeoutSeconds(server[field], field) }
@@ -353,7 +393,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
     const status: RecoveryFileStatus = { name: file, path, repairableFields: [] }
     plan.files.push(status)
     try {
-      if (file === 'experts/.transaction' || file === 'subagents/.transaction') {
+      if (file === 'experts/.transaction' || file === 'subagents/.transaction' || file === 'skills.json.edit' || file === 'tools.json.edit') {
         if (await packageExists(path)) status.repairableFields = [file]
         continue
       }
@@ -411,6 +451,7 @@ export async function repairRecoveryData(dataDir: string, file: RecoveryFile, pr
   requireRecoveryFile(file)
   if (file === 'experts/.transaction') return repairExpertTransaction(await realpath(dataDir), preserve)
   if (file === 'subagents/.transaction') return repairSubagentTransaction(await realpath(dataDir), preserve)
+  if (file === 'skills.json.edit' || file === 'tools.json.edit') return repairResourcePackageEdit(join(await realpath(dataDir), 'config', file.slice(0, -5)), preserve)
   if (file === 'config/assets/avatar-transform.json') return repairAvatarData(await realpath(dataDir), preserve)
   const plan = await inspectRecoveryRepair(dataDir)
   const candidates = plan.candidates.filter((candidate) => candidate.file === file)

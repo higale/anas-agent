@@ -70,7 +70,7 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
     onSelectionChange={onSelectionChange ? checked => onSelectionChange(items.filter(item => item.rootId === root.id), checked) : undefined}
     selectionDisabled={disabled || selectionDisabled || !items.some(item => item.rootId === root.id)}
     count={items.filter(item => item.rootId === root.id).length} actions={rootActions(root)}>
-    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} disabled={disabled}
+    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} showId={false} disabled={disabled}
       onCommit={update => onUpdateDirectory(root.path, update)} />}
     <div className="ui-grid-auto">{items.filter(item => item.rootId === root.id).map(renderItem)}</div>
   </CapabilityResourceGroup>)}</>

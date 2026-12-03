@@ -1,3 +1,4 @@
+import { fixtureKey } from '../../test/resourceFixtures'
 import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -61,14 +62,14 @@ function fullSequences(activity: AgentRunActivity): number[] {
 
 function config(): SubagentConfig {
   return {
-    index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review a file.', systemPrompt: 'Review the assigned file.',
+    index: 0, id: 'reviewer', name: 'reviewer', enabled: true, key: '111111111111', builtIn: false, description: 'Review a file.', systemPrompt: 'Review the assigned file.',
     capabilities: { ...structuredClone(defaultCapabilities), profile: false, workspace: true, memory: true, toolMode: 'all', tools: [], skills: { mode: 'default', project: false, entries: [] } }
   }
 }
 
 function expertConfiguration(entries: [string, string][]) {
   const configuration = { capabilities: structuredClone(defaultCapabilities), customTools: [], codingMode: false }
-  return { ...configuration, expert: entries.map(([id, name]) => ({ id, name, description: 'Expert', configuration })) }
+  return { ...configuration, expert: entries.map(([id, name]) => ({ id, key: fixtureKey(id), name, description: 'Expert', configuration })) }
 }
 
 describe('run activity windows', () => {

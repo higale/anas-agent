@@ -1,8 +1,8 @@
 import { copyPackageContents } from '../copyPackageContents'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { parsePluginCapabilityChoices, pluginCapabilityEnabled, type PluginCapabilityChoices, type PluginCapabilityKind } from '@shared/pluginCapabilities'
-import { pluginToolId, pluginToolName, type PluginToolDefinition, type ResolvedPluginTool } from '@shared/pluginTools'
+import { pluginCapabilityEnabled, type PluginCapabilityChoices, type PluginCapabilityKind } from '@shared/pluginCapabilities'
+import { pluginResourceRef, pluginToolName, type PluginToolDefinition, type ResolvedPluginTool } from '@shared/pluginTools'
 import { basename, dirname, extname, join } from 'node:path'
 import fs from 'stubborn-fs'
 import { parsePluginManifest, pluginHomePolicy, requirePluginHomeLocation, requirePluginIconPath, requirePluginId, requirePluginJson, requirePluginPath, type PluginManifest, type PluginSummary, type PluginInstallPreview } from '@shared/plugins'
@@ -15,6 +15,9 @@ import { inspectSkillText } from '../skillDefinition'
 import type { PluginPromptPreview, PluginSkillSummary } from '@shared/plugins'
 import { pluginSettingValues, type PluginSettingsSnapshot } from '@shared/pluginSettings'
 import { newPluginTransaction, PluginTransactionError, PluginTransactions, writePluginTransaction } from './pluginTransactions'
+import { createResourceConfigWriter } from '../resourceConfigWriter'
+import { newResourceKey } from '../resourceRegistration'
+import { parsePluginInstallation, serializePluginInstallation, registerPluginContributions, pluginChoicesForDeclarations, type PluginInstallationState } from './pluginRegistration'
 
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -64,6 +67,8 @@ export class PluginStore {
   private tail: Promise<unknown> = Promise.resolve()
   private pending?: { stage: string; preview: PluginInstallPreview; identity?: string }
   private transactionErrors = new Map<string, Error>()
+  private registrationTail: Promise<unknown> = Promise.resolve()
+  private installationWriters = new Map<string, ReturnType<typeof createResourceConfigWriter<PluginInstallationState>>>()
   constructor(readonly dataDirectory: string, private bundled: Readonly<Record<string, string>> = {}) {}
 
   isBuiltin(id: string): boolean { return Object.hasOwn(this.bundled, id) }
@@ -145,13 +150,14 @@ export class PluginStore {
         })
         if (collision) throw new Error(`A user-installed plugin already uses the built-in ID "${id}". Its files are preserved in plugins/${id}; move that installation out before using the built-in plugin.`)
       }
-      const { state } = await this.installationState(id)
       const manifest = await this.readManifest(id)
       for (const entry of [manifest.ui, manifest.backend]) if (entry) await this.packageFile(id, entry)
       const skillSummaries = await this.validateContributions(manifest, entry => this.packageFile(id, entry))
+      const { state, resourceKeys } = await this.registerContributions(manifest)
       const error = manifest.platforms && !manifest.platforms.includes(process.platform) ? 'Plugin does not support this platform.' : undefined
       const language = includeLanguages ? await loadPluginLanguages(await this.packageDirectory(id), manifest) : undefined
-      return { id, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries, capabilityChoices: state.capability_choices, enabled: state.enabled, showInTitlebar: state.show_in_titlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages, languageErrors: language?.errors }
+      return { id, key: state.key, resourceKeys, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries,
+        capabilityChoices: pluginChoicesForDeclarations(state, resourceKeys), enabled: state.enabled, showInTitlebar: state.show_in_titlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages, languageErrors: language?.errors }
     } catch (error) {
       return { id, ...(this.isBuiltin(id) ? { builtin: true } : {}), enabled: false, error: error instanceof Error ? error.message : String(error), backendStatus: 'stopped' }
     }
@@ -169,12 +175,48 @@ export class PluginStore {
   private async installationState(id: string, create = false) {
     const path = await this.installationPath(id, create)
     const saved = await optionalJson(path)
-    const raw = (saved === undefined ? { version: 0 } : saved) as { version?: unknown; enabled?: unknown; show_in_titlebar?: unknown; capability_choices?: unknown } | undefined
-    if (!raw || raw.version !== 0 || (raw.enabled !== undefined && typeof raw.enabled !== 'boolean')
-      || (raw.show_in_titlebar !== undefined && typeof raw.show_in_titlebar !== 'boolean')) throw new Error('Invalid plugin installation state.')
-    return { path, exists: saved !== undefined, state: { version: 0, enabled: raw.enabled ?? true,
-      ...(raw.capability_choices === undefined ? {} : { capability_choices: parsePluginCapabilityChoices(raw.capability_choices) }),
-      ...(raw.show_in_titlebar === undefined ? {} : { show_in_titlebar: raw.show_in_titlebar }) } }
+    return { path, exists: saved !== undefined, state: parsePluginInstallation(saved ?? { version: 0 }) }
+  }
+
+  private installationWriter(id: string) {
+    let writer = this.installationWriters.get(id)
+    if (!writer) {
+      writer = createResourceConfigWriter({ file: async () => {
+        const { path, exists, state } = await this.installationState(id, true)
+        if (!exists) await writeJsonFileAtomic(path, serializePluginInstallation(state), async () => {
+          if (await optionalJson(path) !== undefined) throw new Error('Plugin installation changed; refresh before saving.')
+        })
+        return path
+      }, parse: parsePluginInstallation, serialize: serializePluginInstallation, conflict: 'Plugin installation changed; refresh before saving.' })
+      this.installationWriters.set(id, writer)
+    }
+    return writer
+  }
+
+  private registerContributions(manifest: PluginManifest) {
+    const result = this.registrationTail.then(() => {
+      const writer = this.installationWriter(manifest.id)
+      return writer.run(async state => {
+        const before = JSON.stringify(state)
+        {
+          const root = await this.directory('db/plugins', undefined, true)
+          const siblings: { key: string }[] = []
+          for (const entry of await readdir(root, { withFileTypes: true })) if (entry.isDirectory() && !entry.isSymbolicLink()) {
+            if (entry.name === manifest.id) continue
+            // The sibling's own read reports its damage; it must not disable independent plugins.
+            const value = await optionalJson(join(root, entry.name, 'anas-installation.json')).catch(() => undefined) as { key?: unknown } | undefined
+            if (typeof value?.key === 'string') siblings.push({ key: value.key })
+          }
+          if (state.key && siblings.some(item => item.key === state.key)) throw new Error('Duplicate plugin registration key.')
+          state.key ??= newResourceKey(siblings)
+        }
+        const resourceKeys = registerPluginContributions(state, manifest)
+        if (JSON.stringify(state) !== before) await writer.commit(state)
+        return { state, resourceKeys }
+      })
+    })
+    this.registrationTail = result.catch(() => undefined)
+    return result
   }
 
   private async readManifest(id: string): Promise<PluginManifest> {
@@ -236,8 +278,12 @@ export class PluginStore {
 
   async resolveTools(selection: readonly string[]): Promise<ResolvedPluginTool[]> {
     const tools: ResolvedPluginTool[] = []
+    const declarations = (await this.list()).filter(plugin => !plugin.error && plugin.enabled && plugin.manifest)
+      .flatMap(plugin => plugin.manifest!.tools.map(tool => ({ ref: pluginResourceRef(plugin, 'tool', tool.id), pluginId: plugin.id, id: tool.id })))
     for (const id of selection) {
-      const [pluginId, , localId] = id.split(':')
+      const declaration = declarations.find(item => item.ref === id)
+      if (!declaration) throw new Error('Selected plugin tool is unavailable.')
+      const { pluginId, id: localId } = declaration
       const definition = await this.requireTool({ pluginId, id: localId })
       const name = pluginToolName(pluginId, localId)
       tools.push({ ...definition, pluginId, name })
@@ -251,7 +297,7 @@ export class PluginStore {
     if (plugin.error || !plugin.enabled || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin is disabled.')
     const definition = plugin.manifest.tools.find(item => item.id === tool.id)
     if (!definition || !pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', tool.id)) {
-      throw new Error(`Plugin tool is unavailable: ${pluginToolId(tool.pluginId, tool.id)}`)
+      throw new Error(`Plugin tool is unavailable: ${pluginToolName(tool.pluginId, tool.id)}`)
     }
     return definition
   }
@@ -442,7 +488,7 @@ export class PluginStore {
       // Shutdown can finish writing or create the plugin's data directory.
       const data = installed && deleteData ? await dataDirectory() : undefined
       const current = await this.installationState(manifest.id)
-      const installation = installed ? current.state : { version: 0, enabled: true }
+      const installation = serializePluginInstallation(installed ? current.state : parsePluginInstallation({ version: 0, enabled: true }))
       const installationChange = data ? 'reset' : current.exists ? 'replace' : 'create'
       if (data) {
         await mkdir(join(stage, 'incoming-data'))
@@ -469,8 +515,8 @@ export class PluginStore {
     if (this.transactionErrors.has(id)) throw this.transactionErrors.get(id)
     const item = await this.read(id)
     if (enabled && item.error) throw new Error(item.error)
-    const { path, state } = await this.installationState(id, true)
-    await writeJsonFileAtomic(path, { ...state, enabled })
+    const writer = this.installationWriter(id)
+    await writer.run(state => writer.commit({ ...state, enabled }))
   }
 
   async setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices> {
@@ -480,20 +526,21 @@ export class PluginStore {
     if (plugin.error || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin manifest is unavailable.')
     const declarations = kind === 'tool' ? plugin.manifest.tools : plugin.manifest.prompts
     if (ids.some(id => !declarations?.some(item => item.id === id))) throw new Error('Plugin capability is unavailable.')
-    const { path, state } = await this.installationState(id, true)
-    const choices = state.capability_choices ?? {}
-    const capability_choices = parsePluginCapabilityChoices({ ...choices, [kind]: { ...choices[kind], ...Object.fromEntries(ids.map(id => [id, enabled])) } })
-    await writeJsonFileAtomic(path, { ...state, capability_choices })
-    return capability_choices
+    const writer = this.installationWriter(id)
+    return writer.run(async state => {
+      const keys = registerPluginContributions(state, plugin.manifest!), choices = state.capability_choices ?? {}
+      state.capability_choices = { ...choices, [kind]: { ...choices[kind], ...Object.fromEntries(ids.map(id => [keys[kind][id], enabled])) } }
+      await writer.commit(state)
+      return pluginChoicesForDeclarations(state, keys)
+    })
   }
 
   async setShowInTitlebar(id: string, show: boolean): Promise<void> {
     if (typeof show !== 'boolean') throw new Error('Invalid plugin titlebar preference.')
-    const item = await this.read(id)
-    if (item.error) throw new Error(item.error)
-    if (!item.manifest?.ui) throw new Error('Plugin has no home page.')
-    const { path, state } = await this.installationState(id, true)
-    await writeJsonFileAtomic(path, { ...state, show_in_titlebar: show })
+    const manifest = await this.readManifest(id)
+    if (!manifest.ui) throw new Error('Plugin has no home page.')
+    const writer = this.installationWriter(id)
+    await writer.run(state => writer.commit({ ...state, show_in_titlebar: show }))
   }
 
   async uninstall(id: string, deleteData = false): Promise<void> {

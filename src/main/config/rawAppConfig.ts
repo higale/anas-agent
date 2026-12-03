@@ -5,6 +5,7 @@ import { writeJsonFileAtomic } from '../atomicJson'
 import { access, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import type { RuntimeLogLevel } from '@shared/types'
+import { mcpServerWriter, readMcpServerDocument } from './mcpServerStore'
 import {
   configFileNames,
   getBundledConfigFile,
@@ -14,9 +15,7 @@ import {
   getConfigFile,
   mcpServersConfigFileName,
   modelsConfigFileName,
-  settingsConfigFileName,
-  skillsConfigFileName,
-  subagentsConfigFileName
+  settingsConfigFileName
 } from './dataDir'
 
 export interface RawProviderModelConfig {
@@ -65,6 +64,9 @@ export interface RawModelProviderConfig {
 }
 
 export interface RawSubagentConfig {
+  key?: string
+  packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory
+  packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory
   expert?: unknown
   id?: string
   directory?: string
@@ -146,6 +148,7 @@ export interface RawAppConfig {
 }
 
 export interface RawMcpServer {
+  key?: string
   tool_catalog?: unknown
   disabled_tools?: unknown
   name?: string
@@ -169,23 +172,15 @@ interface RawModelsConfigFile {
   providers?: RawAppConfig['providers']
 }
 
-interface RawSubagentsConfigFile {
-  version: 1
-}
-
 interface RawMcpServersConfigFile {
   version: 0
   mcp_servers?: RawAppConfig['mcp_servers']
 }
 
-type RawSkillsConfigFile = Record<string, unknown>
-
 interface RawConfigFiles {
   settings: RawSettingsConfigFile
   models: RawModelsConfigFile
-  subagents: RawSubagentsConfigFile
   mcpServers: RawMcpServersConfigFile
-  skills: RawSkillsConfigFile
 }
 
 export function asRecord(value: unknown): Record<string, unknown> {
@@ -224,26 +219,24 @@ async function readJsonFile<T>(path: string): Promise<T> {
   const content = await readFile(path, 'utf8')
   try {
     const value: unknown = JSON.parse(content)
-    requireDataVersion(value, path.endsWith(subagentsConfigFileName) ? 1 : 0, path)
+    requireDataVersion(value, 0, path)
     return value as T
   } catch (cause) {
     throw new Error(`Could not read configuration file: ${path}\n${cause instanceof Error ? cause.message : String(cause)}`, { cause })
   }
 }
 
-async function readConfigFilesFrom(path: (fileName: typeof configFileNames[number]) => string): Promise<RawConfigFiles> {
-  const [settings, models, subagents, mcpServers, skills] = await Promise.all([
+async function readConfigFilesFrom(path: (fileName: typeof configFileNames[number]) => string, managed = false): Promise<RawConfigFiles> {
+  const [settings, models, mcpServers] = await Promise.all([
     readJsonFile<RawSettingsConfigFile>(path(settingsConfigFileName)),
     readJsonFile<RawModelsConfigFile>(path(modelsConfigFileName)),
-    readJsonFile<RawSubagentsConfigFile>(path(subagentsConfigFileName)),
-    readJsonFile<RawMcpServersConfigFile>(path(mcpServersConfigFileName)),
-    readJsonFile<RawSkillsConfigFile>(path(skillsConfigFileName))
+    managed ? readMcpServerDocument() : readJsonFile<RawMcpServersConfigFile>(path(mcpServersConfigFileName))
   ])
-  return { settings, models, subagents, mcpServers, skills }
+  return { settings, models, mcpServers }
 }
 
 async function readConfigFiles(bundled: boolean): Promise<RawConfigFiles> {
-  return readConfigFilesFrom(bundled ? getBundledConfigFile : getConfigFile)
+  return readConfigFilesFrom(bundled ? getBundledConfigFile : getConfigFile, !bundled)
 }
 
 function mergeRawConfig(bundled: RawConfigFiles, parsed: RawConfigFiles): RawAppConfig {
@@ -327,8 +320,8 @@ export function writeRawSubagentsConfig(config: RawAppConfig, expected: readonly
 }
 
 export async function writeRawMcpServersConfig(config: RawAppConfig): Promise<void> {
-  await writeJsonFileAtomic(getConfigFile(mcpServersConfigFileName), {
+  await mcpServerWriter.commit({
     version: 0,
-    mcp_servers: config.mcp_servers ?? []
-  } satisfies RawMcpServersConfigFile)
+    mcp_servers: (config.mcp_servers ?? []) as RawMcpServer[]
+  })
 }

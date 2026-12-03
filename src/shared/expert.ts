@@ -1,13 +1,22 @@
 import { defaultCapabilities, parseCapabilities, serializeCapabilities, validateCapabilities, mcpServerSelection, type AgentCapabilities, type RunConfiguration } from './agentCapabilities'
 import { builtinToolCatalog } from './toolRegistry'
 import { isResourceId, requireResourceName, normalizeResourceDirectories, readResourceDirectories } from './resourceIdentity'
+import { requireResourceKey } from './resourceTree'
 
-export interface Expert { directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; capabilities: AgentCapabilities }
+export interface Expert { key?: string; directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory; packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory; capabilities: AgentCapabilities }
 export type ExpertSave = Omit<Expert, 'directory'>
-export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
-export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageDirectory?: string }
+export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
+export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
 export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
 export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { additionalPrompt?: string; configuration: RunConfiguration }
+
+/** Discovery may add child registrations while an editor is open; only editable values form its conflict baseline. */
+export function expertEditDefinition(expert: Expert | undefined): string | undefined {
+  if (!expert) return undefined
+  const directories = (items: Expert['skillDirectories']) => (items ?? []).map(({ id, name, path }) => ({ id, name, path }))
+  return JSON.stringify([expert.key, expert.id, expert.directory, expert.name, expert.description, expert.enabled,
+    directories(expert.skillDirectories), directories(expert.toolDirectories), expert.capabilities])
+}
 
 export function expertSelection(value: unknown): ExpertSelection {
   if (value === undefined) return { mode: 'all', ids: [] }
@@ -29,7 +38,9 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
       || typeof item.name !== 'string'
       || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 2000
       || typeof item.enabled !== 'boolean') throw new Error('Invalid expert definition.')
-    return { id: item.id, ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: requireResourceName(item.name), description: item.description.trim(), enabled: item.enabled,
+    return { id: item.id, ...(item.key === undefined ? {} : { key: requireResourceKey(item.key) }),
+      ...(item.packageSkillSource ? { packageSkillSource: item.packageSkillSource } : {}), ...(item.packageToolSource ? { packageToolSource: item.packageToolSource } : {}),
+      ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: requireResourceName(item.name), description: item.description.trim(), enabled: item.enabled,
       ...(skillDirectories === undefined ? {} : { skillDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(skillDirectories) }),
       ...(toolDirectories === undefined ? {} : { toolDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(toolDirectories) }),
       capabilities: stored ? parseCapabilities(item.capabilities) : validateCapabilities(item.capabilities) }
@@ -95,7 +106,6 @@ export function effectiveExpertConfiguration(base: RunConfiguration, loaded: rea
     // Preserve baseline definitions; additions use frozen catalog order rather than completion order.
     const names = new Set(result.customTools.map(tool => tool.name.toLowerCase()))
     for (const tool of extra.customTools) if (!names.has(tool.name.toLowerCase())) { result.customTools.push(structuredClone(tool)); names.add(tool.name.toLowerCase()) }
-    if (result.subagentLimit && extra.subagentLimit) result.subagentLimit = unionCapabilities(result.subagentLimit, extra.subagentLimit)
   }
   if (selected.size) result.capabilities.customTools = { ...result.capabilities.customTools, entries: result.customTools.map(tool => tool.id) }
   return result

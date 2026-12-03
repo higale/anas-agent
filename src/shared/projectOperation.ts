@@ -2,7 +2,7 @@ export type ProjectIssueCode =
   | 'duplicate_name' | 'name_required' | 'name_too_long'
   | 'prompt_invalid' | 'prompt_too_long' | 'invalid_settings' | 'not_found'
   | 'not_directory' | 'path_not_found'
-  | 'permission_denied' | 'storage_full' | 'unexpected'
+  | 'permission_denied' | 'storage_full' | 'save_conflict' | 'unexpected'
 
 export interface ProjectIssue {
   code: ProjectIssueCode

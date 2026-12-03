@@ -37,9 +37,8 @@
       "plugin_prompts": []
     }
   },
-  "order": [
-    "general-purpose"
-  ],
+  "order": [],
   "disabled": [],
-  "external_directories": []
+  "external_directories": [],
+  "packages": []
 }

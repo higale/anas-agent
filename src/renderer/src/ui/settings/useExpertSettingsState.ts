@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AppConfigSnapshot } from '@shared/types'
-import type { Expert } from '@shared/expert'
+import { expertEditDefinition, type Expert } from '@shared/expert'
 import { expertSaveConflict, isExpertSaveConflict } from '@shared/expertPackages'
 import { isResourceId } from '@shared/resourceIdentity'
 import { notice } from '../notice'
 import { useQueuedResourceSave } from '../useQueuedAutosave'
 
 type ExpertAcknowledgement = { expert: Expert; previousId: string; before: string | undefined }
-export const expertDefinitionKey = (expert: Expert | undefined) => expert && JSON.stringify([
-  expert.id, expert.directory, expert.name, expert.description, expert.enabled, expert.skillDirectories ?? [], expert.toolDirectories ?? [], expert.capabilities
-])
+export const expertDefinitionKey = expertEditDefinition
 export const expertCatalogKey = (experts: Expert[] | undefined) => JSON.stringify((experts ?? []).map(expertDefinitionKey))
 
 

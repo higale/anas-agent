@@ -40,7 +40,7 @@ function parentRun(threadId: string) {
 
 function addChild(owner: string, parent: string, parentRun: string, id: string, parentSubagentId?: string) {
   const config: SubagentConfig = {
-    id: id, name: id, index: 0, enabled: true, builtIn: false, description: 'Perform a delegated task.',
+    id: id, name: id, index: 0, enabled: true, key: '111111111111', builtIn: false, description: 'Perform a delegated task.',
     systemPrompt: 'Complete the task.', capabilities: structuredClone(defaultCapabilities)
   }
   return database.runs.createSubagentCall({
@@ -55,7 +55,7 @@ describe('request-time model selection', () => {
     database = openDatabase()
     const root = database.createThread({ modelConfigId: 'model-a' })
     const run = parentRun(root.id)
-    const definition: SubagentConfig = { index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false,
+    const definition: SubagentConfig = { index: 0, id: 'reviewer', name: 'reviewer', enabled: true, key: '111111111111', builtIn: false,
       description: 'Review.', systemPrompt: 'Review work.', capabilities: structuredClone(defaultCapabilities), modelConfigId: 'model-b' }
     const config = configuration()
     config.providers[0].models[1].defaultParameterPresetId = 'precise'

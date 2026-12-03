@@ -1,4 +1,4 @@
-import { normalizeResourceDirectories, readResourceDirectories, isResourceId, requireResourceName, renameResourceDirectoryEntries, type ResourceDirectory } from './resourceIdentity'
+import { normalizeResourceDirectories, sourceFromDirectory, directoryFromSource, isResourceId, requireResourceName, type ResourceDirectory } from './resourceIdentity'
 import type { ExpertSnapshot, ExpertSkillSource } from './expert'
 import { pluginCapabilityEnabled } from './pluginCapabilities'
 import { isPluginSkillId, validatePluginToolSelection, validatePluginPromptSelection } from './pluginTools'
@@ -7,8 +7,9 @@ import { requireDataVersion } from './dataVersion'
 import { validateSubagentSelection, type SubagentSelection } from './subagentSelection'
 import defaults from '../../data/config/capabilities.json'
 import projectDefaults from '../../data/config/projects.json'
-import { requirePluginId, type PluginSummary } from './plugins'
-import { pluginToolId, pluginPromptId } from './pluginTools'
+import type { PluginSummary } from './plugins'
+import { requireResourceKey, parseResourceSources, serializeResourceSources } from './resourceTree'
+import { pluginResourceRef } from './pluginTools'
 import { builtinToolCatalog } from './toolRegistry'
 import { parseCustomTools, serializeCustomTool, validateCustomTools, type CustomToolDefinition } from './customTools'
 import { validateToolSelection, type ToolSelection, type ResolvedToolSelection } from './toolPackages'
@@ -73,14 +74,9 @@ export interface ResolvedAgentCapabilities extends AgentCapabilities {
   customTools: ResolvedToolSelection
 }
 
-/** Intersection operates on catalog-resolved entries, never editable preferences. */
-export function assertResolvedCapabilities(value: AgentCapabilities): asserts value is ResolvedAgentCapabilities {
-  if ((value.skills.mode !== 'custom' && value.skills.mode !== 'off') || value.skills.project !== false || value.customTools.project !== false) {
-    throw new Error('Resolve capability selections against the current catalogs before intersecting capabilities.')
-  }
-}
-
 export interface RunConfiguration {
+  /** Registered project sources captured with the selected references for this run. */
+  projectSkillSources?: ResourceDirectory[]
   expert?: ExpertSnapshot[]
   /** Only explicitly activated expert contributes its frozen skill sources. */
   expertSkillSources?: ExpertSkillSource[]
@@ -90,8 +86,6 @@ export interface RunConfiguration {
   codingMode: boolean
   compressionPrompt?: string
   capabilities: AgentCapabilities
-  /** Former project ceiling retained only by existing frozen runs and their descendants. */
-  subagentLimit?: AgentCapabilities
   /** Root project launch range, retained independently of each child's choices. */
   subagentSelectionLimit?: SubagentSelection
 }
@@ -160,7 +154,7 @@ export function validateCapabilities(value: unknown): AgentCapabilities {
     tools,
     pluginMode: pluginMode as AgentCapabilities['pluginMode'],
     ...(pluginGroupMode === undefined ? {} : { pluginGroupMode }),
-    plugins: plugins.map(item => ({ id: requirePluginId(item.id), mode: item.mode })),
+    plugins: plugins.map(item => ({ id: requireResourceKey(item.id), mode: item.mode })),
     pluginTools: validatePluginToolSelection(raw.pluginTools),
     pluginPrompts: validatePluginPromptSelection(raw.pluginPrompts),
     customTools: validateToolSelection(raw.customTools),
@@ -198,9 +192,9 @@ export function pluginSelectionMode(value: AgentCapabilities, id: string): 'all'
   const configured = value.plugins?.find(item => item.id === id)
   if (configured) return configured.mode
   if (value.pluginMode === 'default') return 'all'
-  const hasSelection = value.pluginTools.some(key => key.startsWith(`${id}:`))
-    || value.pluginPrompts.some(key => key.startsWith(`${id}:`))
-    || value.skills.entries.some(entry => isPluginSkillId(entry.id) && entry.id.startsWith(`${id}:skill:`))
+  const hasSelection = value.pluginTools.some(key => key.startsWith(`plugin:${id}:`))
+    || value.pluginPrompts.some(key => key.startsWith(`plugin:${id}:`))
+    || value.skills.entries.some(entry => isPluginSkillId(entry.id) && entry.id.startsWith(`plugin:${id}:skill:`))
   return hasSelection ? 'custom' : 'off'
 }
 
@@ -208,16 +202,16 @@ export function pluginSelectionMode(value: AgentCapabilities, id: string): 'all'
 export function normalizeCapabilityChoices(value: AgentCapabilities): AgentCapabilities {
   const pluginIds = new Set([
     ...(value.plugins ?? []).map(plugin => plugin.id),
-    ...value.pluginTools.map(id => id.split(':')[0]), ...value.pluginPrompts.map(id => id.split(':')[0]),
-    ...value.skills.entries.filter(entry => isPluginSkillId(entry.id)).map(entry => entry.id.split(':')[0])
+    ...value.pluginTools.map(id => id.split(':')[1]), ...value.pluginPrompts.map(id => id.split(':')[1]),
+    ...value.skills.entries.filter(entry => isPluginSkillId(entry.id)).map(entry => entry.id.split(':')[1])
   ])
   return { ...value,
     mcp: { ...value.mcp, servers: value.mcp.servers.map(server => ({ id: server.id,
       mode: server.mode === 'all' || (server.mode === 'selected' && server.tools.length > 0) ? 'all' : 'off', tools: [] })) },
     ...(value.plugins || pluginIds.size ? { plugins: [...pluginIds].map(id => {
       const mode = pluginSelectionMode({ ...value, pluginGroupMode: 'custom' }, id)
-      const selected = value.pluginTools.some(key => key.startsWith(`${id}:`)) || value.pluginPrompts.some(key => key.startsWith(`${id}:`))
-        || value.skills.entries.some(entry => entry.id.startsWith(`${id}:skill:`) && (entry.model || entry.shortcut))
+      const selected = value.pluginTools.some(key => key.startsWith(`plugin:${id}:`)) || value.pluginPrompts.some(key => key.startsWith(`plugin:${id}:`))
+        || value.skills.entries.some(entry => entry.id.startsWith(`plugin:${id}:skill:`) && (entry.model || entry.shortcut))
       return { id, mode: mode === 'all' || (mode === 'custom' && selected) ? 'all' : 'off' }
     }) } : {}),
     pluginTools: [], pluginPrompts: [],
@@ -260,35 +254,27 @@ export function setSkillEnabled(selection: SkillSelection, skills: readonly Skil
   return { ...next, entries: [...next.entries.filter(entry => entry.id !== id), { id, model: enabled, shortcut }] }
 }
 
-export function renameCapabilityDirectory(value: AgentCapabilities, kind: 'skill' | 'tool', before: string, after: string): AgentCapabilities {
-  if (before === after) return value
-  return kind === 'skill'
-    ? { ...value, skills: { ...value.skills, entries: renameResourceDirectoryEntries(value.skills.entries, before, after) } }
-    : { ...value, customTools: { ...value.customTools,
-      entries: renameResourceDirectoryEntries(value.customTools.entries.map(id => ({ id })), before, after).map(entry => entry.id) } }
-}
-
 /** Resolve current declarations once before freezing a run. No global capability inheritance. */
 export function resolvePluginCapabilities(value: AgentCapabilities, plugins: readonly PluginSummary[], subagent = false): AgentCapabilities {
   const tools: string[] = [], prompts: string[] = []
   const entries = value.skills.entries.filter(entry => !isPluginSkillId(entry.id))
   for (const plugin of plugins) {
     if (!plugin.enabled || plugin.error || !plugin.manifest) continue
-    const mode = pluginSelectionMode(value, plugin.id)
+    const mode = pluginSelectionMode(value, requireResourceKey(plugin.key))
     if (mode === 'off') continue
     for (const tool of plugin.manifest.tools) {
       if (!pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', tool.id)) continue
-      const id = pluginToolId(plugin.id, tool.id)
+      const id = pluginResourceRef(plugin, 'tool', tool.id)
       if (mode === 'all' || value.pluginTools.includes(id)) tools.push(id)
     }
     for (const prompt of plugin.manifest.prompts ?? []) {
       if (!pluginCapabilityEnabled(plugin.capabilityChoices, 'prompt', prompt.id)) continue
-      const id = pluginPromptId(plugin.id, prompt.id)
+      const id = pluginResourceRef(plugin, 'prompt', prompt.id)
       if ((mode === 'all' || value.pluginPrompts.includes(id)) && (prompt.scope === 'all' || prompt.scope === (subagent ? 'subagent' : 'main'))
-        && prompt.tools.every(tool => tools.includes(pluginToolId(plugin.id, tool)))) prompts.push(id)
+        && prompt.tools.every(tool => tools.includes(pluginResourceRef(plugin, 'tool', tool)))) prompts.push(id)
     }
     for (const skill of plugin.manifest.skills ?? []) {
-      const id = `${plugin.id}:skill:${skill.id}`
+      const id = pluginResourceRef(plugin, 'skill', skill.id)
       const selected = value.skills.entries.find(entry => entry.id === id)
       if (mode === 'all') entries.push({ id, model: true, shortcut: !subagent })
       else if (selected) entries.push(selected)
@@ -308,8 +294,7 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
   const expertSkillSources = raw.expertSkillSources as ExpertSkillSource[] | undefined
   if (expertSkillSources !== undefined && (!Array.isArray(expertSkillSources) || expertSkillSources.length > 100
     || new Set(expertSkillSources.map(source => source?.id)).size !== expertSkillSources.length
-    || expertSkillSources.some(source => !source || typeof source.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(source.id)
-      || source.packageDirectory !== undefined && (typeof source.packageDirectory !== 'string' || !source.packageDirectory.trim())
+    || expertSkillSources.some(source => !source || typeof source.id !== 'string' || !/^[a-f0-9]{12}$/.test(source.id)
       || !Array.isArray(source.directories)))) {
     throw new Error('Invalid run expert skill sources.')
   }
@@ -317,62 +302,65 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
     || expert.some(e => !e || typeof e.id !== "string" || !e.id
       || !isResourceId(e.id) || !requireResourceName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined
       || e.additionalPrompt !== undefined && (typeof e.additionalPrompt !== 'string' || e.additionalPrompt.length > 1024 * 1024 || e.additionalPrompt.includes('\0'))))) throw new Error("Invalid run expert catalog.")
-  const subagentLimit = raw.subagentLimit === undefined ? undefined : validateCapabilities(raw.subagentLimit)
   if (typeof raw.codingMode !== 'boolean') throw new Error('Invalid run coding mode.')
   const compressionPrompt = normalizeCompressionPrompt(raw.compressionPrompt)
-  return { ...(expert ? { expert: expert.map(e => ({ id: e.id, name: e.name, description: e.description,
+  return { ...(expert ? { expert: expert.map(e => ({ key: requireResourceKey(e.key), id: e.id, name: e.name, description: e.description,
     ...(e.additionalPrompt?.trim() ? { additionalPrompt: e.additionalPrompt } : {}), configuration: validateRunConfiguration(e.configuration) })) } : {}),
-    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: normalizeResourceDirectories(source.directories), ...(source.packageDirectory === undefined ? {} : { packageDirectory: source.packageDirectory }) })) } : {}),
-    ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools), ...(subagentLimit ? { subagentLimit } : {}),
+    ...(raw.projectSkillSources === undefined ? {} : { projectSkillSources: normalizeResourceDirectories(raw.projectSkillSources) }),
+    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: normalizeResourceDirectories(source.directories),
+      ...(source.packageSource === undefined ? {} : { packageSource: normalizeResourceDirectories([source.packageSource])[0] }) })) } : {}),
+    ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools),
     ...(raw.subagentSelectionLimit === undefined ? {} : { subagentSelectionLimit: validateSubagentSelection(raw.subagentSelectionLimit) }) }
 }
 
 type StoredRunConfiguration = {
+  project_skill_sources?: ReturnType<typeof serializeResourceSources>
   capabilities: ReturnType<typeof serializeCapabilities>
   coding_mode: boolean
   custom_tools: ReturnType<typeof serializeCustomTool>[]
   compression_prompt?: string
-  subagent_limit?: ReturnType<typeof serializeCapabilities>
   subagent_selection_limit?: SubagentSelection
-  expert?: Array<{ id: string; name: string; description: string; additional_prompt?: string; configuration: StoredRunConfiguration }>
-  expert_skill_sources?: Array<{ id: string; directories: ResourceDirectory[]; package_directory?: string }>
+  expert?: Array<{ key?: string; id: string; name: string; description: string; additional_prompt?: string; configuration: StoredRunConfiguration }>
+  expert_skill_sources?: Array<{ key: string; sources: ReturnType<typeof serializeResourceSources>; package_source?: ReturnType<typeof serializeResourceSources>[number] }>
 }
 export function serializeRunConfiguration(value: RunConfiguration): StoredRunConfiguration {
   const config = validateRunConfiguration(value)
   return {
+    ...(config.projectSkillSources === undefined ? {} : { project_skill_sources: serializeResourceSources(config.projectSkillSources.map(sourceFromDirectory)) }),
     ...(config.expert ? { expert: config.expert.map(({ additionalPrompt, ...e }) => ({ ...e,
       ...(additionalPrompt === undefined ? {} : { additional_prompt: additionalPrompt }), configuration: serializeRunConfiguration(e.configuration) })) } : {}),
-    ...(config.expertSkillSources ? { expert_skill_sources: config.expertSkillSources.map(({ packageDirectory, ...source }) => ({ ...source, ...(packageDirectory === undefined ? {} : { package_directory: packageDirectory }) })) } : {}),
+    ...(config.expertSkillSources ? { expert_skill_sources: config.expertSkillSources.map(source => ({ key: source.id,
+      sources: serializeResourceSources(source.directories.map(sourceFromDirectory)),
+      ...(source.packageSource === undefined ? {} : { package_source: serializeResourceSources([sourceFromDirectory(source.packageSource)])[0] }) })) } : {}),
     coding_mode: config.codingMode,
     ...(config.compressionPrompt ? { compression_prompt: config.compressionPrompt } : {}),
     custom_tools: config.customTools.map(serializeCustomTool),
     capabilities: serializeCapabilities(config.capabilities),
     ...(config.subagentSelectionLimit ? { subagent_selection_limit: config.subagentSelectionLimit } : {}),
-    ...(config.subagentLimit ? { subagent_limit: serializeCapabilities(config.subagentLimit) } : {})
   }
 }
 
 export function parseRunConfiguration(value: unknown): RunConfiguration {
   const raw = object(value)
   return validateRunConfiguration({
+    ...(raw.project_skill_sources === undefined ? {} : { projectSkillSources: parseResourceSources(raw.project_skill_sources).map(directoryFromSource) }),
     ...(raw.expert === undefined ? {} : { expert: (() => {
       if (!Array.isArray(raw.expert) || raw.expert.length > 100) throw new Error("Invalid run expert catalog.")
-      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { id: e.id, name: e.name, description: e.description, additionalPrompt: e.additional_prompt, configuration: parseRunConfiguration(e.configuration) } })
+      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { key: e.key, id: e.id, name: e.name, description: e.description, additionalPrompt: e.additional_prompt, configuration: parseRunConfiguration(e.configuration) } })
     })() }),
     codingMode: raw.coding_mode,
     expertSkillSources: raw.expert_skill_sources === undefined ? undefined : (() => {
       if (!Array.isArray(raw.expert_skill_sources)) throw new Error('Invalid run expert skill sources.')
       return raw.expert_skill_sources.map(source => {
         if (!source || typeof source !== 'object') throw new Error('Invalid run expert skill source.')
-        const { package_directory, ...rest } = source
-        return { ...rest, directories: readResourceDirectories(rest.directories), ...(package_directory === undefined ? {} : { packageDirectory: package_directory }) }
+        return { id: requireResourceKey(source.key), directories: parseResourceSources(source.sources).map(directoryFromSource),
+          ...(source.package_source === undefined ? {} : { packageSource: directoryFromSource(parseResourceSources([source.package_source])[0]) }) }
       })
     })(),
     compressionPrompt: raw.compression_prompt,
     customTools: parseCustomTools(raw.custom_tools),
     capabilities: parseCapabilities(raw.capabilities),
     ...(raw.subagent_selection_limit === undefined ? {} : { subagentSelectionLimit: raw.subagent_selection_limit }),
-    ...(raw.subagent_limit === undefined ? {} : { subagentLimit: parseCapabilities(raw.subagent_limit) })
   })
 }
 
@@ -423,22 +411,6 @@ export function mcpToolAllowed(value: AgentCapabilities, id: string, name: strin
   return server.mode === 'all' || server.mode === 'selected' && server.tools.includes(name)
 }
 
-function intersectMcpSelections(value: McpSelection, limit: McpSelection): McpSelection {
-  const ids = new Set([...value.servers, ...limit.servers].map((server) => server.id))
-  return {
-    defaultMode: mcpDefaultMode(value) === 'all' && mcpDefaultMode(limit) === 'all' ? 'all' : 'selected',
-    servers: [...ids].map((id) => {
-      const own = mcpServerSelection(value, id)
-      const ceiling = mcpServerSelection(limit, id)
-      if (own.mode === 'off' || ceiling.mode === 'off') return { id, mode: 'off', tools: [] }
-      if (own.mode === 'all' && ceiling.mode === 'all') return { id, mode: 'all', tools: [] }
-      const selected = own.mode === 'selected' ? own : ceiling
-      const other = selected === own ? ceiling : own
-      return { id, mode: 'selected', tools: selected.tools.filter((tool) => other.mode === 'all' || other.tools.includes(tool)) }
-    })
-  }
-}
-
 /** A runtime projection only, never a second persisted collection of switches. */
 export function capabilityFeatures(value: AgentCapabilities): AgentFeatures {
   const groupEnabled = (feature: keyof AgentFeatures) => builtinToolCatalog.some((tool) => tool.feature === feature && toolAllowed(value, tool.id))
@@ -472,7 +444,7 @@ export function resolveSkillSelection(selection: SkillSelection, skills: readonl
     entries: skills.filter((skill) => !skill.loadError).map((skill) => {
       const plugin = skill.source === 'plugin'
       const enabled = plugin || selection.mode !== 'off'
-      const chosen = plugin ? selection.entries.find(entry => entry.id === skill.id) : (subagent && skill.source === 'subagent' || expertPackage && skill.source === 'expert' && skill.rootId.endsWith(':skill:package'))
+      const chosen = plugin ? selection.entries.find(entry => entry.id === skill.id) : (subagent && skill.source === 'subagent' || expertPackage && skill.source === 'expert' && skill.packageOwned)
         ? { shortcut: false, model: packageResourceEnabled(selection.package, skill) } : selection.mode === 'default'
         ? { shortcut: skill.source === 'project' || skill.userAvailable, model: skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable }
         : subagent && skill.source === 'project'
@@ -503,7 +475,8 @@ export function projectSkillSnapshot(snapshot: SkillSnapshot | undefined, select
     delete result.userShadowedBy
     delete result.modelShadowedBy
     if (result.userAvailable) {
-      result.shortcut = `/${skill.name}${shortcutNames.has(name) ? `@${skill.rootId}` : ''}`
+      const ordinal = snapshot.skills.filter(item => item.name.toLowerCase() === name && !item.loadError).indexOf(skill) + 1
+      result.shortcut = `/${skill.name}${shortcutNames.has(name) ? `@${ordinal}` : ''}`
       shortcutNames.add(name)
     }
     if (result.modelAvailable) {
@@ -513,44 +486,4 @@ export function projectSkillSnapshot(snapshot: SkillSnapshot | undefined, select
     }
     return result
   }) }
-}
-
-export function intersectCapabilities(value: ResolvedAgentCapabilities, limit: ResolvedAgentCapabilities): ResolvedAgentCapabilities {
-  assertResolvedCapabilities(value)
-  assertResolvedCapabilities(limit)
-  const selected = value.toolMode === 'selected' ? value : limit.toolMode === 'selected' ? limit : undefined
-  const other = selected === value ? limit : value
-  const tools = selected
-    ? selected.tools.filter((id) => toolSelected(other, id))
-    : [...new Set([...(value.toolMode === 'except' ? value.tools : []), ...(limit.toolMode === 'except' ? limit.tools : [])])]
-  return {
-    ...value,
-    profile: value.profile && limit.profile,
-    environment: value.environment && limit.environment,
-    workspace: value.workspace && limit.workspace,
-    memory: value.memory && limit.memory,
-    applicationEnvironment: value.applicationEnvironment && limit.applicationEnvironment,
-    backgroundTools: value.backgroundTools && limit.backgroundTools,
-    subagents: { mode: value.subagents.mode === 'off' || limit.subagents.mode === 'off' ? 'off' : 'custom',
-      ids: value.subagents.ids.filter((name) => limit.subagents.ids.includes(name)) },
-    planning: value.planning && limit.planning,
-    toolMode: selected ? 'selected' : tools.length ? 'except' : 'all',
-    tools: [...tools],
-    pluginMode: 'custom',
-    ...(value.pluginGroupMode === undefined ? {} : { pluginGroupMode: 'custom' }),
-    plugins: [],
-    pluginTools: value.pluginTools.filter(id => limit.pluginTools.includes(id)),
-    pluginPrompts: value.pluginPrompts.filter(id => limit.pluginPrompts.includes(id)),
-    mcp: intersectMcpSelections(value.mcp, limit.mcp),
-    customTools: { project: false, entries: value.customTools.entries.filter((id) => limit.customTools.entries.includes(id)) },
-    skills: {
-      mode: 'custom',
-      project: false,
-      entries: value.skills.entries.map((entry) => ({
-        ...entry,
-        shortcut: false,
-        model: entry.model && limit.skills.entries.some((allowed) => allowed.id === entry.id && allowed.model)
-      }))
-    }
-  }
 }

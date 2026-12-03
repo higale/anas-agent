@@ -124,7 +124,7 @@ describe('agent conversation storage', () => {
       id: 'child-call', ownerThreadId: parent.id, parentThreadId: parent.id, parentRunId: run.id,
       childThreadId: 'child-thread', childRunId: 'child-run', description: 'Inspect this project',
       childThread: { projectId: parent.projectId },
-      config: { index: 0, id: 'inspector', name: 'inspector', enabled: true, builtIn: false,
+      config: { index: 0, id: 'inspector', name: 'inspector', enabled: true, key: '111111111111', builtIn: false,
         description: 'Inspect a project.', systemPrompt: 'Inspect the selected project.',
         capabilities: structuredClone(defaultCapabilities) }
     })

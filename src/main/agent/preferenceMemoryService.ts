@@ -80,6 +80,7 @@ export class PreferenceMemoryService {
   }
 
   get active(): boolean { return !this.stopped }
+  hasLiveWork(): boolean { return !!this.work || this.editing }
   start(): void { this.stopped = false; this.settingsChanged() }
   private settingsRevision = 0
   settingsChanged(snapshot?: AppConfigSnapshot): void {

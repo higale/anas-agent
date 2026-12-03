@@ -17,8 +17,8 @@ vi.mock('../notice', () => ({ notice: { error: vi.fn(), dismiss: vi.fn() } }))
 vi.mock('../chat/scrollUtils', () => ({ scrollListToBottom: vi.fn() }))
 const initial: SubagentDraft = { id: 'reader', name: 'reader', enabled: false, builtIn: false, description: 'Read', systemPrompt: 'Read files', capabilities: emptyExpertCapabilities() }
 const config = { settings: {}, experts: [
-  { id: 'read', name: 'Reader', description: 'Read files', enabled: true, capabilities: emptyExpertCapabilities() },
-  { id: 'disabled', name: 'Disabled', description: 'Unavailable', enabled: false, capabilities: emptyExpertCapabilities() }
+  { id: 'read', key: 'read', name: 'Reader', description: 'Read files', enabled: true, capabilities: emptyExpertCapabilities() },
+  { id: 'disabled', key: 'disabled', name: 'Disabled', description: 'Unavailable', enabled: false, capabilities: emptyExpertCapabilities() }
 ], providers: [] } as unknown as AppConfigSnapshot
 
 it('reloads package resources when the same selected subagent moves, ignoring a late result from the old directory', async () => {

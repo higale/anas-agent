@@ -141,6 +141,11 @@ function rawProvider(id: string, name: string) {
 
 async function loadAppConfig(raw: RawAppConfig, bundled: RawAppConfig = raw) {
   vi.resetModules()
+  for (const [index, value] of (raw.mcp_servers ?? []).entries()) {
+    const server = value as RawMcpServer
+    server.key ??= (index + 1).toString(16).padStart(12, '0')
+  }
+  vi.doMock('./mcpServerStore', () => ({ mcpServerWriter: { run: (operation: () => unknown) => operation() } }))
   const readRawConfig = vi.fn(async () => raw)
   const readBundledRawConfig = vi.fn(async () => bundled)
   const writeRawSettingsConfig = vi.fn()
@@ -191,6 +196,7 @@ async function loadAppConfig(raw: RawAppConfig, bundled: RawAppConfig = raw) {
 }
 
 afterEach(() => {
+  vi.doUnmock('./mcpServerStore')
   vi.doUnmock('./rawAppConfig')
   vi.doUnmock('../runtimeLogger')
   vi.doUnmock('../languageStore')
@@ -492,9 +498,9 @@ describe('MCP runtime configuration snapshot', () => {
       tools: names.map(name => ({ name, description: '', input_schema: {} })) })
     await appConfig.setMcpToolEnabled(server.id, [...names, names[0]], false)
     await appConfig.setMcpToolEnabled(server.id, names, false)
-    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: names })
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: ['lookup', 'read'] })
     await appConfig.setMcpToolEnabled(server.id, [names[0]], true)
-    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [names[1]] })
+    expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: ['read'] })
     await appConfig.setMcpToolEnabled(server.id, names, true)
     expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [] })
   })

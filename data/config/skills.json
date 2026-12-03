@@ -1,10 +1,12 @@
 {
-  "version": 0,
-  "external_directories": [
+  "version": 1,
+  "sources": [
     {
-      "id": "agents-home",
+      "key": "a39d7e61c204",
+      "kind": "external",
       "name": "~/.agents/skills",
-      "path": "~/.agents/skills"
+      "path": "~/.agents/skills",
+      "entries": []
     }
   ],
   "availability": {}

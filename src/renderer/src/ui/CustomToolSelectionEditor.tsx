@@ -79,7 +79,7 @@ export function CustomToolSelectionEditor({ value, tools, roots = [], subagent =
           <div className="ui-grid-auto">{rootItems.map(renderTool)}</div>
         </>
         return group.roots.length > 1
-          ? <CapabilityResourceGroup key={root.id} label={root.name} ariaLabel={root.path ?? root.id} tooltip={root.path} inactiveReason={rootError(root)} count={rootItems.length}
+          ? <CapabilityResourceGroup key={root.id} label={root.name} ariaLabel={root.path ?? root.name} tooltip={root.path} inactiveReason={rootError(root)} count={rootItems.length}
             allSelected={isGroupSelected(rootItems)} onSelectionChange={mode === 'custom' ? checked => setGroupSelected(rootItems, checked) : undefined}
             selectionDisabled={selectionDisabled || !rootItems.length}>{content}</CapabilityResourceGroup>
           : <div key={root.id} className="ui-form-section">{content}</div>
@@ -106,7 +106,7 @@ export function CustomToolSelectionEditor({ value, tools, roots = [], subagent =
             const ids = new Set(members.map(item => item.id))
             onChange({ ...value, entries: value.entries.filter(id => !ids.has(id)) })
           }}
-          selectionDisabled={selectionDisabled} renderItem={({ id, name }) => <CapabilityResourceRow key={id} name={name} description={id}
+          selectionDisabled={selectionDisabled} renderItem={({ id, name }) => <CapabilityResourceRow key={id} name={name}
             inactiveReason={t('capabilities.missing_references')} enabled={selected(id)} disabled={selectionDisabled} onChange={enabled => setSelected(id, enabled)} />} />
         {directoryControls && <ProjectResourceGroup kind="tool" source={directorySource} {...directoryControls} disabled={disabled || directoryControls.disabled}
           isAllSelected={isGroupSelected} onSelectionChange={mode === 'custom' ? setGroupSelected : undefined}

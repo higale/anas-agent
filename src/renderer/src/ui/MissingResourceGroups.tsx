@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { X } from 'lucide-react'
-import { resourceLocalId } from '@shared/resourceIdentity'
 import { CapabilityResourceGroup } from './CapabilityResourceGroup'
 import { UI_ICON_SIZE_SMALL } from './uiConstants'
 
@@ -32,16 +31,16 @@ export function MissingResourceGroups<T extends MissingResource>({ items, roots 
     const rootId = item.rootId ?? (separator > 0 && separator < item.id.length - 1 ? item.id.slice(0, separator) : '')
     let group = groups.get(rootId)
     if (!group) {
-      group = { name: rootNames.get(rootId) ?? item.rootName ?? (rootId ? resourceLocalId(rootId) : undefined), items: [] }
+      group = { name: rootNames.get(rootId) ?? item.rootName, items: [] }
       groups.set(rootId, group)
     }
-    group.items.push({ ...item, name: item.name ?? (rootId ? resourceLocalId(item.id) : item.id) })
+    group.items.push({ ...item, name: item.name ?? t('capabilities.deleted') })
   }
   return [...groups].map(([rootId, group]) => {
     const removable = group.items.filter(canRemove)
     return <CapabilityResourceGroup key={rootId}
       label={group.name ? `${group.name} · ${t('capabilities.missing_references')}` : fallbackLabel}
-      ariaLabel={rootId || fallbackLabel} tooltip={rootId || undefined}
+      ariaLabel={group.name || fallbackLabel}
       inactiveReason={t('capabilities.missing_references')} count={group.items.length}
       allSelected={isAllSelected(group.items)} selectionDisabled={selectionDisabled}
       actions={onRemove && removable.length > 0 && <button type="button" className="ui-icon-button" disabled={selectionDisabled}

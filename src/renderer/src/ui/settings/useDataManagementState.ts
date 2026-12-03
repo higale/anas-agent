@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
-import type { AgentStorageUsageSnapshot, AgentThreadCleanupResult } from '@shared/agentTypes'
+import type { AgentStorageUsageSnapshot } from '@shared/agentTypes'
+import { applicationDataBusyReason } from '@shared/applicationData'
 import type { AppConfigSnapshot, AppDataStorageUsageSnapshot, DataCleanupRequest, InputHistorySnapshot, StorageUsageValue } from '@shared/types'
 import { dataCleanupTargets, defaultDataCleanupSelection } from '../dialogs/AppDialogs'
 import { visibleDataCleanupTargets } from '../dialogs/dialogTypes'
@@ -13,7 +14,7 @@ interface UseDataManagementStateOptions {
   openConfirmDialog: (request: ConfirmDialogRequest) => void
   setConfig: (update: (current: AppConfigSnapshot | undefined) => AppConfigSnapshot | undefined) => void
   setInputHistory: (snapshot: InputHistorySnapshot) => void
-  cleanupAgentThreads: () => Promise<AgentThreadCleanupResult>
+  onThreadsCleaned: (threadIds: string[]) => void
   settingsOpen: boolean
   settingsTab: SettingsTab
   t: TFunction
@@ -24,7 +25,7 @@ export function useDataManagementState({
   openConfirmDialog,
   setConfig,
   setInputHistory,
-  cleanupAgentThreads,
+  onThreadsCleaned,
   settingsOpen,
   settingsTab,
   t
@@ -159,9 +160,12 @@ export function useDataManagementState({
           backupDir: result.backupDir
         }
       } : current)
-      notice.success(t('settings.backup_completed'))
-    } catch {
-      notice.error(t('settings.failed_backup'))
+      if (result.warnings?.length) {
+        notice.warning(`${t('settings.backup_completed')}\n${t('settings.plugin_restart_failed', { details: result.warnings.join('\n') })}`)
+      } else notice.success(t('settings.backup_completed'))
+    } catch (error) {
+      const busy = applicationDataBusyReason(error)
+      notice.error(t(busy ? `settings.data_operation_${busy}` : 'settings.failed_backup'))
     }
   }
 
@@ -169,8 +173,9 @@ export function useDataManagementState({
     let sourcePath: string | null
     try {
       sourcePath = await window.gale.app.selectDataRestoreBackup()
-    } catch {
-      notice.error(t('settings.failed_restore_data'))
+    } catch (error) {
+      const busy = applicationDataBusyReason(error)
+      notice.error(t(busy ? `settings.data_operation_${busy}` : 'settings.failed_restore_data'))
       return
     }
     if (!sourcePath) return
@@ -214,6 +219,8 @@ export function useDataManagementState({
     setDataCleanupBusy(true)
     try {
       const appRequest: DataCleanupRequest = {
+        agent_unpinned_threads: request.agent_unpinned_threads,
+        memories: request.memories,
         input_history: request.input_history,
         cache_folder: request.cache_folder,
         temp_folder: request.temp_folder,
@@ -222,36 +229,24 @@ export function useDataManagementState({
         unknown_files: request.unknown_files,
         ...(request.unknown_files ? { unknown_file_paths: appStorageUsage!.unknownFiles } : {})
       }
-      const shouldCompactAgentDatabase = Boolean(!request.memories && request.agent_unpinned_threads)
-      const [appResult, agentResults] = await Promise.all([
-        window.gale.app.cleanupData(appRequest),
-        Promise.all([
-          ...(request.agent_unpinned_threads ? [cleanupAgentThreads()] : [])
-        ]),
-        request.memories ? window.gale.preferences.clear() : Promise.resolve(0)
-      ])
-      let failed = appResult.items.filter((item) => !item.ok).length
-        + agentResults.reduce((total, item) => total + item.failed, 0)
-      const skipped = agentResults.reduce((total, item) => total + item.skipped, 0)
-      if (shouldCompactAgentDatabase) {
-        try {
-          await window.gale.agent.maintenance.compactDatabase()
-        } catch {
-          failed += 1
-        }
-      }
+      const appResult = await window.gale.app.cleanupData(appRequest)
+      if (appResult.threads) onThreadsCleaned(appResult.threads.deletedThreadIds)
+      const failed = appResult.items.filter(item => !item.ok).length
+      const skipped = appResult.threads?.skipped ?? 0
       if (request.input_history) {
         setInputHistory(await window.gale.inputHistory.get())
       }
-      if (failed > 0 || skipped > 0) {
-        notice.warning(t('settings.cleanup_completed_with_issues', { failed, skipped }))
-      } else {
-        notice.success(t('settings.cleanup_completed'))
-      }
+      const completed = failed > 0 || skipped > 0
+        ? t('settings.cleanup_completed_with_issues', { failed, skipped }) : t('settings.cleanup_completed')
+      if (appResult.warnings?.length) {
+        notice.warning(`${completed}\n${t('settings.plugin_restart_failed', { details: appResult.warnings.join('\n') })}`)
+      } else if (failed > 0 || skipped > 0) notice.warning(completed)
+      else notice.success(completed)
       closeDataCleanupDialog()
       void refreshStorageUsage()
-    } catch {
-      notice.error(t('settings.failed_cleanup_data'))
+    } catch (error) {
+      const busy = applicationDataBusyReason(error)
+      notice.error(t(busy ? `settings.data_operation_${busy}` : 'settings.failed_cleanup_data'))
     } finally {
       setDataCleanupBusy(false)
     }

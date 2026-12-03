@@ -1,4 +1,4 @@
-import { directoryReference } from '../../test/resourceFixtures'
+import { directoryReference, fixtureKey, registerExpertFixtures } from '../../test/resourceFixtures'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import Database from 'better-sqlite3'
 import { emptyExpertCapabilities } from '@shared/expert'
 import { serializeToolManifest } from '@shared/customTools'
-import { defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
+import { seedBuiltinAgentRegistration, defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
 import { FileEditStore } from '../fileEditStore'
@@ -24,14 +24,15 @@ it('lets each child load its own expert independently of the project and release
   await writeSkill(skillDirectory, 'child-guide', 'CHILD_PRIVATE_SKILL', 'Child skill instructions.')
   const toolDirectory = join(fixtures.root, 'child-tools')
   await writeTool(toolDirectory)
-  const directory = join(fixtures.root, 'child-expert')
-  await mkdir(directory)
+  const directory = join(fixtures.root, 'fixture-experts', 'child-expert')
+  await mkdir(directory, { recursive: true })
   await writeFile(join(directory, 'PROMPT.md'), 'CHILD_EXPERT_INSTRUCTIONS')
   snapshot.experts = [
     { id: 'reader-id', name: 'reader', description: 'Read delegated files', enabled: true, directory, skillDirectories: [directoryReference(skillDirectory)], toolDirectories: [directoryReference(toolDirectory)],
       capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] }, skills: { mode: 'default', project: false, entries: [] } } },
     { id: 'disabled', name: 'disabled', description: 'Globally disabled', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
+  await registerExpertFixtures(fixtures.root, snapshot)
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   await writeFile(join(fixtures.root, 'child.txt'), 'CHILD_EXPERT_CONTENT')
   const global = new Database(':memory:')
@@ -43,7 +44,7 @@ it('lets each child load its own expert independently of the project and release
   database.execution.configuration.resolveRunConfiguration({ threadId: parent.id, runId: 'parent' }, { codingMode: false, capabilities: project.capabilities, customTools: [] })
   const observer: RunObserver = { started: vi.fn(), startModel: () => 'observation', discardModel: vi.fn(), model: vi.fn(), tool: vi.fn(), approval: vi.fn(), committed: async () => {} }
   try {
-    for (const expert of [{ mode: 'custom' as const, ids: ['reader-id', 'disabled'] }, undefined, { mode: 'all' as const, ids: [] }]) {
+    for (const expert of [{ mode: 'custom' as const, ids: [fixtureKey('reader-id'), fixtureKey('disabled')] }, undefined, { mode: 'all' as const, ids: [] }]) {
       const call = database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: parent.id, parentThreadId: parent.id, parentRunId: 'parent',
         childThreadId: randomUUID(), childRunId: randomUUID(), description: 'Read the delegated file.',
         config: { ...snapshot.subagents[0], preset: undefined, builtIn: false, name: 'reader-child', expert, capabilities: emptyExpertCapabilities() },
@@ -95,9 +96,9 @@ it('lets each child load its own expert independently of the project and release
 it.each([false, true])('uses public IDs with a frozen catalog across reopening (package resources: %s)', async packaged => {
   const publicId = randomUUID()
   const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root],
-    expert: { mode: 'custom', ids: [publicId] }, capabilities: emptyExpertCapabilities() }
+    expert: { mode: 'custom', ids: [fixtureKey(publicId)] }, capabilities: emptyExpertCapabilities() }
   const snapshot = previewConfig()
-  const packageDirectory = join(fixtures.root, packaged ? 'frozen-package' : 'external-owner')
+  const packageDirectory = join(fixtures.root, 'fixture-experts', packaged ? 'frozen-package' : 'external-owner')
   const skillsDirectory = packaged ? join(packageDirectory, 'skills') : join(fixtures.root, 'frozen-skills'), replacementDirectory = join(fixtures.root, 'replacement-skills')
   const toolsDirectory = packaged ? join(packageDirectory, 'tools') : join(fixtures.root, 'frozen-tools'), replacementTools = join(fixtures.root, 'replacement-tools')
   await writeTool(toolsDirectory)
@@ -109,6 +110,7 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
   snapshot.experts = [{ id: publicId, name: 'read-files', description: 'Read frozen project files',
     enabled: true, directory: packageDirectory, ...(!packaged ? { skillDirectories: [directoryReference(skillsDirectory)], toolDirectories: [directoryReference(toolsDirectory)] } : {}), capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], customTools: { mode: 'all', project: false, entries: [] },
       skills: { mode: 'default', project: false, entries: [] } } }]
+  await registerExpertFixtures(fixtures.root, snapshot)
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   const global = new Database(':memory:')
   const file = join(fixtures.root, `frozen-${packaged}.sqlite`)
@@ -186,19 +188,20 @@ it.each([false, true])('uses public IDs with a frozen catalog across reopening (
     expect(JSON.stringify(requests[4].messages)).not.toContain('FROZEN_EXPERT_INSTRUCTIONS')
     expect(JSON.stringify(requests[4].messages)).not.toContain('LATE_EXPERT_INSTRUCTIONS')
     expect(JSON.stringify(requests[4].messages)).not.toContain('<expert_instruction ')
-    expect(project.expert?.ids).toEqual([publicId])
+    expect(project.expert?.ids).toEqual([fixtureKey(publicId)])
   } finally { await managedCalls.shutdown(); database.close(); global.close() }
 })
 
 it('loads prompt-only experts once per request and requires a new load on the next turn', async () => {
   const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], capabilities: emptyExpertCapabilities() }
-  const snapshot = previewConfig(), directory = join(fixtures.root, 'prompt-only')
-  await mkdir(directory)
+  const snapshot = previewConfig(), directory = join(fixtures.root, 'fixture-experts', 'prompt-only')
+  await mkdir(directory, { recursive: true })
   await writeFile(join(directory, 'PROMPT.md'), 'FIRST_TURN_INSTRUCTIONS')
   snapshot.experts = [{ id: 'style', name: '写作风格', description: 'Writing instructions', directory, enabled: true, capabilities: emptyExpertCapabilities() }]
+  await registerExpertFixtures(fixtures.root, snapshot)
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   const global = new Database(':memory:')
-  const database = NativeConversationDatabase.open(join(fixtures.root, 'prompt-only.sqlite'), {
+  const database = NativeConversationDatabase.open(join(fixtures.root, 'fixture-experts', 'prompt-only.sqlite'), {
     attachmentRoot: join(fixtures.root, 'attachments'), memoryStore: new SqliteMemoryStore(global), fileEditStore: new FileEditStore(join(fixtures.root, 'edits')) })
   const managedCalls = new ManagedCallService(database.managed, database.results)
   const thread = database.createThread({ modelConfigId: 'preview-model' })
@@ -260,10 +263,10 @@ async function writeTool(root: string, name = 'private_probe') {
 vi.mock('../config/dataDir', async original => ({ ...await original<typeof import('../config/dataDir')>(),
   getDataDir: () => fixtures.root, getConfigFile: (name: string) => join(fixtures.root, 'config', name),
   getSkillsDir: () => join(fixtures.root, 'skills'), getToolsDir: () => join(fixtures.root, 'tools'), getSystemSkillsDir: () => resolve('data/skills') }))
-vi.mock('../projectStore', () => ({ getProject: fixtures.project }))
+vi.mock('../projectStore', () => ({ getProject: fixtures.project, registerProjectResources: async (_id: string, kind: 'skill' | 'tool') => { const project = await fixtures.project(); return project?.[kind === 'skill' ? 'skillDirectories' : 'toolDirectories'] ?? [] } }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: async () => ({ code: 'en', name: 'English', builtIn: true }) }))
 vi.mock('../config/appConfig', async original => ({ ...await original<typeof import('../config/appConfig')>(), getAppConfigSnapshot: fixtures.config }))
-beforeAll(async () => { fixtures.root = await mkdtemp(join(tmpdir(), 'anas-expert-')); await (await import('../subagentPackages')).initializeSubagentPackages() })
+beforeAll(async () => { fixtures.root = await mkdtemp(join(tmpdir(), 'anas-expert-')); await seedBuiltinAgentRegistration(fixtures.root); await (await import('../subagentPackages')).initializeSubagentPackages() })
 afterAll(async () => { await rm(fixtures.root, { recursive: true, force: true }) })
 
 it.each([[false, false], [false, true], [true, false], [true, true]])(
@@ -278,7 +281,7 @@ it.each([[false, false], [false, true], [true, false], [true, true]])(
       entries: skills.skills.map(skill => ({ id: skill.id, model: skill.name === name && skill.source === source, shortcut: false }))
     } })
     const capabilities = baseline ? selection('user') : { ...emptyExpertCapabilities(), tools: ['read_file'] }
-    const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], skillDirectories: [directoryReference(higherDirectory)], capabilities }
+    const project: Project = { ...defaultWorkspaceProject(), sourceFolders: [fixtures.root], skillDirectories: skills.roots.filter(root => root.kind === 'project').map(root => ({ id: root.id.slice(8), name: root.name, path: root.path, entries: root.entries })), capabilities }
     const snapshot = previewConfig()
     snapshot.experts = [
       { id: 'first', name: 'first', description: 'First expert', enabled: true, capabilities: selection('user') },
@@ -286,7 +289,8 @@ it.each([[false, false], [false, true], [true, false], [true, true]])(
     ]
     // Subagents select project skills through the existing project switch.
     if (child) snapshot.experts[1].capabilities.skills.project = true
-    fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
+    await registerExpertFixtures(fixtures.root, snapshot)
+  fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
     const global = new Database(':memory:')
     const open = () => NativeConversationDatabase.open(join(fixtures.root, `${key}.sqlite`), {
       attachmentRoot: join(fixtures.root, 'attachments'), memoryStore: new SqliteMemoryStore(global), fileEditStore: new FileEditStore(join(fixtures.root, 'edits')) })
@@ -341,6 +345,7 @@ it('loads overlapping experts by name in parallel, preserves baseline tools and 
     { id: 'planner', name: 'planner', description: 'Plan file work', enabled: true, capabilities: { ...emptyExpertCapabilities(), planning: true, tools: ['read_file'] } },
     { id: 'disabled', name: 'disabled', description: 'Never available', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
+  await registerExpertFixtures(fixtures.root, snapshot)
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   await writeFile(join(fixtures.root, 'sample.txt'), 'EXPERT_FILE_CONTENT')
   const global = new Database(':memory:')
@@ -366,7 +371,7 @@ it('loads overlapping experts by name in parallel, preserves baseline tools and 
   try {
     for (const runId of ['first', 'second', 'off', 'custom']) {
       if (runId === 'off') project.expert = { mode: 'off', ids: [] }
-      if (runId === 'custom') project.expert = { mode: 'custom', ids: ['_reader'] }
+      if (runId === 'custom') project.expert = { mode: 'custom', ids: [fixtureKey('_reader')] }
       database.runs.createRun({ threadId: thread.id, runId, operation: 'agent', message: { id: runId + ':input', value: { id: runId + ':input', kind: 'user', content: 'Read the file', context: { runId } } } })
       const instance = await createConversationInstance(thread, database.resources, snapshot, { requestId: runId, prepareWorkspace: false, managedCalls, providerFetch }, database.execution)
       try {

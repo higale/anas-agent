@@ -145,7 +145,7 @@ async function verifyMcp(launchApplication) {
     const saved = JSON.parse(await readFile(join(home, 'config/mcp_servers.json'), 'utf8'))
     assert.equal(saved.version, 0)
     assert.equal(saved.mcp_servers[0].tool_catalog.tools.length, 2)
-    assert.deepEqual(saved.mcp_servers[0].disabled_tools, ['mcp__fixture__read'])
+    assert.deepEqual(saved.mcp_servers[0].disabled_tools, ['read'])
     assert.deepEqual(saved.mcp_servers[0].http_headers, { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' })
     await expect(page.getByRole('button', { name: 'lookup', exact: true })).toHaveCount(0)
     await expect(page.getByRole('dialog')).toHaveCount(0)

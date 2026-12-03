@@ -1,4 +1,6 @@
 import { mcpDefinitionKey, mcpSaveConflict } from '@shared/mcpConfigIdentity'
+import { mcpServerWriter } from './mcpServerStore'
+import { newResourceKey } from '../resourceRegistration'
 import type { AppConfigChange, McpServerConfigDetail } from '@shared/types'
 import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
 import { mcpConfigKey } from './mcpServerConfigMapper'
@@ -304,6 +306,8 @@ export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot
   assertUniqueSubagentIds(raw.subagents ?? [])
   assertUniqueMcpServerIds(raw.mcp_servers ?? [])
   const mcpServers = (raw.mcp_servers ?? []).map(mcpServerConfigDetail)
+  const mcpKeys = mcpServers.flatMap(server => server.key === undefined ? [] : [server.key])
+  if (new Set(mcpKeys).size !== mcpKeys.length) throw new Error('Duplicate MCP registration key.')
   const defaultModelId = raw.settings?.default_model_id ?? undefined
   const defaultModel = defaultModelId
     ? resolvedModels.find((model) => model.id === defaultModelId)
@@ -689,8 +693,8 @@ function expectedSubagentIndex(subagents: readonly import('./rawAppConfig').RawS
   const index = subagents.findIndex(item => item.id === id)
   if (index < 0) throw new Error(subagentSaveConflict)
   // Index is a catalog position; the baseline owns the source and definition.
-  const { index: _expectedIndex, ...baseline } = expected
-  const { index: _currentIndex, ...current } = normalizeSubagent(subagents[index], index)
+  const { index: _expectedIndex, packageSkillSource: _expectedSkills, packageToolSource: _expectedTools, ...baseline } = expected
+  const { index: _currentIndex, packageSkillSource: _currentSkills, packageToolSource: _currentTools, ...current } = normalizeSubagent(subagents[index], index)
   if (!isDeepStrictEqual(current, baseline)) throw new Error(subagentSaveConflict)
   return index
 }
@@ -713,8 +717,8 @@ export async function saveSubagent(subagent: SubagentConfigSave, expected: impor
   })
 }
 
-export async function saveCustomTool(input: CustomToolSave): Promise<void> {
-  await saveToolPackage(input)
+export async function saveCustomTool(input: CustomToolSave): Promise<string> {
+  return saveToolPackage(input)
 }
 export async function deleteCustomTool(id: string, expected: Pick<import('@shared/toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void> {
   await deleteToolPackage(id, expected)
@@ -1035,8 +1039,12 @@ function verifyMcpDefinition(servers: unknown[], expected: McpServerConfigDetail
   return index
 }
 
+function serializeMcpMutation<T>(mutation: () => Promise<T>): Promise<T> {
+  return serializeConfigMutation(() => mcpServerWriter.run(mutation))
+}
+
 export async function updateMcpServer(id: string, update: McpServerUpdate): Promise<McpServerConfigDetail> {
-  return serializeConfigMutation(async () => {
+  return serializeMcpMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
     const index = mcpServerIndex(servers, id)
@@ -1051,12 +1059,13 @@ export async function updateMcpServer(id: string, update: McpServerUpdate): Prom
 }
 
 export async function saveMcpServer(server: McpServerConfigSave, expected: McpServerConfigDetail | null): Promise<McpServerConfigDetail> {
-  return serializeConfigMutation(async () => {
+  return serializeMcpMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
     const index = expected === null ? servers.length : verifyMcpDefinition(servers, expected)
     const previous = servers[index]
     const next = rawMcpServerFromSave(server, previous === undefined ? undefined : asRecord(previous) as RawMcpServer)
+    if (next.key === undefined) next.key = newResourceKey(servers.flatMap(item => typeof asRecord(item).key === 'string' ? [{ key: asRecord(item).key as string }] : []))
     assertMcpEnablingHasTools(previous, next, index)
     servers[index] = next
     assertUniqueMcpServerIds(servers)
@@ -1067,7 +1076,7 @@ export async function saveMcpServer(server: McpServerConfigSave, expected: McpSe
 }
 
 export async function deleteMcpServer(id: string, expected: McpServerConfigDetail): Promise<void> {
-  return serializeConfigMutation(async () => {
+  return serializeMcpMutation(async () => {
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
     if (expected?.id !== id) throw new Error(mcpSaveConflict)
@@ -1079,7 +1088,7 @@ export async function deleteMcpServer(id: string, expected: McpServerConfigDetai
 }
 
 export async function moveMcpServer(id: string, direction: -1 | 1): Promise<string[]> {
-  return serializeConfigMutation(async () => {
+  return serializeMcpMutation(async () => {
     if (direction !== -1 && direction !== 1) throw new Error('Invalid MCP move direction.')
     const raw = await readRawConfig()
     const servers = Array.isArray(raw.mcp_servers) ? [...raw.mcp_servers] : []
@@ -1096,7 +1105,7 @@ export async function moveMcpServer(id: string, direction: -1 | 1): Promise<stri
 }
 
 export async function saveMcpToolCatalog(id: string, catalog: McpToolCatalog): Promise<boolean> {
-  return serializeConfigMutation(async () => {
+  return serializeMcpMutation(async () => {
     const raw = await readRawConfig()
     const servers = raw.mcp_servers ?? []
     const index = servers.findIndex((server, index) => normalizeMcpServer(server, index).id === id)
@@ -1108,7 +1117,7 @@ export async function saveMcpToolCatalog(id: string, catalog: McpToolCatalog): P
 }
 
 export async function setMcpToolEnabled(id: string, names: string[], enabled: boolean): Promise<void> {
-  await serializeConfigMutation(async () => {
+  await serializeMcpMutation(async () => {
     if (typeof enabled !== 'boolean' || !Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string')) throw new Error('Invalid MCP tool selection.')
     const raw = await readRawConfig()
     const servers = raw.mcp_servers ?? []
@@ -1116,10 +1125,12 @@ export async function setMcpToolEnabled(id: string, names: string[], enabled: bo
     if (index < 0) throw new Error('MCP server no longer exists.')
     const server = normalizeMcpServer(servers[index], index)
     if (server.toolCatalog?.connection_key !== mcpConfigKey(server) || names.some(name => !server.toolCatalog?.tools.some(tool => tool.name === name))) throw new Error('MCP tool no longer exists.')
-    const disabledTools = new Set(server.disabledTools)
+    const prefix = `mcp__${server.id}__`
+    const disabledTools = new Set(server.disabledTools?.map(name => name.slice(prefix.length)))
     for (const name of names) {
-      if (enabled) disabledTools.delete(name)
-      else disabledTools.add(name)
+      const localName = name.slice(prefix.length)
+      if (enabled) disabledTools.delete(localName)
+      else disabledTools.add(localName)
     }
     servers[index] = { ...asRecord(servers[index]), disabled_tools: [...disabledTools] }
     await writeRawMcpServersConfig(raw)

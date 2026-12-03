@@ -8,8 +8,7 @@ import {
   isAgentThreadLocked,
   type AgentAccessMode,
   type AgentInterruptResponse,
-  type AgentMessage,
-  type AgentThreadCleanupResult
+  type AgentMessage
 } from '@shared/agentTypes'
 import { applyModelParameterPreset, findProviderModelConfig, isSelectableModelConfig } from '@shared/modelConfig'
 import { attachmentImageFailure, attachmentImageCount, modelImageCountFailure } from '@shared/modelImageValidation'
@@ -360,7 +359,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     updateDeveloperHttpTraceEnabled
   } = useDataManagementState({
     onRestoreData,
-    cleanupAgentThreads,
+    onThreadsCleaned,
     openConfirmDialog,
     setConfig,
     setInputHistory,
@@ -652,10 +651,9 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     releaseTemporaryAttachments(discarded.flatMap((draft) => draft.attachments))
   }
 
-  async function cleanupAgentThreads(): Promise<AgentThreadCleanupResult> {
-    const result = await agent.cleanupThreads()
-    discardComposerDraftsAndRelease(result.deletedThreadIds.map(threadComposerDraftKey))
-    return result
+  function onThreadsCleaned(threadIds: string[]): void {
+    agent.removeThreads(threadIds)
+    discardComposerDraftsAndRelease(threadIds.map(threadComposerDraftKey))
   }
 
   async function openThread(threadId: string): Promise<void> {
@@ -947,7 +945,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
 
   async function saveProject(request: ProjectCreateRequest): Promise<Project> {
     if (!editingProject) return createProject(request)
-    const project = unwrapProjectResult(await window.gale.projects.update(editingProject.id, request))
+    const project = unwrapProjectResult(await window.gale.projects.update(editingProject.id, { ...request, expected: editingProject }))
     setProjects((items) => orderProjects([project, ...items.filter((item) => item.id !== project.id)]))
     return project
   }

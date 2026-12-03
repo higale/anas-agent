@@ -1,4 +1,4 @@
-import { directoryReference } from '../../../../test/resourceFixtures'
+import { directoryReference, fixtureKey } from '../../../../test/resourceFixtures'
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot, SkillSnapshot } from '@shared/types'
 import type { ToolPackage, ToolRoot, ToolSnapshot } from '@shared/toolPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
-import { emptyExpertCapabilities, type Expert, type ExpertSave } from '@shared/expert'
+import { expertEditDefinition, emptyExpertCapabilities, type Expert, type ExpertSave } from '@shared/expert'
 import { expertSaveConflict } from '@shared/expertPackages'
 import { nextAgentPackageName } from '@shared/agentPackageNames'
 import { ExpertSettings as ExpertSettingsView } from './ExpertSettings'
@@ -32,12 +32,12 @@ vi.mock('../CapabilityEditor', () => ({ CapabilityEditor: ({ value, skills, expe
   {customTools?.map(tool => <button key={tool.id} onClick={() => onChange({ ...value, customTools: { ...value.customTools, mode: 'custom', entries: [...value.customTools.entries, tool.id] } })}>Select {tool.name}</button>)}
   </> }))
 
-const entry = (id: string): Expert => ({ id, name: id, description: `Use ${id}`, enabled: false, capabilities: emptyExpertCapabilities() })
+const entry = (id: string): Expert => ({ id, key: fixtureKey(id), name: id, description: `Use ${id}`, enabled: false, capabilities: emptyExpertCapabilities() })
 let server: AppConfigSnapshot
 function persist(input: ExpertSave, expected: Expert | null) {
-  const update: Expert = { ...input, id: input.id ?? 'created-' + input.name }
+  const update: Expert = { ...input, id: input.id ?? 'created-' + input.name, key: expected?.key ?? fixtureKey(input.id ?? input.name) }
   const entries = server.experts ?? []
-  const comparable = (value: Expert | null) => value ? { ...value, directory: value.directory } : null
+  const comparable = (value: Expert | null) => expertEditDefinition(value ?? undefined)
   if (JSON.stringify(comparable(entries.find(item => item.id === expected?.id) ?? null)) !== JSON.stringify(comparable(expected))) throw new Error(expertSaveConflict)
   server = { ...server, experts: expected ? entries.map(item => item.id === expected.id ? structuredClone(update) : item) : [...entries, structuredClone(update)] }
   return structuredClone(update)
@@ -745,7 +745,7 @@ describe('expert package overview', () => {
     expect(tree.queryByRole('button', { name: 'OLD.md' })).not.toBeInTheDocument()
   })
 
-  it.each(['name', 'id'] as const)('keeps an external directory mounted while saving %s and reloading its catalog', async field => {
+  it.each(['name'] as const)('keeps an external directory mounted while saving %s and reloading its catalog', async field => {
     let root = { id: 'library', kind: 'external' as const, name: 'Library', path: '/external/experts', available: true, expertIds: ['reader'], errors: [] }
     let finishWrite!: () => void, finishRead!: () => void
     const writing = new Promise<void>(resolve => { finishWrite = resolve })
@@ -778,7 +778,7 @@ describe('expert package overview', () => {
     expect(screen.getByRole('list', { name: 'expert.title' })).toBe(list)
   })
 
-  it.each([false, true])('retains directory drafts and the correct ID when a failure occurs after commit=%s', async committedFailure => {
+  it.each([false, true])('retains directory drafts and the stable key when a failure occurs after commit=%s', async committedFailure => {
     let root = { id: 'library', kind: 'external' as const, name: 'Library', path: '/external/experts', available: true, expertIds: ['reader'], errors: [] }
     let readFails = false, writeFails = !committedFailure
     vi.mocked(window.gale.experts.roots).mockImplementation(async () => { if (readFails) throw new Error('Read failed'); return [root] })
@@ -791,24 +791,24 @@ describe('expert package overview', () => {
     const user = userEvent.setup()
     render(<Harness />)
     await user.click(await screen.findByRole('button', { name: /^Library/, pressed: false }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await user.clear(input); await user.type(input, 'updated{Enter}')
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(input).toHaveValue('updated')
     writeFails = false; readFails = false
     if (!committedFailure) {
       await user.click(input); await user.keyboard('{Enter}')
       await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
-      expect(updateDirectory).toHaveBeenLastCalledWith('library', { id: 'updated', name: 'Library' })
+      expect(updateDirectory).toHaveBeenLastCalledWith('library', { id: 'library', name: 'updated' })
     } else {
       const name = screen.getByRole('textbox', { name: 'resource.name' })
       await user.clear(name); await user.type(name, 'Changed{Enter}')
       await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
-      expect(updateDirectory).toHaveBeenLastCalledWith('updated', { id: 'updated', name: 'Changed' })
+      expect(updateDirectory).toHaveBeenLastCalledWith('library', { id: 'library', name: 'Changed' })
     }
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
   })
 
   it('browses all and source packages, then reveals the selected expert without enabling group deletion', async () => {
@@ -1009,7 +1009,7 @@ describe('expert settings autosave', () => {
     expect(nameInput()).toHaveValue('sources')
   })
 
-  it.each(['custom', 'default', 'off'] as const)('renames its own skill and tool references atomically with the package ID in %s mode', async mode => {
+  it.each(['custom', 'default', 'off'] as const)('preserves all registered skill and tool references when renaming the public package ID in %s mode', async mode => {
     const original: Expert = { ...server.experts![0],
       skillDirectories: [{ id: 'docs', name: 'Docs', path: '/skills' }],
       toolDirectories: [{ id: 'commands', name: 'Commands', path: '/tools' }],
@@ -1031,16 +1031,7 @@ describe('expert settings autosave', () => {
     const id = screen.getByRole('textbox', { name: 'resource.id' })
     fireEvent.change(id, { target: { value: 'renamed' } }); fireEvent.blur(id)
     await waitFor(() => expect(server.experts![0].id).toBe('renamed'))
-    const expected = { ...original, id: 'renamed', capabilities: { ...original.capabilities,
-      skills: { ...original.capabilities.skills, entries: [
-        { id: 'expert:renamed:skill:docs:guide', model: true, shortcut: false },
-        { id: 'expert:renamed:skill:other:notes', model: false, shortcut: false },
-        ...original.capabilities.skills.entries.slice(2, 4)
-      ] },
-      customTools: { ...original.capabilities.customTools, entries: [
-        'expert:renamed:tool:commands:lookup', 'expert:writer:tool:commands:lookup', 'user:format'
-      ] }
-    } }
+    const expected = { ...original, id: 'renamed' }
     expect(saveExpert).toHaveBeenCalledExactlyOnceWith(expected, original)
     expect(server.experts).toEqual([expected, other])
     expect(original.capabilities.skills.entries[0].id).toBe('expert:reader:skill:docs:guide')
@@ -1189,6 +1180,7 @@ describe('expert settings autosave', () => {
 })
 
 function privateSkillCatalog(id: string, path: string): SkillSnapshot {
+  id = ['reader', 'writer'].find(name => fixtureKey(name) === id) ?? id
   const rootId = `${id}-private`
   return { roots: [{ id: rootId, kind: 'expert', name: `${id} private skills`, path,  available: true, removable: true }],
     skills: [{ id: `${rootId}:guide`, rootId, name: `${id} guide`, description: 'Use private guide', source: 'expert', rootName: `${id} private skills`,
@@ -1208,7 +1200,7 @@ describe('expert skill directory references', () => {
     await screen.findByText('reader private skills')
     expect(server.experts?.[0]).toMatchObject({ id: 'reader', skillDirectories: [directoryReference('D:/private/skills')] })
     expect(server.experts?.[0].capabilities.skills.entries).toEqual([])
-    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'reader', directories: [directoryReference('D:/private/skills')] }] })
+    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: fixtureKey('reader'), directories: [directoryReference('D:/private/skills')] }] })
     await user.click(screen.getByRole('button', { name: 'Select reader guide' }))
     await waitFor(() => expect(server.experts?.[0].capabilities.skills.entries).toEqual([{ id: 'reader-private:guide', model: true, shortcut: false }]))
     await user.click(screen.getByRole('button', { name: 'Remove D:/private/skills' }))
@@ -1239,7 +1231,7 @@ describe('expert skill directory references', () => {
     await waitFor(() => expect(server.experts?.[0]).toMatchObject({ id: 'reader', skillDirectories: [directoryReference('D:/reader/skills')], capabilities: { memory: true } }))
     expect(server.experts?.[1]).toEqual(entry('writer'))
     expect(nameInput()).toHaveValue('reader')
-    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: 'reader', directories: [directoryReference('D:/reader/skills')] }] })
+    expect(getSkills).toHaveBeenLastCalledWith({ expertSources: [{ id: fixtureKey('reader'), directories: [directoryReference('D:/reader/skills')] }] })
   })
 
   it('discards catalog results from another selected expert and retries current failures', async () => {
@@ -1277,6 +1269,7 @@ describe('expert skill directory references', () => {
 })
 
 function privateToolCatalog(id: string, path: string): ToolSnapshot {
+  id = ['reader', 'writer'].find(name => fixtureKey(name) === id) ?? id
   const rootId = `${id}-private-tools`, toolId = `${rootId}:probe`
   return { roots: [{ id: rootId, source: 'expert', name: `${id} private tools`, path }],
     tools: [{ id: toolId, rootId, source: 'expert', rootName: `${id} private tools`, name: `${id}_probe`, description: 'Read a private source', directory: `${path}/probe`,
@@ -1312,7 +1305,7 @@ describe('expert tool directory references', () => {
     await user.click(screen.getByRole('button', { name: 'Add tool directory' }))
     await screen.findByText('reader private tools')
     expect(server.experts?.[0]).toMatchObject({ toolDirectories: [directoryReference('D:/private/tools')], capabilities: { customTools: { entries: [] } } })
-    expect(getTools).toHaveBeenLastCalledWith({ expertSources: [{ id: 'reader', directories: [directoryReference('D:/private/tools')] }] })
+    expect(getTools).toHaveBeenLastCalledWith({ expertSources: [{ id: fixtureKey('reader'), directories: [directoryReference('D:/private/tools')] }] })
     await user.click(screen.getByRole('button', { name: 'Select reader_probe' }))
     await waitFor(() => expect(server.experts?.[0].capabilities.customTools.entries).toEqual(['reader-private-tools:probe']))
     await user.click(screen.getByRole('button', { name: 'Remove tool D:/private/tools' }))

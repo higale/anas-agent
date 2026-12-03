@@ -4,7 +4,7 @@ import { isResourceId } from './resourceIdentity'
 
 export interface SubagentSelection {
   mode: 'default' | 'custom' | 'off'
-  /** Public definition IDs; retained when switching back to defaults. */
+  /** Host registration keys; retained when switching back to defaults. */
   ids: string[]
 }
 
@@ -25,10 +25,10 @@ export function isSubagentConfigured(definition: Pick<SubagentConfig, 'descripti
 }
 
 /** Both all and custom selections respect the definition enable switch. */
-export function selectedSubagents<T extends Pick<SubagentConfig, 'id' | 'enabled' | 'description' | 'systemPrompt'>>(
+export function selectedSubagents<T extends Pick<SubagentConfig, 'id' | 'key' | 'enabled' | 'description' | 'systemPrompt'>>(
   definitions: readonly T[], selection = defaultSubagentSelection
 ): T[] {
   if (selection.mode === 'off') return []
   return definitions.filter((definition) => definition.enabled && isSubagentConfigured(definition)
-    && (selection.mode === 'default' || selection.ids.includes(definition.id)))
+    && (selection.mode === 'default' || selection.ids.includes(definition.key!)))
 }

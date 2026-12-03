@@ -30,8 +30,6 @@ const applicationDataIpcPrefixes = [
 ] as const
 
 const applicationDataIpcChannels = new Set([
-  'app:backupData',
-  'app:cleanupData',
   'app:getDataStorageUsage',
   'app:getDeveloperHttpTraceEnabled',
   'app:getDeveloperHttpTraceUsage',
@@ -177,7 +175,7 @@ export function handleMainIpc<Args extends unknown[], Result>(
       assertApplicationIpcEvent(event, channel, args)
       const invoke = () => listener(event, ...args as Args)
       const result = ipcUsesApplicationData(channel)
-        ? runApplicationDataOperation(invoke, { snapshot: channel === 'app:backupData' || channel === 'app:cleanupData' })
+        ? runApplicationDataOperation(invoke)
         : invoke()
       return result instanceof Promise ? result.catch(fail) : result
     } catch (reason) {

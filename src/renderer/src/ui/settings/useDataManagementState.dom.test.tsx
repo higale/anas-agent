@@ -5,16 +5,19 @@ import type { StorageUsageValue } from '@shared/types'
 import type { SettingsTab } from './settingsTabs'
 import { useDataManagementState } from './useDataManagementState'
 import { dataCleanupTargets } from '../dialogs/dialogTypes'
+import { notice } from '../notice'
 
 vi.mock('../notice', () => ({ notice: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }))
 
-const t = ((key: string) => key) as TFunction
+const t = ((key: string, values?: { details?: string }) => values?.details ? `${key}: ${values.details}` : key) as TFunction
 const allData = vi.fn(), agentData = vi.fn(), traceData = vi.fn()
-const options = { onRestoreData: vi.fn(), openConfirmDialog: vi.fn(), setConfig: vi.fn(), setInputHistory: vi.fn(), cleanupAgentThreads: vi.fn(), t }
+const options = { onRestoreData: vi.fn(), openConfirmDialog: vi.fn(), setConfig: vi.fn(), setInputHistory: vi.fn(), onThreadsCleaned: vi.fn(), t }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   options.onRestoreData.mockReset()
   options.openConfirmDialog.mockReset()
+  options.onThreadsCleaned.mockReset()
   allData.mockReset().mockImplementation(() => new Promise(() => {}))
   agentData.mockReset().mockImplementation(() => new Promise(() => {}))
   traceData.mockReset().mockResolvedValue({ totalBytes: 15, approximate: false })
@@ -49,6 +52,30 @@ describe('data restore handoff', () => {
     await act(async () => result.current.restoreDataDirectory())
     expect(options.openConfirmDialog).not.toHaveBeenCalled()
     expect(options.onRestoreData).not.toHaveBeenCalled()
+  })
+})
+
+describe('data backup results', () => {
+  it.each([
+    { message: 'Application data is busy.', copy: 'settings.data_operation_busy' },
+    { message: 'Filesystem failure with internal details', copy: 'settings.failed_backup' }
+  ])('reports translated backup errors: $copy', async ({ message, copy }) => {
+    Object.assign(window.gale.app, { backupData: vi.fn().mockRejectedValue(new Error(message)) })
+    const { result } = renderState()
+    await act(async () => result.current.backupDataDirectory())
+    expect(notice.error).toHaveBeenCalledExactlyOnceWith(copy)
+    expect(options.setConfig).not.toHaveBeenCalled()
+  })
+
+  it('keeps the backup directory and reports a plugin restart warning without reporting backup failure', async () => {
+    Object.assign(window.gale.app, { backupData: vi.fn().mockResolvedValue({
+      path: '/backups/saved.zip', backupDir: '/backups', warnings: ['fixture plugin restart failed']
+    }) })
+    const { result } = renderState()
+    await act(async () => result.current.backupDataDirectory())
+    expect(options.setConfig.mock.calls[0][0]({ settings: { backupDir: '/old' } }).settings.backupDir).toBe('/backups')
+    expect(notice.warning).toHaveBeenCalledExactlyOnceWith('settings.backup_completed\nsettings.plugin_restart_failed: fixture plugin restart failed')
+    expect(notice.error).not.toHaveBeenCalled()
   })
 })
 
@@ -102,6 +129,41 @@ describe('Dev storage usage', () => {
 })
 
 describe('cleanup selection', () => {
+  it.each([undefined, ['fixture plugin restart failed']])('applies completed cleanup and refreshes the UI with restart warnings %j', async warnings => {
+    const cleanup = Object.fromEntries(dataCleanupTargets.map(target => [target, { totalBytes: 10, approximate: false }]))
+    allData.mockResolvedValue({ cleanup, unknownFiles: [] })
+    agentData.mockResolvedValue({ conversations: cleanup.agent_unpinned_threads, memories: cleanup.memories })
+    const clean = vi.fn().mockResolvedValue({ items: [], threads: { deletedThreadIds: ['deleted'], skipped: 0 }, warnings })
+    Object.assign(window.gale.app, { cleanupData: clean })
+    Object.assign(window.gale, { inputHistory: { get: vi.fn().mockResolvedValue({}) } })
+    const { result } = renderState('general')
+    await waitFor(() => expect(result.current.storageUsageLoading).toBe(false))
+    await act(async () => result.current.openDataCleanup())
+    const scansBeforeCleanup = allData.mock.calls.length
+    act(() => result.current.toggleAllDataCleanupTargets(true))
+    await act(async () => result.current.runDataCleanup())
+    expect(clean).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agent_unpinned_threads: true, memories: true, temp_folder: true }))
+    expect(options.onThreadsCleaned).toHaveBeenCalledExactlyOnceWith(['deleted'])
+    expect(options.setInputHistory).toHaveBeenCalledExactlyOnceWith({})
+    expect(result.current.dataCleanupOpen).toBe(false)
+    expect(allData).toHaveBeenCalledTimes(scansBeforeCleanup + 1)
+    expect(notice.error).not.toHaveBeenCalled()
+    if (warnings) {
+      expect(notice.warning).toHaveBeenCalledExactlyOnceWith('settings.cleanup_completed\nsettings.plugin_restart_failed: fixture plugin restart failed')
+      expect(notice.success).not.toHaveBeenCalled()
+    } else expect(notice.success).toHaveBeenCalledExactlyOnceWith('settings.cleanup_completed')
+  })
+
+  it('keeps the cleanup selection and reports busy rejection without deleting conversation state', async () => {
+    const clean = vi.fn().mockRejectedValue(new Error("Error invoking remote method 'app:cleanupData': Error: Application data is busy."))
+    Object.assign(window.gale.app, { cleanupData: clean })
+    const { result } = renderState()
+    act(() => { result.current.toggleAllDataCleanupTargets(false); result.current.toggleDataCleanupTarget('temp_folder', true) })
+    await act(async () => result.current.runDataCleanup())
+    expect(notice.error).toHaveBeenCalledWith('settings.data_operation_busy')
+    expect(result.current.dataCleanupSelection.temp_folder).toBe(true)
+    expect(options.onThreadsCleaned).not.toHaveBeenCalled()
+  })
   it('selects and submits only visible items, carrying the unknown-file preview', async () => {
     const cleanup = Object.fromEntries(dataCleanupTargets.map(target => [target, {
       totalBytes: 0, approximate: false, hasData: target === 'temp_folder' || target === 'unknown_files'
@@ -119,6 +181,7 @@ describe('cleanup selection', () => {
     expect(result.current.dataCleanupSelection.unknown_files).toBe(true)
     await act(async () => { await result.current.runDataCleanup() })
     expect(clean).toHaveBeenCalledWith({
+      agent_unpinned_threads: false, memories: false,
       input_history: false, cache_folder: false, temp_folder: true, log_folder: false,
       developer_http_trace: false, unknown_files: true, unknown_file_paths: ['old-empty', 'backup.zip']
     })

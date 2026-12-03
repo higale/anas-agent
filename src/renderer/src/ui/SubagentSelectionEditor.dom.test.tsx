@@ -18,14 +18,14 @@ it('edits global references, clears missing entries, without per-item modes', as
   function Harness() {
     const [value, setValue] = useState<SubagentSelection>({ mode: 'custom', ids: ['missing', 'disabled'] })
     return <SubagentSelectionEditor value={value} disabled={false}
-      definitions={[{ id: 'researcher', name: 'researcher', directory: '/agents/researcher', description: 'Research documents', systemPrompt: 'Research.', enabled: true }, { id: 'disabled', name: 'disabled', description: 'Custom use.', systemPrompt: 'Complete task.', enabled: false }]}
+      definitions={[{ id: 'researcher', key: 'researcher', name: 'researcher', directory: '/agents/researcher', description: 'Research documents', systemPrompt: 'Research.', enabled: true }, { id: 'disabled', key: 'disabled', name: 'disabled', description: 'Custom use.', systemPrompt: 'Complete task.', enabled: false }]}
       onChange={(next) => { setValue(next); changed(next) }} />
   }
   render(<Harness />)
   await user.click(screen.getByRole('button', { name: 'settings.capability_subagents' }))
   expect(toggle('disabled')).toBeChecked()
-  expect(toggle('missing')).toHaveAccessibleDescription('capabilities.deleted')
-  expect(screen.getByText('capabilities.deleted')).not.toBeVisible()
+  expect(toggle('capabilities.deleted')).toHaveAccessibleDescription('capabilities.deleted')
+  expect(screen.getAllByText('capabilities.deleted').some(item => item.closest('[hidden]') === null)).toBe(true)
   expect(toggle('disabled')).toHaveAccessibleDescription('capabilities.globally_disabled')
   expect(screen.queryByText('capabilities.inactive')).toBeNull()
   expect(screen.getByText('2/3')).toBeInTheDocument()
@@ -36,8 +36,8 @@ it('edits global references, clears missing entries, without per-item modes', as
   await user.click(toggle('disabled'))
   expect(toggle('disabled')).toBeChecked()
   expect(screen.getByText('2/3')).toBeInTheDocument()
-  await user.click(toggle('missing'))
-  expect(screen.queryByRole('checkbox', { name: 'missing' })).not.toBeInTheDocument()
+  await user.click(toggle('capabilities.deleted'))
+  expect(screen.queryByRole('checkbox', { name: 'capabilities.deleted' })).not.toBeInTheDocument()
   expect(screen.queryByRole('searchbox')).toBeNull()
   await user.click(toggle('researcher'))
   expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', ids: ['disabled', 'researcher'] })

@@ -2,7 +2,7 @@ import { createResourceDirectories } from './resourceDirectories'
 import { saveImage } from './imageExport'
 import { registerExpertIpc } from './expertIpc'
 import { resolveProjectSourceFolders } from './projectWorkspace'
-import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, nextSubagentPackageName } from './subagentPackages'
+import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, nextSubagentPackageName, findSubagentPackage } from './subagentPackages'
 import { listSubagentFiles, readSubagentFile, saveSubagentFile } from './subagentPackageFiles'
 import { listSubagentSkills } from './skillsStore'
 import { listSubagentTools } from './toolsStore'
@@ -208,7 +208,7 @@ export function registerWorkspaceIpcHandlers(): void {
   })
   handleMainIpc('subagents:updateDirectory', (_event, id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => updateExternalSubagentDirectory(id, update))
   handleMainIpc('subagents:resources', async (_event, id: string) => {
-    const ids = [id]
+    const ids = [(await findSubagentPackage(id)).key!]
     return { skills: await listSubagentSkills(ids), tools: await listSubagentTools(ids) }
   })
   handleMainIpc('subagents:listFiles', (_event, id: string, path?: string) => listSubagentFiles(id, path))

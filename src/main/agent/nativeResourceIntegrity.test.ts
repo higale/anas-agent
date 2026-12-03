@@ -24,7 +24,7 @@ async function fixture() {
     message: { id: `${owner.runId}:input`, value: { id: `${owner.runId}:input`, kind: 'user', content: 'Isolated resource integrity', context: { runId: owner.runId } } } })
   current.runs.createSubagentCall({ id: child.id, ownerThreadId: owner.threadId, parentThreadId: owner.threadId, parentRunId: owner.runId,
     childThreadId: child.threadId, childRunId: child.runId, childThread: {}, description: 'Isolated child',
-    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
   const managedId = randomUUID()
   current.managed.createManagedCall({ id: managedId, ...owner, kind: 'http', summary: 'Saved pending call' })
   const close = () => { current?.close(); current = undefined }

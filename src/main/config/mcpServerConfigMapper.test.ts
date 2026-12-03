@@ -52,7 +52,7 @@ describe('MCP server configuration', () => {
   it('defaults optional catalog fields and rejects malformed saved definitions and choices', () => {
     expect(normalizeMcpServer({ id: 'search' }, 0)).toMatchObject({ toolCatalog: undefined, disabledTools: [] })
     expect(normalizeMcpServer({ id: 'search', disabled_tools: [] }, 0).disabledTools).toEqual([])
-    expect(normalizeMcpServer({ id: 'search', disabled_tools: ['lookup', 'lookup', 'read'] }, 0).disabledTools).toEqual(['lookup', 'read'])
+    expect(normalizeMcpServer({ id: 'search', disabled_tools: ['lookup', 'lookup', 'read'] }, 0).disabledTools).toEqual(['mcp__search__lookup', 'mcp__search__read'])
     for (const disabled_tools of [null, {}, 'lookup', [false], ['']]) {
       expect(() => normalizeMcpServer({ id: 'search', disabled_tools }, 0)).toThrow('disabled tools')
     }

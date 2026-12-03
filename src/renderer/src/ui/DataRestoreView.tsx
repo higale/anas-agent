@@ -3,6 +3,7 @@ import { LoaderCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { errorDetail } from '@shared/recovery'
 import type { DataRestoreResult } from '@shared/types'
+import { applicationDataBusyReason } from '@shared/applicationData'
 
 export function DataRestoreView({ sourcePath, onReload }: { sourcePath: string; onReload(): void }) {
   const { t } = useTranslation()
@@ -16,10 +17,13 @@ export function DataRestoreView({ sourcePath, onReload }: { sourcePath: string; 
     restoreTask.current ??= window.gale.app.restoreData(sourcePath)
     void restoreTask.current.then(
       () => { if (active) onReload() },
-      reason => { if (active) setError(errorDetail(reason)) }
+      reason => {
+        const busy = applicationDataBusyReason(reason)
+        if (active) setError(busy ? t(`settings.data_operation_${busy}`) : errorDetail(reason))
+      }
     )
     return () => { active = false }
-  }, [sourcePath, onReload])
+  }, [sourcePath, onReload, t])
 
   return <div className="app-shell sidebar-collapsed workspace ui-window ui-fill">
     <div className="window-drag-layer" aria-hidden="true" />

@@ -1,3 +1,4 @@
+import { fixtureKey, fixturePluginKeys } from '../../../../test/resourceFixtures'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -14,9 +15,10 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
   skills: [{ id: 'review', path: 'review/SKILL.md', tools: ['echo'] }],
   prompts: [{ id: 'help', path: 'help.md', description: 'Help instructions', scope: 'subagent', tools: ['echo'] }]
 }) }
-const skills: SkillSnapshot = { roots: [], skills: [{ id: 'example:skill:review', name: 'review', description: 'Review', rootId: 'plugin:example',
+Object.assign(plugin, fixturePluginKeys(plugin.manifest!))
+const skills: SkillSnapshot = { roots: [], skills: [{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('review')}`, name: 'review', description: 'Review', rootId: 'plugin:example',
   rootName: 'Example', source: 'plugin',  dirPath: '/example/review', relativePath: 'review', linked: false,
-  modelAvailable: true, userAvailable: true, requiredTools: ['example:tool:echo'] }] }
+  modelAvailable: true, userAvailable: true, requiredTools: [`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`] }] }
 function Harness({ initial = defaultCapabilities, plugins = [plugin], changed = vi.fn() }: {
   initial?: AgentCapabilities; plugins?: PluginSummary[]; changed?: (value: AgentCapabilities) => void
 }) {
@@ -25,9 +27,9 @@ function Harness({ initial = defaultCapabilities, plugins = [plugin], changed = 
 }
 it('restores custom plugin checkboxes after toggling the outer group all and off', async () => {
   const changed = vi.fn()
-  const second = { ...plugin, id: 'second', manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
+  const second = { ...plugin, id: 'second', key: fixtureKey('second'), manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
   render(<Harness plugins={[plugin, second]} changed={changed} initial={{ ...defaultCapabilities,
-    pluginGroupMode: 'custom', pluginMode: 'custom', plugins: [{ id: 'example', mode: 'all' }, { id: 'second', mode: 'off' }] }} />)
+    pluginGroupMode: 'custom', pluginMode: 'custom', plugins: [{ id: fixtureKey('example'), mode: 'all' }, { id: fixtureKey('second'), mode: 'off' }] }} />)
   await userEvent.click(screen.getByRole('button', { name: 'plugins.title' }))
   const modes = within(screen.getByRole('radiogroup', { name: 'plugins.title' }))
   await userEvent.click(modes.getByRole('radio', { name: 'capabilities.all' }))
@@ -38,7 +40,7 @@ it('restores custom plugin checkboxes after toggling the outer group all and off
   await userEvent.click(modes.getByRole('radio', { name: 'capabilities.custom' }))
   expect(screen.getByRole('checkbox', { name: 'Example' })).toBeChecked()
   expect(screen.getByRole('checkbox', { name: 'Second' })).not.toBeChecked()
-  expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin, second]).pluginTools).toEqual(['example:tool:echo'])
+  expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin, second]).pluginTools).toEqual([`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`])
 })
 it.each([false, true])('selects the complete plugin including applicable prompts and skills (subagent %s)', async subagent => {
   const changed = vi.fn()
@@ -50,21 +52,21 @@ it.each([false, true])('selects the complete plugin including applicable prompts
   expect(checkbox).not.toBeChecked()
   await userEvent.click(checkbox)
   const resolved = resolvePluginCapabilities(changed.mock.lastCall![0], [plugin], subagent)
-  expect(resolved.pluginTools).toEqual(['example:tool:echo'])
-  expect(resolved.pluginPrompts).toEqual(subagent ? ['example:prompt:help'] : [])
+  expect(resolved.pluginTools).toEqual([`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`])
+  expect(resolved.pluginPrompts).toEqual(subagent ? [`plugin:${fixtureKey('example')}:prompt:${fixtureKey('help')}`] : [])
   expect(resolveSkillSelection(resolved.skills, skills.skills, false, subagent, resolved.pluginTools).entries)
-    .toEqual([{ id: 'example:skill:review', model: true, shortcut: !subagent }])
+    .toEqual([{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('review')}`, model: true, shortcut: !subagent }])
   await userEvent.click(checkbox)
   expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin], subagent).pluginTools).toEqual([])
 })
 it('keeps other plugins enabled when changing one default choice', async () => {
-  const second = { ...plugin, id: 'second', manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
+  const second = { ...plugin, id: 'second', key: fixtureKey('second'), manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
   const changed = vi.fn()
   render(<Harness plugins={[plugin, second]} changed={changed} />)
   await userEvent.click(screen.getByRole('button', { name: 'plugins.title' }))
   await userEvent.click(screen.getByRole('checkbox', { name: 'Example' }))
   expect(screen.getByRole('checkbox', { name: 'Second' })).toBeChecked()
-  expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin, second]).pluginTools).toEqual(['second:tool:echo'])
+  expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin, second]).pluginTools).toEqual([`plugin:${fixtureKey('second')}:tool:${fixtureKey('echo')}`])
 })
 it('allows saving a disabled plugin choice without activating it globally', async () => {
   const changed = vi.fn(), disabledPlugin = { ...plugin, enabled: false }
@@ -78,19 +80,19 @@ it('allows saving a disabled plugin choice without activating it globally', asyn
 })
 it('accepts previous partial selections as a whole plugin and allows removing missing plugins', async () => {
   const changed = vi.fn()
-  render(<Harness initial={{ ...defaultCapabilities, pluginMode: 'custom', pluginTools: ['example:tool:echo', 'missing:tool:read'] }} changed={changed} />)
+  render(<Harness initial={{ ...defaultCapabilities, pluginMode: 'custom', pluginTools: [`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`, `plugin:${fixtureKey('missing')}:tool:${fixtureKey('read')}`] }} changed={changed} />)
   await userEvent.click(screen.getByRole('button', { name: 'plugins.title' }))
   expect(screen.getByRole('checkbox', { name: 'Example' })).toBeChecked()
-  await userEvent.click(screen.getByRole('checkbox', { name: 'missing' }))
-  expect(screen.getByRole('checkbox', { name: 'missing' })).not.toBeChecked()
+  await userEvent.click(screen.getByRole('checkbox', { name: 'capabilities.deleted' }))
+  expect(screen.getByRole('checkbox', { name: 'capabilities.deleted' })).not.toBeChecked()
   expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin]).skills.entries).toHaveLength(1)
 })
 
 it('bulk selects and clears all plugins without switching away from Custom', async () => {
   const changed = vi.fn()
-  const second = { ...plugin, id: 'second', enabled: false, manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
+  const second = { ...plugin, id: 'second', key: fixtureKey('second'), enabled: false, manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
   render(<Harness plugins={[plugin, second]} changed={changed} initial={{ ...defaultCapabilities,
-    pluginGroupMode: 'custom', pluginMode: 'custom', plugins: [{ id: 'example', mode: 'all' }, { id: 'second', mode: 'off' }] }} />)
+    pluginGroupMode: 'custom', pluginMode: 'custom', plugins: [{ id: fixtureKey('example'), mode: 'all' }, { id: fixtureKey('second'), mode: 'off' }] }} />)
   const button = screen.getByRole('button', { name: 'capabilities.select_group_all' })
   await userEvent.click(button)
   expect(changed).toHaveBeenCalledOnce()

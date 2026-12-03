@@ -88,7 +88,7 @@ it('bounds unconfirmed subagent cancellation and excludes later user turns from 
     id: randomUUID(), ownerThreadId: thread.id, parentThreadId: parent?.childThreadId ?? thread.id,
     parentRunId, ...(parent ? { parentSubagentId: parent.id } : {}),
     childThreadId: randomUUID(), childRunId: randomUUID(),
-    config: { id: 'worker', name: 'worker', index: 0, enabled: true, builtIn: false, description: 'Worker',
+    config: { id: 'worker', name: 'worker', index: 0, enabled: true, key: '111111111111', builtIn: false, description: 'Worker',
       systemPrompt: 'Complete the assigned task.', capabilities: structuredClone(defaultCapabilities) },
     description: 'Slow subagent', childThread: { title: 'Child' }
   })

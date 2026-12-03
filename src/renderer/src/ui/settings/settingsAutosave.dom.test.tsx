@@ -443,7 +443,7 @@ describe('autosave page boundaries', () => {
     expect(saved.skills.every(item => item.configuredAvailability?.userAvailable && item.configuredAvailability.modelAvailable)).toBe(true)
   })
 
-  it.each(['completes', 'fails'])('reveals the first imported user skill when a superseded refresh %s', async outcome => {
+  it.each(['completes', 'fails'])('keeps the newer catalog without selecting a stale import result when a superseded refresh %s', async outcome => {
     const initial = { roots: [], skills: [] } satisfies SkillSnapshot
     const skill = { id: 'user:z-first', name: 'z-first', source: 'user', rootId: 'user', description: '',
       modelAvailable: true, userAvailable: true, dirPath: '', linked: false,
@@ -460,12 +460,14 @@ describe('autosave page boundaries', () => {
     } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => expect(await result.current.importDirectories('user', '/skills')).toBe('user:z-first'))
+    let importing!: Promise<string | undefined>
+    await act(async () => { importing = result.current.importDirectories('user', '/skills') })
     expect(window.gale.skills.importDirectories).toHaveBeenCalledExactlyOnceWith('user', '/skills')
     await act(async () => pluginChanged())
     await act(async () => {
       if (outcome === 'fails') importRefresh.reject(new Error('Stale request failed'))
       else importRefresh.resolve(initial)
+      expect(await importing).toBeUndefined()
     })
     expect(result.current.skills).toEqual(imported)
     expect(notice.success).toHaveBeenCalledWith('settings.skills_imported', expect.anything())
@@ -491,7 +493,7 @@ describe('autosave page boundaries', () => {
     const i18n = createInstance()
     await i18n.init({ lng: 'en', resources: { en: { translation: en } }, interpolation: { escapeValue: false } })
     const initial: SkillSnapshot = { roots: [], skills: [] }
-    const restored = { id: 'user:restored', name: 'restored', source: 'user', rootId: 'user', description: '',
+    const restored = { id: 'user:0123456789ab', name: 'restored', source: 'user', rootId: 'user', description: '',
       modelAvailable: true, userAvailable: true, dirPath: paths[0], linked: false,
       relativePath: 'restored', rootName: 'User',  } as const
     const refreshed: SkillSnapshot = { roots: [], skills: [restored] }
@@ -503,7 +505,7 @@ describe('autosave page boundaries', () => {
     } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t: i18n.t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => expect(await result.current.importDirectories('user', '/skills')).toBe('user:restored'))
+    await act(async () => expect(await result.current.importDirectories('user', '/skills')).toBe(restored.id))
     expect(result.current.skills?.skills).toEqual([restored])
     expect(notice.error).toHaveBeenCalledWith('Imported 1. Failed 1.', expect.objectContaining({
       description: `Imported: restored\nsecond — Disk full\nCheck this temporary copy: ${paths[1]}`, duration: Infinity
@@ -517,7 +519,7 @@ describe('autosave page boundaries', () => {
     } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => expect(await result.current.importDirectories('user', '/skills')).toBe('user:saved'))
+    await act(async () => expect(await result.current.importDirectories('user', '/skills')).toBeUndefined())
     expect(notice.success).toHaveBeenCalledWith('settings.skills_imported', expect.anything())
     expect(notice.error).toHaveBeenCalledWith('chat.failed_load_skill', expect.anything())
     expect(notice.error).not.toHaveBeenCalledWith('settings.failed_import_skill', expect.anything())

@@ -21,11 +21,33 @@ async function verifyDataCleanup(launchApplication) {
   try {
     await mkdir(documents)
     await file('config/settings.json', JSON.stringify({ ...settingsDefaults, language: 'zh-CN', font_size: 18 }))
+    await file('plugins/cleanup-fixture/PLUGIN.json', JSON.stringify({ version: 0, id: 'cleanup-fixture', name: 'Cleanup fixture',
+      plugin_version: '0.1.0', api_version: 2, description: 'Isolated cleanup fixture', backend: 'backend.cjs' }))
+    await file('plugins/cleanup-fixture/backend.cjs', `const fs = require('node:fs'), path = require('node:path');
+      module.exports = { activate({ dataDirectory }) {
+        const marker = path.join(dataDirectory, 'activated');
+        if (fs.existsSync(marker)) throw new Error('Injected second activation failure');
+        fs.writeFileSync(marker, 'started');
+      }, deactivate() {} };`)
     application = await launchApplication(data)
     const page = await application.firstWindow()
     const pageErrors = []
     page.on('pageerror', error => pageErrors.push(String(error)))
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible({ timeout: 20000 })
+    const cleanupWhenIdle = async request => {
+      let result
+      await expect.poll(async () => {
+        result = await page.evaluate(async input => {
+          try { return await globalThis.gale.app.cleanupData(input) }
+          catch (error) {
+            if (String(error).includes('Application data is busy.')) return null
+            throw error
+          }
+        }, request)
+        return result !== null
+      }).toBe(true)
+      return result
+    }
 
     // Capture the real save-dialog options without opening a native dialog or writing a backup.
     await application.evaluate(({ app, dialog }, documents) => {
@@ -35,7 +57,16 @@ async function verifyDataCleanup(launchApplication) {
         return { canceled: true }
       }
     }, documents)
-    await page.evaluate(() => globalThis.gale.app.backupData())
+    // Initial UI reads may still be active when the composer first appears.
+    // Busy maintenance must refuse without opening the dialog; retry this
+    // cancelled-dialog probe only after those accepted operations finish.
+    await expect.poll(() => page.evaluate(async () => {
+      try { await globalThis.gale.app.backupData(); return true }
+      catch (error) {
+        if (String(error).includes('Application data is busy.')) return false
+        throw error
+      }
+    })).toBe(true)
     assert.equal(dirname(await application.evaluate(() => globalThis.__cleanupBackupDefault)), join(documents, 'Anas', 'backups'))
 
     const unknown = ['assets/', 'attachments/', 'config/capabilities.json', 'config/custom_tools.json', 'file_edits/', 'old-backup.zip']
@@ -83,7 +114,7 @@ async function verifyDataCleanup(launchApplication) {
     await rename(logs, savedLogs)
     try {
       await symlink(outside, logs, process.platform === 'win32' ? 'junction' : 'dir')
-      const rejected = await page.evaluate(() => globalThis.gale.app.cleanupData({ log_folder: true }))
+      const rejected = await cleanupWhenIdle({ log_folder: true })
       assert.equal(rejected.items[0].ok, false)
       assert.equal(await readFile(sentinel, 'utf8'), 'must survive cleanup and logger retention')
     } finally {
@@ -100,15 +131,39 @@ async function verifyDataCleanup(launchApplication) {
     await rename(developer, savedDeveloper)
     try {
       await symlink(outside, developer, process.platform === 'win32' ? 'junction' : 'dir')
-      const rejected = await page.evaluate(() => globalThis.gale.app.cleanupData({ developer_http_trace: true }))
+      const rejected = await cleanupWhenIdle({ developer_http_trace: true })
       assert.equal(rejected.items[0].ok, false)
       assert.equal(await readFile(traceSentinel, 'utf8'), 'must survive linked parent cleanup')
     } finally {
       await rm(developer, { recursive: true, force: true })
       await rename(savedDeveloper, developer)
     }
+    // An open memory reader must receive the invalidation after data admission reopens.
+    await page.evaluate(async () => {
+      const document = await globalThis.gale.preferences.read({ kind: 'global' })
+      await globalThis.gale.preferences.save(document.scope, document.hash, 'memory to clear')
+      globalThis.__cleanupMemoryReads = []
+      globalThis.__cleanupStopMemory = globalThis.gale.preferences.onChanged(() => {
+        globalThis.gale.preferences.read({ kind: 'global' }).then(
+          value => globalThis.__cleanupMemoryReads.push({ content: value.content }),
+          error => globalThis.__cleanupMemoryReads.push({ error: String(error) })
+        )
+      })
+    })
+    await cleanupWhenIdle({ memories: true })
+    await expect.poll(() => page.evaluate(() => globalThis.__cleanupMemoryReads.at(-1))).toEqual({ content: '' })
+    await page.evaluate(() => globalThis.__cleanupStopMemory())
+
+    // Restart failure is reported separately from an already completed deletion.
+    await page.evaluate(() => globalThis.gale.plugins.startBackend('cleanup-fixture'))
+    await file('tmp/cleanup-marker', 'remove')
+    const completedCleanup = await cleanupWhenIdle({ temp_folder: true })
+    assert.ok(completedCleanup.items.some(item => item.target === 'temp_folder' && item.ok))
+    assert.match(completedCleanup.warnings.join('\n'), /Injected second activation failure/)
+    await assert.rejects(readFile(join(data, 'tmp/cleanup-marker')), { code: 'ENOENT' })
+    assert.equal((await page.evaluate(() => globalThis.gale.preferences.read({ kind: 'global' }))).content, '')
     assert.deepEqual(pageErrors, [])
-    console.log('Data cleanup: Documents backup default, directory previews, empty categories, linked-log/parent refusal and real IPC cleanup passed.')
+    console.log('Data cleanup: backup default, previews, linked-directory refusal, memory refresh and completed cleanup with plugin restart failure passed.')
   } finally {
     await closeElectronTestApplication(application)
     await rm(root, { recursive: true, force: true })

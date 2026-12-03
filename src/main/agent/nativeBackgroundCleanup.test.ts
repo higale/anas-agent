@@ -41,7 +41,7 @@ it.each(['local', 'remote', 'noncooperative remote'] as const)('retains the fina
   for (const [id, parentThreadId, parentRunId, parentSubagentId] of [['child', 'thread', 'run', undefined], ['grandchild', 'child', 'child-run', 'child']] as const) {
     database.runs.createSubagentCall({ id, ownerThreadId: 'thread', parentThreadId, parentRunId, parentSubagentId,
       childThreadId: id, childRunId: id + '-run', childThread: {}, description: 'Old descendant',
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
   }
   database.managed.createManagedCall({ id: 'old-call', ...h.identity, kind: 'shell', summary: 'Earlier failure' })
   database.managed.markManagedCallDetached('old-call', 'thread')
@@ -106,7 +106,7 @@ it('rolls back background handoff as a unit and persists native child cancellati
   try {
     const child = database.runs.createSubagentCall({ id: 'child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'run',
       childThreadId: 'child-thread', childRunId: 'child-run', childThread: {}, description: 'Child task',
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     database.managed.createManagedCall({ id: 'managed', threadId: child.childThreadId, runId: child.childRunId, kind: 'shell', summary: 'Finished search' })
     database.managed.markManagedCallDetached('managed', child.childThreadId)
     database.managed.finishManagedCall({ callId: 'managed', threadId: child.childThreadId, status: 'failed', error: 'Search failed' })
@@ -140,7 +140,7 @@ it('preserves background cleanup handoffs after deleting their reporting run and
   try {
     const child = database.runs.createSubagentCall({ id: 'retained-child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'run',
       childThreadId: 'retained-child-thread', childRunId: 'retained-child-run', childThread: {}, description: 'Unconfirmed child',
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     for (const [id, threadId, runId] of [['parent-call', 'thread', 'run'], ['child-call', child.childThreadId, child.childRunId]]) {
       database.managed.createManagedCall({ id, threadId, runId, kind: 'mcp', summary: 'Unconfirmed remote call' })
       database.managed.markManagedCallRunning(id, threadId)

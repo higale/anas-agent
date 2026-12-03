@@ -291,6 +291,11 @@ export class ConversationRuntimeDirectory<Connection extends ConversationStorage
 
   getStorageUsage() { return this.storage.getStorageUsage() }
 
+  hasLiveWork(): boolean {
+    return this.leases.size > 0 || this.mutatingProjects.size > 0 || this.creatingProjects.size > 0
+      || [...this.runtimes.values()].some(runtime => runtime.hasLiveWork())
+  }
+
   private assertNoOtherLeases(database: Connection, threadId: string): void {
     if ((this.leases.get(database) ?? 0) > (ownsConversationLease(database) ? 1 : 0)) {
       throw new AgentThreadLockedError(threadId, 'be removed while a conversation operation is in progress')

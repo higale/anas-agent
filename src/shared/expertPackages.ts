@@ -1,9 +1,11 @@
 import { isResourceId, normalizeResourceDirectories, requireResourceId, type ResourceDirectoryUpdate } from './resourceIdentity'
+import { parseResourcePackages, serializeResourcePackages, type ResourcePackage } from './resourceTree'
 export interface ExpertPackageSettings {
   version: 0
   order: string[]
   disabled: string[]
   external_directories: ExpertExternalDirectory[]
+  packages: ResourcePackage[]
 }
 
 export type ExpertDirectoryUpdate = ResourceDirectoryUpdate | { remove: true } | { direction: -1 | 1 }
@@ -30,5 +32,10 @@ export function normalizeExpertPackageSettings(value: unknown, stored = false): 
     return [...new Set(stored ? items.filter(isResourceId) : items.map(requireExpertPackageId))]
   }
   const external = normalizeResourceDirectories(raw.external_directories, stored)
-  return { version: 0, order: ids(raw.order ?? []), disabled: ids(raw.disabled ?? []), external_directories: external }
+  const packages = stored ? parseResourcePackages(raw.packages ?? []) : parseResourcePackages(serializeResourcePackages(raw.packages ?? []))
+  return { version: 0, order: ids(raw.order ?? []), disabled: ids(raw.disabled ?? []), external_directories: external, packages }
+}
+
+export function serializeExpertPackageSettings(value: ExpertPackageSettings) {
+  return { ...normalizeExpertPackageSettings(value), packages: serializeResourcePackages(value.packages) }
 }

@@ -155,6 +155,8 @@ class McpServerRuntime {
   private pendingToolsRefresh = false
   private stopping = false
 
+  hasLiveWork(): boolean { return this.activeInvocations > 0 || this.operations.size > 0 }
+
   constructor(private server: McpServerConfig, private onStatusChanged: () => void, private canUse: () => boolean) {
     this.configKey = runtimeKey(server)
     this.catalog = server.toolCatalog?.connection_key === this.configKey ? server.toolCatalog : undefined
@@ -549,6 +551,11 @@ class McpRuntimeManager {
   private lifecycleGeneration = 0
   private reopenTask?: Promise<void>
   private shutdownTask?: Promise<void>
+  private pendingMutations = 0
+
+  hasLiveWork(): boolean {
+    return this.pendingMutations > 0 || [...this.runtimes.values()].some(runtime => runtime.hasLiveWork())
+  }
 
   get status(): McpToolStatus | null {
     return this.cachedStatus ?? null
@@ -693,7 +700,8 @@ class McpRuntimeManager {
   }
 
   private enqueueMutation<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.mutationTail.then(operation, operation)
+    this.pendingMutations += 1
+    const result = this.mutationTail.then(operation, operation).finally(() => { this.pendingMutations -= 1 })
     this.mutationTail = result.then(() => undefined, () => undefined)
     return result
   }
@@ -726,6 +734,8 @@ class McpRuntimeManager {
 }
 
 const mcpRuntimeManager = new McpRuntimeManager()
+
+export function hasMcpWork(): boolean { return mcpRuntimeManager.hasLiveWork() }
 
 export async function closeCachedMcpRuntime(): Promise<void> {
   await mcpRuntimeManager.shutdown()

@@ -9,6 +9,7 @@ export default defineConfig({
     }
   },
   test: {
+    setupFiles: ['src/test/isolateHome.ts'],
     coverage: {
       include: [
         'src/main/agent/toolAuthorization.ts',

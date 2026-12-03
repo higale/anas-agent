@@ -121,12 +121,13 @@ jobs:
         run: |
           cp .github/RELEASE_NOTES.md release-notes.md
           printf '\n构建源码 / Build source: https://github.com/%s/commit/%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> release-notes.md
+          release_title="Anas $RELEASE_TAG"
           if gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' > release-state.txt; then
             test "$(cat release-state.txt)" = true || { echo 'Release is already published'; exit 1; }
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
-            gh release edit "$RELEASE_TAG" --draft=false --title "Anas $RELEASE_TAG" --notes-file release-notes.md
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest --title "$release_title" --notes-file release-notes.md
             exit 0
           fi
           gh release create "$RELEASE_TAG" release-assets/* \
-            --verify-tag --title "Anas $RELEASE_TAG" --generate-notes \
-            --notes-file release-notes.md
+            --verify-tag --title "$release_title" --generate-notes \
+            --notes-file release-notes.md --latest

@@ -273,18 +273,20 @@ async function verifyCapabilities(launchApplication) {
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     const saved = await page.evaluate(async projectId => {
       const api = globalThis.gale, project = (await api.projects.list()).find(item => item.id === projectId)
-      const settings = (await api.config.get()).settings
+      const config = await api.config.get(), settings = config.settings
       const preview = await api.agent.context.previewModelRequest({ projectId, project, settings })
-      const invoked = await api.skills.invoke(projectId, 'user-guide', 'user', 'Use this skill.')
-      return { capabilities: project.capabilities, preview: preview.content, invoked: invoked.promptText }
+      const invoked = await api.skills.invoke(projectId, 'user-guide', undefined, 'Use this skill.')
+      const localId = (await api.skills.get({ projectId })).skills.find(skill => skill.name === 'local-guide').id
+      return { capabilities: project.capabilities, preview: preview.content, invoked: invoked.promptText, localId,
+        mcpKey: config.mcpServers.find(server => server.id === 'alpha').key }
     }, projectId)
-    assert.equal(saved.capabilities.skills.entries.find(entry => entry.id.endsWith(':local-guide')).model, true)
-    assert.equal(saved.capabilities.skills.entries.find(entry => entry.id.endsWith(':local-guide')).shortcut, true)
+    assert.equal(saved.capabilities.skills.entries.find(entry => entry.id === saved.localId).model, true)
+    assert.equal(saved.capabilities.skills.entries.find(entry => entry.id === saved.localId).shortcut, true)
     assert.equal(saved.preview.includes('CAPABILITY_PROFILE_MARKER'), false)
     assert.equal(saved.preview.includes('User instructions.'), false)
     assert.ok(saved.preview.includes('Project-local instructions.'))
     assert.ok(saved.invoked.includes('User instructions.'))
-    assert.deepEqual(saved.capabilities.mcp.servers.find(server => server.id === 'alpha'), { id: 'alpha', mode: 'off', tools: [] })
+    assert.deepEqual(saved.capabilities.mcp.servers.find(server => server.id === saved.mcpKey), { id: saved.mcpKey, mode: 'off', tools: [] })
     dialog = await openCapabilityProject(page, 'Capability fixture')
     await dialog.getByRole('button', { name: 'MCP', exact: true }).click()
     await expect(dialog.getByRole('checkbox', { name: 'alpha MCP', exact: true })).not.toBeChecked()

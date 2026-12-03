@@ -1,6 +1,7 @@
+import { fixtureKey } from '../test/resourceFixtures'
 import { selectedTools, toolPackageFixture } from '../test/toolPackageFixture'
 import { describe, expect, it } from 'vitest'
-import { pluginSelectionMode, assertResolvedCapabilities, capabilityFeatures, defaultCapabilities, intersectCapabilities, mcpToolAllowed, mcpServerSelection, removeEmptyMissingMcpSelections, normalizeCapabilityChoices, setMcpServerEnabled, setPluginEnabled, setSkillEnabled, parseCapabilities, parseRunConfiguration, projectSkillSnapshot, resolveSkillSelection, resolvePluginCapabilities, serializeCapabilities, serializeRunConfiguration, setToolSelection, toolAllowed, validateCapabilities, validateRunConfiguration, type AgentCapabilities } from './agentCapabilities'
+import { pluginSelectionMode, capabilityFeatures, defaultCapabilities, mcpToolAllowed, mcpServerSelection, removeEmptyMissingMcpSelections, normalizeCapabilityChoices, setMcpServerEnabled, setPluginEnabled, setSkillEnabled, parseCapabilities, parseRunConfiguration, projectSkillSnapshot, resolveSkillSelection, resolvePluginCapabilities, serializeCapabilities, serializeRunConfiguration, setToolSelection, toolAllowed, validateCapabilities, validateRunConfiguration, type AgentCapabilities } from './agentCapabilities'
 import { parsePluginManifest, type PluginSummary } from './plugins'
 import type { SkillSummary } from './types'
 import { customToolDefaults } from './customTools'
@@ -35,26 +36,26 @@ describe('whole resource capability choices', () => {
   })
   it.each(['all', 'off', 'custom'] as const)('retains custom policies beneath the %s outer mode across editable save/read', mode => {
     const original: AgentCapabilities = { ...structuredClone(defaultCapabilities), pluginGroupMode: mode, pluginMode: 'custom',
-      plugins: [{ id: 'selected', mode: 'all' }, { id: 'excluded', mode: 'off' }],
+      plugins: [{ id: fixtureKey('selected'), mode: 'all' }, { id: fixtureKey('excluded'), mode: 'off' }],
       mcp: { mode, defaultMode: 'selected', servers: [{ id: 'selected', mode: 'all', tools: [] }, { id: 'excluded', mode: 'off', tools: [] }] } }
     const saved = normalizeCapabilityChoices(parseCapabilities(serializeCapabilities(normalizeCapabilityChoices(original))))
     expect(saved).toEqual(original)
-    expect(pluginSelectionMode(saved, 'selected')).toBe(mode === 'off' ? 'off' : 'all')
+    expect(pluginSelectionMode(saved, fixtureKey('selected'))).toBe(mode === 'off' ? 'off' : 'all')
     expect(mcpToolAllowed(saved, 'selected', 'future')).toBe(mode !== 'off')
     const restored = { ...saved, pluginGroupMode: 'custom' as const, mcp: { ...saved.mcp, mode: 'custom' as const } }
-    expect(pluginSelectionMode(restored, 'selected')).toBe('all')
-    expect(pluginSelectionMode(restored, 'excluded')).toBe('off')
+    expect(pluginSelectionMode(restored, fixtureKey('selected'))).toBe('all')
+    expect(pluginSelectionMode(restored, fixtureKey('excluded'))).toBe('off')
     expect(mcpToolAllowed(restored, 'selected', 'future')).toBe(true)
     expect(mcpToolAllowed(restored, 'excluded', 'future')).toBe(false)
     expect(mcpToolAllowed(restored, 'new', 'future')).toBe(false)
   })
   it('coarsens previous partial definitions without changing frozen run selections', () => {
-    const original: AgentCapabilities = { ...defaultCapabilities, pluginMode: 'custom', pluginTools: ['sample:tool:read'],
+    const original: AgentCapabilities = { ...defaultCapabilities, pluginMode: 'custom', pluginTools: [`plugin:${fixtureKey('sample')}:tool:${fixtureKey('read')}`],
       mcp: { defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'selected', tools: ['search'] }] },
       skills: { mode: 'custom', project: false, entries: [{ id: 'user:guide', model: false, shortcut: true }] } }
     const normalized = normalizeCapabilityChoices(parseCapabilities(serializeCapabilities(original)))
     expect(mcpToolAllowed(normalized, 'alpha', 'future')).toBe(true)
-    expect(pluginSelectionMode(normalized, 'sample')).toBe('all')
+    expect(pluginSelectionMode(normalized, fixtureKey('sample'))).toBe('all')
     expect(normalized.skills.entries).toEqual([{ id: 'user:guide', model: true, shortcut: true }])
     expect(normalizeCapabilityChoices(normalized)).toEqual(normalized)
     const run = { codingMode: false, customTools: [], capabilities: original }
@@ -77,11 +78,11 @@ describe('whole resource capability choices', () => {
     ])
     const original: AgentCapabilities = { ...defaultCapabilities, pluginGroupMode: 'off', plugins: [{ id: 'other', mode: 'all' }],
       mcp: { mode: 'off', defaultMode: 'all', servers: [{ id: 'other', mode: 'all', tools: [] }] } }
-    const selected = setPluginEnabled(setMcpServerEnabled(original, 'alpha', true), 'sample', true)
+    const selected = setPluginEnabled(setMcpServerEnabled(original, 'alpha', true), fixtureKey('sample'), true)
     expect(mcpToolAllowed(selected, 'alpha', 'read')).toBe(true)
     expect(mcpToolAllowed(selected, 'other', 'read')).toBe(false)
     expect(mcpToolAllowed(selected, 'new', 'read')).toBe(false)
-    expect(pluginSelectionMode(selected, 'sample')).toBe('all')
+    expect(pluginSelectionMode(selected, fixtureKey('sample'))).toBe('all')
     expect(pluginSelectionMode(selected, 'other')).toBe('off')
     expect(pluginSelectionMode(selected, 'new')).toBe('off')
   })
@@ -122,9 +123,6 @@ describe('package resource capability selections', () => {
     expect(resolved.customTools.entries).toEqual(mode === 'off' ? [] : [tools[1].id])
     expect(resolved.skills).not.toHaveProperty('package')
     expect(resolved.customTools).not.toHaveProperty('package')
-    const limit = { ...defaultCapabilities, skills: resolveSkillSelection({ ...defaultCapabilities.skills, mode: 'custom', entries: [] }, skills), customTools: selectedTools() }
-    expect(intersectCapabilities(resolved, limit).skills.entries.every(entry => !entry.model)).toBe(true)
-    expect(intersectCapabilities(resolved, limit).customTools.entries).toEqual([])
   })
 
   it.each([null, [], false, { guide: 0 }, { guide: 'false' }])('rejects malformed package switches instead of silently enabling resources: %j', invalid => {
@@ -134,32 +132,27 @@ describe('package resource capability selections', () => {
 })
 
 describe('scoped Agent capabilities', () => {
-  it('persists sleep through existing tool selections and applies the parent limit', () => {
+  it('persists sleep through existing tool selections', () => {
     const capabilities = { ...structuredClone(defaultCapabilities), backgroundTools: false,
       skills: { mode: 'custom' as const, project: false as const, entries: [] }, customTools: selectedTools() }
     expect(toolAllowed(parseCapabilities(serializeCapabilities(capabilities)), 'sleep')).toBe(true)
     const disabled = setToolSelection(capabilities, ['sleep'], false)
-    assertResolvedCapabilities(disabled)
     expect(toolAllowed(parseCapabilities(serializeCapabilities(disabled)), 'sleep')).toBe(false)
     const selected = { ...capabilities, toolMode: 'selected' as const, tools: ['sleep'] }
     expect(toolAllowed(parseCapabilities(serializeCapabilities(selected)), 'sleep')).toBe(true)
     expect(toolAllowed({ ...selected, tools: [] }, 'sleep')).toBe(false)
-    expect(toolAllowed(intersectCapabilities(selected, disabled), 'sleep')).toBe(false)
-    expect(toolAllowed(intersectCapabilities(selected, capabilities), 'sleep')).toBe(true)
   })
 
-  it('defaults optional prompt selections and limits them with the existing parent capability policy', () => {
+  it('defaults optional prompt selections', () => {
     const raw = serializeCapabilities(defaultCapabilities)
     const { plugin_prompts: _prompts, ...withoutPrompts } = raw
     expect(parseCapabilities(withoutPrompts).pluginPrompts).toEqual([])
-    const value = { ...structuredClone(defaultCapabilities), pluginPrompts: ['writer:prompt:tone', 'writer:prompt:review'],
+    const value = { ...structuredClone(defaultCapabilities), pluginPrompts: [`plugin:${fixtureKey('writer')}:prompt:${fixtureKey('tone')}`, `plugin:${fixtureKey('writer')}:prompt:${fixtureKey('review')}`],
       skills: { mode: 'custom' as const, project: false as const, entries: [] }, customTools: selectedTools() }
-    const limit = { ...value, pluginPrompts: ['writer:prompt:review'] }
-    expect(intersectCapabilities(value, limit).pluginPrompts).toEqual(['writer:prompt:review'])
     expect(parseCapabilities(serializeCapabilities(value))).toEqual(value)
-    const dependent = { ...skill('writer:skill:review', true, true), requiredTools: ['writer:tool:read'] }
+    const dependent = { ...skill(`plugin:${fixtureKey('writer')}:skill:${fixtureKey('review')}`, true, true), requiredTools: [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`] }
     expect(resolveSkillSelection(defaultCapabilities.skills, [dependent], true, false, []).entries[0]).toMatchObject({ model: false, shortcut: false })
-    expect(resolveSkillSelection(defaultCapabilities.skills, [dependent], true, false, ['writer:tool:read']).entries[0]).toMatchObject({ model: true, shortcut: true })
+    expect(resolveSkillSelection(defaultCapabilities.skills, [dependent], true, false, [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`]).entries[0]).toMatchObject({ model: true, shortcut: true })
   })
   it.each(['default', 'custom', 'off'] as const)('round trips %s selections without losing custom choices', (mode) => {
     const value: AgentCapabilities = { ...structuredClone(defaultCapabilities),
@@ -182,7 +175,6 @@ describe('scoped Agent capabilities', () => {
     expect(raw.subagent_selection_limit).toEqual(value.subagentSelectionLimit)
     expect(raw).not.toHaveProperty('subagentSelection')
     expect(parseRunConfiguration(raw)).toEqual(value)
-    expect(parseRunConfiguration(raw)).not.toHaveProperty('subagentLimit')
     expect(() => parseRunConfiguration({ ...raw, capabilities: { ...raw.capabilities, subagents: { mode: 'unknown', ids: [] } } })).toThrow()
     expect(() => parseRunConfiguration({ ...raw, subagent_selection_limit: { mode: 'custom', ids: ['bad name'] } })).toThrow()
   })
@@ -241,49 +233,15 @@ describe('scoped Agent capabilities', () => {
     expect(() => validateCapabilities({ ...value, tools: ['mcp:["alpha","search"]'] })).toThrow('per-server MCP policy')
   })
 
-  const mcpPolicies: AgentCapabilities['mcp'][] = [
-    { mode: 'off', defaultMode: 'all', servers: [{ id: 'alpha', mode: 'all', tools: ['search'] }] },
-    { mode: 'all', defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'off', tools: ['search'] }] },
-    { mode: 'custom', defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'selected', tools: ['search'] }] },
-    { defaultMode: 'all', servers: [] },
-    { defaultMode: 'selected', servers: [] },
-    { defaultMode: 'all', servers: [{ id: 'alpha', mode: 'selected', tools: ['search'] }] },
-    { defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'all', tools: ['ignored'] }, { id: 'beta', mode: 'selected', tools: ['read'] }] }
-  ]
-  it.each(mcpPolicies.flatMap((left, a) => mcpPolicies.map((right, b) => ({ left, right, a, b }))))('intersects independent MCP policies $a and $b across descendants', ({ left, right }) => {
-    const a = { ...defaultCapabilities, customTools: selectedTools(), mcp: left, skills: resolveSkillSelection(defaultCapabilities.skills, []) }
-    const b = { ...a, mcp: right }
-    const result = intersectCapabilities(a, b)
-    const descendant = intersectCapabilities({ ...a, mcp: { defaultMode: 'all', servers: [] } }, result)
-    for (const server of ['alpha', 'beta', 'future-server']) for (const tool of ['search', 'read', 'future-tool', 'ignored']) {
-      const expected = mcpToolAllowed(a, server, tool) && mcpToolAllowed(b, server, tool)
-      expect(mcpToolAllowed(result, server, tool)).toBe(expected)
-      expect(mcpToolAllowed(descendant, server, tool)).toBe(expected)
-    }
-  })
-
   it.each([false, true])('round trips coding mode %s without mixing it into capabilities', (codingMode) => {
-    const value = { customTools: [], codingMode, capabilities: structuredClone(defaultCapabilities), subagentLimit: structuredClone(defaultCapabilities) }
+    const value = { customTools: [], codingMode, capabilities: structuredClone(defaultCapabilities) }
     const raw = serializeRunConfiguration(value)
-    expect(raw).toEqual({ custom_tools: [], coding_mode: codingMode, capabilities: serializeCapabilities(value.capabilities), subagent_limit: serializeCapabilities(value.subagentLimit) })
+    expect(raw).toEqual({ custom_tools: [], coding_mode: codingMode, capabilities: serializeCapabilities(value.capabilities) })
     expect(parseRunConfiguration(raw)).toEqual(value)
-    expect(parseRunConfiguration(serializeRunConfiguration({ customTools: [], codingMode, capabilities: value.capabilities }))).not.toHaveProperty('subagentLimit')
     for (const invalid of [undefined, null, 0, 'true']) {
       expect(() => parseRunConfiguration({ ...raw, coding_mode: invalid })).toThrow('coding mode')
       expect(() => validateRunConfiguration({ ...value, codingMode: invalid })).toThrow('coding mode')
     }
-  })
-
-  it.each(['default', 'project'] as const)('rejects unresolved %s preferences on either side of an intersection', (kind) => {
-    const unresolved: AgentCapabilities = { ...defaultCapabilities, customTools: selectedTools(), skills: { ...defaultCapabilities.skills,
-      mode: kind === 'default' ? 'default' : 'custom', project: kind === 'project' } }
-    const resolved = { ...defaultCapabilities, customTools: selectedTools(), skills: resolveSkillSelection(unresolved.skills, [], true, true) }
-    // @ts-expect-error Editable preferences are not resolved capabilities.
-    expect(() => intersectCapabilities(unresolved, resolved)).toThrow(/Resolve capability selections/)
-    // @ts-expect-error The inherited limit must also be resolved.
-    expect(() => intersectCapabilities(resolved, unresolved)).toThrow(/Resolve capability selections/)
-    expect(() => assertResolvedCapabilities(unresolved)).toThrow(/Resolve capability selections/)
-    expect(() => intersectCapabilities(resolved, resolved)).not.toThrow()
   })
   it('resolves the subagent project rule against each current project without binding skill IDs', () => {
     const selection = { mode: 'custom' as const, project: true, entries: [] }
@@ -299,7 +257,7 @@ describe('scoped Agent capabilities', () => {
     }
     expect(selection.entries).toEqual([])
   })
-  it('keeps project skill defaults, load validation, duplicate resolution and parent limits effective', () => {
+  it('keeps project skill defaults, load validation, duplicate resolution effective', () => {
     const catalog = [
       { ...skill('project:search'), name: 'search', source: 'project' as const },
       { ...skill('user:search', true), name: 'search' },
@@ -309,9 +267,6 @@ describe('scoped Agent capabilities', () => {
     const resolved = resolveSkillSelection(custom, catalog, true, true)
     expect(resolved.entries.map((entry) => entry.model)).toEqual([true, false])
     expect(resolveSkillSelection({ ...custom, mode: 'default' }, catalog, true, true).entries.map((entry) => entry.model)).toEqual([true, false])
-    const child = { ...defaultCapabilities, customTools: selectedTools(), skills: resolved }
-    const limit = { ...defaultCapabilities, customTools: selectedTools(), skills: { ...resolved, entries: [{ id: 'project:search', model: false, shortcut: true }] } }
-    expect(intersectCapabilities(child, limit).skills.entries.every((entry) => !entry.model)).toBe(true)
     expect(parseCapabilities(serializeCapabilities({ ...defaultCapabilities, customTools: selectedTools(), skills: custom })).skills.project).toBe(true)
   })
 
@@ -322,16 +277,6 @@ describe('scoped Agent capabilities', () => {
     expect(toolAllowed(selection, 'read_multiple_files')).toBe(false)
     expect(parseCapabilities(serializeCapabilities(selection))).toEqual(selection)
     expect(setToolSelection(selection, ['read_multiple_files'], true).toolMode).toBe('all')
-  })
-  it.each((['all', 'selected', 'except'] as const).flatMap((left) =>
-    (['all', 'selected', 'except'] as const).map((right) => ({ left, right }))
-  ))('intersects $left and $right tool policies without enumerating the catalog', ({ left, right }) => {
-    const a = { ...defaultCapabilities, customTools: selectedTools(), skills: resolveSkillSelection(defaultCapabilities.skills, []), toolMode: left, tools: ['read_file', 'http_request'] }
-    const b = { ...defaultCapabilities, customTools: selectedTools(), skills: resolveSkillSelection(defaultCapabilities.skills, []), toolMode: right, tools: ['http_request', 'write_call'] }
-    const result = intersectCapabilities(a, b)
-    for (const id of ['read_file', 'http_request', 'run_shell', 'write_call', 'future-tool']) {
-      expect(toolAllowed(result, id)).toBe(toolAllowed(a, id) && toolAllowed(b, id))
-    }
   })
   it('round trips snake-case persistence without sharing editable defaults', () => {
     const value = structuredClone(defaultCapabilities)
@@ -352,17 +297,6 @@ describe('scoped Agent capabilities', () => {
     expect(capabilityFeatures({ ...value, tools: [] }).memory).toBe(memory)
     expect(parseCapabilities(serializeCapabilities(value))).toEqual(value)
   })
-  it('intersects preference context independently of obsolete saved tool selections', () => {
-    const child = { ...structuredClone(defaultCapabilities), customTools: selectedTools(), skills: resolveSkillSelection(defaultCapabilities.skills, []) }
-    const limit = { ...child, memory: false, toolMode: 'selected' as const, tools: ['read_memory'] }
-    const result = intersectCapabilities(child, limit)
-    expect(result.memory).toBe(false)
-    expect(toolAllowed(result, 'read_memory')).toBe(true)
-    expect(toolAllowed(result, 'save_to_memory')).toBe(false)
-    const recallOnly = intersectCapabilities(child, { ...limit, memory: true, tools: [] })
-    expect(recallOnly.memory).toBe(true)
-    expect(toolAllowed(recallOnly, 'read_memory')).toBe(false)
-  })
   it('enforces global skill availability even for explicit selections', () => {
     const skills = [skill('private'), skill('public', true, true)]
     const resolved = resolveSkillSelection({ mode: 'custom', project: false, entries: [{ id: 'private', model: true, shortcut: false }] }, skills)
@@ -382,31 +316,7 @@ describe('scoped Agent capabilities', () => {
     ]
     expect(resolveSkillSelection(defaultCapabilities.skills, skills, true).entries.map((entry) => entry.model)).toEqual([true, false])
     const snapshot = projectSkillSnapshot({ roots: [], skills }, defaultCapabilities.skills)
-    expect(snapshot?.skills[1]).toMatchObject({ modelShadowedBy: 'Project', shortcut: '/search@user' })
-  })
-  it('applies the project ceiling to tools, every context, environment, and model skills', () => {
-    const parent = structuredClone(defaultCapabilities)
-    parent.toolMode = 'selected'
-    parent.tools = ['read_file']
-    Object.assign(parent, { profile: false, environment: false, workspace: false, memory: false })
-    parent.applicationEnvironment = false
-    parent.backgroundTools = false
-    parent.skills = { mode: 'custom', project: false, entries: [{ id: 'private', model: false, shortcut: true }, { id: 'public', model: true, shortcut: false }] }
-    const child = structuredClone(defaultCapabilities)
-    child.skills = { mode: 'custom', project: false, entries: [{ id: 'private', model: false, shortcut: false }, { id: 'public', model: true, shortcut: false }] }
-    child.customTools = selectedTools()
-    parent.customTools = selectedTools()
-    assertResolvedCapabilities(child)
-    assertResolvedCapabilities(parent)
-    const limited = intersectCapabilities(child, parent)
-    expect(limited).toMatchObject({ profile: false, environment: false, workspace: false, memory: false })
-    expect(limited.applicationEnvironment).toBe(false)
-    expect(limited.backgroundTools).toBe(false)
-    expect(limited.tools).toEqual(['read_file'])
-    expect(limited.skills.entries.map((entry) => entry.model)).toEqual([false, true])
-    expect(intersectCapabilities(child, limited)).toEqual(limited)
-    expect(child.memory).toBe(true)
-    expect(child.applicationEnvironment).toBe(true)
+    expect(snapshot?.skills[1]).toMatchObject({ modelShadowedBy: 'Project', shortcut: '/search@2' })
   })
   it.each([undefined, {}, { ...defaultCapabilities, customTools: selectedTools(), toolMode: 'invalid' }, { ...defaultCapabilities, customTools: selectedTools(), applicationEnvironment: 'yes' }, { ...defaultCapabilities, customTools: selectedTools(), skills: { mode: 'inherit', entries: [] } }])('rejects incomplete or invalid settings', (value) => {
     expect(() => validateCapabilities(value)).toThrow()
@@ -415,10 +325,10 @@ describe('scoped Agent capabilities', () => {
 
 
 describe('plugin capability scope', () => {
-  const pluginSkill = { ...skill('writer:skill:review', true, true), source: 'plugin' as const, requiredTools: ['writer:tool:read'] }
-  const selected = { ...defaultCapabilities, pluginMode: 'custom' as const, pluginTools: ['writer:tool:read'], pluginPrompts: ['writer:prompt:help'],
+  const pluginSkill = { ...skill(`plugin:${fixtureKey('writer')}:skill:${fixtureKey('review')}`, true, true), source: 'plugin' as const, requiredTools: [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`] }
+  const selected = { ...defaultCapabilities, pluginMode: 'custom' as const, pluginTools: [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`], pluginPrompts: [`plugin:${fixtureKey('writer')}:prompt:${fixtureKey('help')}`],
     skills: { mode: 'off' as const, project: false, entries: [{ id: pluginSkill.id, model: true, shortcut: true }] } }
-  const plugin: PluginSummary = { id: 'writer', enabled: true, backendStatus: 'stopped', manifest: parsePluginManifest({
+  const plugin: PluginSummary = { id: 'writer', key: fixtureKey('writer'), resourceKeys: { tool: { read: fixtureKey('read'), new_tool: fixtureKey('new_tool') }, skill: { review: fixtureKey('review') }, prompt: { help: fixtureKey('help') } }, enabled: true, backendStatus: 'stopped', manifest: parsePluginManifest({
     version: 0, api_version: 2, id: 'writer', name: 'Writer', plugin_version: '1.0.0', backend: 'backend.cjs',
     tools: ['read', 'new_tool'].map(id => ({ id, handler: id, description: id, effect: 'read', input_schema: { type: 'object' } })),
     skills: [{ id: 'review', path: 'review/SKILL.md', tools: ['read'] }],
@@ -427,18 +337,18 @@ describe('plugin capability scope', () => {
   it.each([false, true])('limits plugin selections by global contribution choices for subagent=%s', subagent => {
     const disabled = { ...plugin, capabilityChoices: { tool: { read: false } } }
     const resolved = resolvePluginCapabilities(defaultCapabilities, [disabled], subagent)
-    expect(resolved.pluginTools).toEqual(['writer:tool:new_tool'])
+    expect(resolved.pluginTools).toEqual([`plugin:${fixtureKey('writer')}:tool:${fixtureKey('new_tool')}`])
     expect(resolved.pluginPrompts).toEqual([])
     expect(resolveSkillSelection(resolved.skills, [pluginSkill], false, subagent, resolved.pluginTools).entries)
       .toEqual([{ id: pluginSkill.id, model: false, shortcut: false }])
     const contentOff = resolvePluginCapabilities(defaultCapabilities, [{ ...plugin, capabilityChoices: { prompt: { help: false } } }], subagent)
-    expect(contentOff.pluginTools).toEqual(['writer:tool:read', 'writer:tool:new_tool'])
+    expect(contentOff.pluginTools).toEqual([`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`, `plugin:${fixtureKey('writer')}:tool:${fixtureKey('new_tool')}`])
     expect(contentOff.pluginPrompts).toEqual([])
     expect(contentOff.skills.entries).toEqual([{ id: pluginSkill.id, model: true, shortcut: !subagent }])
     expect(plugin.manifest!.skills).toHaveLength(1)
   })
   it('round trips overall modes without losing source choices or changing configurations without them', () => {
-    const original: AgentCapabilities = { ...selected, plugins: [{ id: plugin.id, mode: 'custom' }],
+    const original: AgentCapabilities = { ...selected, plugins: [{ id: plugin.key!, mode: 'custom' }],
       mcp: { defaultMode: 'selected', servers: [{ id: 'alpha', mode: 'selected', tools: ['search'] }] } }
     expect(parseCapabilities(serializeCapabilities(original))).toEqual(original)
     for (const mode of ['all', 'custom', 'off'] as const) {
@@ -454,7 +364,7 @@ describe('plugin capability scope', () => {
       expect(mcpToolAllowed(restored, 'future', 'anything')).toBe(mode === 'all')
       expect(capabilityFeatures(restored).mcp).toBe(mode !== 'off')
       const resolved = resolvePluginCapabilities(restored, [plugin])
-      expect(resolved.pluginTools).toEqual(mode === 'all' ? ['writer:tool:read', 'writer:tool:new_tool'] : mode === 'off' ? [] : ['writer:tool:read'])
+      expect(resolved.pluginTools).toEqual(mode === 'all' ? [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`, `plugin:${fixtureKey('writer')}:tool:${fixtureKey('new_tool')}`] : mode === 'off' ? [] : [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`])
       expect(resolvePluginCapabilities(restored, [{ ...plugin, enabled: false }]).pluginTools).toEqual([])
       const frozen = { customTools: [], codingMode: false, capabilities: { ...resolved, customTools: selectedTools(), skills: resolveSkillSelection(resolved.skills, [pluginSkill], false, false, resolved.pluginTools) } }
       expect(parseRunConfiguration(serializeRunConfiguration(frozen))).toEqual(frozen)
@@ -466,13 +376,13 @@ describe('plugin capability scope', () => {
     }
   })
   it('applies explicit group modes to saved policies while retaining the original off behavior when no group mode is set', () => {
-    const original: AgentCapabilities = { ...selected, pluginMode: 'off', plugins: [{ id: plugin.id, mode: 'custom' }] }
+    const original: AgentCapabilities = { ...selected, pluginMode: 'off', plugins: [{ id: plugin.key!, mode: 'custom' }] }
     for (const mode of [undefined, 'all', 'custom', 'off'] as const) {
       const value = { ...original, ...(mode ? { pluginGroupMode: mode } : {}) }
       const restored = parseCapabilities(serializeCapabilities(value))
       expect(restored).toEqual(value)
       expect(resolvePluginCapabilities(restored, [plugin]).pluginTools).toEqual(mode === 'all'
-        ? ['writer:tool:read', 'writer:tool:new_tool'] : mode === 'custom' ? ['writer:tool:read'] : [])
+        ? [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`, `plugin:${fixtureKey('writer')}:tool:${fixtureKey('new_tool')}`] : mode === 'custom' ? [`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`] : [])
       expect(pluginSelectionMode(restored, 'new-plugin')).toBe(mode === 'all' ? 'all' : 'off')
     }
   })
@@ -480,11 +390,11 @@ describe('plugin capability scope', () => {
     expect(pluginSelectionMode(defaultCapabilities, plugin.id)).toBe('all')
     expect(resolvePluginCapabilities({ ...defaultCapabilities, pluginMode: 'custom' }, [plugin]).pluginTools).toEqual([])
     const all = resolvePluginCapabilities(defaultCapabilities, [plugin])
-    expect(all.pluginTools).toEqual(['writer:tool:read', 'writer:tool:new_tool'])
-    expect(all.pluginPrompts).toEqual(['writer:prompt:help'])
+    expect(all.pluginTools).toEqual([`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`, `plugin:${fixtureKey('writer')}:tool:${fixtureKey('new_tool')}`])
+    expect(all.pluginPrompts).toEqual([`plugin:${fixtureKey('writer')}:prompt:${fixtureKey('help')}`])
     expect(resolvePluginCapabilities(defaultCapabilities, [plugin], true).pluginPrompts).toEqual([])
-    expect(resolvePluginCapabilities(selected, [plugin]).pluginTools).toEqual(['writer:tool:read'])
-    expect(resolvePluginCapabilities({ ...selected, plugins: [{ id: 'writer', mode: 'off' }] }, [plugin]).pluginTools).toEqual([])
+    expect(resolvePluginCapabilities(selected, [plugin]).pluginTools).toEqual([`plugin:${fixtureKey('writer')}:tool:${fixtureKey('read')}`])
+    expect(resolvePluginCapabilities({ ...selected, plugins: [{ id: fixtureKey('writer'), mode: 'off' }] }, [plugin]).pluginTools).toEqual([])
     expect(resolvePluginCapabilities(defaultCapabilities, [{ ...plugin, enabled: false }]).pluginTools).toEqual([])
     expect(parseCapabilities(serializeCapabilities(selected))).toEqual(selected)
   })
@@ -499,8 +409,5 @@ describe('plugin capability scope', () => {
     expect(snapshot?.skills[0]).toMatchObject({ modelAvailable: true, userAvailable: true })
     const frozen = { customTools: [], codingMode: false, capabilities: { ...selected, skills: resolved } }
     expect(parseRunConfiguration(serializeRunConfiguration(frozen))).toEqual(frozen)
-    const parent = { ...selected, customTools: selectedTools(), skills: resolveSkillSelection({ ...selected.skills, entries: [{ id: pluginSkill.id, model: false, shortcut: true }] }, [pluginSkill], true, false, selected.pluginTools) }
-    const child = { ...selected, customTools: selectedTools(), skills: resolved }
-    expect(intersectCapabilities(child, parent).skills.entries[0].model).toBe(false)
   })
 })

@@ -47,7 +47,7 @@ const answer = (type: 'approve' | 'reject' = 'approve') => [{ id: 'approval', ge
 function childSubmission(h: ReturnType<typeof fixture>): SubagentSubmission {
   return { id: 'child', ownerThreadId: h.identity.threadId, parentThreadId: h.identity.threadId,
     parentRunId: 'run', childThreadId: 'child-thread', childRunId: 'child-run', description: 'Child task', childThread: {},
-    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review', systemPrompt: 'Review' } }
+    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'reviewer', name: 'reviewer', enabled: true, key: '111111111111', builtIn: false, description: 'Review', systemPrompt: 'Review' } }
 }
 
 describe('native durable input and resume owner', () => {
@@ -266,7 +266,7 @@ describe('native durable input and resume owner', () => {
       h.owner.saveInput(h.identity, input()); await h.owner.enter('input', h.identity)
       const selection = custom ? { modelConfigId: 'review-model', modelParameterPresetId: 'careful' } : {}
       const config = { capabilities: { ...structuredClone(defaultCapabilities), subagents: { mode: 'custom' as const, ids: ['researcher'] } },
-        index: 0, id: 'reviewer', name: 'reviewer', enabled: false, builtIn: false, description: 'Review changes', systemPrompt: 'Inspect changes', ...selection }
+        index: 0, id: 'reviewer', name: 'reviewer', enabled: false, key: '111111111111', builtIn: false, description: 'Review changes', systemPrompt: 'Inspect changes', ...selection }
       const expectedConfig = structuredClone(config)
       const submission: SubagentSubmission = { id: 'child', ownerThreadId: h.identity.threadId, parentThreadId: h.identity.threadId,
         parentRunId: 'run', childThreadId: 'child-thread', childRunId: 'child-run', config, description: 'First task',
@@ -318,7 +318,7 @@ describe('native durable input and resume owner', () => {
       h.owner.store.prepareEffect(effect, 'confirm')
       const submission: SubagentSubmission = { id: 'child', ownerThreadId: h.identity.threadId, parentThreadId: h.identity.threadId,
         parentRunId: 'run', childThreadId: 'child-thread', childRunId: 'child-run', description: 'Child task', childThread: {},
-        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'reviewer', name: 'reviewer', enabled: true, builtIn: false, description: 'Review', systemPrompt: 'Review' } }
+        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'reviewer', name: 'reviewer', enabled: true, key: '111111111111', builtIn: false, description: 'Review', systemPrompt: 'Review' } }
       let armCalls = 0
       const arm = () => { armCalls++; h.owner.store.armEffect(effect, { kind: 'subagent-start', target: { subagentId: submission.id,
         childThreadId: submission.childThreadId, childRunId: submission.childRunId }, recoveryMode: 'idempotent' }) }

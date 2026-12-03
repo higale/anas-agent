@@ -41,7 +41,7 @@ async function verifyGlobalSettings(launchApplication) {
         skills: { ...project.capabilities.skills, mode: 'off' }, mcp: { defaultMode: 'selected', servers: [] }
       }
       const first = await globalThis.gale.projects.create({ ...project, name: 'Custom workspace', capabilities })
-      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [{ id: 'root', name: 'Root', path: root }] })
+      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [{ id: '111111111111', name: 'Root', path: root }] })
       if (first.status !== 'ok' || second.status !== 'ok') throw new Error('Project fixture setup failed.')
       return [first.value.name, second.value.name]
     }, root)
@@ -62,7 +62,7 @@ async function verifyGlobalSettings(launchApplication) {
       ipcMain.removeHandler('projects:chooseSourceFolders')
       ipcMain.handle('projects:chooseSourceFolders', () => ({ status: 'ok', value: [extraFolder] }))
       ipcMain.removeHandler('projects:chooseSkillDirectories')
-      ipcMain.handle('projects:chooseSkillDirectories', () => ({ status: 'ok', value: [{ id: 'extra', name: 'Extra', path: extraFolder }] }))
+      ipcMain.handle('projects:chooseSkillDirectories', () => ({ status: 'ok', value: [{ id: '222222222222', name: 'Extra', path: extraFolder }] }))
     }, extraFolder)
     await page.reload()
     let globalPreferences = ''

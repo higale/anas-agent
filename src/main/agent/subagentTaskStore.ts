@@ -1,4 +1,5 @@
 import { requireResourceName } from '@shared/resourceIdentity'
+import { requireResourceKey } from '@shared/resourceTree'
 import { displayTransaction } from './activityDisplayProjection'
 import type Database from 'better-sqlite3'
 import type { AgentThreadCreate, AgentSubagentActivity } from '../../shared/agentTypes'
@@ -91,6 +92,7 @@ export function normalizeSubagentConfigSnapshot(value: unknown): SubagentConfig 
   }
   return {
     id: requireSubagentPackageId(raw.id),
+    key: requireResourceKey(raw.key),
     index: raw.index as number,
     name,
     enabled: raw.enabled,

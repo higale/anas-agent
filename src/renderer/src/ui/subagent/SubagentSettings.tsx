@@ -141,8 +141,6 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
       await onRefresh()
       await window.gale.config.updateSubagentDirectory(id, update)
       setRoots(current => current.map(root => root.id === id ? { ...root, ...update } : root))
-      select({ kind: 'root', id: update.id })
-      setExpanded(current => new Set([...current].map(key => key === `root:${id}` ? `root:${update.id}` : key)))
       try {
         await onRefresh()
         await refreshRoots()
@@ -240,7 +238,7 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
           <div>{root ? <><button type="button" className="ui-link-button" disabled={!root.available} onClick={() => void showFolder(root.path)}>{label(root)}</button><small>{root.path}</small></> : <strong>{t('settings.subagent_group_all')}</strong>}</div>
         </div>
         {root?.kind === 'external' && <div className="settings-skill-root-editor">
-          <ResourceIdentityFields key={root.path} value={root} disabled={working || identityPending} onCommit={value => updateRoot(root.id, value)} />
+          <ResourceIdentityFields key={root.path} value={root} showId={false} disabled={working || identityPending} onCommit={value => updateRoot(root.id, value)} />
           <small>{t('settings.subagent_external_directory_hint')}</small>
         </div>}
         {root?.issue && <div className="ui-note ui-note-danger">{t(`settings.skill_root_${root.issue}`)}</div>}

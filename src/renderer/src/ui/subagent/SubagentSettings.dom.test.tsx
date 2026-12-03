@@ -155,7 +155,7 @@ describe('subagent source tree', () => {
     expect(notice.error).not.toHaveBeenCalled()
   })
 
-  it.each(['name', 'id'] as const)('keeps the selected directory and inputs mounted through delayed %s saves and config refreshes', async field => {
+  it.each(['name'] as const)('keeps the selected directory and inputs mounted through delayed %s saves and config refreshes', async field => {
     const config = api()
     let roots = await config.listSubagentRoots()
     let finishUpdate!: () => void, finishRead!: () => void
@@ -204,7 +204,7 @@ describe('subagent source tree', () => {
     expect(view.tree.getByRole('button', { name: new RegExp(`^${name}`) })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('ignores a directory read started before a successful ID change', async () => {
+  it('ignores a directory read started before a successful name change', async () => {
     const config = api()
     const oldRoots = await config.listSubagentRoots()
     const view = harness()
@@ -214,22 +214,22 @@ describe('subagent source tree', () => {
     config.listSubagentRoots.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve }))
     await act(async () => view.publishConfig())
     await waitFor(() => expect(config.listSubagentRoots).toHaveBeenCalledTimes(calls + 1))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     await act(async () => finishOldRead(oldRoots))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(input).toHaveValue('updated')
-    expect(view.tree.getByRole('button', { name: /^Shared agents/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(view.tree.getByRole('button', { name: /^updated/ })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it.each(['config', 'roots'] as const)('keeps a confirmed directory ID when the following %s refresh fails', async target => {
+  it.each(['config', 'roots'] as const)('keeps a confirmed directory name when the following %s refresh fails', async target => {
     const config = api()
     const view = harness()
     await userEvent.click(await view.tree.findByRole('button', { name: /^Shared agents/ }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     if (target === 'config') view.onRefresh.mockResolvedValueOnce().mockRejectedValueOnce(new Error('Refresh unavailable'))
     else {
       const update = config.updateSubagentDirectory.getMockImplementation()!
@@ -242,10 +242,10 @@ describe('subagent source tree', () => {
     await userEvent.type(input, 'updated{Enter}')
     await waitFor(() => expect(notice.error).toHaveBeenCalled())
     await act(async () => {})
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(input).toHaveValue('updated')
     expect(input).not.toHaveAttribute('readonly')
-    expect(view.tree.getByRole('button', { name: /^Shared agents/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(view.tree.getByRole('button', { name: /^updated/ })).toHaveAttribute('aria-pressed', 'true')
     expect(config.updateSubagentDirectory).toHaveBeenCalledOnce()
   })
 
@@ -259,7 +259,7 @@ describe('subagent source tree', () => {
     config.updateSubagentDirectory.mockImplementationOnce(async () => { await pending; throw new Error('Directory update rejected') })
     const { tree } = harness()
     await userEvent.click(await tree.findByRole('button', { name: /^Shared agents/ }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
     expect(input).toBeEnabled()
@@ -267,20 +267,20 @@ describe('subagent source tree', () => {
     await act(async () => fail())
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
     expect(input).toHaveValue('updated')
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(notice.error).toHaveBeenLastCalledWith('resource.save_failed', { description: 'Directory update rejected' })
     await userEvent.click(tree.getByRole('button', { name: /^Other/ }))
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).not.toBe(input)
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toHaveValue('other')
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).not.toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveValue('Other')
     await userEvent.click(tree.getByRole('button', { name: /^Shared agents/ }))
-    const retry = screen.getByRole('textbox', { name: 'resource.id' })
-    expect(retry).toHaveValue('external')
-    config.listSubagentRoots.mockImplementation(async () => roots.map(root => root.id === 'external' ? { ...root, id: 'updated' } : root))
+    const retry = screen.getByRole('textbox', { name: 'resource.name' })
+    expect(retry).toHaveValue('Shared agents')
+    config.listSubagentRoots.mockImplementation(async () => roots.map(root => root.id === 'external' ? { ...root, name: 'updated' } : root))
     await userEvent.clear(retry)
     await userEvent.type(retry, 'updated{Enter}')
     await waitFor(() => expect(retry).not.toHaveAttribute('readonly'))
-    expect(config.updateSubagentDirectory).toHaveBeenLastCalledWith('external', { id: 'updated', name: 'Shared agents' })
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(retry)
+    expect(config.updateSubagentDirectory).toHaveBeenLastCalledWith('external', { id: 'external', name: 'updated' })
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(retry)
   })
 
   it('ignores a delayed catalog failure after leaving settings', async () => {

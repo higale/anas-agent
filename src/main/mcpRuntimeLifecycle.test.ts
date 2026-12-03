@@ -332,6 +332,22 @@ describe('MCP runtime lifecycle', () => {
     expect(executeMcpMock).toHaveBeenCalledOnce()
   })
 
+  it('distinguishes idle MCP connections from active tool calls without disconnecting them', async () => {
+    const harness = await loadHarness()
+    const runtime = await startRuntime(harness)
+    expect(harness.service.hasMcpWork()).toBe(false)
+    let finish!: (value: string) => void
+    executeMcpMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const calling = runtime.tools[0].execute({}, {})
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(harness.service.hasMcpWork()).toBe(true)
+    expect(harness.closeClient).not.toHaveBeenCalled()
+    finish('finished normally')
+    await calling
+    expect(harness.service.hasMcpWork()).toBe(false)
+    expect(harness.closeClient).not.toHaveBeenCalled()
+  })
+
   it('hydrates saved tools without starting on application or conversation startup', async () => {
     const harness = await loadHarness()
     harness.setConfig({ enabled: true, servers: [withCatalog()] })

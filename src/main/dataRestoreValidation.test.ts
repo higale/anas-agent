@@ -101,7 +101,7 @@ describe('restored native data validation', () => {
     const root = await fixture()
     const path = join(root, 'config', `${name}.json`)
     const document = JSON.parse(await readFile(path, 'utf8'))
-    for (const version of [undefined, name === 'subagents' ? 0 : 1, 99]) {
+    for (const version of [undefined, ['subagents', 'skills', 'tools'].includes(name) ? 0 : 1, 99]) {
       const candidate = { ...document, version }
       const raw = JSON.stringify(candidate)
       await writeFile(path, raw)
@@ -143,7 +143,7 @@ describe('restored native data validation', () => {
     }))
     await writeText(join(root, 'skills', 'sample', 'SKILL.md'), '---\nname: sample\ndescription: Sample skill\n---\nBody\n')
     await cp(join(process.cwd(), 'data/examples/tools/read_text_raw'), join(root, 'tools/read_text_raw'), { recursive: true })
-    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 0, order: ['user:example-read-text-raw'], external_directories: [] }))
+    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 1, order: [], sources: [] }))
     await seedStorage(root, 'projects')
 
     for (const directory of ['db/projects', 'db/projects/default-workspace/conversations', 'db/projects/project-1/conversations']) {
@@ -155,9 +155,9 @@ describe('restored native data validation', () => {
 
   it('rejects invalid tool settings or a non-directory tools root before restore', async () => {
     const root = await fixture()
-    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 0, order: 'invalid', external_directories: [] }))
-    await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Invalid tool settings')
-    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 0, order: [], external_directories: [] }))
+    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 1, order: [], sources: 'invalid' }))
+    await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Invalid resource')
+    await writeText(join(root, 'config/tools.json'), JSON.stringify({ version: 1, order: [], sources: [] }))
     await writeText(join(root, 'tools'), 'not a directory')
     await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Restored tools must be a directory')
   })
@@ -174,8 +174,8 @@ describe('restored native data validation', () => {
     await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Default model configuration ID')
 
     const skillsRoot = await fixture()
-    await writeText(join(skillsRoot, 'config', 'skills.json'), JSON.stringify({ version: 0, external_directories: 'invalid', availability: {} }))
-    await expect(validateRestoredDataDirectory(skillsRoot)).rejects.toThrow('Skills configuration is invalid')
+    await writeText(join(skillsRoot, 'config', 'skills.json'), JSON.stringify({ version: 1, order: [], sources: 'invalid', availability: {} }))
+    await expect(validateRestoredDataDirectory(skillsRoot)).rejects.toThrow('Invalid resource')
   })
 
   it('rejects a corrupt catalog instead of activating it', async () => {

@@ -22,6 +22,8 @@
         "config/mcp_servers.json",
         "config/tools.json",
         "config/skills.json",
+        "config/skills.json.edit",
+        "config/tools.json.edit",
         "db/input_history.json",
         "db/MEMORY.md",
         "db/project-deletion.json",

@@ -92,7 +92,7 @@ async function verifyExpert(launchApplication) {
     await editor.getByRole('checkbox', { name: '启用', exact: true }).check()
     await expect.poll(async () => (await read())[0].enabled).toBe(true)
     await application.evaluate(({ ipcMain }, directory) => {
-      const reference = { id: 'private', name: directory.split(/[\\/]/).at(-1), path: directory }
+      const reference = { id: '111111111111', name: directory.split(/[\\/]/).at(-1), path: directory }
       const choices = [[], [reference], [reference]]
       ipcMain.removeHandler('projects:chooseSkillDirectories')
       ipcMain.handle('projects:chooseSkillDirectories', () => ({ status: 'ok', value: choices.shift() ?? [] }))
@@ -108,7 +108,7 @@ async function verifyExpert(launchApplication) {
     const privateSelection = () => read().then(entries => entries[0].capabilities.skills.entries.find(item => item.id.startsWith('expert:')))
     await expect.poll(async () => await privateSelection()).toMatchObject({ model: true })
     await application.evaluate(({ ipcMain }, directory) => {
-      const reference = { id: 'private', name: directory.split(/[\\/]/).at(-1), path: directory }
+      const reference = { id: '111111111111', name: directory.split(/[\\/]/).at(-1), path: directory }
       const choices = [[], [reference], [reference]]
       ipcMain.removeHandler('projects:chooseToolDirectories')
       ipcMain.handle('projects:chooseToolDirectories', () => ({ status: 'ok', value: choices.shift() ?? [] }))
@@ -194,14 +194,14 @@ async function verifyExpert(launchApplication) {
     const initialChild = await page.evaluate(async () => (await globalThis.gale.config.get()).subagents.find(agent => agent.id === 'custom-agent-1'))
     let childId = initialChild.id
     const readChild = () => page.evaluate(async id => (await globalThis.gale.config.get()).subagents.find(agent => agent.id === id), childId)
-    await expect.poll(async () => (await readChild())?.expert).toEqual({ mode: 'custom', ids: [entry.id] })
+    await expect.poll(async () => (await readChild())?.expert).toEqual({ mode: 'custom', ids: [entry.key] })
     await childEditor.getByRole('button', { name: '全开', exact: true }).click()
     await expect.poll(async () => (await readChild())?.expert.mode).toBe('all')
     await childEditor.getByRole('button', { name: '全关', exact: true }).click()
     await expect.poll(async () => (await readChild())?.expert.mode).toBe('off')
     await childSection.locator('label').filter({ hasText: /^定制$/ }).click()
     await expect(childSection.getByRole('checkbox', { name: 'project-reader', exact: true })).toBeChecked()
-    await expect.poll(async () => (await readChild())?.expert).toEqual({ mode: 'custom', ids: [entry.id] })
+    await expect.poll(async () => (await readChild())?.expert).toEqual({ mode: 'custom', ids: [entry.key] })
     if (process.env.ANAS_E2E_EXPERT_SCREENSHOT) await page.screenshot({ path: `${process.env.ANAS_E2E_EXPERT_SCREENSHOT}-subagent.png` })
     await childEditor.getByRole('textbox', { name: 'ID', exact: true }).first().fill('research-helper')
     await childEditor.getByRole('textbox', { name: 'ID', exact: true }).first().press('Tab')
@@ -209,7 +209,7 @@ async function verifyExpert(launchApplication) {
     childId = 'research-helper'
     assert.equal((await readChild()).directory, join(home, 'subagents/research-helper'))
     await assert.rejects(readFile(join(initialChild.directory, 'AGENT.json')), { code: 'ENOENT' })
-    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.id] })
+    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.key] })
     await page.getByRole('button', { name: /^(返回应用|Back to app)$/ }).click()
     const group = page.locator('.project-thread-group').filter({ hasText: '专家测试项目' })
     const edit = async () => {
@@ -228,7 +228,7 @@ async function verifyExpert(launchApplication) {
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect(dialog).not.toBeVisible()
     const readProject = () => page.evaluate(async id => (await globalThis.gale.projects.list()).find(p => p.id === id), projectId)
-    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.id] })
+    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.key] })
     await edit()
     await section.locator('label').filter({ hasText: /^关闭$/ }).click()
     await dialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -238,8 +238,8 @@ async function verifyExpert(launchApplication) {
     await nameInput.press('Tab')
     await expect.poll(async () => (await read())[0].name).toBe('file-reader')
     assert.equal((await read())[0].id, entry.id)
-    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.id] })
-    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.id] })
+    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.key] })
+    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.key] })
     await page.reload()
     assert.equal((await read())[0].id, entry.id)
     assert.deepEqual((await read())[0].skillDirectories.map(item => item.path), [skillDirectory])
@@ -248,8 +248,8 @@ async function verifyExpert(launchApplication) {
     assert.equal((await read())[0].directory, entry.directory)
     assert.equal(await readFile(join(entry.directory, 'PROMPT.md'), 'utf8'), savedPromptText)
     await assert.rejects(readFile(join(initialExpert.directory, 'EXPERT.json')), { code: 'ENOENT' })
-    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.id] })
-    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.id] })
+    assert.deepEqual((await readProject()).expert, { mode: 'custom', ids: [entry.key] })
+    assert.deepEqual((await readChild()).expert, { mode: 'custom', ids: [entry.key] })
     await settings()
     const packageEntry = (await read())[0]
     const ownedSkill = join(packageEntry.directory, 'skills', 'owned-guide')
@@ -264,10 +264,11 @@ async function verifyExpert(launchApplication) {
     const ownedToolCheckbox = editor.getByRole('checkbox', { name: 'owned_probe', exact: true })
     await expect(ownedSkillCheckbox).toBeChecked(); await expect(ownedToolCheckbox).toBeChecked()
     await ownedSkillCheckbox.uncheck(); await ownedToolCheckbox.uncheck()
-    await expect.poll(async () => (await read())[0].capabilities.skills.package?.['owned-guide']).toBe(false)
-    await expect.poll(async () => (await read())[0].capabilities.customTools.package?.['owned_probe']).toBe(false)
+    await expect.poll(async () => (await read())[0].capabilities.skills.package?.[(await read())[0].packageSkillSource.entries.find(item => item.relativePath === 'owned-guide').key]).toBe(false)
+    await expect.poll(async () => (await read())[0].capabilities.customTools.package?.[(await read())[0].packageToolSource.entries.find(item => item.relativePath === 'owned-probe').key]).toBe(false)
     const manifest = JSON.parse(await readFile(join(packageEntry.directory, 'EXPERT.json'), 'utf8'))
-    assert.equal(manifest.capabilities.skills.package['owned-guide'], false)
+    assert.equal(manifest.capabilities?.skills?.package?.['owned-guide'], undefined)
+    assert.ok(!JSON.stringify(manifest).includes(packageEntry.key))
     assert.equal(manifest.enabled, undefined); assert.equal(manifest.directory, undefined)
     assert.equal(JSON.parse(await readFile(join(home, 'config/settings.json'), 'utf8')).expert, undefined)
     assert.equal((await page.evaluate(() => globalThis.gale.skills.get())).skills.some(item => item.name === 'owned-guide'), false)
@@ -284,7 +285,9 @@ async function verifyExpert(launchApplication) {
     await expect.poll(async () => (await read()).length).toBe(2)
     const imported = (await read()).find(item => item.id === 'imported-expert')
     assert.equal(await readFile(join(imported.directory, 'PROMPT.md'), 'utf8'), savedPromptText)
-    assert.equal(imported.capabilities.skills.package['owned-guide'], false)
+    assert.equal(imported.capabilities.skills.package, undefined)
+    assert.equal(imported.capabilities.skills.mode, 'off')
+    assert.notEqual(imported.key, packageEntry.key)
     assert.equal(basename(imported.directory), 'imported-expert')
     await writeFile(join(importSource, 'skills/owned-guide/SKILL.md'), 'Changed original')
     assert.ok((await readFile(join(imported.directory, 'skills/owned-guide/SKILL.md'), 'utf8')).includes('Use packaged resources'))
@@ -365,13 +368,13 @@ async function verifyExpert(launchApplication) {
     await closeElectronTestApplication(application); application = undefined
     const settingsPath = join(home, 'config/experts.json')
     const currentSettings = JSON.parse(await readFile(settingsPath, 'utf8'))
-    currentSettings.external_directories.push({ id: 'offline-root', name: 'Offline', path: join(home, 'offline-experts') })
+    currentSettings.external_directories.push({ id: '222222222222', name: 'Offline', path: join(home, 'offline-experts') })
     const before = JSON.stringify(currentSettings)
     await writeFile(settingsPath, before)
     const stage = join(home, 'experts/.transaction')
     await mkdir(stage)
     const transaction = JSON.stringify({ version: 0, directory: 'reader', original_id: 'reader', hadPackage: true, remove: false,
-      manifest_only: true, manifest_after: '{}', before, after: 'uncommitted', externalRootId: 'offline-root', stageId: 'pending' })
+      manifest_only: true, manifest_after: '{}', before, after: 'uncommitted', externalRootId: '222222222222', stageId: 'pending' })
     await writeFile(join(stage, 'transaction.json'), transaction)
     application = await launchApplication(home)
     await application.evaluate(({ app }, directory) => app.setPath('documents', directory), recoveryDocuments)
@@ -422,7 +425,9 @@ async function verifyExpert(launchApplication) {
     await closeElectronTestApplication(application); application = undefined
     const publishedDirectory = join(dirname(restoredExpert.directory), 'recovered-reader')
     const renameBefore = await readFile(settingsPath, 'utf8')
-    const renameAfter = JSON.stringify({ ...JSON.parse(renameBefore), revision: 'committed-rename-repair' })
+    const renamedSettings = JSON.parse(renameBefore)
+    renamedSettings.packages.find(item => item.key === restoredExpert.key).relative_path = 'recovered-reader'
+    const renameAfter = JSON.stringify({ ...renamedSettings, revision: 'committed-rename-repair' })
     const publishedManifest = `${JSON.stringify({ ...JSON.parse(original), id: 'recovered-reader', name: 'Recovered expert' }, null, 2)}\n`
     await mkdir(join(stage, 'incoming'), { recursive: true })
     await rename(join(restoredExpert.directory, 'EXPERT.json'), join(stage, 'previous'))

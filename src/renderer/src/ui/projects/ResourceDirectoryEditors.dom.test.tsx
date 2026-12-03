@@ -1,3 +1,4 @@
+import { fixtureKey } from '../../../../test/resourceFixtures'
 import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -22,12 +23,12 @@ vi.mock('../model/ModelParameterPresetPicker', () => ({ ModelParameterPresetPick
 vi.mock('../chat/ComposerAccessPicker', () => ({ ComposerAccessPicker: () => null }))
 
 const directories = {
-  skill: { id: 'library', name: 'Skills library', path: '/custom/skills' },
-  tool: { id: 'library', name: 'Tools library', path: '/custom/tools' }
+  skill: { id: fixtureKey('library'), name: 'Skills library', path: '/custom/skills' },
+  tool: { id: fixtureKey('library'), name: 'Tools library', path: '/custom/tools' }
 } satisfies Record<string, ResourceDirectory>
 type Host = 'project' | 'expert'
 type Kind = 'skill' | 'tool'
-const sourceId = (host: Host, kind: Kind, id: string) => host === 'expert' ? `expert:reader:${kind}:${id}` : `project:${id}`
+const sourceId = (host: Host, kind: Kind, id: string) => host === 'expert' ? `expert:${fixtureKey('reader')}:${kind}:${id}` : `project:${id}`
 function catalog(host: Host, kind: Kind, directory: ResourceDirectory): SkillSnapshot | ToolSnapshot {
   const id = sourceId(host, kind, directory.id)
   if (kind === 'skill') return { roots: [{ ...directory, id, kind: host, available: true, removable: false }], skills: [{
@@ -41,10 +42,10 @@ function catalog(host: Host, kind: Kind, directory: ResourceDirectory): SkillSna
 }
 function fixture(host: Host) {
   const capabilities = structuredClone(defaultCapabilities)
-  capabilities.skills = { mode: 'custom', project: false, entries: [{ id: `${sourceId(host, 'skill', 'library')}:guide`, model: true, shortcut: false }] }
-  capabilities.customTools = { mode: 'custom', project: false, entries: [`${sourceId(host, 'tool', 'library')}:lookup`] }
+  capabilities.skills = { mode: 'custom', project: false, entries: [{ id: `${sourceId(host, 'skill', fixtureKey('library'))}:guide`, model: true, shortcut: false }] }
+  capabilities.customTools = { mode: 'custom', project: false, entries: [`${sourceId(host, 'tool', fixtureKey('library'))}:lookup`] }
   const fields = { capabilities, skillDirectories: [directories.skill], toolDirectories: [directories.tool] }
-  const expert: Expert = { id: 'reader', name: 'Reader', description: 'Read things', enabled: true, ...fields }
+  const expert: Expert = { id: 'reader', key: fixtureKey('reader'), name: 'Reader', description: 'Read things', enabled: true, ...fields }
   const project = { id: 'project-one', name: 'Project', sourceFolders: [], prompt: '', codingMode: false,
     pinned: false, collapsed: false, createdAt: '', updatedAt: '', ...fields } satisfies Project
   const config = { experts: [expert], providers: [], subagents: [], mcpServers: [], customTools: [], settings: { language: 'en' } } as unknown as AppConfigSnapshot
@@ -84,7 +85,7 @@ describe('embedded resource directory identity edits', () => {
     getTools.mockImplementation(async input => { await pending; return catalog('project', 'tool', input.toolDirectories?.[0] ?? directories.tool) as ToolSnapshot })
     render(<ProjectDialog open project={value.project} config={value.config} onClose={vi.fn()} onSave={saveProject} />)
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
-    const selection = await screen.findByRole('checkbox', { name: 'lookup' })
+    const selection = await screen.findByRole('checkbox', { name: 'capabilities.deleted' })
     expect(selection).toBeChecked()
     expect(selection).toBeDisabled()
     await userEvent.click(selection)
@@ -132,7 +133,7 @@ describe('embedded resource directory identity edits', () => {
 
   it.each([false, true])('drops canceled directory catalogs before reopening a project (existing: %s), even when the next read fails', async existing => {
     const value = configure('project')
-    const canceled = { id: 'canceled', name: 'Canceled library', path: '/canceled' }
+    const canceled = { id: fixtureKey('canceled'), name: 'Canceled library', path: '/canceled' }
     getSkills.mockImplementation(async input => input.skillDirectories?.[0]
       ? catalog('project', 'skill', input.skillDirectories[0]) as SkillSnapshot : { roots: [], skills: [] })
     getTools.mockResolvedValue({ roots: [], tools: [] })
@@ -195,7 +196,7 @@ describe('embedded resource directory identity edits', () => {
       else render(<ExpertHarness />)
       await user.click(screen.getByRole('button', { name: kind === 'skill' ? 'settings.capability_skills' : 'custom_tools.title' }))
       const directory = await screen.findByRole('region', { name: directories[kind].path })
-      const input = within(directory).getByRole('textbox', { name: 'resource.id' })
+      const input = within(directory).getByRole('textbox', { name: 'resource.name' })
       const item = within(directory).getByRole('checkbox')
       if (kind === 'skill') getSkills.mockRejectedValueOnce(new Error('Directory read failed'))
       else getTools.mockRejectedValueOnce(new Error('Directory read failed'))
@@ -209,7 +210,7 @@ describe('embedded resource directory identity edits', () => {
       await user.click(retry)
       await waitFor(() => expect(directory.closest('[inert]')).toBeNull())
       expect(screen.getByRole('region', { name: directories[kind].path })).toBe(directory)
-      expect(within(directory).getByRole('textbox', { name: 'resource.id' })).toBe(input)
+      expect(within(directory).getByRole('textbox', { name: 'resource.name' })).toBe(input)
       expect(within(directory).getByRole('checkbox')).toBeChecked()
     })
 
@@ -225,7 +226,7 @@ describe('embedded resource directory identity edits', () => {
     await waitFor(() => expect(resources).toHaveBeenCalledOnce())
     await user.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
     const directory = await screen.findByRole('region', { name: directories.skill.path })
-    const input = within(directory).getByRole('textbox', { name: 'resource.id' })
+    const input = within(directory).getByRole('textbox', { name: 'resource.name' })
     const choice = screen.getByRole('checkbox', { name: 'Package guide' })
     let finish!: () => void
     const waiting = new Promise<void>(resolve => { finish = resolve })
@@ -260,7 +261,7 @@ describe('embedded resource directory identity edits', () => {
     expect(screen.getByRole('button', { name: 'settings.capability_skills' })).toHaveAttribute('aria-expanded', 'true')
   })
 
-  it.each((['project', 'expert'] as const).flatMap(host => (['skill', 'tool'] as const).flatMap(kind => (['name', 'id'] as const).map(field => ({ host, kind, field }))))) (
+  it.each((['project', 'expert'] as const).flatMap(host => (['skill', 'tool'] as const).flatMap(kind => (['name'] as const).map(field => ({ host, kind, field }))))) (
     'keeps $host $kind nodes and selections stable while changing $field', async ({ host, kind, field }) => {
       const value = configure(host)
       const user = userEvent.setup()
@@ -276,7 +277,7 @@ describe('embedded resource directory identity edits', () => {
       const callsBefore = (kind === 'skill' ? getSkills : getTools).mock.calls.length
       let release!: () => void
       const waiting = new Promise<void>(resolve => { release = resolve })
-      const next = { ...directories[kind], [field]: field === 'name' ? 'Renamed library' : 'renamed' }
+      const next = { ...directories[kind], [field]: 'Renamed library' }
       if (kind === 'skill') getSkills.mockImplementationOnce(async () => { await waiting; return catalog(host, kind, next) as SkillSnapshot })
       else getTools.mockImplementationOnce(async () => { await waiting; return catalog(host, kind, next) as ToolSnapshot })
       await user.clear(input); await user.type(input, next[field]); await user.tab()
@@ -296,10 +297,7 @@ describe('embedded resource directory identity edits', () => {
       expect(within(directory).getByRole('checkbox')).toBeChecked()
       expect(screen.queryByText('capabilities.missing_references')).toBeNull()
       const expectedCapabilities = structuredClone(value.project.capabilities)
-      if (field === 'id') {
-        if (kind === 'skill') expectedCapabilities.skills.entries[0].id = `${sourceId(host, kind, next.id)}:guide`
-        else expectedCapabilities.customTools.entries[0] = `${sourceId(host, kind, next.id)}:lookup`
-      }
+
       if (host === 'project') {
         await user.click(screen.getByRole('button', { name: 'common.save' }))
         await waitFor(() => expect(saveProject).toHaveBeenCalled())

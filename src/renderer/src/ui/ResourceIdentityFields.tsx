@@ -7,10 +7,11 @@ import { notice } from './notice'
 
 const trimIdentityValue = (value: string) => value.trim()
 
-/** Names are presentation only; each owner applies its local reference updates on explicit ID edits. */
-export function ResourceIdentityFields({ value, disabled, onCommit }: {
+/** Public invocation IDs are editable; source registration keys stay out of the UI. */
+export function ResourceIdentityFields({ value, disabled, showId = true, onCommit }: {
   value: ResourceDirectoryUpdate
   disabled?: boolean
+  showId?: boolean
   onCommit(update: ResourceDirectoryUpdate): void | Promise<void>
 }) {
   const { t } = useTranslation()
@@ -31,9 +32,9 @@ export function ResourceIdentityFields({ value, disabled, onCommit }: {
       <CommitTextInput className="ui-input" preserveDirtyDraft normalize={trimIdentityValue} disabled={disabled} readOnly={pending} value={value.name} maxLength={100}
         onCommit={name => commit({ ...value, name })} />
     </label>
-    <label className="ui-resource-identity-field"><span data-tooltip={t('resource.id_hint')}>{t('resource.id')}</span>
+    {showId && <label className="ui-resource-identity-field"><span data-tooltip={t('resource.id_hint')}>{t('resource.id')}</span>
       <CommitTextInput className="ui-input" preserveDirtyDraft normalize={trimIdentityValue} disabled={disabled} readOnly={pending} value={value.id} maxLength={64}
         onCommit={id => commit({ ...value, id: id.trim() })} />
-    </label>
+    </label>}
   </div>
 }

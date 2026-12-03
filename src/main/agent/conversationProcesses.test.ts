@@ -40,7 +40,7 @@ it('includes nested subagent calls and paginates without omitting or duplicating
     const createChild = (parentThreadId: string, parentRunId: string, parentSubagentId?: string) => h.database.runs.createSubagentCall({
       id: randomUUID(), ownerThreadId: h.thread.id, parentThreadId, parentRunId, parentSubagentId,
       childThreadId: randomUUID(), childRunId: randomUUID(),
-      config: { id: 'worker', name: 'worker', index: 0, enabled: true, builtIn: false, description: 'Worker',
+      config: { id: 'worker', name: 'worker', index: 0, enabled: true, key: '111111111111', builtIn: false, description: 'Worker',
         systemPrompt: 'Complete the task.', capabilities: structuredClone(defaultCapabilities) },
       description: 'Nested worker', childThread: { title: 'Worker' }
     })

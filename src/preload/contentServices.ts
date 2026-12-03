@@ -13,7 +13,6 @@ export const contentServices: ContentServices = {
     }
   },
   preferences: {
-    clear: () => ipcRenderer.invoke('memory:clear'),
     save: (scope, hash, content) => ipcRenderer.invoke('memory:document:save', scope, hash, content),
     read: scope => ipcRenderer.invoke('memory:document:read', scope),
     activity: () => ipcRenderer.invoke('memory:activity'),

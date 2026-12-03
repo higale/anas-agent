@@ -29,6 +29,9 @@ async function exists(path: string): Promise<boolean> {
 
 export async function validateRestoredDataDirectory(root: string): Promise<void> {
   const configRoot = join(root, configDirName)
+  for (const file of ['skills.json.edit', 'tools.json.edit']) {
+    if (await exists(join(configRoot, file))) throw new Error('Backup contains an unfinished resource edit. Repair the source data before creating a backup.')
+  }
   normalizeAppConfigSnapshot(await readRawConfigFromDirectory(configRoot))
   await validateSkillsConfigFile(join(configRoot, skillsConfigFileName))
   const projects = getProjectStoreFile(root)

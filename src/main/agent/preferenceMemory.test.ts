@@ -43,6 +43,20 @@ function background(store: PreferenceMemoryStore, selected: string | null = 'pre
 }
 
 describe('background preferences', () => {
+  it('reports queued and scanning background work until it finishes without stopping the scheduler', async () => {
+    const { store } = fixture(), { service, sources } = background(store)
+    let finish!: () => void
+    sources.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]) }))
+    expect(service.hasLiveWork()).toBe(false)
+    const work = service.onConversationSpeech('B')
+    expect(service.hasLiveWork()).toBe(true)
+    await vi.waitFor(() => expect(finish).toBeDefined())
+    expect(service.hasLiveWork()).toBe(true)
+    finish()
+    await work
+    expect(service.hasLiveWork()).toBe(false)
+    expect(service.active).toBe(true)
+  })
   it('does not requeue a deleted source after reading its last page', async () => {
     const { store } = fixture(), { service, sources, currentRevision, generate } = background(store)
     async function* messages() {

@@ -1,6 +1,6 @@
 import { toolPackageFixture, selectedTools } from '../../test/toolPackageFixture'
 import { customToolDefaults } from '@shared/customTools'
-import { defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
+import { seedBuiltinAgentRegistration, defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
 import { NativeSubagentService } from './nativeSubagentService'
 import { NativeRuntimeCoordinator } from './nativeRuntimeCoordinator'
 import { AgentStorage } from './agentStorage'
@@ -53,7 +53,7 @@ vi.mock('../config/dataDir', async (importOriginal) => ({
   getSystemSkillsDir: () => resolve('data/skills'),
   getSkillExamplesDir: () => join(testPaths.root, 'examples/skills')
 }))
-beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-product-')) })
+beforeAll(async () => { testPaths.root = await mkdtemp(join(tmpdir(), 'anas-native-product-')); await seedBuiltinAgentRegistration(testPaths.root) })
 afterAll(async () => { await rm(testPaths.root, { recursive: true, force: true }) })
 
 const projectStoreMocks = vi.hoisted(() => ({
@@ -73,7 +73,11 @@ const appConfigMocks = vi.hoisted(() => ({
   getAppConfigSnapshot: vi.fn()
 }))
 vi.mock('../projectStore', () => ({
-  getProject: projectStoreMocks.getProject
+  getProject: projectStoreMocks.getProject,
+  registerProjectResources: async (id: string, kind: 'skill' | 'tool') => {
+    const project = await projectStoreMocks.getProject(id)
+    return project?.[kind === 'skill' ? 'skillDirectories' : 'toolDirectories'] ?? []
+  }
 }))
 vi.mock('./conversationMemory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./conversationMemory')>()
@@ -107,7 +111,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
       project.capabilities = { ...structuredClone(defaultCapabilities), environment: false, memory: false,
         skills: { mode: 'off', project: false, entries: [] }, customTools: { mode: 'off', project: false, entries: [] },
         subagents: { mode: 'default', ids: [] }, toolMode: 'selected', tools: [], planning: false, backgroundTools: false }
-      snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate work',
+      snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, key: '111111111111', builtIn: false, description: 'Delegate work',
         systemPrompt: 'PRODUCT_CHILD_MARKER: complete only your assigned task.',
         capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', ids: [] } } }]
       projectStoreMocks.getProject.mockImplementation(async id => id === 'conversation-project'
@@ -515,7 +519,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         const childRuntime = children.forRun(parent)
         for (const explicit of [false, true]) {
           const identity = { subagentId: randomUUID(), childThreadId: randomUUID(), childRunId: randomUUID() }
-          await childRuntime.start({ agentName: 'helper', config: { id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false,
+          await childRuntime.start({ agentName: 'helper', config: { id: 'helper', name: 'helper', index: 0, enabled: true, key: '111111111111', builtIn: false,
             description: 'Delegate work', systemPrompt: 'Complete only the delegated task.', capabilities: structuredClone(project.capabilities),
             ...(explicit ? { modelConfigId: 'child-model' } : {}) } }, 'Independent child request', identity, () => {})
           await current.host.waitForIdle()
@@ -535,7 +539,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         current.host.cancel(parent); await current.host.waitForIdle(); current.database.validate()
 
         project.capabilities.subagents = { mode: 'default', ids: [] }
-        snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, builtIn: false, description: 'Delegate independent work',
+        snapshot.subagents = [{ id: 'helper', name: 'helper', index: 0, enabled: true, key: '111111111111', builtIn: false, description: 'Delegate independent work',
           systemPrompt: 'CHILD_EXECUTOR_MARKER: complete only your assigned task.',
           capabilities: { ...structuredClone(project.capabilities), subagents: { mode: 'off', ids: [] } } }]
         const toolParent = { threadId: 'thread', runId: 'delegated-tools' }

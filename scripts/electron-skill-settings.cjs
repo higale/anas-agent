@@ -9,10 +9,9 @@ async function verifySkillSettings(launchApplication) {
   let application
   try {
     const configFile = join(root, 'config', 'skills.json')
-    const legacyConfig = JSON.stringify({ version: 0, external_directories: [], availability: {},
-      script_auto_approve: true, script_auto_approve_skills: ['system:config'] })
+    const config = JSON.stringify({ version: 1, sources: [], availability: {} })
     await mkdir(join(root, 'config'), { recursive: true })
-    await writeFile(configFile, legacyConfig)
+    await writeFile(configFile, config)
     const longDescription = 'Long description. '.repeat(83) + 'x'.repeat(16)
     await mkdir(join(root, 'skills', 'long-description'), { recursive: true })
     await writeFile(join(root, 'skills', 'long-description', 'SKILL.md'), `---\nname: long-description\ndescription: ${longDescription}\n---\n\nUse this skill.\n`)
@@ -22,7 +21,6 @@ async function verifySkillSettings(launchApplication) {
     const initial = await page.evaluate(() => globalThis.gale.skills.get())
     assert.equal(Object.hasOwn(initial, 'scriptAutoApprove'), false)
     assert.equal(initial.skills.some(skill => Object.hasOwn(skill, 'scriptAutoApprove')), false)
-    assert.equal(await readFile(configFile, 'utf8'), legacyConfig, 'Reading retired settings must not rewrite the file.')
     await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'en' }))
     await page.reload()
     await page.waitForSelector('[data-agent-composer-input]')
@@ -36,7 +34,7 @@ async function verifySkillSettings(launchApplication) {
     await expect(page.getByRole('checkbox', { name: 'Auto-approve scripts', exact: true })).toHaveCount(0)
     const current = () => page.evaluate(async () => {
       const snapshot = await globalThis.gale.skills.get()
-      const skill = snapshot.skills.find(skill => skill.id === 'system:config')
+      const skill = snapshot.skills.find(skill => skill.source === 'system' && skill.name === 'config')
       return { model: skill.modelAvailable, shortcut: skill.userAvailable }
     })
     const model = page.getByRole('checkbox', { name: 'Available to model', exact: true })
@@ -53,7 +51,7 @@ async function verifySkillSettings(launchApplication) {
     await expect.poll(current).toEqual({ model: true, shortcut: true })
     const viewer = page.locator('.settings-skill-viewer')
     await expect(viewer.getByRole('button', { name: 'Open', exact: true })).toHaveCount(0)
-    const path = await page.evaluate(async () => (await globalThis.gale.skills.get()).skills.find(skill => skill.id === 'system:config').dirPath)
+    const path = await page.evaluate(async () => (await globalThis.gale.skills.get()).skills.find(skill => skill.source === 'system' && skill.name === 'config').dirPath)
     const location = viewer.getByRole('button', { name: path, exact: true })
     await expect(location).toBeVisible()
     const shortcut = viewer.getByText('/config', { exact: true })
@@ -110,7 +108,8 @@ async function verifySkillSettings(launchApplication) {
     await expect(viewer.getByText('Open this linked guide.', { exact: true })).toBeVisible()
     await expect(viewer.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled()
     await page.evaluate(async () => {
-      const id = 'user:z-imported', path = 'linked-guides/walkthrough.md'
+      const id = (await globalThis.gale.skills.get()).skills.find(skill => skill.source === 'user' && skill.name === 'z-imported').id
+      const path = 'linked-guides/walkthrough.md'
       const preview = await globalThis.gale.skills.readFile(undefined, id, path)
       await globalThis.gale.skills.saveFile(undefined, id, path, {
         content: 'Edited after import.', revision: preview.revision, resolvedPath: preview.resolvedPath, rootPath: preview.rootPath
@@ -145,7 +144,7 @@ async function verifySkillSettings(launchApplication) {
     await page.waitForSelector('[data-agent-composer-input]')
     await expect.poll(current).toEqual({ model: false, shortcut: true })
     const saved = JSON.parse(await readFile(configFile, 'utf8'))
-    assert.deepEqual(saved.availability['system:config'], { model_available: false, user_available: true })
+    assert.deepEqual(saved.availability[initial.skills.find(skill => skill.source === 'system' && skill.name === 'config').id], { model_available: false, user_available: true })
     assert.equal(Object.hasOwn(saved, 'script_auto_approve'), false)
     assert.equal(Object.hasOwn(saved, 'script_auto_approve_skills'), false)
     console.log('Skill settings E2E passed: skill import and selection, scrollable import failures, availability persistence, keyboard toggles, location reveal, and long-description warning.')

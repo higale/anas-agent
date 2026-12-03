@@ -55,7 +55,10 @@ vi.mock('../config/dataDir', async importOriginal => ({ ...await importOriginal<
   getDataDir: () => testPaths.root, getConfigFile: (name: string) => join(testPaths.root, 'config', name),
   getSkillsDir: () => join(testPaths.root, 'skills'), getSystemSkillsDir: () => resolve('data/skills'),
   getSkillExamplesDir: () => join(testPaths.root, 'examples/skills') }))
-vi.mock('../projectStore', () => ({ getProject: projectStoreMocks.getProject }))
+vi.mock('../projectStore', () => ({ getProject: projectStoreMocks.getProject, registerProjectResources: async (id: string, kind: 'skill' | 'tool') => {
+  const project = await projectStoreMocks.getProject(id)
+  return project?.[kind === 'skill' ? 'skillDirectories' : 'toolDirectories'] ?? []
+} }))
 vi.mock('../config/appConfig', async importOriginal => ({ ...await importOriginal<typeof import('../config/appConfig')>(), getAppConfigSnapshot: appConfigMocks.getAppConfigSnapshot }))
 vi.mock('./conversationMemory', async importOriginal => ({ ...await importOriginal<typeof import('./conversationMemory')>(), buildMemoryRulesPrompt: memoryStoreMocks.buildMemoryRulesPrompt }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: languageStoreMocks.resolveConfiguredLanguage }))

@@ -1,7 +1,8 @@
+import { fixtureKey } from '../test/resourceFixtures'
 import { describe, expect, it } from 'vitest'
 import { parsePluginManifest } from './plugins'
-import { parsePluginTools, pluginToolId, pluginToolName } from './pluginTools'
-import { defaultCapabilities, parseCapabilities, serializeCapabilities, parseRunConfiguration, serializeRunConfiguration, intersectCapabilities, resolveSkillSelection } from './agentCapabilities'
+import { parsePluginTools, pluginToolName } from './pluginTools'
+import { defaultCapabilities, parseCapabilities, serializeCapabilities, parseRunConfiguration, serializeRunConfiguration } from './agentCapabilities'
 
 const declaration = { id: 'echo', handler: 'echo', description: 'Echo text.', effect: 'read', input_schema: { type: 'object' } }
 
@@ -37,13 +38,8 @@ describe('static plugin tool contracts', () => {
     expect(parseCapabilities({ ...raw, plugin_tools: [] }).pluginTools).toEqual([])
     const old = { capabilities: defaultCapabilities, codingMode: false, customTools: [] }
     expect(parseRunConfiguration(serializeRunConfiguration(old))).toEqual(old)
-    const selected = { ...old, capabilities: { ...defaultCapabilities, pluginTools: ['example:tool:echo'] } }
+    const selected = { ...old, capabilities: { ...defaultCapabilities, pluginTools: [`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`] } }
     expect(parseRunConfiguration(serializeRunConfiguration(selected))).toEqual(selected)
     expect(serializeRunConfiguration(selected)).not.toHaveProperty('plugin_tools')
-  })
-  it('intersects explicit plugin IDs only when the caller applies the project ceiling', () => {
-    const value = { ...defaultCapabilities, customTools: { project: false as const, entries: [] }, skills: resolveSkillSelection(defaultCapabilities.skills, []), pluginTools: [pluginToolId('example', 'echo')] }
-    expect(intersectCapabilities(value, { ...value, pluginTools: [] }).pluginTools).toEqual([])
-    expect(value.pluginTools).toEqual(['example:tool:echo'])
   })
 })

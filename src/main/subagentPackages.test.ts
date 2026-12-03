@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { directoryReference } from '../test/resourceFixtures'
 import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,7 +10,7 @@ import { resolveToolSelection } from '@shared/toolPackages'
 import type { RawSubagentConfig } from './config/rawAppConfig'
 
 vi.mock('electron', () => ({ shell: { trashItem: vi.fn() } }))
-vi.mock('./projectStore', () => ({ getProject: vi.fn() }))
+vi.mock('./projectStore', () => ({ getProject: vi.fn(), registerProjectResources: vi.fn(async () => []) }))
 vi.mock('./runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 let root: string
 let bundled: string
@@ -20,10 +21,46 @@ let skills: typeof import('./skillsStore')
 async function text(path: string, value: string) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, value) }
 const agentDefinition = (name: string): RawSubagentConfig => ({ id: name, name, description: 'Own resources.', enabled: true,
   system_prompt: 'Complete work.', capabilities: serializeCapabilities(defaultCapabilities) })
+const registrationCache = new Map<string, { key: string; skill_sources: { key: string; entries: { key: string }[] }[]; tool_sources: { key: string; entries: { key: string }[] }[] }>()
+function agentRegistration(id: string) {
+  const entry = JSON.parse(readFileSync(join(root, 'config/subagents.json'), 'utf8')).packages?.find((item: { relative_path: string }) => item.relative_path === id)
+  if (entry) registrationCache.set(id, entry)
+  const found = entry ?? registrationCache.get(id)
+  if (!found) throw new Error(`Test Agent registration missing: ${id}`)
+  return found as NonNullable<ReturnType<typeof registrationCache.get>>
+}
+function agentKey(id: string) { return agentRegistration(id).key }
+function agentResource(id: string, kind: 'skill' | 'tool') {
+  const owner = agentRegistration(id), source = owner[kind === 'skill' ? 'skill_sources' : 'tool_sources'][0]
+  return `subagent:${owner.key}:${kind}:${source.key}:${source.entries[0].key}`
+}
 async function addAgent(name: string) {
   await packages.writeSubagentPackages([...(await packages.readSubagentPackages(root)), agentDefinition(name)], undefined, { id: 'user', path: join(root, 'subagents') })
   return (await packages.findSubagentPackage(name)).directory!
 }
+
+it('keeps Agent registration, local resources and host bindings when the invocation ID changes', async () => {
+  const directory = await addAgent('registered')
+  await addResources(directory)
+  const opening = await packages.readSubagentPackages(root), original = opening.find(item => item.id === 'registered')!
+  const source = original.packageToolSource!, child = source.entries![0]
+  const capabilities = parseCapabilities(original.capabilities)
+  const changed = { ...original, id: 'new-call-id', enabled: false, model_config_id: 'local-model', model_parameter_preset_id: null,
+    capabilities: serializeCapabilities({ ...capabilities, customTools: { ...capabilities.customTools, package: { [child.key]: false } } }) }
+  await packages.writeSubagentPackages(opening.map(item => item.key === original.key ? changed : item), opening)
+  const saved = await packages.findSubagentPackage('new-call-id')
+  expect(saved).toMatchObject({ key: original.key, enabled: false, model_config_id: 'local-model', model_parameter_preset_id: null })
+  expect(saved.packageToolSource?.id).toBe(source.id)
+  expect(saved.packageToolSource?.entries).toEqual(source.entries)
+  expect(parseCapabilities(saved.capabilities).customTools.package?.[child.key]).toBe(false)
+  const manifest = await readFile(join(saved.directory!, 'AGENT.json'), 'utf8')
+  expect(manifest).not.toContain(original.key)
+  expect(manifest).not.toContain(child.key)
+  expect(JSON.parse(manifest)).not.toHaveProperty('model_config_id')
+  const host = JSON.parse(await readFile(join(root, 'config/subagents.json'), 'utf8'))
+  expect(host.disabled).toContain(original.key)
+  expect(host.packages.find((item: { key: string }) => item.key === original.key).settings.model_config_id).toBe('local-model')
+})
 
 it.each(['user', 'external'] as const)('reports unsupported %s Agent packages while keeping valid packages and original files', async source => {
   const directory = source === 'user' ? join(root, 'subagents') : join(root, 'old-library')
@@ -33,7 +70,8 @@ it.each(['user', 'external'] as const)('reports unsupported %s Agent packages wh
   await text(join(directory, 'old-agent/AGENT.json'), invalid)
   await text(join(directory, 'old-agent/PROMPT.md'), 'Keep the original prompt.')
   const file = join(root, 'config/subagents.json')
-  const config = JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), order: ['con', 'reader'], disabled: ['con', 'reader'] })
+  await packages.readSubagentPackages(root)
+  const config = JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), order: ['000000000000', agentKey('reader')], disabled: ['000000000000', agentKey('reader')] })
   await writeFile(file, config)
   expect((await packages.readSubagentPackages(root)).map(agent => [agent.id, agent.enabled])).toEqual([['reader', false], ['general-purpose', true]])
   const catalog = (await packages.listSubagentRoots()).find(item => item.path === directory)!
@@ -50,14 +88,14 @@ it('keeps invalid bundled Agent definitions fatal', async () => {
   await expect(packages.readSubagentPackages(root)).rejects.toThrow()
 })
 
-it.each([false, true])('rejects conflicting external Agent directory IDs before writing, caseOnly=%s', async caseOnly => {
+it('keeps external Agent registration keys immutable when editing source names', async () => {
   const first = join(root, 'first-library'), second = join(root, 'second-library')
   await mkdir(first); await mkdir(second)
   await packages.addExternalSubagentDirectory(first); await packages.addExternalSubagentDirectory(second)
   const roots = (await packages.listSubagentRoots()).filter(item => item.kind === 'external')
-  await packages.updateExternalSubagentDirectory(roots[0].id, { id: 'First_Library', name: 'First' })
+  await packages.updateExternalSubagentDirectory(roots[0].id, { id: roots[0].id, name: 'First' })
   const file = join(root, 'config/subagents.json'), before = await readFile(file, 'utf8')
-  await expect(packages.updateExternalSubagentDirectory(roots[1].id, { id: caseOnly ? 'first_library' : 'First_Library', name: 'Second' })).rejects.toThrow('Duplicate resource directory ID')
+  await expect(packages.updateExternalSubagentDirectory(roots[1].id, { id: roots[0].id, name: 'Second' })).rejects.toThrow('cannot be changed')
   expect(await readFile(file, 'utf8')).toBe(before)
   expect((await packages.listSubagentRoots()).filter(item => item.kind === 'external').map(item => item.path)).toEqual([first, second])
 })
@@ -168,6 +206,7 @@ async function addResources(directory: string) {
   await text(join(directory, 'tools/query/TOOL.json'), JSON.stringify(serializeToolManifest({ ...customToolDefaults,
     id: 'query', name: 'query_local', description: 'Query local reports.', inputSchema: { type: 'object' } })))
   await text(join(directory, 'tools/query/report.txt'), 'keep')
+  await packages.readSubagentPackages(root)
 }
 it.each(['regular', 'manifest', 'directory', 'external'] as const)('validates Agent Skill edits through %s paths and keeps ordinary files editable', async linked => {
   const directory = await addAgent('reporter')
@@ -232,7 +271,7 @@ it.each(['renamed', 'taken'])('rejects changing a nested Agent tool name to %s t
   expect(await readdir(join(directory, 'tools'))).toEqual(['other', 'query'])
   await files.saveSubagentFile('reporter', 'tools/query/TOOL.json', { content: JSON.stringify({ ...original, description: 'Updated description.' }),
     revision: preview.revision!, resolvedPath: preview.resolvedPath })
-  const catalog = await tools.listSubagentTools(['reporter'])
+  const catalog = await tools.listSubagentTools([agentKey('reporter')])
   expect(catalog.map(tool => [tool.name, tool.error])).toEqual([['query_local', undefined], ['taken', undefined]])
   expect(catalog.find(tool => tool.name === 'query_local')?.description).toBe('Updated description.')
 })
@@ -258,7 +297,7 @@ it('repairs duplicate nested Agent tool names while rejecting names occupied by 
   expect(await readFile(path, 'utf8')).toBe(preview.content)
   await files.saveSubagentFile('reporter', 'tools/query/TOOL.json', { content: JSON.stringify({ ...original, name: 'repaired' }),
     revision: preview.revision!, resolvedPath: preview.resolvedPath })
-  const catalog = await tools.listSubagentTools(['reporter'])
+  const catalog = await tools.listSubagentTools([agentKey('reporter')])
   expect(catalog.every(tool => tool.definition && !tool.error)).toBe(true)
   expect(catalog.find(tool => tool.directory === join(directory, 'tools/query'))?.name).toBe('repaired')
 })
@@ -296,7 +335,7 @@ it.each(['manifest', 'directory'])('validates Agent tool %s links by their decla
     revision: broken.revision!, resolvedPath: broken.resolvedPath })).rejects.toThrow('already exists')
   await files.saveSubagentFile('reporter', targetPath, { content: JSON.stringify({ ...original, name: 'repaired' }),
     revision: broken.revision!, resolvedPath: broken.resolvedPath })
-  expect((await tools.listSubagentTools(['reporter'])).find(entry => entry.directory === tool)).toMatchObject({ name: 'repaired', definition: { name: 'repaired' } })
+  expect((await tools.listSubagentTools([agentKey('reporter')])).find(entry => entry.directory === tool)).toMatchObject({ name: 'repaired', definition: { name: 'repaired' } })
 })
 it('rejects Agent tool edits when multiple declarations share the same manifest', async () => {
   const directory = await addAgent('reporter')
@@ -336,9 +375,11 @@ async function preserveAgentRepair() {
 
 beforeEach(async () => {
   vi.resetModules()
+  registrationCache.clear()
   root = await realpath(await mkdtemp(join(tmpdir(), 'anas-agent-packages-')))
   bundled = join(root, 'bundled')
   await cp(resolve('data/config'), join(bundled, 'config'), { recursive: true })
+  await writeFile(join(bundled, 'config/skills.json'), JSON.stringify({ version: 1, sources: [], availability: {} }))
   await cp(resolve('data/subagents'), join(bundled, 'subagents'), { recursive: true })
   vi.doMock('./config/dataDir', () => ({
     getDataDir: () => root, getBundledDataDir: () => bundled,
@@ -382,7 +423,7 @@ describe('Agent directory packages', () => {
     if (!external) await packages.writeSubagentDefinition(join(parent, 'research'), agentDefinition('other'))
     await text(join(parent, 'research/notes.txt'), 'Unrelated content')
     const values = await packages.readSubagentPackages(root)
-    await expect(packages.writeSubagentPackages(values.map(agent => agent.id === 'reporter' ? { ...agent, id: 'research', name: 'research' } : agent), values, { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('directory already exists')
+    await expect(packages.writeSubagentPackages(values.map(agent => agent.id === 'reporter' ? { ...agent, id: 'research', name: 'research' } : agent), values, { id: 'user', path: join(root, 'subagents') })).rejects.toThrow(/directory already exists|Duplicate resource package location/)
     expect(await packages.findSubagentPackage('reporter')).toMatchObject({ name: 'reporter', directory: join(parent, 'reporter') })
     expect(await readFile(join(parent, 'research/notes.txt'), 'utf8')).toBe('Unrelated content')
     expect(await readFile(join(parent, 'reporter/tools/query/report.txt'), 'utf8')).toBe('keep')
@@ -440,7 +481,7 @@ describe('Agent directory packages', () => {
     await packages.writeSubagentDefinition(target, agentDefinition('research'))
     await text(join(original, 'keep.txt'), 'Recreated directory')
     await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, directory: 'research', previous_directory: 'reporter', hadPackage: true, remove: false, before, after }))
-    await expect(packages.initializeSubagentPackages()).rejects.toThrow('directory already exists')
+    await expect(packages.initializeSubagentPackages()).rejects.toThrow(/directory already exists|Duplicate resource package location/)
     expect(await readFile(join(original, 'keep.txt'), 'utf8')).toBe('Recreated directory')
     expect(JSON.parse(await readFile(join(stage, 'previous/AGENT.json'), 'utf8')).id).toBe('reporter')
     expect(JSON.parse(await readFile(join(target, 'AGENT.json'), 'utf8')).id).toBe('research')
@@ -559,7 +600,10 @@ describe('Agent directory packages', () => {
       await packages.writeSubagentDefinition(join(fixture.parent, 'other'), agentDefinition('occupied'))
     }
     record.version = 99
-    record.after = JSON.stringify({ ...JSON.parse(record.after), order: ['general-purpose', record.directory] })
+    const next = JSON.parse(record.after), registration = next.packages.find((item: { relative_path: string }) => item.relative_path === 'reporter')
+    registration.relative_path = record.directory
+    next.order = [agentKey('general-purpose'), registration.key]
+    record.after = JSON.stringify(next)
     await writeFile(file, JSON.stringify(record))
     await writeFile(config, record.after)
     await expect(packages.readSubagentPackages(root)).rejects.toThrow('Invalid Agent transaction')
@@ -575,7 +619,9 @@ describe('Agent directory packages', () => {
       expect(JSON.parse(await readFile(join(fixture.parent, retained, 'previous/AGENT.json'), 'utf8')).id).toBe('reporter')
       expect(await readFile(join(target, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     } else expect(await readFile(join(fixture.original, 'tools/query/report.txt'), 'utf8')).toBe('keep')
-    expect(await readFile(config, 'utf8')).toBe(record.after)
+    const repairedSettings = JSON.parse(await readFile(config, 'utf8'))
+    expect(repairedSettings.order).toEqual(JSON.parse(record.after).order)
+    expect(repairedSettings.disabled).toEqual(JSON.parse(record.after).disabled)
     expect(await packages.packageExists(fixture.stage)).toBe(false)
   })
 
@@ -698,9 +744,11 @@ describe('Agent directory packages', () => {
   ])('salvages previous packages and respects confirmed host switches, external=$external enabled=$enabled', async ({ external, enabled }) => {
     const fixture = await pendingAgentRename(external), file = join(fixture.stage, 'transaction.json')
     const record = JSON.parse(await readFile(file, 'utf8'))
-    record.before = JSON.stringify({ ...JSON.parse(record.before), disabled: ['reporter'] })
+    record.before = JSON.stringify({ ...JSON.parse(record.before), disabled: [agentKey('reporter')] })
     await writeFile(file, JSON.stringify(record))
-    await writeFile(join(root, 'config/subagents.json'), JSON.stringify({ ...JSON.parse(fixture.before), revision: 'newer', order: enabled ? ['reporter', 'research'] : ['research'], disabled: [] }))
+    const current = JSON.parse(fixture.before), key = agentKey('reporter')
+    if (!enabled) current.packages = current.packages.filter((item: { key: string }) => item.key !== key)
+    await writeFile(join(root, 'config/subagents.json'), JSON.stringify({ ...current, revision: 'newer', order: enabled ? [key, '000000000000'] : ['000000000000'], disabled: [] }))
     const result = await packages.repairSubagentTransaction(root, preserveAgentRepair)
     expect(result.readyToRestart).toBe(true)
     expect(await packages.findSubagentPackage('reporter')).toMatchObject({ enabled })
@@ -833,20 +881,20 @@ describe('Agent directory packages', () => {
     const agent = values.find(a => a.id === 'reporter')!
     agent.name = 'renamed'
     agent.system_prompt = 'Updated instructions.'
-    agent.capabilities = serializeCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools, package: { query_local: false } } })
+    agent.capabilities = serializeCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools, package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } })
     agent.enabled = false
     await packages.writeSubagentPackages([agent, ...values.filter(a => a.id !== agent.id)], undefined, { id: 'user', path: join(root, 'subagents') })
     await packages.initializeSubagentPackages()
     const renamed = directory
     expect(await packages.packageExists(directory)).toBe(true)
     expect((await packages.readSubagentPackages(root))[0]).toMatchObject({ id: 'reporter', name: 'renamed', enabled: false, directory: renamed,
-      capabilities: { custom_tools: { package: { query_local: false } } }, system_prompt: 'Updated instructions.' })
+      capabilities: { custom_tools: { package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } }, system_prompt: 'Updated instructions.' })
     expect(await readFile(join(renamed, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     const saved = JSON.parse(await readFile(join(renamed, 'AGENT.json'), 'utf8'))
     expect(saved).not.toHaveProperty('enabled')
-    expect(saved.capabilities.custom_tools.package).toEqual({ query_local: false })
+    expect(saved.capabilities.custom_tools.package).toBeUndefined()
     const hostSettings = JSON.parse(await readFile(join(root, 'config/subagents.json'), 'utf8'))
-    expect(Object.keys(hostSettings).sort()).toEqual(['disabled', 'external_directories', 'order', 'revision', 'version'])
+    expect(Object.keys(hostSettings).sort()).toEqual(['disabled', 'external_directories', 'order', 'packages', 'revision', 'version'])
     expect(await readdir(join(root, 'subagents'))).not.toContain('.transaction')
   })
 
@@ -865,7 +913,8 @@ describe('Agent directory packages', () => {
     }
     await packages.writeSubagentPackages([{ ...original, enabled: false }], undefined, { id: 'user', path: join(root, 'subagents') })
     expect(await packages.findSubagentPackage(original.id!)).toEqual({ ...original, enabled: false })
-    expect(await packages.readSubagentSettings()).toEqual({ version: 1, order: [original.id], disabled: [original.id], external_directories: [] })
+    expect(await packages.readSubagentSettings()).toMatchObject({ version: 1, order: [original.key], disabled: [original.key], external_directories: [],
+      packages: [expect.objectContaining({ key: original.key, sourceId: 'system', relativePath: 'general-purpose' })] })
     await expect(packages.writeSubagentPackages([], undefined, { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('cannot be deleted')
     await expect(packages.importSubagentPackages([original.directory!], { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('built-in')
     await packages.writeSubagentPackages([original], undefined, { id: 'user', path: join(root, 'subagents') })
@@ -920,27 +969,27 @@ describe('Agent directory packages', () => {
     const directory = await addAgent('reporter')
     await addResources(directory)
     await addAgent('other')
-    const ownSkills = await skills.listSubagentSkills(['reporter'])
-    const ownTools = await tools.listSubagentTools(['reporter'])
+    const ownSkills = await skills.listSubagentSkills([agentKey('reporter')])
+    const ownTools = await tools.listSubagentTools([agentKey('reporter')])
     expect((await skills.listSkillSnapshot()).skills.some(s => s.source === 'subagent')).toBe(false)
     expect((await tools.listToolSnapshot()).tools).toEqual([])
-    expect((await skills.listSubagentSkills(['other'])).skills).toEqual([])
-    expect(await tools.listSubagentTools(['other'])).toEqual([])
+    expect((await skills.listSubagentSkills([agentKey('other')])).skills).toEqual([])
+    expect(await tools.listSubagentTools([agentKey('other')])).toEqual([])
     const capability = resolvePluginCapabilities({ ...structuredClone(defaultCapabilities), skills: { mode: 'custom', project: false,
       entries: [{ id: ownSkills.skills[0].id, model: true, shortcut: false }] } }, [])
     expect(capability.skills.entries).toHaveLength(1) // Agent namespaces are not plugin namespaces.
     const selection = resolveSkillSelection({ mode: 'custom', project: false, entries: [] }, ownSkills.skills, true, true)
-    expect(selection.entries).toEqual([{ id: 'subagent:reporter:skill:local-guide', model: true, shortcut: false }])
-    expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: 'reporter' }, selection: selection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
-    expect(resolveToolSelection({ mode: 'custom', project: false, entries: [] }, ownTools, true).entries).toEqual(['subagent:reporter:tool:query_local'])
+    expect(selection.entries).toEqual([{ id: agentResource('reporter', 'skill'), model: true, shortcut: false }])
+    expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: agentKey('reporter') }, selection: selection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
+    expect(resolveToolSelection({ mode: 'custom', project: false, entries: [] }, ownTools, true).entries).toEqual([agentResource('reporter', 'tool')])
     expect(resolveToolSelection({ mode: 'off', project: false, entries: [] }, ownTools, true).entries).toEqual([])
     expect(resolveSkillSelection({ ...selection, mode: 'off' }, ownSkills.skills, true, true).entries.every(s => !s.model)).toBe(true)
     const agents = await packages.readSubagentPackages(root)
     agents.find(a => a.id === 'reporter')!.capabilities = serializeCapabilities({ ...defaultCapabilities,
-      skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } }, customTools: { ...defaultCapabilities.customTools, package: { query_local: false } } })
+      skills: { ...defaultCapabilities.skills, package: { [agentResource('reporter', 'skill').split(':').at(-1)!]: false } }, customTools: { ...defaultCapabilities.customTools, package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } })
     await packages.writeSubagentPackages(agents, undefined, { id: 'user', path: join(root, 'subagents') })
-    expect(resolveToolSelection({ mode: 'all', project: true, entries: [] }, await tools.listSubagentTools(['reporter']), true).entries).toEqual([])
-    expect(resolveSkillSelection(selection, (await skills.listSubagentSkills(['reporter'])).skills, true, true).entries.every(s => !s.model)).toBe(true)
+    expect(resolveToolSelection({ mode: 'all', project: true, entries: [] }, await tools.listSubagentTools([agentKey('reporter')]), true).entries).toEqual([])
+    expect(resolveSkillSelection(selection, (await skills.listSubagentSkills([agentKey('reporter')])).skills, true, true).entries.every(s => !s.model)).toBe(true)
     await expect(tools.withToolPackageDirectory(ownTools[0].definition!, async () => 'executed')).rejects.toThrow('unavailable')
   })
 
@@ -954,30 +1003,31 @@ describe('Agent directory packages', () => {
     await text(projectSkill, '---\nname: project-guide\ndescription: Project guide.\n---\nUse the project guide.\n')
     const userScript = join(root, 'skills/local-guide/query.py')
     await text(userScript, 'print(1)')
-    const ownSkills = await skills.listSubagentSkills(['reporter'])
+    const ownSkills = await skills.listSubagentSkills([agentKey('reporter')])
     const catalog = await skills.listSkillSnapshot({ skillDirectories: [directoryReference(join(workspace, '.agents/skills'))] })
     const local = catalog.skills.find(skill => skill.source === 'project')!
     const capabilities = structuredClone(defaultCapabilities)
     capabilities.skills = { mode: 'custom', project: false, entries: [
-      { id: 'user:local-guide', shortcut: true, model: true },
+      { id: catalog.skills.find(item => item.source === 'user')!.id, shortcut: true, model: true },
       { id: local.id, shortcut: true, model: false },
       { id: ownSkills.skills[0].id, shortcut: false, model: true }
     ] }
-    const { getProject } = await import('./projectStore')
+    const { getProject, registerProjectResources } = await import('./projectStore')
     vi.mocked(getProject, { partial: true }).mockResolvedValue({ id: 'project', sourceFolders: [workspace], skillDirectories: [directoryReference(join(workspace, '.agents/skills'))], capabilities })
+    vi.mocked(registerProjectResources).mockResolvedValue(catalog.roots.filter(item => item.kind === 'project').map(item => ({ ...item, id: item.id.split(':')[1] })))
     const savedSelection = structuredClone(capabilities.skills)
     const ownSelection = resolveSkillSelection(defaultCapabilities.skills, ownSkills.skills, true, true)
-    expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: 'reporter' }, selection: ownSelection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
+    expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: agentKey('reporter') }, selection: ownSelection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
 
     for (const deleted of [false, true]) {
       if (deleted) await packages.writeSubagentPackages((await packages.readSubagentPackages(root)).filter(agent => agent.id !== 'reporter'), undefined, { id: 'user', path: join(root, 'subagents') })
-      for (const alias of [undefined, 'user']) {
+      for (const alias of [undefined, '1']) {
         const invocation = await skills.buildUserSkillInvocation('project', 'local-guide', alias, 'check')
         expect(invocation.promptText).toContain(userSkill)
         expect(invocation.promptText).toContain('Use the user guide.')
         expect(invocation.promptText).not.toContain(directory)
       }
-      expect((await skills.buildUserSkillInvocation('project', 'project-guide', local.rootId, 'check')).promptText).toContain(projectSkill)
+      expect((await skills.buildUserSkillInvocation('project', 'project-guide', '1', 'check')).promptText).toContain(projectSkill)
       const main = { agent: { kind: 'main' as const }, projectId: 'project', selection: capabilities.skills }
       const prompt = await skills.buildSkillsPrompt(main)
       expect(prompt).toContain(userSkill)
@@ -986,7 +1036,7 @@ describe('Agent directory packages', () => {
     }
     await expect(packages.findSubagentPackage('reporter')).rejects.toThrow('unavailable')
     capabilities.skills.mode = 'off'
-    await expect(skills.buildUserSkillInvocation('project', 'local-guide', 'user', '')).resolves.toMatchObject({ errorCode: 'user_unavailable' })
+    await expect(skills.buildUserSkillInvocation('project', 'local-guide', '1', '')).resolves.toMatchObject({ errorCode: 'user_unavailable' })
   })
 
   it('loads only the explicit owner for prompts, independently of saved grants', async () => {
@@ -999,11 +1049,11 @@ describe('Agent directory packages', () => {
     await text(ownScript, 'print(1)')
     await text(otherScript, 'print(2)')
     const selection = { mode: 'custom' as const, project: false, entries: [
-      { id: 'subagent:reporter:skill:local-guide', shortcut: false, model: true },
-      { id: 'subagent:other:skill:local-guide', shortcut: false, model: true }
+      { id: agentResource('reporter', 'skill'), shortcut: false, model: true },
+      { id: agentResource('other', 'skill'), shortcut: false, model: true }
     ] }
     const main = { agent: { kind: 'main' as const }, selection, skillDirectories: [] }
-    const child = { ...main, agent: { kind: 'subagent' as const, id: 'reporter' } }
+    const child = { ...main, agent: { kind: 'subagent' as const, id: agentKey('reporter') } }
     expect(await skills.buildSkillsPrompt({ ...child, selection: defaultCapabilities.skills })).toContain(join(owner, 'skills/local-guide/SKILL.md'))
     expect(await skills.buildSkillsPrompt(main)).not.toContain(owner)
     for (const deleted of [false, true]) {
@@ -1015,8 +1065,8 @@ describe('Agent directory packages', () => {
     const denied = { ...child, selection: { ...selection, entries: selection.entries.map(entry => ({ ...entry, model: false })) } }
     expect(await skills.buildSkillsPrompt(denied)).toBe('')
     await packages.writeSubagentPackages((await packages.readSubagentPackages(root)).filter(agent => agent.id !== 'reporter'), undefined, { id: 'user', path: join(root, 'subagents') })
-    await expect(skills.buildSkillsPrompt(child)).rejects.toThrow('Agent package is unavailable: reporter')
-    await expect(skills.buildSkillsPrompt({ ...child, selection: defaultCapabilities.skills })).rejects.toThrow('Agent package is unavailable: reporter')
+    await expect(skills.buildSkillsPrompt(child)).rejects.toThrow('Agent package registration is unavailable')
+    await expect(skills.buildSkillsPrompt({ ...child, selection: defaultCapabilities.skills })).rejects.toThrow('Agent package registration is unavailable')
   })
 
   it.each([false, true])('keeps unused deleted packages out of frozen skill dependencies (ordinary skill %s)', async useGlobal => {
@@ -1027,18 +1077,18 @@ describe('Agent directory packages', () => {
     await text(file, '---\nname: global-guide\ndescription: Global instructions.\n---\nUse global instructions.\n')
     await text(script, 'print(1)')
     const selection = { mode: 'custom' as const, project: false, entries: [
-      ...(useGlobal ? [{ id: 'user:global-guide', shortcut: false, model: true }] : []),
-      { id: 'subagent:reporter:skill:local-guide', shortcut: false, model: false },
+      ...(useGlobal ? [{ id: (await skills.listSkillSnapshot()).skills.find(item => item.name === 'global-guide')!.id, shortcut: false, model: true }] : []),
+      { id: agentResource('reporter', 'skill'), shortcut: false, model: false },
       { id: 'subagent:reporter-other:skill:local-guide', shortcut: false, model: true },
       { id: 'subagent:skill:guide', shortcut: true, model: true }
     ] }
-    const scope = { agent: { kind: 'subagent' as const, id: 'reporter' }, selection, skillDirectories: [] }
+    const scope = { agent: { kind: 'subagent' as const, id: agentKey('reporter') }, selection, skillDirectories: [] }
     const before = await skills.buildSkillsPrompt(scope)
     expect(before.includes(file)).toBe(useGlobal)
     await packages.writeSubagentPackages((await packages.readSubagentPackages(root)).filter(agent => agent.id !== 'reporter'), undefined, { id: 'user', path: join(root, 'subagents') })
     await expect(skills.buildSkillsPrompt(scope)).resolves.toBe(before)
     const disabled = { ...scope, selection: { ...selection, mode: 'off' as const,
-      entries: [{ id: 'subagent:reporter:skill:local-guide', shortcut: false, model: true }] } }
+      entries: [{ id: agentResource('reporter', 'skill'), shortcut: false, model: true }] } }
     expect(await skills.buildSkillsPrompt(disabled)).toBe('')
   })
 
@@ -1060,7 +1110,7 @@ describe('Agent directory packages', () => {
   it('blocks replacing or deleting a package while its tool directory is in use', async () => {
     const directory = await addAgent('reporter')
     await addResources(directory)
-    const [tool] = await tools.listSubagentTools(['reporter'])
+    const [tool] = await tools.listSubagentTools([agentKey('reporter')])
     await tools.withToolPackageDirectory(tool.definition!, async pinned => {
       expect(pinned).toBe(join(directory, 'tools/query'))
       const agents = await packages.readSubagentPackages(root)
@@ -1119,21 +1169,22 @@ describe('Agent directory packages', () => {
   it('imports the whole folder, copies linked files and rejects collisions, and never imports its destination', async () => {
     const source = join(root, 'incoming')
     await packages.writeSubagentDefinition(source, { ...agentDefinition('imported'), capabilities: serializeCapabilities({ ...defaultCapabilities,
-      skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } }, customTools: { ...defaultCapabilities.customTools, package: { query_local: false } } }) })
+      skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } }, customTools: { ...defaultCapabilities.customTools, package: { query: false } } }) })
     await addResources(source)
     await packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })
     const directory = (await packages.findSubagentPackage('imported')).directory!
     expect(await readFile(join(directory, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     expect(parseCapabilities((await packages.findSubagentPackage('imported')).capabilities)).toMatchObject({
-      skills: { package: { 'local-guide': false } }, customTools: { package: { query_local: false } } })
-    expect((await tools.listSubagentTools(['imported']))[0].enabled).toBe(false)
-    expect((await skills.listSubagentSkills(['imported'])).skills[0].modelAvailable).toBe(false)
+      skills: { package: { [agentResource('imported', 'skill').split(':').at(-1)!]: false } }, customTools: { package: { [agentResource('imported', 'tool').split(':').at(-1)!]: false } } })
+    expect((await tools.listSubagentTools([agentKey('imported')]))[0].enabled).toBe(false)
+    expect((await skills.listSubagentSkills([agentKey('imported')])).skills[0].modelAvailable).toBe(false)
     await expect(packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('already exists')
     const imported = await packages.findSubagentPackage('imported')
     await packages.writeSubagentDefinition(source, { ...imported, id: 'copied', name: 'copied' })
     await packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })
-    expect((await tools.listSubagentTools(['copied']))[0]).toMatchObject({ id: 'subagent:copied:tool:query_local', enabled: false })
-    expect((await skills.listSubagentSkills(['copied'])).skills[0]).toMatchObject({ id: 'subagent:copied:skill:local-guide', modelAvailable: false })
+    await packages.findSubagentPackage('copied')
+    expect((await tools.listSubagentTools([agentKey('copied')]))[0]).toMatchObject({ id: agentResource('copied', 'tool'), enabled: false })
+    expect((await skills.listSubagentSkills([agentKey('copied')])).skills[0]).toMatchObject({ id: agentResource('copied', 'skill'), modelAvailable: false })
     await packages.writeSubagentDefinition(source, agentDefinition('linked'))
     await symlink('PROMPT.md', join(source, 'alias'))
     await rename(join(source, 'PROMPT.md'), join(source, 'source-prompt.md'))
@@ -1234,10 +1285,11 @@ describe('external Agent directories', () => {
   it('preserves existing bundled-example references as unavailable instead of exposing editable package files', async () => {
     const source = resolve('data/examples/subagents')
     const path = join(root, 'config/subagents.json')
-    const saved = JSON.stringify({ ...await packages.readSubagentSettings(),
-      external_directories: [{ id: 'bundled-examples', name: 'Examples', path: source }] })
+    await packages.readSubagentPackages(root)
+    const saved = JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')),
+      external_directories: [{ id: '111111111111', name: 'Examples', path: source }] })
     await writeFile(path, saved)
-    const external = (await packages.listSubagentRoots()).find(item => item.id === 'bundled-examples')!
+    const external = (await packages.listSubagentRoots()).find(item => item.id === '111111111111')!
     expect(external).toMatchObject({ available: false, agentIds: [] })
     expect(external.errors[0].message).toContain('overlaps')
     expect((await packages.readSubagentPackages(root)).map(agent => agent.id)).toEqual(['general-purpose'])
@@ -1268,7 +1320,9 @@ describe('external Agent directories', () => {
   }
 
   it('defaults absent external roots to empty without changing existing settings', async () => {
-    const value = { version: 1, disabled: ['general-purpose'] }
+    await packages.readSubagentPackages(root)
+    const value = { ...JSON.parse(await readFile(join(root, 'config/subagents.json'), 'utf8')), disabled: [agentKey('general-purpose')] }
+    delete value.external_directories
     await writeFile(join(root, 'config/subagents.json'), JSON.stringify(value))
     expect((await packages.readSubagentSettings()).external_directories).toEqual([])
     expect((await packages.findSubagentPackage('general-purpose')).enabled).toBe(false)
@@ -1280,8 +1334,8 @@ describe('external Agent directories', () => {
     expect(entry).toMatchObject({ kind: 'external', available: true, agentIds: ['reporter'], errors: [] })
     const agent = await packages.findSubagentPackage('reporter')
     expect(agent.directory).toBe(directory)
-    expect((await tools.listSubagentTools(['reporter']))[0].directory).toBe(join(directory, 'tools/query'))
-    expect((await skills.listSubagentSkills(['reporter'])).skills[0].dirPath).toBe(join(directory, 'skills/local-guide'))
+    expect((await tools.listSubagentTools([agentKey('reporter')]))[0].directory).toBe(join(directory, 'tools/query'))
+    expect((await skills.listSubagentSkills([agentKey('reporter')])).skills[0].dirPath).toBe(join(directory, 'skills/local-guide'))
     const before = await packages.readSubagentPackages(root)
     await packages.writeSubagentPackages(before.map(item => item.id === 'reporter' ? { ...item, system_prompt: 'Updated external prompt', enabled: false } : item), before, { id: 'user', path: join(root, 'subagents') })
     expect(await readFile(join(directory, 'PROMPT.md'), 'utf8')).toBe('Updated external prompt\n')

@@ -4,7 +4,7 @@ import { contentServices } from './contentServices'
 import type { HelpDocumentId } from '@shared/helpDocuments'
 import type { ProjectOperationResult } from '@shared/projectOperation'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentRuntimeEvent, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadCleanupResult, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
+import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentRuntimeEvent, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
 import type { AppAvatarImage, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSaveRequest, AvatarCropSource, AvatarCropSourceReadResult, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
 import { subscribeAgentRuntimeEvents } from './agentEventSubscription'
 import type { FilesPanelContext, PanelRequest, PanelState } from '@shared/panels'
@@ -106,8 +106,7 @@ const api: GaleApi = {
         ipcRenderer.invoke('agent:threads:update', threadId, input),
       setAccessMode: (threadId: string, accessMode: AgentAccessMode): Promise<AgentThread> =>
         ipcRenderer.invoke('agent:threads:setAccessMode', threadId, accessMode),
-      delete: (threadId: string): Promise<void> => ipcRenderer.invoke('agent:threads:delete', threadId),
-      cleanup: (): Promise<AgentThreadCleanupResult> => ipcRenderer.invoke('agent:threads:cleanup')
+      delete: (threadId: string): Promise<void> => ipcRenderer.invoke('agent:threads:delete', threadId)
     },
     queuedInputs: {
       list: (): Promise<AgentQueuedInput[]> => ipcRenderer.invoke('agent:queuedInputs:list'),
@@ -121,7 +120,6 @@ const api: GaleApi = {
         ipcRenderer.invoke('agent:queuedInputs:retry', threadId, queuedInputId)
     },
     maintenance: {
-      compactDatabase: (): Promise<void> => ipcRenderer.invoke('agent:database:compact'),
       getStorageUsage: (): Promise<AgentStorageUsageSnapshot> => ipcRenderer.invoke('agent:storage:getUsage')
     },
     runs: {
@@ -212,7 +210,7 @@ const api: GaleApi = {
     addProviderModels: (models: ProviderModelConfigSave[]): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:addProviderModels', models),
     deleteProviderModel: (providerId: string, modelConfigId: string): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:deleteProviderModel', providerId, modelConfigId),
     moveProviderModel: (providerId: string, modelConfigId: string, direction: -1 | 1): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:moveProviderModel', providerId, modelConfigId, direction),
-    saveCustomTool: (tool: import('@shared/customTools').CustomToolSave): Promise<void> => ipcRenderer.invoke('config:saveCustomTool', tool),
+    saveCustomTool: (tool: import('@shared/customTools').CustomToolSave): Promise<string> => ipcRenderer.invoke('config:saveCustomTool', tool),
     deleteCustomTool: (id: string, expected: Pick<import('@shared/toolPackages').ToolPackage, 'directory' | 'definition'> & { rootPath: string }): Promise<void> => ipcRenderer.invoke('config:deleteCustomTool', id, expected),
     moveCustomTool: (id: string, direction: -1 | 1): Promise<void> => ipcRenderer.invoke('config:moveCustomTool', id, direction),
     listSubagentRoots: () => ipcRenderer.invoke('subagents:roots'),

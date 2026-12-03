@@ -27,7 +27,7 @@ afterAll(() => { nativeFs.rename = nativeRename })
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, `${JSON.stringify({ version: 0, ...value as object }, null, 2)}\n`, 'utf8')
+  await writeFile(path, `${JSON.stringify({ version: /(?:skills|tools)\.json$/.test(path) ? 1 : 0, ...value as object }, null, 2)}\n`, 'utf8')
 }
 
 async function loadRawConfig() {

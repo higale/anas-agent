@@ -32,6 +32,29 @@ async function fixture() {
 }
 
 describe('field-level recovery', () => {
+  it('preserves valid tree siblings and the owning key when isolating a damaged child', () => {
+    const raw = { version: 1, availability: {}, sources: [{ key: '111111111111', kind: 'user', name: 'User', path: 'skills', entries: [
+      { key: '222222222222', relative_path: 'guide' }, { key: '222222222222', relative_path: 'copy' }, { key: '333333333333', relative_path: '../outside' }
+    ] }] }
+    const original = structuredClone(raw)
+    const repaired = repairDocument('skills.json', raw)
+    expect(repaired.value).toMatchObject({ sources: [{ key: '111111111111', entries: [original.sources[0].entries[0]] }] })
+    expect(repaired.fields.length).toBeGreaterThan(0)
+    expect(raw).toEqual(original)
+    expect(repairDocument('skills.json', repaired.value).fields).toEqual([])
+  })
+
+  it('repairs only malformed or duplicate MCP registration keys while retaining definitions', () => {
+    const servers = ['first', 'copy', 'broken'].map((id, index) => ({ id, name: id, enabled: true, type: 'stdio', command: 'node', args: [], env: {},
+      key: index === 2 ? 'invalid' : '111111111111' }))
+    const repaired = repairDocument('mcp_servers.json', { version: 0, mcp_servers: servers })
+    const result = repaired.value.mcp_servers as typeof servers
+    expect(result[0]).toEqual(servers[0])
+    expect(new Set(result.map(server => server.key)).size).toBe(3)
+    expect(result.map(({ key: _key, ...server }) => server)).toEqual(servers.map(({ key: _key, ...server }) => server))
+    for (const server of result) expect(server.key).toMatch(/^[a-f0-9]{12}$/)
+    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
+  })
   it('exposes damaged subagent transactions and preserves their files before clearing the startup blocker', async () => {
     const { root, data } = await fixture()
     const stage = join(data, 'subagents', '.transaction')
@@ -47,7 +70,7 @@ describe('field-level recovery', () => {
     expect(result.readyToRestart).toBe(true)
     expect(await readFile(join(result.preservationPath!, 'data/subagents/.transaction/previous/retained.txt'), 'utf8')).toBe('retained Agent files')
     expect(await readFile(join(result.preservationPath!, 'data/subagents/.transaction/transaction.json'), 'utf8')).toBe('{damaged')
-    expect(await readFile(join(data, 'config', 'subagents.json'), 'utf8')).toBe(config)
+    expect(JSON.parse(await readFile(join(data, 'config', 'subagents.json'), 'utf8'))).toMatchObject({ ...JSON.parse(config), packages: expect.arrayContaining([expect.objectContaining({ relative_path: 'general-purpose' })]) })
     expect((await inspectRecoveryRepair(data)).files.find(file => file.name === 'subagents/.transaction')?.repairableFields).toEqual([])
     const { readSubagentPackages } = await import('./subagentPackages')
     expect((await readSubagentPackages(data)).map(agent => agent.id)).toEqual(['general-purpose'])
@@ -76,7 +99,7 @@ describe('field-level recovery', () => {
     expect(repairDocument('experts.json', repaired.value).fields).toEqual([])
   })
   it.each(['subagents.json', 'experts.json', 'skills.json', 'tools.json'] as const)('does not require repair or rewrite for ignored old references in %s', file => {
-    const value = { ...(file === 'tools.json' ? tools : {}), version: file === 'subagents.json' ? 1 : 0, order: ['con', 'reader'], disabled: ['con', 'reader'], availability: {},
+    const value = { ...(file === 'tools.json' ? tools : {}), version: file === 'experts.json' ? 0 : 1, packages: [], sources: [], order: ['con', 'reader'], disabled: ['con', 'reader'], availability: {},
       external_directories: [{ id: 'x'.repeat(65), name: 'Old source', path: '/unused' }] }
     const result = repairDocument(file, value)
     expect(result.fields).toEqual([])

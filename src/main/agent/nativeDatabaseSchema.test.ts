@@ -80,7 +80,7 @@ describe('native conversation database creation', () => {
       await current.owner.enter('input', identity)
       const child = current.owner.createSubagentCall({ id: 'child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'first',
         childThreadId: 'child-thread', childRunId: 'child-run', description: 'Child input', childThread: {},
-        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
       validateNativeExecutionStorage(database)
       current = reopen()
       expect(current.owner.reconcileSubagent(child.id, 'thread')).toBeUndefined()

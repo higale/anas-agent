@@ -4,8 +4,10 @@ import { parseMcpToolCatalog, parseMcpDisabledTools, type McpToolCatalog } from 
 import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType } from '@shared/types'
 import { asRecord, type RawMcpServer } from './rawAppConfig'
+import { requireResourceKey } from '@shared/resourceTree'
 
 export interface McpServerConfig {
+  key?: string
   toolCatalog?: McpToolCatalog
   disabledTools?: string[]
   index: number
@@ -64,7 +66,8 @@ export function normalizeMcpServer(raw: unknown, index: number): McpServerConfig
   const id = normalizeMcpServerId(server.id)
   return {
     toolCatalog: parseMcpToolCatalog(server.tool_catalog),
-    disabledTools: parseMcpDisabledTools(server.disabled_tools),
+    ...(server.key === undefined ? {} : { key: requireResourceKey(server.key) }),
+    disabledTools: parseMcpDisabledTools(server.disabled_tools).map(name => `mcp__${id}__${name}`),
     index,
     name: server.name?.trim() || id,
     enabled: server.enabled ?? false,
@@ -85,6 +88,7 @@ export function mcpServerConfigDetail(raw: unknown, index: number): McpServerCon
   const server = normalizeMcpServer(raw, index)
   return {
     index: server.index,
+    ...(server.key === undefined ? {} : { key: server.key }),
     name: server.name,
     enabled: server.enabled,
     type: server.type,

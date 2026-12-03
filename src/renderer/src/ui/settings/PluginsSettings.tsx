@@ -142,11 +142,11 @@ function PluginBackendStatus({ plugin, busy, onRefresh }: {
   </div>
 }
 
-export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailability, revealPluginId, onPluginRevealed, onRefresh, className = 'settings-workbench ui-workbench ui-grid-sidebar' }: {
+export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailability, revealPluginKey, onPluginRevealed, onRefresh, className = 'settings-workbench ui-workbench ui-grid-sidebar' }: {
   plugins: PluginSummary[]; error?: string; onRefresh(): Promise<void>; className?: string
   skills?: SkillSnapshot
   onUpdateSkillAvailability(skillIds: string | string[], update: SkillAvailabilityUpdate): void | Promise<void>
-  revealPluginId?: string
+  revealPluginKey?: string
   onPluginRevealed?(): void
 }) {
   const { t, i18n } = useTranslation()
@@ -157,11 +157,12 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
   const [replacing, setReplacing] = useState<PluginInstallPreview>()
   const [section, setSection] = useState({ id: '', tab: 'overview' })
   useEffect(() => {
-    if (!revealPluginId || !plugins.some(plugin => plugin.id === revealPluginId)) return
-    setSelectedId(revealPluginId)
-    setSection({ id: revealPluginId, tab: 'overview' })
+    const plugin = revealPluginKey && plugins.find(plugin => plugin.key === revealPluginKey)
+    if (!plugin) return
+    setSelectedId(plugin.id)
+    setSection({ id: plugin.id, tab: 'overview' })
     onPluginRevealed?.()
-  }, [revealPluginId, plugins, onPluginRevealed])
+  }, [revealPluginKey, plugins, onPluginRevealed])
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
   const installing = useRef(false)

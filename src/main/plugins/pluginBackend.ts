@@ -39,16 +39,20 @@ export class PluginBackends {
   private automaticSuspended = false
   private automaticStopped = new Set<string>()
   private automaticResumed = new Set<string>()
-  private backupSuspended = false
+  private dataOperationSuspended = false
   private shutdownRevision = 0
   private stopRevisions = new Map<string, number>()
   canStartAutomatically(id: string): boolean {
-    return !this.backupSuspended && !this.automaticStopped.has(id) && (!this.automaticSuspended || this.automaticResumed.has(id))
+    return !this.dataOperationSuspended && !this.automaticStopped.has(id) && (!this.automaticSuspended || this.automaticResumed.has(id))
   }
   resumeAutomatic(id: string): void { this.automaticStopped.delete(id); this.automaticResumed.add(id) }
   private instances = new Map<string, BackendInstance>()
   private statuses = new Map<string, Pick<PluginSummary, 'backendStatus' | 'backendError'>>()
   private sequence = 0
+  hasLiveWork(): boolean {
+    return [...this.instances].some(([id, instance]) => instance.stopping || instance.pending.size > 0
+      || this.statuses.get(id)?.backendStatus === 'starting')
+  }
   constructor(private store: PluginStore, private changed: () => void, private timeoutMs = 30_000, private stopGraceMs = 3_000,
     private readViews?: (id: string) => PluginBackendCallContext['views'], private viewAction?: PluginViewAction) {}
 
@@ -307,22 +311,22 @@ export class PluginBackends {
     if (failures.length) throw new AggregateError(failures, 'Could not cleanly stop all plugin backends.')
   }
 
-  /** Begin inside the data snapshot; restore only after releasing its lock. */
-  pauseForBackup(): { stopped: Promise<void>; restore(): Promise<void> } {
-    if (this.backupSuspended) throw new Error('Plugin backends are already paused for backup.')
-    this.backupSuspended = true
+  /** Admission is closed by the caller; restore after reopening it and releasing the snapshot. */
+  pauseForDataOperation(): { stopped: Promise<void>; restore(): Promise<void> } {
+    if (this.dataOperationSuspended) throw new Error('Plugin backends are already paused for data maintenance.')
+    this.dataOperationSuspended = true
     const shutdownRevision = this.shutdownRevision
     const instances = [...this.instances]
     const running = instances.filter(([, instance]) => !instance.stopping)
       .map(([id]) => ({ id, stopRevision: this.stopRevisions.get(id) ?? 0 }))
     const stopped = Promise.allSettled(instances.map(([id]) => this.stopInstance(id))).then(results => {
       const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
-      if (failures.length) throw new AggregateError(failures, 'Could not cleanly stop plugin backends for backup.')
+      if (failures.length) throw new AggregateError(failures, 'Could not cleanly stop plugin backends for data maintenance.')
     })
     return {
       stopped,
       restore: async () => {
-        this.backupSuspended = false
+        this.dataOperationSuspended = false
         const results = await Promise.allSettled(running.map(async ({ id, stopRevision }) => {
           // A later explicit stop or application shutdown takes precedence over backup recovery.
           const unchanged = () => shutdownRevision === this.shutdownRevision
@@ -345,7 +349,7 @@ export class PluginBackends {
         }))
         this.changed()
         const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
-        if (failures.length) throw new AggregateError(failures, 'Backup finished, but some plugin backends could not be restarted.')
+        if (failures.length) throw new AggregateError(failures, 'Data operation finished, but some plugin backends could not be restarted.')
       }
     }
   }

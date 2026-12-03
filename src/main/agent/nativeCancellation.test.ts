@@ -102,7 +102,7 @@ describe('native durable cancellation', () => {
       await h.owner.enter('input', h.identity)
       const child = h.owner.createSubagentCall({ id: 'child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'run',
         childThreadId: 'child-thread', childRunId: 'child-run', childThread: {}, description: 'Child task',
-        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+        config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
       const identity = { threadId: child.childThreadId, runId: child.childRunId }
       h.owner.requestCancellation(identity); h.owner.completeCancellation(identity); h.reopen()
       expect(h.owner.reconcileSubagent('child', 'thread')).toMatchObject({ call: { status: 'cancelled' } })

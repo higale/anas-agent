@@ -38,6 +38,9 @@ export function normalizeSubagent(raw: RawSubagentConfig, index: number): Subage
   const normalizedPreset = preset(raw.preset, `${path}.preset`)
   return {
     index,
+    ...(raw.key === undefined ? {} : { key: raw.key }),
+    ...(raw.packageSkillSource ? { packageSkillSource: raw.packageSkillSource } : {}),
+    ...(raw.packageToolSource ? { packageToolSource: raw.packageToolSource } : {}),
     id: requireResourceId(raw.id),
     ...(raw.directory ? { directory: raw.directory } : {}),
     name: requireResourceName(raw.name),
@@ -71,6 +74,9 @@ export function rawSubagentFromSave(
   }
   return {
     id: requireResourceId(subagent.id),
+    ...(existing?.key === undefined ? {} : { key: existing.key }),
+    ...(existing?.packageSkillSource ? { packageSkillSource: existing.packageSkillSource } : {}),
+    ...(existing?.packageToolSource ? { packageToolSource: existing.packageToolSource } : {}),
     ...(existing?.directory ? { directory: existing.directory } : {}),
     ...(existingPreset ? { preset: existingPreset } : {}),
     name,

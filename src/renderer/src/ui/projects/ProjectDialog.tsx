@@ -1,4 +1,4 @@
-import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
+import { acceptDirectoryDiscovery, mergeResourceDirectories, updateResourceDirectory, type ResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
 import { ExpertSelectionEditor } from '../ExpertSelectionEditor'
 import { expertSelection } from '@shared/expert'
 import * as Tabs from '@radix-ui/react-tabs'
@@ -20,7 +20,7 @@ import { findProviderModelConfig } from '@shared/modelConfig'
 import { unwrapProjectResult } from '@shared/projectOperation'
 import { getAvailableProjectName } from '@shared/projectName'
 import { projectErrorDescription } from './projectErrorDescription'
-import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections, renameCapabilityDirectory } from '@shared/agentCapabilities'
+import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections } from '@shared/agentCapabilities'
 import type { SkillSnapshot, McpToolStatus, RuntimeToolStatus } from '@shared/types'
 import { CapabilityEditor } from '../CapabilityEditor'
 import { notice } from '../notice'
@@ -94,7 +94,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
       ...(modelConfigId ? { modelConfigId, modelParameterPresetId } : {})
     }
     return { ...preferences, expert, sourceFolders, skillDirectories, toolDirectories,
-        capabilities: config ? removeEmptyMissingMcpSelections(capabilities, new Set(config.mcpServers.map((server) => server.id))) : capabilities,
+        capabilities: config ? removeEmptyMissingMcpSelections(capabilities, new Set(config.mcpServers.map((server) => server.key!))) : capabilities,
         prompt, codingMode, ...(accessMode !== 'smart_approval' ? { accessMode } : {}), ...(compressionPrompt.trim() ? { compressionPrompt } : {}) }
   }, [expert, accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconEmoji, modelConfigId,
     modelParameterPresetId, name, prompt, sourceFolders, skillDirectories, toolDirectories])
@@ -184,6 +184,8 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     reason => notice.error(t('custom_tools.update_failed'), { description: String(reason) }))
   const skills = skillCatalog.value, projectTools = toolCatalog.value
   const catalogPending = Boolean((skills && skillCatalog.stale) || (projectTools && toolCatalog.stale))
+  useEffect(() => { if (skills && !skillCatalog.stale) setSkillDirectories(current => acceptDirectoryDiscovery(current, skills.roots)) }, [skills, skillCatalog.stale])
+  useEffect(() => { if (projectTools && !toolCatalog.stale) setToolDirectories(current => acceptDirectoryDiscovery(current, projectTools.roots)) }, [projectTools, toolCatalog.stale])
 
   function editDirectory(kind: 'skill' | 'tool', path: string, update: ResourceDirectoryUpdate): void {
     const directories = kind === 'skill' ? skillDirectories : toolDirectories
@@ -192,7 +194,6 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     const next = updateResourceDirectory(directories, path, update)
     if (kind === 'skill') setSkillDirectories(next)
     else setToolDirectories(next)
-    setCapabilities(current => renameCapabilityDirectory(current, kind, `project:${before.id}`, `project:${update.id}`))
   }
 
   function appendSourceFolders(folders: string[]): void {

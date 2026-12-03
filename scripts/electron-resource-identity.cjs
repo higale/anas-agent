@@ -133,18 +133,19 @@ async function verifyResourceIdentity(launch) {
     assert.ok(Math.abs(nameBox.y - idBox.y) < 2 && idBox.x > nameBox.x, 'Name and ID inputs must share the second row.')
     const labels = editor.locator('.ui-resource-identity-fields').first().locator('label > span')
     assert.ok((await labels.first().boundingBox()).y < nameBox.y, 'Labels must be above their inputs.')
+    const selectedReferences = {}
     for (const [sectionName, buttonName, path] of [['Skills', 'Add skill directories', skillRoot], ['Custom tools', 'Add tool directories', toolRoot]]) {
       await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, path)
       const section = editor.getByRole('region', { name: sectionName, exact: true })
       await section.getByRole('button', { name: buttonName, exact: true }).click()
       await section.getByRole('button', { name: sectionName, exact: true }).click()
       const directory = section.getByRole('region', { name: path, exact: true })
-      const directoryId = directory.getByRole('textbox', { name: 'ID', exact: true })
-      await expect(directoryId).toHaveValue(/^[a-f0-9]{12}$/)
+      await expect(directory.getByRole('textbox', { name: 'ID', exact: true })).toHaveCount(0)
       const resourceKind = sectionName === 'Skills' ? 'skill' : 'tool'
-      const oldRootId = `expert:reference:${resourceKind}:${await directoryId.inputValue()}`
-      const resourceName = resourceKind === 'skill' ? 'guide' : 'lookup'
-      const oldSelectionId = `${oldRootId}:${resourceName}`
+      const owner = (await snapshot()).experts[0]
+      const source = owner[resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0]
+      const oldSelectionId = `expert:${owner.key}:${resourceKind}:${source.id}:${source.entries[0].key}`
+      selectedReferences[resourceKind] = oldSelectionId
       await section.getByRole('radiogroup', { name: sectionName, exact: true }).getByText('Custom', { exact: true }).click()
       await directory.getByRole('checkbox').first().check()
       await expect.poll(async () => {
@@ -152,25 +153,16 @@ async function verifyResourceIdentity(launch) {
         return resourceKind === 'skill' ? capabilities.skills.entries.some(item => item.id === oldSelectionId && item.model)
           : capabilities.customTools.entries.includes(oldSelectionId)
       }).toBe(true)
-      const directoryNameBox = await directory.getByRole('textbox', { name: 'Name', exact: true }).boundingBox()
-      const directoryIdBox = await directoryId.boundingBox()
-      assert.ok(Math.abs(directoryNameBox.y - directoryIdBox.y) < 2, 'Scoped directory fields should remain side by side in the narrower nested editor.')
-      for (const [field, value] of [['name', `Private ${sectionName}`], ['id', sectionName === 'Skills' ? 'private-skills' : 'private-tools']]) {
-        const stop = await watchScopedDirectory(page, directory)
-        const input = directory.getByRole('textbox', { name: field === 'id' ? 'ID' : 'Name', exact: true })
-        await input.fill(value); await input.press('Tab')
-        await expect.poll(async () => (await snapshot()).experts[0][sectionName === 'Skills' ? 'skillDirectories' : 'toolDirectories'][0][field]).toBe(value)
-        await expect(input).toHaveValue(value)
-        await expect(directory.getByRole('checkbox').first()).toBeVisible()
-        await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
-        await stop()
-      }
-      await expect(section.getByRole('region', { name: oldRootId, exact: true })).toHaveCount(0)
+      const stop = await watchScopedDirectory(page, directory)
+      const input = directory.getByRole('textbox', { name: 'Name', exact: true })
+      await input.fill(`Private ${sectionName}`); await input.press('Tab')
+      await expect.poll(async () => (await snapshot()).experts[0][resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0].name).toBe(`Private ${sectionName}`)
       await expect(directory.getByRole('checkbox').first()).toBeChecked()
-      const saved = (await snapshot()).experts[0].capabilities
-      const selectedIds = resourceKind === 'skill' ? saved.skills.entries.map(item => item.id) : saved.customTools.entries
-      assert.ok(selectedIds.includes(`expert:reference:${resourceKind}:private-${resourceKind === 'skill' ? 'skills' : 'tools'}:${resourceName}`))
-      assert.ok(!selectedIds.includes(oldSelectionId))
+      await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
+      await stop()
+      const saved = (await snapshot()).experts[0]
+      assert.equal(saved[resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0].id, source.id)
+      assert.ok((resourceKind === 'skill' ? saved.capabilities.skills.entries.map(item => item.id) : saved.capabilities.customTools.entries).includes(oldSelectionId))
       if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await section.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-retained-${resourceKind}.png` })
     }
     for (const nextId of ['reference-renamed', 'reference']) {
@@ -178,11 +170,15 @@ async function verifyResourceIdentity(launch) {
       await expect.poll(async () => (await snapshot()).experts[0].id).toBe(nextId)
       const saved = (await snapshot()).experts[0]
       assert.equal(basename(saved.directory), nextId)
-      assert.deepEqual(saved.capabilities.skills.entries, [{ id: `expert:${nextId}:skill:private-skills:guide`, model: true, shortcut: false }])
-      assert.deepEqual(saved.capabilities.customTools.entries, [`expert:${nextId}:tool:private-tools:lookup`])
+      assert.equal(saved.key, first.key)
+      assert.deepEqual(saved.capabilities.skills.entries, [{ id: selectedReferences.skill, model: true, shortcut: false }])
+      assert.deepEqual(saved.capabilities.customTools.entries, [selectedReferences.tool])
       const manifest = JSON.parse(await readFile(join(saved.directory, 'EXPERT.json'), 'utf8'))
-      assert.deepEqual(manifest.capabilities.skills.entries, saved.capabilities.skills.entries)
-      assert.deepEqual(manifest.capabilities.custom_tools.entries, saved.capabilities.customTools.entries)
+      assert.equal(manifest.key, undefined)
+      assert.ok(!JSON.stringify(manifest).includes(first.key))
+      const host = JSON.parse(await readFile(join(home, 'config/experts.json'), 'utf8')).packages.find(item => item.key === first.key)
+      assert.deepEqual(host.settings.capabilities.skills.entries, saved.capabilities.skills.entries)
+      assert.deepEqual(host.settings.capabilities.custom_tools.entries, saved.capabilities.customTools.entries)
       for (const [sectionName, path] of [['Skills', skillRoot], ['Custom tools', toolRoot]]) {
         const section = editor.getByRole('region', { name: sectionName, exact: true })
         const toggle = section.getByRole('button', { name: sectionName, exact: true })
@@ -195,10 +191,10 @@ async function verifyResourceIdentity(launch) {
       const previous = (await globalThis.gale.config.get()).experts[0]
       await globalThis.gale.experts.save({ ...previous, capabilities: { ...previous.capabilities,
         skills: { ...previous.capabilities.skills, entries: [...previous.capabilities.skills.entries,
-          { id: 'expert:former:skill:gone:guide', model: true, shortcut: false },
-          { id: 'expert:former:skill:gone:notes', model: false, shortcut: false }] },
+          { id: 'expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:111111111111', model: true, shortcut: false },
+          { id: 'expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:222222222222', model: false, shortcut: false }] },
         customTools: { ...previous.capabilities.customTools, entries: [...previous.capabilities.customTools.entries,
-          'expert:former:tool:gone:lookup', 'expert:former:tool:gone:second'] }
+          'expert:aaaaaaaaaaaa:tool:bbbbbbbbbbbb:111111111111', 'expert:aaaaaaaaaaaa:tool:bbbbbbbbbbbb:222222222222'] }
       } }, previous)
     })
     await page.locator('.ui-list-pane-header').getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -206,13 +202,14 @@ async function verifyResourceIdentity(launch) {
       const section = editor.getByRole('region', { name: sectionName, exact: true })
       const toggle = section.getByRole('button', { name: sectionName, exact: true })
       if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-      const missing = section.getByRole('region', { name: `expert:former:${kind}:gone`, exact: true })
+      const missing = section.getByRole('region', { name: kind === 'skill' ? 'Other skills' : 'Other tools', exact: true })
+      assert.ok(!(await missing.textContent()).includes('aaaaaaaaaaaa'))
       await expect(missing.getByRole('checkbox')).toHaveCount(2)
       if (kind === 'skill') {
         for (const selected of [true, false, true]) {
           await missing.getByRole('button', { name: selected ? 'Select all' : 'Deselect all', exact: true }).click()
           await expect.poll(async () => (await snapshot()).experts[0].capabilities.skills.entries
-            .filter(entry => entry.id.startsWith('expert:former:skill:gone:')).every(entry => entry.model === selected && !entry.shortcut)).toBe(true)
+            .filter(entry => entry.id.startsWith('expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:')).every(entry => entry.model === selected && !entry.shortcut)).toBe(true)
           for (const checkbox of await missing.getByRole('checkbox').all()) await expect(checkbox).toBeChecked({ checked: selected })
         }
       }
@@ -222,7 +219,7 @@ async function verifyResourceIdentity(launch) {
       await expect.poll(async () => {
         const capabilities = (await snapshot()).experts[0].capabilities
         return kind === 'skill' ? capabilities.skills.entries.map(entry => entry.id) : capabilities.customTools.entries
-      }).toEqual([kind === 'skill' ? 'expert:reference:skill:private-skills:guide' : 'expert:reference:tool:private-tools:lookup'])
+      }).toEqual([selectedReferences[kind]])
     }
     const screenshot = process.env.ANAS_E2E_RESOURCE_SCREENSHOT
     if (screenshot) await page.screenshot({ path: screenshot })
@@ -249,11 +246,11 @@ async function verifyResourceIdentity(launch) {
       const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
       await writeFile(manifestPath, JSON.stringify({ ...manifest, id: publicId, name: publicId }))
     }
-    for (const [kind, path, displayName, publicId] of [
-      ['skills', skillRoot, 'Skill library', 'library-skills'],
-      ['tools', toolRoot, 'Tool library', 'library-tools'],
-      ['subagents', subagentRoot, 'Agent library', 'library-agents'],
-      ['expert', expertRoot, 'Expert library', 'library-experts']
+    for (const [kind, path, displayName] of [
+      ['skills', skillRoot, 'Skill library'],
+      ['tools', toolRoot, 'Tool library'],
+      ['subagents', subagentRoot, 'Agent library'],
+      ['expert', expertRoot, 'Expert library']
     ]) {
       await page.locator(`[data-settings-tab="${kind}"]`).click()
       await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, path)
@@ -263,7 +260,8 @@ async function verifyResourceIdentity(launch) {
       if (await rootRow.locator('.settings-skill-tree-toggle').getAttribute('aria-expanded') === 'false') await rootRow.locator('.settings-skill-tree-toggle').click()
       const directoryEditor = page.locator('.settings-skill-root-editor')
       const fields = { name: directoryEditor.getByRole('textbox', { name: 'Name', exact: true }), id: directoryEditor.getByRole('textbox', { name: 'ID', exact: true }) }
-      for (const [field, value] of [['name', displayName], ['id', publicId]]) {
+      await expect(fields.id).toHaveCount(0)
+      for (const [field, value] of [['name', displayName]]) {
         const stop = await watchDirectoryEditor(page)
         await fields[field].fill(value); await fields[field].press('Tab')
         await expect.poll(async () => page.evaluate(async ({ kind, path, field }) => {
@@ -280,15 +278,15 @@ async function verifyResourceIdentity(launch) {
     const projectId = await page.evaluate(async ({ skillRoot, toolRoot }) => {
       const api = globalThis.gale, base = (await api.projects.list())[0]
       const reference = (id, path) => ({ id, name: '共享目录', path })
-      const result = await api.projects.create({ ...base, name: 'Resource references', sourceFolders: [], skillDirectories: [reference('selected-skills', skillRoot)], toolDirectories: [reference('selected-tools', toolRoot)] })
+      const result = await api.projects.create({ ...base, name: 'Resource references', sourceFolders: [], skillDirectories: [reference('111111111111', skillRoot)], toolDirectories: [reference('222222222222', toolRoot)] })
       if (result.status !== 'ok') throw new Error(JSON.stringify(result))
       const project = result.value
       const before = await api.tools.get({ projectId: project.id })
       const oldId = before.tools.find(item => item.source === 'project').id
-      const saved = await api.projects.update(project.id, { ...project, toolDirectories: [reference('renamed-tools', toolRoot)], capabilities: { ...project.capabilities, customTools: { mode: 'custom', project: false, entries: [oldId] } } })
+      const saved = await api.projects.update(project.id, { ...project, toolDirectories: [{ ...reference('222222222222', toolRoot), name: 'Renamed tools' }], capabilities: { ...project.capabilities, customTools: { mode: 'custom', project: false, entries: [oldId] } } })
       if (saved.status !== 'ok') throw new Error(JSON.stringify(saved))
       const after = await api.tools.get({ projectId: project.id })
-      if (after.tools.some(item => item.id === oldId)) throw new Error('Old directory selection was retargeted')
+      if (!after.tools.some(item => item.id === oldId)) throw new Error('Directory display rename changed its resource key')
       return project.id
     }, { skillRoot, toolRoot })
     await page.getByRole('button', { name: 'Back to app', exact: true }).click()
@@ -296,7 +294,7 @@ async function verifyResourceIdentity(launch) {
     await page.locator('.project-thread-group').filter({ hasText: 'Resource references' }).locator('.project-thread-more').click()
     await page.locator('.project-details-action').filter({ hasText: 'Edit' }).click()
     const projectDialog = page.locator('.project-dialog')
-    for (const [sectionName, path, publicId] of [['Skills', skillRoot, 'project-skills'], ['Custom tools', toolRoot, 'project-tools']]) {
+    for (const [sectionName, path] of [['Skills', skillRoot], ['Custom tools', toolRoot]]) {
       const section = projectDialog.getByRole('region', { name: sectionName, exact: true })
       await section.getByRole('button', { name: sectionName, exact: true }).click()
       const directory = section.getByRole('region', { name: path, exact: true })
@@ -304,7 +302,8 @@ async function verifyResourceIdentity(launch) {
         await section.getByRole('radiogroup', { name: sectionName, exact: true }).getByText('Custom', { exact: true }).click()
         await directory.getByRole('checkbox').first().check()
       }
-      for (const [field, value] of [['name', `Project ${sectionName}`], ['id', publicId]]) {
+      await expect(directory.getByRole('textbox', { name: 'ID', exact: true })).toHaveCount(0)
+      for (const [field, value] of [['name', `Project ${sectionName}`]]) {
         const stop = await watchScopedDirectory(page, directory)
         const input = directory.getByRole('textbox', { name: field === 'id' ? 'ID' : 'Name', exact: true })
         await input.fill(value); await input.press('Tab')
@@ -313,29 +312,22 @@ async function verifyResourceIdentity(launch) {
         await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
         await stop()
       }
-      const oldRootId = sectionName === 'Skills' ? 'project:selected-skills' : 'project:selected-tools'
-      const missing = section.getByRole('region', { name: oldRootId, exact: true })
-      if (sectionName === 'Skills') {
-        await expect(missing).toHaveCount(0)
-        await expect(directory.getByRole('checkbox').first()).toBeChecked()
-      } else {
-        await expect(missing.getByRole('checkbox', { name: 'lookup', exact: true })).toBeChecked()
-        await expect(missing.getByRole('checkbox', { name: 'lookup', exact: true })).toHaveAccessibleDescription('Missing references')
-        await expect(directory.getByRole('checkbox').first()).not.toBeChecked()
-      }
+      await expect(directory.getByRole('checkbox').first()).toBeChecked()
+      await expect(section.getByText('Missing references', { exact: true })).toHaveCount(0)
     }
     if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-project.png` })
     await projectDialog.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(projectDialog).toHaveCount(0)
     const editedProject = await page.evaluate(async id => (await globalThis.gale.projects.list()).find(project => project.id === id), projectId)
-    assert.equal(editedProject.skillDirectories[0].id, 'project-skills')
-    assert.equal(editedProject.toolDirectories[0].id, 'project-tools')
-    assert.deepEqual(editedProject.capabilities.skills.entries, [{ id: 'project:project-skills:guide', model: true, shortcut: true }])
-    assert.deepEqual(editedProject.capabilities.customTools.entries, ['project:selected-tools:lookup'], 'Editing one directory must not retarget references to a different, missing directory.')
+    assert.equal(editedProject.skillDirectories[0].id, '111111111111')
+    assert.equal(editedProject.toolDirectories[0].id, '222222222222')
+    assert.deepEqual(editedProject.capabilities.skills.entries, [{ id: `project:111111111111:${editedProject.skillDirectories[0].entries[0].key}`, model: true, shortcut: true }])
+    assert.deepEqual(editedProject.capabilities.customTools.entries, [`project:222222222222:${editedProject.toolDirectories[0].entries[0].key}`])
     assert.deepEqual(errors, [])
     await closeElectronTestApplication(application); application = undefined
     const projectPath = join(home, 'db/projects', projectId, 'project.json')
     const stored = JSON.parse(await readFile(projectPath, 'utf8'))
+    delete stored.project.skill_sources; delete stored.project.tool_sources
     stored.project.skill_directories = [skillRoot]; stored.project.tool_directories = [toolRoot]
     const original = JSON.stringify(stored)
     await writeFile(projectPath, original)
@@ -380,8 +372,7 @@ async function verifyResourceIdentity(launch) {
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
     await writeFile(manifestPath, JSON.stringify({ ...manifest, id: 'delegate-new' }))
     const committedSettings = JSON.parse(prior)
-    committedSettings.order = committedSettings.order.map(id => id === 'delegate' ? 'delegate-new' : id)
-    committedSettings.disabled = committedSettings.disabled.map(id => id === 'delegate' ? 'delegate-new' : id)
+    committedSettings.packages.find(item => item.relative_path === 'delegate').relative_path = 'delegate-new'
     const committed = JSON.stringify(committedSettings)
     await writeFile(settingsFile, committed)
     await writeFile(join(stage, 'transaction.json'), JSON.stringify({ version: 99, directory: 'delegate-new', previous_directory: 'delegate', hadPackage: true, remove: false, before: prior, after: committed }))
@@ -403,7 +394,7 @@ async function verifyResourceIdentity(launch) {
     assert.equal(repairedAgents.some(item => item.id === 'delegate'), false)
     assert.equal(repairedAgents.find(item => item.id === 'delegate-new').name, '协作助手')
     assert.equal(await readFile(join(publishedDirectory, 'retained.txt'), 'utf8'), 'Retain the complete Agent package.')
-    console.log('Resource identity UI, scoped roots, ID rename, old-reference invalidation, nonblocking reads and preserved Agent transaction repair with usable restart and no reactivation of committed old IDs passed.')
+    console.log('Hidden resource keys, scoped roots, public ID rename with preserved selections, nonblocking reads and preserved Agent transaction repair with usable restart and no reactivation of committed old IDs passed.')
   } finally {
     if (application) await closeElectronTestApplication(application)
     await rm(home, { recursive: true, force: true })

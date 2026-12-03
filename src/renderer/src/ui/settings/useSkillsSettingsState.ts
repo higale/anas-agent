@@ -58,19 +58,19 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
       ? { ...skill, configuredAvailability: { ...skill.configuredAvailability, ...edits.draft?.[skill.id] } }
       : { ...skill, ...edits.draft?.[skill.id] })
   } : savedSkills
-  const readSkills = useCallback(async (): Promise<boolean> => {
+  const readSkills = useCallback(async (): Promise<SkillSnapshot | undefined> => {
     await edits.waitForIdle()
     const revision = ++snapshotRevision.current
     try {
       const snapshot = await window.gale.skills.get()
-      if (revision !== snapshotRevision.current) return false
+      if (revision !== snapshotRevision.current) return undefined
       setSavedSkills(snapshot)
-      return true
+      return snapshot
     } catch {
       if (revision === snapshotRevision.current) {
         notice.error(t('chat.failed_load_skill'), { id: 'settings-skill-load' })
       }
-      return false
+      return undefined
     }
   }, [edits.waitForIdle, t])
   const refreshSkills = useCallback(async (): Promise<void> => { await readSkills() }, [readSkills])
@@ -116,9 +116,9 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
       } else {
         notice.success(t('settings.skills_imported', { count: result.names.length }), { id: resultId })
       }
-      void refreshSkills()
+      const snapshot = await readSkills()
       const first = result.names[0]
-      return first ? `${rootId}:${first}` : undefined
+      return first ? snapshot?.skills.find(skill => skill.rootId === rootId && skill.name === first)?.id : undefined
     } catch {
       notice.error(t('settings.failed_import_skill'), { id: noticeId })
     }

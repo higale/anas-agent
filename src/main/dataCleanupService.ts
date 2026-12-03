@@ -6,6 +6,8 @@ import { getCacheDir, getDataDir, getDeveloperHttpTraceDir, getLogDir, getTempDi
 import { clearInputHistory } from './inputHistoryStore'
 import { cleanupUnknownData } from './unknownDataCleanup'
 import { withApplicationDataSnapshot } from './applicationDataSnapshot'
+import { withInactiveApplicationData, type DataOperationLifecycle } from './dataOperationLifecycle'
+import { enqueueDataReplacement } from './dataReplacement'
 import type { DataCleanupRequest, DataCleanupResult, DataCleanupResultItem, DataCleanupTarget } from '@shared/types'
 
 type CleanupAction = () => Promise<{ path?: string }>
@@ -94,7 +96,10 @@ async function cleanupSelectedData(
   request: DataCleanupRequest,
   dependencies: DataCleanupDependencies
 ): Promise<DataCleanupResult> {
-  const items: DataCleanupResultItem[] = []
+  const result: DataCleanupResult = request.agent_unpinned_threads === true || request.memories === true
+    ? await (await import('./agent/agentDataCleanup')).cleanupAgentData(request)
+    : { items: [] }
+  const items: DataCleanupResultItem[] = result.items
   for (const target of selectedTargets(request)) {
     try {
       const result = target === 'unknown_files'
@@ -114,12 +119,15 @@ async function cleanupSelectedData(
       })
     }
   }
-  return { items }
+  return result
 }
 
-export function cleanupData(
+export async function cleanupData(
   request: DataCleanupRequest,
-  dependencies: DataCleanupDependencies = defaultDependencies
+  dependencies: DataCleanupDependencies = defaultDependencies,
+  lifecycle?: DataOperationLifecycle
 ): Promise<DataCleanupResult> {
-  return withApplicationDataSnapshot(() => cleanupSelectedData(request, dependencies))
+  lifecycle?.assertIdle?.()
+  return enqueueDataReplacement(() => withInactiveApplicationData(lifecycle,
+    () => withApplicationDataSnapshot(() => cleanupSelectedData(request, dependencies))))
 }

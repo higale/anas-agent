@@ -5,42 +5,42 @@ import { MissingResourceGroups } from './MissingResourceGroups'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 
-it('keeps same-named directories from different owners separate and clears only the targeted group', async () => {
-  const items = ['expert:first:skill:library:guide', 'expert:second:skill:library:guide', 'expert:first:skill:library:notes'].map(id => ({ id }))
+it('groups missing resources by owner without exposing their registration keys', async () => {
+  const items = ['expert:111111111111:skill:222222222222:333333333333',
+    'expert:444444444444:skill:222222222222:333333333333',
+    'expert:111111111111:skill:222222222222:555555555555'].map(id => ({ id }))
   const changed = vi.fn(), removed = vi.fn()
-  render(<MissingResourceGroups items={items} fallbackLabel="Other skills" isAllSelected={() => true}
+  const { container } = render(<MissingResourceGroups items={items} fallbackLabel="Other skills" isAllSelected={() => true}
     onSelectionChange={changed} onRemove={removed} renderItem={item => <span key={item.id}>{item.name}</span>} />)
-  expect(screen.getAllByText('library · capabilities.missing_references')).toHaveLength(2)
-  const first = within(screen.getByRole('region', { name: 'expert:first:skill:library' }))
-  expect(first.getByText('guide')).toBeVisible()
-  expect(first.getByText('notes')).toBeVisible()
-  expect(within(screen.getByRole('region', { name: 'expert:second:skill:library' })).queryByText('notes')).toBeNull()
+  const groups = screen.getAllByRole('region', { name: 'Other skills' })
+  expect(groups).toHaveLength(2)
+  const first = within(groups[0])
+  expect(first.getAllByText('capabilities.deleted')).toHaveLength(2)
+  expect(within(groups[1]).getAllByText('capabilities.deleted')).toHaveLength(1)
+  for (const item of items) expect(container.innerHTML).not.toContain(item.id)
   await userEvent.click(first.getByRole('button', { name: 'capabilities.clear_group_all' }))
-  expect(changed).toHaveBeenCalledWith([
-    { ...items[0], name: 'guide' }, { ...items[2], name: 'notes' }
-  ], false)
+  const expected = [items[0], items[2]].map(item => ({ ...item, name: 'capabilities.deleted' }))
+  expect(changed).toHaveBeenCalledWith(expected, false)
   await userEvent.click(first.getByRole('button', { name: 'capabilities.remove_missing_group' }))
-  expect(removed).toHaveBeenCalledExactlyOnceWith([{ ...items[0], name: 'guide' }, { ...items[2], name: 'notes' }])
+  expect(removed).toHaveBeenCalledExactlyOnceWith(expected)
 })
 
-it('uses available directory metadata without guessing renamed roots and preserves ungroupable references', () => {
-  render(<MissingResourceGroups items={[{ id: 'library:guide' }, { id: 'old-library:guide' }, { id: 'unscoped' }, { id: 'broken:' }]}
-    roots={[{ id: 'library', name: 'Shared library' }]} fallbackLabel="Other skills" isAllSelected={() => true}
+it('uses retained display metadata and disables removal during loading', () => {
+  render(<MissingResourceGroups items={[{ id: '111111111111:222222222222', name: 'Guide' }, { id: '333333333333:444444444444' }]}
+    roots={[{ id: '111111111111', name: 'Shared library' }]} fallbackLabel="Other skills" isAllSelected={() => true}
     onSelectionChange={vi.fn()} onRemove={vi.fn()} selectionDisabled renderItem={item => <span key={item.id}>{item.name}</span>} />)
-  expect(within(screen.getByRole('region', { name: 'library' })).getByText('Shared library · capabilities.missing_references')).toBeVisible()
-  expect(within(screen.getByRole('region', { name: 'old-library' })).getByText('old-library · capabilities.missing_references')).toBeVisible()
-  const other = within(screen.getByRole('region', { name: 'Other skills' }))
-  expect(other.getByText('unscoped')).toBeVisible()
-  expect(other.getByText('broken:')).toBeVisible()
-  for (const action of screen.getAllByRole('button')) expect(action).toBeDisabled()
+  const known = within(screen.getByRole('region', { name: 'Shared library' }))
+  expect(known.getByText('Guide')).toBeVisible()
+  expect(within(screen.getByRole('region', { name: 'Other skills' })).getByText('capabilities.deleted')).toBeVisible()
+  for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled()
 })
 
-it('only removes confirmed missing entries when directory metadata is incomplete', async () => {
+it('removes only confirmed missing entries when catalog metadata is incomplete', async () => {
   const removed = vi.fn()
-  render(<MissingResourceGroups items={[{ id: 'library:guide', missing: false }, { id: 'library:gone', missing: true }, { id: 'other:guide', missing: false }]}
+  render(<MissingResourceGroups items={[{ id: '111111111111:222222222222', missing: false }, { id: '111111111111:333333333333', missing: true }, { id: '444444444444:222222222222', missing: false }]}
     fallbackLabel="Other skills" isAllSelected={() => false} canRemove={item => item.missing} onRemove={removed}
     renderItem={item => <span key={item.id}>{item.name}</span>} />)
-  expect(within(screen.getByRole('region', { name: 'other' })).queryByRole('button')).toBeNull()
+  expect(within(screen.getAllByRole('region', { name: 'Other skills' })[1]).queryByRole('button')).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: 'capabilities.remove_missing_group' }))
-  expect(removed).toHaveBeenCalledExactlyOnceWith([{ id: 'library:gone', name: 'gone', missing: true }])
+  expect(removed).toHaveBeenCalledExactlyOnceWith([{ id: '111111111111:333333333333', name: 'capabilities.deleted', missing: true }])
 })

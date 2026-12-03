@@ -1,6 +1,5 @@
 import { ResourceIdentityFields } from '../ResourceIdentityFields'
-import { mergeResourceDirectories, updateResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
-import { renameCapabilityDirectory } from '@shared/agentCapabilities'
+import { acceptDirectoryDiscovery, mergeResourceDirectories, updateResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ListTree } from 'lucide-react'
 import { ExpertIcon } from '../ExpertIcon'
@@ -145,10 +144,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
       await edits.waitForIdle()
       if (failed.current) throw new Error(t('expert.save_failed'))
       await window.gale.experts.updateDirectory(root.id, value)
-      // The write is already committed; a later catalog failure must not leave the old ID selected.
       setRoots(current => current.map(item => item.id === root.id ? { ...item, ...value } : item))
-      select({ kind: 'root', id: value.id })
-      setExpanded(current => new Set([...current].map(key => key === `root:${root.id}` ? `root:${value.id}` : key)))
       try {
         const before = catalogKey(configRef.current.experts), request = ++rootsRequest.current
         const [result, directories] = await Promise.all([window.gale.config.get(), window.gale.experts.roots()])
@@ -159,11 +155,19 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   }
   const catalogScope = selected ? JSON.stringify([selected.id, selected.directory]) : ''
   const skillCatalog = useResourceCatalog<SkillSnapshot>(catalogScope, JSON.stringify([selected?.skillDirectories, skillCatalogRevision, skills]),
-    () => window.gale.skills.get({ expertSources: [{ id: selected!.id, directories: selected!.skillDirectories ?? [] }] }))
+    () => window.gale.skills.get({ expertSources: [{ id: selected!.key!, directories: selected!.skillDirectories ?? [] }] }))
   const toolCatalog = useResourceCatalog<ToolSnapshot>(catalogScope, JSON.stringify([selected?.toolDirectories, toolCatalogRevision, config.customTools]),
-    () => window.gale.tools.get({ expertSources: [{ id: selected!.id, directories: selected!.toolDirectories ?? [] }] }))
+    () => window.gale.tools.get({ expertSources: [{ id: selected!.key!, directories: selected!.toolDirectories ?? [] }] }))
   const selectedSkills = skillCatalog.value, selectedTools = toolCatalog.value
   const catalogPending = Boolean((selectedSkills && skillCatalog.stale) || (selectedTools && toolCatalog.stale))
+  useEffect(() => {
+    if (!selected) return
+    const skillDirectories = selected.skillDirectories && !skillCatalog.stale && selectedSkills
+      ? acceptDirectoryDiscovery(selected.skillDirectories, selectedSkills.roots) : selected.skillDirectories
+    const toolDirectories = selected.toolDirectories && !toolCatalog.stale && selectedTools
+      ? acceptDirectoryDiscovery(selected.toolDirectories, selectedTools.roots) : selected.toolDirectories
+    if (skillDirectories !== selected.skillDirectories || toolDirectories !== selected.toolDirectories) update(selected.id, { skillDirectories, toolDirectories })
+  }, [selected, selectedSkills, selectedTools, skillCatalog.stale, toolCatalog.stale, update])
 
   async function updateIdentity(id: string, value: ResourceDirectoryUpdate) {
     if (id === value.id) { update(id, value); return }
@@ -171,13 +175,9 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
       const current = editorBaseline.current?.id === id ? editorBaseline.current.definition : savedRef.current.find(item => item.id === id)
       if (!current) throw new Error(t('expert.save_conflict'))
       const before = definitionKey(configRef.current.experts?.find(item => item.id === id))
-      let capabilities = current.capabilities
-      for (const kind of ['skill', 'tool'] as const) {
-        capabilities = renameCapabilityDirectory(capabilities, kind, `expert:${id}:${kind}`, `expert:${value.id}:${kind}`)
-      }
       let result: Expert
       try {
-        result = await window.gale.experts.save({ ...current, ...value, capabilities }, current)
+        result = await window.gale.experts.save({ ...current, ...value }, current)
         verifyAcknowledgement({ expert: result, previousId: id, before })
       }
       catch (reason) { conflict.current = isExpertSaveConflict(reason); throw reason }
@@ -229,8 +229,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     const before = directories.find(directory => directory.path === path)
     if (!before) return
     const next = updateResourceDirectory(directories, path, value)
-    update(current.id, { [key]: next, capabilities: renameCapabilityDirectory(current.capabilities, kind,
-      `expert:${current.id}:${kind}:${before.id}`, `expert:${current.id}:${kind}:${value.id}`) })
+    update(current.id, { [key]: next })
   }
   function removeSkillDirectory(path: string) {
     const current = entriesRef.current.find(item => item.id === selected?.id)
@@ -334,7 +333,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
             onClick={() => void window.gale.files.showItemInFolder(currentRoot.path)}>{rootLabel(currentRoot)}</button><small>{currentRoot.path}</small></> : <strong>{t('expert.group_all')}</strong>}</div>
         </div>
         {currentRoot?.kind === 'external' && <div className="settings-skill-root-editor">
-          <ResourceIdentityFields key={currentRoot.path} value={currentRoot} disabled={working}
+          <ResourceIdentityFields key={currentRoot.path} value={currentRoot} showId={false} disabled={working}
             onCommit={value => updateDirectory(currentRoot, value)} />
         </div>}
         {currentRoot?.issue && <div role="alert" className="ui-note ui-note-danger">{t(`settings.skill_root_${currentRoot.issue}`)}</div>}

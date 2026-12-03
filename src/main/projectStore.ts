@@ -1,4 +1,6 @@
-import { readResourceDirectories } from '@shared/resourceIdentity'
+import { directoryFromSource, sourceFromDirectory } from '@shared/resourceIdentity'
+import { parseResourceSources, serializeResourceSources } from '@shared/resourceTree'
+import { discoverResourceDirectories, mergeResourceRegistrations } from './resourceSourceDiscovery'
 import { expertSelection } from '@shared/expert'
 import { normalizeIconData } from '@shared/iconImage'
 import { normalizeIconEmoji } from '@shared/iconEmoji'
@@ -44,6 +46,7 @@ interface ProjectDeletionJournal {
 }
 
 let projectMutationTail: Promise<void> = Promise.resolve()
+const projectReadImages = new WeakMap<StoredProjects, Map<string, string | undefined>>()
 const projectInitializations = new Map<string, Promise<void>>()
 const projectIconNames = new Set<string>(PROJECT_ICON_NAMES)
 const projectIconColors = new Set<string>(PROJECT_ICON_COLORS)
@@ -65,9 +68,12 @@ function initialDefaultWorkspaceName(): string {
 
 function applyDefaultWorkspaceName(store: StoredProjects): StoredProjects {
   const name = initialDefaultWorkspaceName()
-  return { ...store, projects: store.projects.map(project => project.id === DEFAULT_WORKSPACE_PROJECT_ID
+  const result = { ...store, projects: store.projects.map(project => project.id === DEFAULT_WORKSPACE_PROJECT_ID
     ? { ...project, name }
     : project) }
+  const image = projectReadImages.get(store)
+  if (image) projectReadImages.set(result, image)
+  return result
 }
 
 function requireProject(value: unknown, index: number): Project {
@@ -95,7 +101,7 @@ function requireProject(value: unknown, index: number): Project {
   }
   const { icon_data, icon_emoji, model_config_id, model_parameter_preset_id, capabilities,
     coding_mode = defaultProjectSettings.codingMode, compression_prompt, access_mode, sort_order, thread_order,
-    skill_directories, tool_directories } = project
+    skill_sources, tool_sources } = project
   if (sort_order !== undefined && (typeof sort_order !== 'number' || !Number.isSafeInteger(sort_order))) {
     throw new Error(`Project ${index + 1} has an invalid sort order.`)
   }
@@ -125,8 +131,8 @@ function requireProject(value: unknown, index: number): Project {
     ...(sort_order !== undefined ? { sortOrder: sort_order } : {}),
     ...(thread_order !== undefined ? { threadOrder: thread_order as string[] } : {}),
     sourceFolders,
-    skillDirectories: parseResourceDirectories(readResourceDirectories(skill_directories)),
-    toolDirectories: parseResourceDirectories(readResourceDirectories(tool_directories)),
+    skillDirectories: parseResourceDirectories(parseResourceSources(skill_sources ?? []).map(directoryFromSource)),
+    toolDirectories: parseResourceDirectories(parseResourceSources(tool_sources ?? []).map(directoryFromSource)),
     accessMode: validateProjectAccessMode(access_mode),
     capabilities: capabilities === undefined ? structuredClone(defaultCapabilities) : normalizeCapabilityChoices(parseCapabilities(capabilities)),
     codingMode: coding_mode,
@@ -153,10 +159,13 @@ export function parseProjectStore(value: unknown): StoredProjects {
 
 export async function readProjectStoreFile(path: string): Promise<StoredProjects> {
   try {
+    const image = new Map<string, string | undefined>()
+    const read = (file: string) => { const content = readFileSync(file, 'utf8'); image.set(file, content); return content }
     const root = dirname(path)
     if (existsSync(root) && !lstatSync(root).isDirectory()) throw new Error('Project storage must be a real directory.')
     if (existsSync(path) && !lstatSync(path).isFile()) throw new Error('Project state must be a regular file.')
-    const state = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { version: 0, storage_layout: 'project-directories', projects: [] }
+    if (!existsSync(path)) image.set(path, undefined)
+    const state = existsSync(path) ? JSON.parse(read(path)) : { version: 0, storage_layout: 'project-directories', projects: [] }
     if (state.version !== 0 || state.storage_layout !== 'project-directories' || !Array.isArray(state.projects)) throw new Error('Invalid project directory state.')
     const states = new Map<string, Record<string, unknown>>()
     for (const entry of state.projects) {
@@ -172,12 +181,14 @@ export async function readProjectStoreFile(path: string): Promise<StoredProjects
       const file = join(root, entry.name, 'project.json')
       if (!existsSync(file)) throw new Error(`Project definition is missing: ${entry.name}`)
       if (!lstatSync(file).isFile()) throw new Error(`Invalid project definition: ${entry.name}`)
-      const document = JSON.parse(readFileSync(file, 'utf8'))
+      const document = JSON.parse(read(file))
       if (document.version !== 0 || document.project?.id !== entry.name) throw new Error(`Project directory identity mismatch: ${entry.name}`)
       projects.push({ ...document.project, pinned: false, collapsed: false, ...states.get(entry.name) })
     }
     if (!projects.length && !existsSync(path)) throw Object.assign(new Error('Project store is not initialized.'), { code: 'ENOENT' })
-    return parseProjectStore({ version: 0, projects })
+    const store = parseProjectStore({ version: 0, projects })
+    projectReadImages.set(store, image)
+    return store
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === 'ENOENT') throw cause
     throw new Error(`Could not read project file: ${path}\n${cause instanceof Error ? cause.message : String(cause)}`, { cause })
@@ -261,7 +272,8 @@ export function serializeProjectStore(store: StoredProjects): { version: 0; proj
       return {
         ...stored,
         ...(expert === undefined ? {} : { expert: expertSelection(expert) }),
-        skill_directories: project.skillDirectories ?? [], tool_directories: project.toolDirectories ?? [],
+        skill_sources: serializeResourceSources((project.skillDirectories ?? []).map(sourceFromDirectory)),
+        tool_sources: serializeResourceSources((project.toolDirectories ?? []).map(sourceFromDirectory)),
         ...(iconData ? { icon_data: iconData } : {}),
         ...(iconEmoji ? { icon_emoji: iconEmoji } : {}),
         ...(sortOrder !== undefined ? { sort_order: sortOrder } : {}),
@@ -336,7 +348,27 @@ async function writeJsonFileAtomic(path: string, value: unknown): Promise<void> 
 }
 
 async function writeStore(store: StoredProjects): Promise<void> {
+  const image = projectReadImages.get(store)
+  if (image) {
+    for (const [path, content] of image) {
+      if ((existsSync(path) ? readFileSync(path, 'utf8') : undefined) !== content) throw new ProjectOperationFailure({ code: 'save_conflict' })
+    }
+    const root = dirname(getProjectStoreFile())
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && isProjectStorageEntry(root, entry, false) && !image.has(join(root, entry.name, 'project.json'))) {
+        throw new ProjectOperationFailure({ code: 'save_conflict' })
+      }
+    }
+  }
   writeDirectoryStore(getProjectStoreFile(), store)
+}
+
+function editableProjectDefinition(project: Project) {
+  const directories = (items: Project['skillDirectories']) => (items ?? []).map(({ id, name, path }) => ({ id, name, path }))
+  return [project.id, project.name, project.icon, project.iconData, project.iconEmoji, project.iconColor,
+    project.modelConfigId, project.modelParameterPresetId, project.sourceFolders, project.accessMode, project.codingMode,
+    project.compressionPrompt, project.prompt, project.capabilities, project.expert,
+    directories(project.skillDirectories), directories(project.toolDirectories)]
 }
 
 function sortProjects(projects: Project[]): Project[] {
@@ -508,6 +540,18 @@ export async function getProject(projectId: string): Promise<Project> {
   return project
 }
 
+/** Discovery commits only saved sources; dialogs retain new source registrations in their draft. */
+export function registerProjectResources(projectId: string, kind: 'skill' | 'tool'): Promise<import('@shared/resourceIdentity').ResourceDirectory[]> {
+  return serializeProjectMutation(async () => {
+    const store = await readStore(), project = store.projects.find(item => item.id === projectId)
+    if (!project) throw new Error('Project was not found.')
+    const field = kind === 'skill' ? 'skillDirectories' : 'toolDirectories'
+    const directories = await discoverResourceDirectories(project[field] ?? [], kind)
+    if (!isDeepStrictEqual(project[field] ?? [], directories)) { project[field] = directories; await writeStore(store) }
+    return directories
+  })
+}
+
 export async function prepareProjectPreview(request: ProjectCreateRequest, projectId = 'project-preview'): Promise<Project> {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Project request is invalid.')
@@ -548,6 +592,8 @@ export async function createProject(request: ProjectCreateRequest): Promise<Proj
       updatedAt: timestamp
     }
     const project: Project = { ...common, sourceFolders: await validateProjectSourceFolders(request.sourceFolders), ...projectCapabilities(request) }
+    project.skillDirectories = await discoverResourceDirectories(project.skillDirectories ?? [], 'skill')
+    project.toolDirectories = await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
     placeAtGroupStart(project, store.projects)
     store.projects = sortProjects([project, ...store.projects])
     await writeStore(store)
@@ -565,6 +611,9 @@ export async function updateProject(projectId: string, request: ProjectUpdateReq
     const store = await readStore()
     const current = store.projects.find((project) => project.id === projectId)
     if (!current) throw new ProjectOperationFailure({ code: 'not_found' }, 'Project was not found.')
+    if (request.expected && !isDeepStrictEqual(editableProjectDefinition(request.expected), editableProjectDefinition(current))) {
+      throw new ProjectOperationFailure({ code: 'save_conflict' })
+    }
     const name = await resolveProjectName(request.name, store.projects, projectId)
     if (projectId === DEFAULT_WORKSPACE_PROJECT_ID && name !== current.name) {
       throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'The default project name cannot be changed.')
@@ -592,6 +641,14 @@ export async function updateProject(projectId: string, request: ProjectUpdateReq
       ...projectCapabilities(request),
       updatedAt
     }
+    const skills = mergeResourceRegistrations(current.skillDirectories ?? [], project.skillDirectories ?? [], id => `project:${id}`)
+    const tools = mergeResourceRegistrations(current.toolDirectories ?? [], project.toolDirectories ?? [], id => `project:${id}`)
+    project.skillDirectories = skills.directories
+    project.toolDirectories = tools.directories
+    project.capabilities.skills.entries = project.capabilities.skills.entries.map(entry => ({ ...entry, id: skills.reference(entry.id) }))
+    project.capabilities.customTools.entries = project.capabilities.customTools.entries.map(tools.reference)
+    project.skillDirectories = await discoverResourceDirectories(project.skillDirectories ?? [], 'skill')
+    project.toolDirectories = await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
     store.projects = sortProjects(store.projects.map((item) => item.id === projectId ? project : item))
     await writeStore(store)
     return project
@@ -721,7 +778,12 @@ export async function deleteProjectWithThreads<T>(
     } catch (reason) {
       // A partially published directory write retains both journals for recovery.
       if (existsSync(directoryJournal(storePath))) throw reason
-      if (storeCommitted) await writeStore(store)
+      if (storeCommitted) {
+        const committed = await readStore()
+        if (!isDeepStrictEqual(serializeProjectStore(committed), journal.next)) throw new ProjectOperationFailure({ code: 'save_conflict' })
+        committed.projects = store.projects
+        await writeStore(committed)
+      }
       await Promise.all([
         rm(projectDeletionJournalPath(), { force: true }),
         rm(projectDeletionStagePath(), { force: true })

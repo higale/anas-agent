@@ -1,3 +1,4 @@
+import { fixtureKey } from '../../../../test/resourceFixtures'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +33,7 @@ function project(id: string): Project {
     capabilities: structuredClone(defaultCapabilities), pinned: false, collapsed: false, createdAt: '', updatedAt: '' }
 }
 const first = project('first'), second = project('second')
-const directory = (id: string): ResourceDirectory => ({ id, name: id, path: `/${id}/library` })
+const directory = (id: string): ResourceDirectory => ({ id: fixtureKey(id), name: id, path: `/${id}/library` })
 const chooseSkillDirectories = vi.fn<() => Promise<ProjectOperationResult<ResourceDirectory[]>>>()
 const chooseToolDirectories = vi.fn<() => Promise<ProjectOperationResult<ResourceDirectory[]>>>()
 const chooseSourceFolders = vi.fn<() => Promise<ProjectOperationResult<string[]>>>()

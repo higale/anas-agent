@@ -257,7 +257,7 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const { t } = useTranslation()
   const [skillToReveal, setSkillToReveal] = useState<string>()
-  const [pluginToReveal, setPluginToReveal] = useState<string>()
+  const [pluginKeyToReveal, setPluginKeyToReveal] = useState<string>()
   const [packageActionsTarget, setPackageActionsTarget] = useState<HTMLDivElement | null>(null)
   const sectionClass = (tab: SettingsTab, extra = ''): string => settingsSectionClass(activeTab, tab, extra)
   const sidebarLabel = t('chat.show_sidebar')
@@ -452,7 +452,7 @@ export function SettingsScreen({
           {activeTab === 'plugins' && <PluginsSettings className={sectionClass('plugins', 'settings-workbench ui-workbench ui-grid-sidebar')}
             plugins={plugins} error={pluginError} onRefresh={async () => { await Promise.all([onRefreshPlugins(), onRefreshSkills()]) }}
             skills={skills} onUpdateSkillAvailability={onUpdateSkillAvailability}
-            revealPluginId={pluginToReveal} onPluginRevealed={() => setPluginToReveal(undefined)} />}
+            revealPluginKey={pluginKeyToReveal} onPluginRevealed={() => setPluginKeyToReveal(undefined)} />}
           {activeTab === 'tools' && (
             <section className={sectionClass('tools', 'settings-workbench ui-workbench ui-grid-sidebar')}>
               <ToolsSettings
@@ -478,7 +478,7 @@ export function SettingsScreen({
               disabled={deletingSkill}
               revealSkillId={skillToReveal}
               onSkillRevealed={() => setSkillToReveal(undefined)}
-              onOpenPluginSettings={id => { setPluginToReveal(id); onSelectTab('plugins') }}
+              onOpenPluginSettings={key => { setPluginKeyToReveal(key); onSelectTab('plugins') }}
               onMoveDirectory={onMoveSkillDirectory}
               onRefresh={onRefreshSkills}
               onUpdateDirectory={onUpdateSkillDirectory}

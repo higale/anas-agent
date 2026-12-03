@@ -152,6 +152,8 @@ function parseContributions(value: unknown, kind: 'skill' | 'prompt', toolIds: S
 }
 
 export interface PluginSummary {
+  key?: string
+  resourceKeys?: Record<'skill' | 'tool' | 'prompt', Record<string, string>>
   id: string
   builtin?: boolean
   manifest?: PluginManifest

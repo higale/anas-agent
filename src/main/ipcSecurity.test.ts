@@ -211,7 +211,6 @@ describe('IPC sender security', () => {
       'files:releaseTemporaryAttachments',
       'files:retainTemporaryAttachment',
       'speech:listVoices',
-      'app:backupData',
       'app:getLanguageResources',
       'app:getRuntimeTools',
       'app:openDataDir',
@@ -229,6 +228,8 @@ describe('IPC sender security', () => {
       'speech:generate',
       'speech:cancel',
       'app:restoreData',
+      'app:backupData',
+      'app:cleanupData',
       'app:selectDataRestoreBackup',
       'app:quit',
       'app:getBuildInfo',
@@ -275,6 +276,8 @@ describe('IPC sender security', () => {
       .sort()
 
     expect(ungated).toEqual([
+      'app:backupData',
+      'app:cleanupData',
       'app:detectSystemEnvironment',
       'app:getBuildInfo',
       'app:getIcon',

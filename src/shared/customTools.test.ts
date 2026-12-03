@@ -1,7 +1,6 @@
-import { selectedTools } from '../test/toolPackageFixture'
 import { describe, expect, it } from 'vitest'
 import { customToolDefaults, getCustomToolCommandFile, parseCustomToolCommand, parseCustomTools, parseToolManifest, serializeCustomTool, serializeToolManifest, validateCustomTool, validateCustomTools } from './customTools'
-import { defaultCapabilities, intersectCapabilities, resolveSkillSelection } from './agentCapabilities'
+import { defaultCapabilities } from './agentCapabilities'
 import { maxCommandTimeoutSeconds } from './commandShell'
 
 const definition = { ...customToolDefaults, id: 'stable-id', name: 'submit_result', description: 'Submit a result.',
@@ -48,10 +47,8 @@ describe('custom tool definitions', () => {
       expect(parseCustomTools([serializeCustomTool(validateCustomTool({ ...definition, timeoutSeconds }))])[0].timeoutSeconds).toBe(timeoutSeconds)
     }
   })
-  it('allows all by default and intersects explicit child and parent selections', () => {
+  it('allows all custom tools by default', () => {
     expect(defaultCapabilities.customTools).toEqual({ mode: 'all', project: true, entries: [] })
-    const resolved = { ...defaultCapabilities, skills: resolveSkillSelection(defaultCapabilities.skills, []) }
-    expect(intersectCapabilities({ ...resolved, customTools: selectedTools(['a', 'b']) }, { ...resolved, customTools: selectedTools(['b', 'c']) }).customTools).toEqual(selectedTools(['b']))
   })
   it('accepts the runtime schema dialect and rejects other declared versions when saving', () => {
     expect(validateCustomTool({ ...definition, inputSchema: { ...definition.inputSchema, $schema: 'https://json-schema.org/draft/2019-09/schema' } })).toBeDefined()

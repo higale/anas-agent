@@ -6,6 +6,8 @@ const mutations = new Set<Promise<unknown>>()
 let snapshotTail: Promise<void> = Promise.resolve()
 let pendingSnapshots = 0
 
+export function hasApplicationDataWork(): boolean { return mutations.size > 0 || pendingSnapshots > 0 }
+
 async function drainScope(scope: DataOperationScope): Promise<void> {
   scope.active = false
   while (scope.children.size > 0) await Promise.allSettled([...scope.children])

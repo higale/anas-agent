@@ -21,7 +21,7 @@ async function verifyCurrentData(launch) {
   try {
     await mkdir(join(root, 'config'), { recursive: true })
     const path = join(root, 'config/tools.json')
-    await writeFile(path, JSON.stringify({ version: 0, order: ['user:read_text_raw'], external_directories: [] }))
+    await writeFile(path, JSON.stringify({ version: 1, order: [], sources: [] }))
     await writeFile(join(root, 'projects.json'), 'abandoned project metadata')
     await writeFile(join(root, 'input_history.json'), 'abandoned input history')
     const ignoredProjectFiles = ['db/projects.json', 'db/conversations/old/conversation.sqlite']
@@ -36,7 +36,7 @@ async function verifyCurrentData(launch) {
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible({ timeout: 20000 })
     const name = await page.evaluate(async () => {
       const initial = await globalThis.gale.tools.get()
-      const tool = initial.tools.find(tool => tool.id === 'user:read_text_raw')
+      const tool = initial.tools.find(tool => tool.source === 'user' && tool.name === 'read_text_raw')
       if (!tool?.definition) throw new Error('Current tool definition is unavailable')
       const source = initial.roots.find(root => root.id === tool.rootId)
       if (!source) throw new Error('Current tool source is unavailable')
@@ -46,12 +46,12 @@ async function verifyCurrentData(launch) {
       return saved.customTools.find(item => item.id === tool.id)?.description
     })
     assert.equal(name, 'Saved without upgrade modules')
-    assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 0)
+    assert.equal(JSON.parse(await readFile(path, 'utf8')).version, 1)
     await assert.rejects(readFile(`${path}.v0.bak`), { code: 'ENOENT' })
     await closeElectronTestApplication(application)
     application = undefined
     for (const file of ['settings', 'models', 'subagents', 'mcp_servers', 'skills', 'tools']) {
-      assert.equal(JSON.parse(await readFile(join(root, `config/${file}.json`), 'utf8')).version, file === 'subagents' ? 1 : 0)
+      assert.equal(JSON.parse(await readFile(join(root, `config/${file}.json`), 'utf8')).version, ['subagents', 'skills', 'tools'].includes(file) ? 1 : 0)
     }
     // Configuration failures must open recovery directly, before normal UI
     // subscriptions can request plugins or skills against closed data.
@@ -95,7 +95,7 @@ async function verifyCurrentData(launch) {
     const projectFile = join(root, 'db/projects', projectCreated.value.id, 'project.json')
     const oldDefinition = JSON.parse(await readFile(projectFile, 'utf8'))
     oldDefinition.project.kind = 'simple_chat'
-    for (const key of ['sourceFolders', 'capabilities', 'coding_mode', 'skill_directories', 'tool_directories']) {
+    for (const key of ['sourceFolders', 'capabilities', 'coding_mode', 'skill_sources', 'tool_sources']) {
       delete oldDefinition.project[key]
     }
     const oldBytes = JSON.stringify(oldDefinition)
@@ -241,7 +241,7 @@ async function verifyCurrentData(launch) {
     assert.ok((await afterReset.evaluate(() => globalThis.gale.projects.list())).some(project => project.name === 'Retained after database reset'))
     await closeElectronTestApplication(application)
     application = undefined
-    for (const invalid of ['{"order":["user:read_text_raw"]}', '{"version":1,"order":["user:read_text_raw"]}']) {
+    for (const invalid of ['{"order":["111111111111:222222222222"]}', '{"version":99,"order":["111111111111:222222222222"]}']) {
       await writeFile(path, invalid)
       const numbered = Object.hasOwn(JSON.parse(invalid), 'version')
       if (numbered) {
@@ -263,14 +263,14 @@ async function verifyCurrentData(launch) {
       {
         await repairButton.click()
         await failed.getByRole('alertdialog').getByRole('button', { name: /^(修复|Repair)$/ }).click()
-        await expect.poll(async () => JSON.parse(await readFile(path, 'utf8')).version).toBe(0)
+        await expect.poll(async () => JSON.parse(await readFile(path, 'utf8')).version).toBe(1)
         await expect(failed.locator('.initial-app-status-error')).toHaveAttribute('aria-busy', 'false')
         const preserved = await failed.evaluate(async () => (await globalThis.gale.recovery.inspect()).lastPreservationPath)
         assert.ok(preserved)
         assert.equal(await readFile(join(preserved, 'data/config/tools.json'), 'utf8'), invalid)
         const repaired = JSON.parse(await readFile(path, 'utf8'))
-        assert.deepEqual(repaired.order, ['user:read_text_raw'])
-        assert.deepEqual(repaired.external_directories, [])
+        assert.deepEqual(repaired.order, ['111111111111:222222222222'])
+        assert.deepEqual(repaired.sources, [])
         if (numbered) {
           const projectsBefore = await readFile(join(root, 'db/projects/state.json'), 'utf8')
           await failed.getByRole('group', { name: 'projects.json', exact: true }).getByRole('button', { name: /^(修复|Repair)$/ }).click()
@@ -405,7 +405,7 @@ async function verifyCurrentData(launch) {
     }
     const skillFailure = await backupPage.evaluate(async () => {
       try {
-        await globalThis.gale.skills.get({ projectId: 'default-workspace', skillDirectories: [{ id: 'invalid', name: 'Invalid', path: 'relative-skill-source' }] })
+        await globalThis.gale.skills.get({ projectId: 'default-workspace', skillDirectories: [{ id: '333333333333', name: 'Invalid', path: 'relative-skill-source' }] })
         return ''
       } catch (error) {
         return error.message

@@ -1,22 +1,21 @@
-import { normalizeResourceDirectory, normalizeResourceDirectories, renameResourceDirectoryEntries, type ResourceDirectory } from '@shared/resourceIdentity'
+import { normalizeResourceDirectory, normalizeResourceDirectories, type ResourceDirectory } from '@shared/resourceIdentity'
 import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
-import { findSubagentPackage } from './subagentPackages'
+import { findSubagentRegistration } from './subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
 import { listPackageFiles, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
-import { writeJsonFileAtomic } from './atomicJson'
 import { assertUserResourceDirectory, validateBundledDirectories } from './bundledDirectories'
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises'
 import { shell } from 'electron'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { isSameOrInsideDirectory, samePath } from './pathContainment'
 import { renameExclusive } from './renameExclusive'
 import { copyPackageContents } from './copyPackageContents'
 import { runtimeLog } from './runtimeLogger'
 import { inspectSkillText } from './skillDefinition'
-import { nextAvailableAgentPackageName, selectWritablePackageRoot, renamePackageDirectory, assertPackageDirectoryAvailable } from './packageDirectory'
+import { nextAvailableAgentPackageName, selectWritablePackageRoot, assertPackageDirectoryAvailable } from './packageDirectory'
 import { pluginRuntime } from './plugins/pluginRuntime'
-import { isPluginSkillId, pluginToolId } from '@shared/pluginTools'
+import { isPluginSkillId, pluginResourceRef } from '@shared/pluginTools'
 import type {
   SkillAvailabilityUpdate,
   SkillFileNode,
@@ -38,12 +37,19 @@ import {
   getSystemSkillsDir,
   skillsConfigFileName
 } from './config/dataDir'
-import { getProject } from './projectStore'
-import { newResourceDirectoryId, parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
+import { getProject, registerProjectResources } from './projectStore'
+import { discoverResourceDirectories } from './resourceSourceDiscovery'
+import { registeredExpertSources } from './expertPackages'
+import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
 import { parseCapabilities, resolveSkillSelection, defaultCapabilities, resolvePluginCapabilities, type SkillSelection } from '@shared/agentCapabilities'
 import { packageResourceEnabled } from '@shared/packageResourceSelection'
 import type { ExpertSkillSource } from '@shared/expert'
 import type { SkillCatalogInput } from '@shared/types'
+import { parseGlobalResourceSources, serializeGlobalResourceSources, type GlobalResourceSource } from '@shared/resourceTree'
+import { newResourceKey, registerResourceEntries, relocateResourceEntry } from './resourceRegistration'
+import { createResourceConfigWriter } from './resourceConfigWriter'
+import { writeJsonFileAtomic } from './atomicJson'
+import { editResourcePackage, removeResourcePackage, publishResourcePackages, recoverResourcePackageEdit } from './resourcePackageEdit'
 
 
 type ExternalSkillDirectory = ResourceDirectory
@@ -54,9 +60,10 @@ interface StoredAvailability {
 }
 
 interface SkillsConfigFile {
-  version: 0
+  version: 1
   external_directories: ExternalSkillDirectory[]
   availability: Record<string, StoredAvailability>
+  sources: GlobalResourceSource[]
 }
 
 interface LoadedSkill {
@@ -82,7 +89,6 @@ const maxPreviewBytes = 1024 * 1024
 const maxSkillDirectoriesPerRoot = 2048
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 let initialization: Promise<void> | undefined
-let configMutationTail: Promise<void> = Promise.resolve()
 let skillPackageMutationTail: Promise<void> = Promise.resolve()
 
 type SkillImportFailureCode = 'already_exists' | 'invalid_directory' | 'invalid_skill'
@@ -135,16 +141,13 @@ function externalPath(path: string): string {
 }
 
 export function normalizeSkillsConfig(value: unknown, stored = false): SkillsConfigFile {
-  requireDataVersion(value, 0, 'Skills configuration')
-  if (!isRecord(value) || !Array.isArray(value.external_directories) || !isRecord(value.availability)) {
+  void stored
+  requireDataVersion(value, 1, 'Skills configuration')
+  if (!isRecord(value) || !isRecord(value.availability)) {
     throw new Error('Skills configuration is invalid.')
   }
-  const directories = normalizeResourceDirectories(value.external_directories, stored)
-  const ids = new Set<string>()
-  for (const directory of directories) {
-    if (ids.has(directory.id)) throw new Error(`Duplicate external Skill directory ID: ${directory.id}`)
-    ids.add(directory.id)
-  }
+  const sources = parseGlobalResourceSources(value.sources)
+  const directories = sources.filter(source => source.kind === 'external').map(source => ({ id: source.key, name: source.name, path: source.path }))
   const availability: Record<string, StoredAvailability> = {}
   for (const [id, raw] of Object.entries(value.availability)) {
     if (!isRecord(raw) || typeof raw.model_available !== 'boolean' || typeof raw.user_available !== 'boolean') {
@@ -152,19 +155,53 @@ export function normalizeSkillsConfig(value: unknown, stored = false): SkillsCon
     }
     availability[id] = { model_available: raw.model_available, user_available: raw.user_available }
   }
-  return { version: 0, external_directories: directories, availability }
+  return { version: 1, external_directories: directories, availability, sources }
+}
+
+function serializeSkillsConfig(config: SkillsConfigFile) {
+  const directories = normalizeResourceDirectories(config.external_directories)
+  const sources = [...config.sources.filter(source => source.kind !== 'external'), ...directories.map(directory => ({
+    key: directory.id, kind: 'external' as const, name: directory.name, path: directory.path,
+    entries: config.sources.find(source => source.key === directory.id)?.entries ?? []
+  }))]
+  return { version: 1, availability: config.availability, sources: serializeGlobalResourceSources(sources) }
 }
 
 async function ensureSkillsConfig(): Promise<void> {
   const target = getConfigFile(skillsConfigFileName)
   if (await pathExists(target)) return
   await mkdir(dirname(target), { recursive: true })
-  await copyFile(getBundledConfigFile(skillsConfigFileName), target)
+  const config = normalizeSkillsConfig(JSON.parse(await readFile(getBundledConfigFile(skillsConfigFileName), 'utf8')))
+  const allocated: { key: string }[] = []
+  for (const source of config.sources) { source.key = newResourceKey(allocated); allocated.push(source) }
+  try {
+    await writeJsonFileAtomic(target, { version: 1, availability: config.availability, sources: serializeGlobalResourceSources(config.sources) }, async () => {
+      if (await pathExists(target)) throw Object.assign(new Error('Skills configuration already exists.'), { code: 'EEXIST' })
+    })
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
 }
 
-async function readSkillsConfig(): Promise<SkillsConfigFile> {
-  await initializeSkillsStore()
-  return normalizeSkillsConfig(JSON.parse(await readFile(getConfigFile(skillsConfigFileName), 'utf8')), true)
+const settingsWriter = createResourceConfigWriter({
+  file: async () => {
+    await initializeSkillsStore()
+    const path = getConfigFile(skillsConfigFileName)
+    await recoverResourcePackageEdit(path)
+    return path
+  },
+  parse: normalizeSkillsConfig, serialize: serializeSkillsConfig, conflict: 'Skill configuration changed; refresh before saving.'
+})
+
+function readSkillsConfig(): Promise<SkillsConfigFile> {
+  return settingsWriter.run(async config => {
+    let changed = false
+    for (const kind of ['system', 'user'] as const) {
+      if (config.sources.some(source => source.kind === kind)) continue
+      config.sources.push({ key: newResourceKey(config.sources), kind, name: kind === 'system' ? 'System' : 'User', path: 'skills', entries: [] })
+      changed = true
+    }
+    if (changed) await writeSkillsConfig(config)
+    return config
+  })
 }
 
 export async function validateSkillsConfigFile(path: string): Promise<void> {
@@ -172,13 +209,13 @@ export async function validateSkillsConfigFile(path: string): Promise<void> {
 }
 
 async function writeSkillsConfig(config: SkillsConfigFile): Promise<void> {
-  await writeJsonFileAtomic(getConfigFile(skillsConfigFileName), normalizeSkillsConfig(config))
+  const document = serializeSkillsConfig(config)
+  await settingsWriter.commit(config)
+  config.sources = normalizeSkillsConfig(document).sources
 }
 
 function mutateSkillsConfig<T>(mutation: (config: SkillsConfigFile) => Promise<T>): Promise<T> {
-  const result = configMutationTail.then(async () => mutation(await readSkillsConfig()))
-  configMutationTail = result.then(() => undefined, () => undefined)
-  return result
+  return settingsWriter.run(async () => mutation(await readSkillsConfig()))
 }
 
 function mutateSkillPackages<T>(mutation: () => Promise<T>): Promise<T> {
@@ -237,22 +274,25 @@ export async function validateRestoredSkillsDirectory(skillsDir: string, userRoo
 
 async function resolveSkillRoots(directories?: ResourceDirectory[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
   const config = await readSkillsConfig()
+  const globalRoots = (kind: 'system' | 'user' | 'external'): SkillRootSummary[] => config.sources.filter(source => source.kind === kind).map(source => ({
+    id: source.key, kind, name: source.name, path: kind === 'system' ? getSystemSkillsDir() : kind === 'user' ? getSkillsDir() : externalPath(source.path),
+    removable: kind === 'external', available: true
+  }))
   const roots: SkillRootSummary[] = [
-    { id: 'system', kind: 'system', name: 'System', path: getSystemSkillsDir(), removable: false, available: true },
-    { id: 'user', kind: 'user', name: 'User', path: getSkillsDir(), removable: false, available: true },
+    ...globalRoots('system'), ...globalRoots('user'),
     ...parseResourceDirectories(directories).map(directory => ({ ...directory, id: `project:${directory.id}`, kind: 'project' as const, removable: true, available: true })),
-    ...config.external_directories.map(directory => ({ ...directory, kind: 'external' as const, path: externalPath(directory.path), removable: true, available: true }))
+    ...globalRoots('external')
   ]
   if (!Array.isArray(expertSources) || expertSources.length > 100) throw new Error('Invalid expert Skill sources.')
   const sourceIds = new Set<string>()
   for (const source of expertSources) {
     if (!source || typeof source.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(source.id) || sourceIds.has(source.id)) throw new Error('Invalid expert Skill source identity.')
     sourceIds.add(source.id)
-    if (source.packageDirectory !== undefined) {
-      if (!isAbsolute(source.packageDirectory)) throw new Error('Invalid expert package directory.')
-      roots.push({ id: `expert:${source.id}:skill:package`, kind: 'expert', name: 'skills', path: source.packageDirectory, removable: false, available: true })
+    if (source.packageSource !== undefined) {
+      if (!isAbsolute(source.packageSource.path)) throw new Error('Invalid expert package directory.')
+      roots.push({ ...source.packageSource, id: `expert:${source.id}:skill:${source.packageSource.id}`, kind: 'expert', packageOwned: true, removable: false, available: true })
     }
-    for (const directory of parseResourceDirectories(source.directories)) {
+    for (const directory of await discoverResourceDirectories(parseResourceDirectories(source.directories), 'skill')) {
       roots.push({ ...directory, id: `expert:${source.id}:skill:${directory.id}`, kind: 'expert', removable: true, available: true })
     }
   }
@@ -261,7 +301,9 @@ async function resolveSkillRoots(directories?: ResourceDirectory[], expertSource
 
 function invalidSkill(root: SkillRootSummary, directory: SkillDirectory, issue: SkillLoadIssue, config: SkillsConfigFile): LoadedSkill {
   const name = directory.name
-  const id = directory.id ?? `${root.id}:${name}`
+  const registration = config.sources.find(source => source.key === root.id)?.entries.find(entry => entry.relativePath === name)
+    ?? root.entries?.find(entry => entry.relativePath === name)
+  const id = directory.id ?? `${root.id}:${registration?.key ?? `invalid:${name}`}`
   const availability = root.kind === 'expert' ? undefined : config.availability[id]
   return {
     summary: {
@@ -360,16 +402,22 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
       skills.push(invalidSkill(root, directory, { code: 'missing_skill_file' }, config))
       continue
     }
+    const registration = config.sources.find(source => source.key === root.id)
+    const registered = registration ? registerResourceEntries(registration.entries, [directory.name]) : undefined
+    if (registered) registration!.entries = registered.entries
     const parsed = inspectSkillText(content, directory.name)
     if ('code' in parsed) {
       skills.push(invalidSkill(root, directory, parsed, config))
       continue
     }
-    const id = directory.id ?? `${root.id}:${directory.name}`
+    const scoped = root.entries?.find(entry => entry.relativePath === directory.name)
+    if (!directory.id && !registered && !scoped) continue
+    const id = directory.id ?? `${root.id}:${registered?.found[0].key ?? scoped!.key}`
     const availability = root.kind === 'project' || root.kind === 'expert' ? undefined : config.availability[id]
     skills.push({
       summary: {
         id,
+        ...(root.packageOwned ? { packageOwned: true } : {}),
         rootId: root.id,
         name: parsed.name,
         description: parsed.description,
@@ -403,15 +451,15 @@ async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins
     for (const plugin of await store.list()) {
       if ((!plugin.enabled && !includeDisabledPlugins) || plugin.error || !plugin.manifest?.skills?.length) continue
       const path = await store.packageDirectory(plugin.id)
-      const root: SkillRootSummary = { id: `plugin:${plugin.id}`, kind: 'plugin', name: plugin.manifest.name,
+      const root: SkillRootSummary = { id: `plugin:${plugin.key}`, kind: 'plugin', name: plugin.manifest.name,
         path, removable: false, available: true }
       const scan = await scanRoot(root, config, plugin.manifest.skills.map(skill => ({
-        id: `${plugin.id}:skill:${skill.id}`, name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false,
-        requiredTools: skill.tools.map(id => pluginToolId(plugin.id, id))
+        id: pluginResourceRef(plugin, 'skill', skill.id), name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false,
+        requiredTools: skill.tools.map(id => pluginResourceRef(plugin, 'tool', id))
       })))
       for (const skill of scan.skills) {
         skill.summary.configuredAvailability = { modelAvailable: skill.summary.modelAvailable, userAvailable: skill.summary.userAvailable }
-        const declaration = plugin.manifest.skills.find(item => `${plugin.id}:skill:${item.id}` === skill.summary.id)!
+        const declaration = plugin.manifest.skills.find(item => pluginResourceRef(plugin, 'skill', item.id) === skill.summary.id)!
         if (!plugin.enabled
           || declaration.tools.some(id => !pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', id))) {
           skill.summary.modelAvailable = false
@@ -451,7 +499,7 @@ function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = [])
       summary: {
         ...skill.summary,
         ...(!skill.summary.loadError && skill.summary.userAvailable
-          ? { shortcut: userWinner?.summary.id === skill.summary.id ? `/${skill.summary.name}` : `/${skill.summary.name}@${skill.summary.rootId}` }
+          ? { shortcut: userWinner?.summary.id === skill.summary.id ? `/${skill.summary.name}` : `/${skill.summary.name}@${skills.filter(item => item.summary.name.toLowerCase() === name && !item.summary.loadError).indexOf(skill) + 1}` }
           : {}),
         ...(skill.summary.modelAvailable && modelWinner && modelWinner.summary.id !== skill.summary.id ? { modelShadowedBy: modelWinner.summary.rootName } : {}),
         ...(skill.summary.userAvailable && userWinner && userWinner.summary.id !== skill.summary.id ? { userShadowedBy: userWinner.summary.rootName } : {})
@@ -465,10 +513,10 @@ function subagentSkillRootId(id: string): string { return `subagent:${id}:skill`
 export async function listSubagentSkills(ids: readonly string[]): Promise<SkillSnapshot> {
   const scans: RootScan[] = []
   for (const id of [...new Set(ids)]) {
-    const agent = await findSubagentPackage(id)
-    const root: SkillRootSummary = { id: subagentSkillRootId(id), kind: 'subagent', name: agent.name!,
-      path: join(agent.directory!, 'skills'), removable: false, available: true }
-    const scan = await scanRoot(root, { version: 0, external_directories: [], availability: {} })
+    const agent = await findSubagentRegistration(id), source = agent.packageSkillSource!
+    const root: SkillRootSummary = { ...source, id: `${subagentSkillRootId(id)}:${source.id}`, kind: 'subagent', name: agent.name!,
+      removable: false, available: true, packageOwned: true }
+    const scan = await scanRoot(root, { version: 1, external_directories: [], availability: {}, sources: [] })
     const selection = parseCapabilities(agent.capabilities).skills.package
     for (const skill of scan.skills) {
       skill.summary.modelAvailable = packageResourceEnabled(selection, skill.summary)
@@ -491,11 +539,20 @@ export interface SkillCatalogRequest extends SkillCatalogInput {
   includeDisabledPlugins?: boolean
 }
 
-async function loadCatalog({ agent, projectId, selection, modelOrder, pluginTools, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+function loadCatalog(request: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+  return mutateSkillsConfig(async config => {
+    const before = JSON.stringify(config.sources)
+    const catalog = await loadCatalogExclusive(request)
+    if (JSON.stringify(config.sources) !== before) await writeSkillsConfig(config)
+    return catalog
+  })
+}
+
+async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, pluginTools, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
   if (projectId && skillDirectories === undefined) {
-    const project = await getProject(projectId)
-    skillDirectories ??= project.skillDirectories ?? []
+    skillDirectories = await registerProjectResources(projectId, 'skill')
   }
+  if (skillDirectories) skillDirectories = await discoverResourceDirectories(skillDirectories, 'skill')
   const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories, expertSources), readSkillsConfig()])
   // A source owns its IDs, availability and explicit shortcut namespace even when
   // another source points to the same directory. Resolve winners after selection.
@@ -526,7 +583,8 @@ export async function listSkillSnapshot(input: SkillCatalogInput = {}): Promise<
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid Skill catalog request.')
   const { projectId, skillDirectories, expertSources } = input
   const directories = skillDirectories === undefined ? undefined : parseResourceDirectories(skillDirectories)
-  const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, skillDirectories: directories, expertSources, includeDisabledPlugins: !projectId })
+  const sources = await registeredExpertSources(expertSources ?? [], 'skill')
+  const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, skillDirectories: directories, expertSources: sources, includeDisabledPlugins: !projectId })
   return { ...(projectId ? { projectId } : {}), roots: catalog.roots, skills: catalog.skills.map((skill) => skill.summary) }
 }
 
@@ -654,7 +712,7 @@ export async function newSkillDraft(rootId: string): Promise<import('@shared/pac
 }
 
 export function createSkillPackage(rootId: string, content: string, expectedDirectory: string): Promise<string> {
-  return mutateSkillPackages(async () => {
+  return mutateSkillPackages(() => mutateSkillsConfig(async config => {
     if (typeof content !== 'string' || Buffer.byteLength(content) > maxPreviewBytes) throw new Error('Invalid Skill content.')
     const definition = inspectSkillText(content)
     if ('code' in definition) throw new SkillImportFailure('invalid_skill', `Invalid Skill definition: ${definition.code}`, undefined, definition)
@@ -663,27 +721,22 @@ export function createSkillPackage(rootId: string, content: string, expectedDire
       throw new Error('Skill directory changed since the draft was opened. Reopen the editor before creating the skill.')
     }
     const identity = await importDirectoryIdentity(destination)
-    if ((await readdir(destination)).filter(name => isVisibleSkillEntry(name, rootId === 'user')).length >= maxSkillDirectoriesPerRoot) throw new Error('Skill directory is full.')
+    const source = config.sources.find(source => source.key === rootId)
+    if (!source) throw new Error('Skill source registration no longer exists.')
+    if ((await readdir(destination)).filter(name => isVisibleSkillEntry(name, source.kind === 'user')).length >= maxSkillDirectoriesPerRoot) throw new Error('Skill directory is full.')
     const name = definition.name
     if (await entryExists(join(destination, name))) throw new Error(`Skill already exists: ${name}`)
-    const stage = await mkdtemp(join(destination, '.create-'))
-    const stageId = await importDirectoryIdentity(stage)
-    try {
-      await writeFile(join(stage, 'SKILL.md'), content.replace(/\r\n?/g, '\n'), { flag: 'wx' })
-      if (await skillCreationRoot(rootId) !== destination) throw new Error('Skill directory changed during creation.')
-      await checkImportDirectory(destination, identity)
-      await checkImportDirectory(stage, stageId)
-      renameExclusive(stage, join(destination, name))
-    } catch (error) {
-      try {
+    const registration = registerResourceEntries(source.entries, [name])
+    const skillId = `${rootId}:${registration.found[0].key}`
+    source.entries = registration.entries
+    await publishResourcePackages({ root: destination, value: config, writer: settingsWriter,
+      packages: [{ name, write: async directory => { await writeFile(join(directory, 'SKILL.md'), content.replace(/\r\n?/g, '\n'), { flag: 'wx' }) } }],
+      verify: async () => {
+        if (await skillCreationRoot(rootId) !== destination) throw new Error('Skill directory changed during creation.')
         await checkImportDirectory(destination, identity)
-        await checkImportDirectory(stage, stageId)
-        await shell.trashItem(stage)
-      } catch (cleanup) { throw new Error(`${String(error)}; retained incomplete Skill at ${stage}: ${String(cleanup)}`) }
-      throw error
-    }
-    return `${rootId}:${name}`
-  })
+      } })
+    return skillId
+  }))
 }
 
 async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], rootId: string, expectedDirectory: string): Promise<SkillImportBatch> {
@@ -714,7 +767,8 @@ async function importSkillDirectoriesExclusive(sourcePaths: readonly string[], r
     }
     selected.add(source.name)
   }
-  const existing = (await readdir(destination)).filter(name => isVisibleSkillEntry(name, rootId === 'user'))
+  const userRoot = (await readSkillsConfig()).sources.some(source => source.key === rootId && source.kind === 'user')
+  const existing = (await readdir(destination)).filter(name => isVisibleSkillEntry(name, userRoot))
   if (existing.length + selected.size > maxSkillDirectoriesPerRoot) {
     throw new Error(`Skill directory would exceed ${maxSkillDirectoriesPerRoot} entries.`)
   }
@@ -779,10 +833,12 @@ export function deleteSkillPackage(skillId: string, expected: Pick<SkillSummary,
         : summary.resolvedDirPath !== expected.resolvedDirPath)) throw new Error('This skill changed before deletion. Select it again before deleting.')
     const entry = join(parent, basename(summary.dirPath))
     await assertUserResourceDirectory(entry)
-    // Trash the catalog entry itself so directory links never delete their targets.
-    await shell.trashItem(entry)
+    const source = config.sources.find(source => source.key === summary.rootId)!
+    source.entries = source.entries.filter(entry => `${source.key}:${entry.key}` !== skillId)
     delete config.availability[skillId]
-    await writeSkillsConfig(config)
+    await removeResourcePackage({ source: entry, value: config, writer: settingsWriter, verify: async () => {
+      if (!samePath(await realpath(dirname(entry)), parent)) throw new Error('Skill source changed before deletion.')
+    } })
   }))
 }
 
@@ -816,7 +872,7 @@ export async function addExternalSkillDirectory(path: string, projectId?: string
       if (resolvedCandidate === canonical) throw new Error('Skill directory is already configured.')
     }
     const name = defaultExternalDirectoryName(absolute)
-    const directory = { id: newResourceDirectoryId(config.external_directories), name, path: absolute }
+    const directory = { id: newResourceKey(config.sources), name, path: absolute }
     config.external_directories.push(directory)
     await writeSkillsConfig(config)
     return directory
@@ -835,16 +891,11 @@ export async function removeExternalSkillDirectory(rootId: string): Promise<void
 
 export async function updateExternalSkillDirectory(rootId: string, update: SkillRootUpdate): Promise<ResourceDirectory> {
   return mutateSkillsConfig(async config => {
+    if (update.id !== rootId) throw new Error('Resource keys cannot be edited.')
     const index = config.external_directories.findIndex(directory => directory.id === rootId)
     if (index < 0) throw new Error('External Skill directory was not found.')
     config.external_directories[index] = normalizeResourceDirectory({ ...config.external_directories[index], ...update })
     normalizeResourceDirectories(config.external_directories)
-    const usage = Object.entries(config.availability).map(([id, value]) => ({ id, value }))
-    // Plugin and external-directory IDs may match, but their skill settings have different owners.
-    config.availability = Object.fromEntries([
-      ...usage.filter(entry => isPluginSkillId(entry.id)),
-      ...renameResourceDirectoryEntries(usage.filter(entry => !isPluginSkillId(entry.id)), rootId, config.external_directories[index].id)
-    ].map(({ id, value }) => [id, value]))
     await writeSkillsConfig(config)
     return config.external_directories[index]
   })
@@ -872,10 +923,10 @@ export async function buildUserSkillInvocation(projectId: string | undefined, na
   const named = catalog.skills.filter((skill) => !skill.summary.loadError && skill.summary.name.toLowerCase() === name.trim().toLowerCase())
   if (!named.length) return { handled: false, promptText: '', displayText: '' }
   const command = `/${name}${sourceId ? `@${sourceId}` : ''}`
-  if (sourceId && !catalog.roots.some((root) => root.id === sourceId)) {
+  if (sourceId && !/^\d+$/.test(sourceId)) {
     return { handled: true, promptText: '', displayText: command, errorCode: 'source_not_found', errorName: name }
   }
-  const candidates = sourceId ? named.filter((skill) => skill.summary.rootId === sourceId) : named
+  const candidates = sourceId ? named.filter((_, index) => index + 1 === Number(sourceId)) : named
   if (sourceId && candidates.length === 0) {
     return { handled: true, promptText: '', displayText: command, errorCode: 'source_skill_not_found', errorName: name }
   }
@@ -932,7 +983,7 @@ export async function buildSkillsPrompt(request: SkillCatalogRequest): Promise<s
 }
 
 export function saveSkillFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('@shared/packageFiles').PackageFileUpdate & { rootPath: string }): Promise<SkillFilePreview> {
-  return mutateSkillPackages(async () => {
+  return mutateSkillPackages(() => mutateSkillsConfig(async config => {
     const { summary } = await findSkill(projectId, skillId)
     if (summary.source === 'system' || summary.source === 'plugin') throw new Error(`${summary.source === 'system' ? 'System' : 'Plugin'} skill files are read-only.`)
     validatePackageFileUpdate(update)
@@ -957,20 +1008,16 @@ export function saveSkillFile(projectId: string | undefined, skillId: string, re
         await assertPackageDirectoryAvailable(directory, target)
         return (async () => {
           if (!samePath(await skillCreationRoot(summary.rootId), rootPath)) throw new Error('Skill directory changed; refresh before saving.')
-          const nextId = `${summary.rootId}:${parsed.name}`
-          const canonicalDirectory = await realpath(directory)
-          const canonicalTarget = summary.linked ? canonicalDirectory : target
-          const expectedPath = isSameOrInsideDirectory(canonicalDirectory, before.resolvedPath)
-            ? join(canonicalTarget, relative(canonicalDirectory, before.resolvedPath)) : before.resolvedPath
-          let saved: import('@shared/packageFiles').PackageFilePreview | undefined
-          await renamePackageDirectory(directory, target, async () => {
-            if (!samePath(await skillCreationRoot(summary.rootId), rootPath)) throw new Error('Skill directory changed during renaming.')
-            saved = await savePackageFile(target, 'SKILL.md', { ...update, resolvedPath: expectedPath })
-          })
-          return { ...saved!, skillId: nextId, rootPath, editable: true }
+          const source = config.sources.find(source => source.key === summary.rootId)!
+          source.entries = relocateResourceEntry(source.entries, skillId.slice(skillId.lastIndexOf(':') + 1), parsed.name)
+          const saved = await editResourcePackage({ source: directory, target, file: 'SKILL.md', update,
+            value: config, writer: settingsWriter, verify: async () => {
+              if (!samePath(await skillCreationRoot(summary.rootId), rootPath)) throw new Error('Skill directory changed during renaming.')
+            } })
+          return { ...saved, skillId, rootPath, editable: true }
         })()
       }
     }
     return { ...await savePackageFile(directory, relativePath, update), skillId, rootPath, editable: true }
-  })
+  }))
 }

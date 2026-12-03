@@ -27,9 +27,7 @@ import { initializePluginsStore, stopPluginChangeNotifications } from './plugins
 import { validateBundledExamples } from './bundledExamples'
 import { getInputHistory } from './inputHistoryStore'
 import { validateExecutionStorageDirectory } from './executionStorageValidation'
-import { recoverInterruptedDataRestore, defaultBackupDirectory } from './backupService'
-import { join } from 'node:path'
-import { upgradeSavedConversationStorage } from './migrations'
+import { recoverInterruptedDataRestore } from './backupService'
 import { reportStartupFailure } from './startupFailure'
 import { registerSpeechReplyIpc } from './speech/speechReplyIpc'
 import { registerSpeechInputIpc } from './speech/speechInputIpc'
@@ -93,8 +91,6 @@ function startApplication(): void {
     await validateBundledExamples()
     await initializePluginsStore()
     await recoverPendingProjectDeletion()
-    const upgradeBackup = await upgradeSavedConversationStorage(getDataDir(), join(defaultBackupDirectory(), 'before-upgrade'))
-    if (upgradeBackup) runtimeLog('info', 'backup', 'Conversation databases upgraded; originals preserved.', { path: upgradeBackup })
     await initializeAgentRuntime()
     await initializeAppProfile()
     const config = await getAppConfigSnapshot()

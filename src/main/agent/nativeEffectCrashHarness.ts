@@ -120,7 +120,7 @@ export async function runNativeEffectCrashHarness(options: NativeEffectCrashOpti
         await database.runs.enter('input', parent)
         database.runs.createSubagentCall({ id: options.child.id, ownerThreadId: parent.threadId, parentThreadId: parent.threadId,
           parentRunId: parent.runId, childThreadId: identity.threadId, childRunId: identity.runId, childThread: {}, description: 'Run the child effect',
-          config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false,
+          config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', key: '111111111111', name: 'helper', enabled: true, builtIn: false,
             description: 'Isolated child', systemPrompt: 'Run the isolated task.' } })
       }
     }

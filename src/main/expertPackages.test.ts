@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs'
 import { directoryReference } from '../test/resourceFixtures'
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { defaultCapabilities, resolveSkillSelection, serializeRunConfiguration, parseRunConfiguration } from '@shared/agentCapabilities'
+import { defaultCapabilities, resolveSkillSelection, serializeRunConfiguration, parseRunConfiguration, serializeCapabilities } from '@shared/agentCapabilities'
 import { emptyExpertCapabilities, type Expert } from '@shared/expert'
 import { customToolDefaults, serializeToolManifest } from '@shared/customTools'
 import { resolveToolSelection } from '@shared/toolPackages'
@@ -18,7 +19,63 @@ let files: typeof import('./expertPackageFiles')
 let tools: typeof import('./toolsStore')
 let skills: typeof import('./skillsStore')
 const userSource = () => ({ id: 'user', path: join(root, 'experts') })
+async function writeExpertFixture(directory: string, expert: Expert): Promise<void> {
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'EXPERT.json'), JSON.stringify({ version: 0, id: expert.id, name: expert.name, description: expert.description,
+    ...(expert.key === undefined ? { capabilities: serializeCapabilities(expert.capabilities) } : {}) }, null, 2) + '\n')
+}
+function expertKey(id: string): string {
+  const settings = JSON.parse(readFileSync(join(root, 'config/experts.json'), 'utf8'))
+  const entry = settings.packages?.find((item: { relative_path: string }) => item.relative_path === id)
+  if (!entry) throw new Error(`Test Expert registration missing: ${id}`)
+  return entry.key
+}
+function withRecoveredLocation(content: string, directory: string, renamed: string) {
+  const value = JSON.parse(content)
+  const registration = value.packages.find((item: { relative_path: string }) => item.relative_path === directory)
+  registration.relative_path = renamed
+  return value
+}
 const definition = (id: string): Expert => ({ id, name: id, description: 'Private resources', enabled: true, capabilities: structuredClone(defaultCapabilities) })
+
+it('keeps host keys and child selections when the public Expert ID changes', async () => {
+  let expert = await packages.saveExpertPackage(definition('registered'), null, userSource())
+  await addResources(expert.directory!)
+  expert = await packages.findExpertPackage(expert.id)
+  const key = expert.key, source = expert.packageToolSource!
+  const child = source.entries![0]
+  expert = await packages.saveExpertPackage({ ...expert, enabled: false, capabilities: { ...expert.capabilities,
+    customTools: { ...expert.capabilities.customTools, package: { [child.key]: false } } } }, expert)
+  const renamed = await packages.saveExpertPackage({ ...expert, id: 'new-call-id' }, expert)
+  expect(renamed.key).toBe(key)
+  expect(renamed.enabled).toBe(false)
+  expect(renamed.packageToolSource?.id).toBe(source.id)
+  expect(renamed.packageToolSource?.entries).toEqual(source.entries)
+  expect(renamed.capabilities.customTools.package?.[child.key]).toBe(false)
+  const content = await readFile(join(renamed.directory!, 'EXPERT.json'), 'utf8')
+  expect(JSON.parse(content)).toMatchObject({ id: 'new-call-id' })
+  expect(content).not.toContain(key)
+  expect(content).not.toContain(child.key)
+  const host = JSON.parse(await readFile(join(root, 'config/experts.json'), 'utf8'))
+  expect(host.disabled).toContain(key)
+  expect(host.packages.find((item: { key: string }) => item.key === key).relative_path).toBe('new-call-id')
+})
+
+it('registers copied Expert files independently and does not confuse discovery with an editor conflict', async () => {
+  const opening = await packages.saveExpertPackage(definition('original'), null, userSource())
+  await addResources(opening.directory!)
+  await packages.findExpertPackage(opening.id)
+  const saved = await packages.saveExpertPackage({ ...opening, description: 'Saved after discovery' }, opening)
+  expect(saved.key).toBe(opening.key)
+  const copy = join(root, 'experts/copied')
+  await cp(saved.directory!, copy, { recursive: true })
+  const path = join(copy, 'EXPERT.json'), raw = JSON.parse(await readFile(path, 'utf8'))
+  raw.id = 'copied'; await writeFile(path, JSON.stringify(raw))
+  const copied = await packages.findExpertPackage('copied')
+  expect(copied.key).not.toBe(saved.key)
+  expect(copied.packageToolSource?.entries).toHaveLength(saved.packageToolSource!.entries!.length)
+  expect(JSON.parse(await readFile(path, 'utf8'))).not.toHaveProperty('key')
+})
 
 it('creates an empty prompt, edits it through the file editor and preserves it across settings saves, renames and imports', async () => {
   let expert = await packages.saveExpertPackage(definition('prompted'), null, userSource())
@@ -32,7 +89,7 @@ it('creates an empty prompt, edits it through the file editor and preserves it a
   expect(await files.readExpertPrompt(expert.directory!)).toBe(content)
   expect(await readFile(join(expert.directory!, 'EXPERT.json'), 'utf8')).not.toContain(content)
   const source = join(root, 'import-prompt')
-  await packages.writeExpertDefinition(source, definition('imported'))
+  await writeExpertFixture(source, definition('imported'))
   await writeFile(join(source, 'PROMPT.md'), content)
   await packages.importExpertPackages([source], userSource())
   await writeFile(join(source, 'PROMPT.md'), 'Changed source')
@@ -41,7 +98,7 @@ it('creates an empty prompt, edits it through the file editor and preserves it a
 
 it('treats an absent prompt as empty without creating it on reads or settings saves', async () => {
   const directory = join(root, 'experts/no-prompt')
-  await packages.writeExpertDefinition(directory, definition('no-prompt'))
+  await writeExpertFixture(directory, definition('no-prompt'))
   expect(await files.readExpertPrompt(directory)).toBe('')
   const expert = await packages.findExpertPackage('no-prompt')
   await packages.saveExpertPackage({ ...expert, description: 'Updated' }, expert)
@@ -64,7 +121,7 @@ it.each(['create', 'import'] as const)('does not %s an Expert in a replacement p
   const source = (await packages.listExpertRoots()).find(item => item.path === first)!
   const id = await packages.nextExpertPackageName(source.id)
   const incoming = join(root, 'incoming')
-  await packages.writeExpertDefinition(incoming, definition(id))
+  await writeExpertFixture(incoming, definition(id))
   const path = join(root, 'config/experts.json')
   const settings = JSON.parse(await readFile(path, 'utf8'))
   settings.external_directories[0].path = next
@@ -92,13 +149,14 @@ it.each(['source', 'definition', 'enabled'] as const)('rejects deleting an Exper
   const confirmed = await packages.findExpertPackage('reader')
   if (change === 'source') {
     await rename(confirmed.directory!, join(root, 'original-reader'))
-    await packages.writeExpertDefinition(join(root, 'replacement/reader'), definition('reader'))
+    await writeExpertFixture(join(root, 'replacement/reader'), definition('reader'))
     await packages.addExternalExpertDirectory(join(root, 'replacement'))
   } else if (change === 'definition') {
-    await packages.writeExpertDefinition(confirmed.directory!, { ...confirmed, description: 'External definition' })
+    await writeExpertFixture(confirmed.directory!, { ...confirmed, description: 'External definition' })
   } else await packages.saveExpertPackage({ ...confirmed, enabled: false }, confirmed)
-  const current = await packages.findExpertPackage('reader')
+  let current = await packages.findExpertPackage('reader')
   await addResources(current.directory!)
+  current = await packages.findExpertPackage('reader')
   const settings = await readFile(join(root, 'config/experts.json'), 'utf8')
   await expect(packages.deleteExpertPackage(confirmed.id, confirmed)).rejects.toThrow(expertSaveConflict)
   expect(await packages.findExpertPackage('reader')).toEqual(current)
@@ -112,7 +170,7 @@ it.each(['source', 'definition', 'enabled'] as const)('rejects deleting an Exper
 it('ignores unsupported stored Expert references without rewriting their configuration', async () => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const file = join(root, 'config/experts.json')
-  const before = JSON.stringify({ version: 0, order: ['con', 'reader'], disabled: ['con', 'reader'], external_directories: [{ id: 'x'.repeat(65), name: 'Old source', path: join(root, 'unused') }] })
+  const before = JSON.stringify({ ...JSON.parse(await readFile(file, 'utf8')), order: ['000000000000', expertKey('reader')], disabled: ['000000000000', expertKey('reader')], external_directories: [{ id: 'x'.repeat(65), name: 'Old source', path: join(root, 'unused') }] })
   await writeFile(file, before)
   expect(await packages.readExpertPackages(root)).toEqual([expect.objectContaining({ id: 'reader', enabled: false })])
   expect(await readFile(file, 'utf8')).toBe(before)
@@ -129,7 +187,7 @@ it.each(['root', 'ancestor'])('rejects Expert creation and import after the exte
   await rename(redirected, `${redirected}-original`)
   await symlink(kind === 'root' ? destination : replacement, redirected, process.platform === 'win32' ? 'junction' : 'dir')
   expect((await packages.listExpertRoots()).find(item => item.id === source.id)?.available).toBe(false)
-  await packages.writeExpertDefinition(join(root, 'incoming'), definition('imported'))
+  await writeExpertFixture(join(root, 'incoming'), definition('imported'))
   await expect(packages.nextExpertPackageName(source.id)).rejects.toThrow('unavailable')
   await expect(packages.saveExpertPackage(definition('new-expert'), null, source)).rejects.toThrow('unavailable')
   await expect(packages.importExpertPackages([join(root, 'incoming')], source)).rejects.toThrow('unavailable')
@@ -165,7 +223,7 @@ it('creates and imports Experts in the selected external directory without a use
   await packages.saveExpertPackage(definition('external-new'), null, source)
   expect((await packages.findExpertPackage('external-new')).directory).toBe(join(library, 'external-new'))
   expect(await packages.packageExists(join(root, 'experts/external-new'))).toBe(false)
-  await packages.writeExpertDefinition(join(root, 'import-source'), definition('imported-new'))
+  await writeExpertFixture(join(root, 'import-source'), definition('imported-new'))
   await packages.importExpertPackages([join(root, 'import-source')], source)
   expect((await packages.findExpertPackage('imported-new')).directory).toBe(join(library, 'imported-new'))
   await expect(packages.saveExpertPackage(definition('missing-target'), null)).rejects.toThrow('Select an editable')
@@ -197,6 +255,7 @@ async function addResources(directory: string) {
   await text(join(directory, 'tools/query/TOOL.json'), JSON.stringify(serializeToolManifest({ ...customToolDefaults,
     id: 'query', name: 'query_local', description: 'Query local reports.', inputSchema: { type: 'object' } })))
   await text(join(directory, 'tools/query/report.txt'), 'keep')
+  await packages.readExpertPackages(root)
 }
 it.each(['regular', 'manifest', 'directory', 'external'] as const)('validates Expert Skill edits through %s paths and keeps ordinary files editable', async linked => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
@@ -264,7 +323,7 @@ it.each(['renamed', 'taken'])('rejects changing a nested Expert tool name to %s 
   expect(await readdir(join(directory, 'tools'))).toEqual(['other', 'query'])
   await files.saveExpertFile('reader', 'tools/query/TOOL.json', { content: JSON.stringify({ ...original, description: 'Updated description.' }),
     revision: preview.revision!, resolvedPath: preview.resolvedPath })
-  const catalog = await tools.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [], packageDirectory: join(directory, 'tools') }] })
+  const catalog = await tools.listToolSnapshot({ expertSources: [await toolSource('reader')] })
   expect(catalog.tools.filter(tool => tool.source === 'expert').map(tool => [tool.name, tool.error])).toEqual([['query_local', undefined], ['taken', undefined]])
   expect(catalog.tools.find(tool => tool.name === 'query_local')?.description).toBe('Updated description.')
 })
@@ -293,7 +352,7 @@ it('repairs duplicate nested Expert tool names while rejecting names occupied by
   await files.saveExpertFile('reader', 'tools/query/TOOL.json', { content: JSON.stringify({ ...original, name: 'repaired' }),
     revision: preview.revision!, resolvedPath: preview.resolvedPath })
   const toolsRoot = join(directory, 'tools')
-  const catalog = await tools.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [], packageDirectory: toolsRoot }] })
+  const catalog = await tools.listToolSnapshot({ expertSources: [await toolSource('reader')] })
   expect(catalog.tools.filter(tool => tool.source === 'expert').every(tool => tool.definition && !tool.error)).toBe(true)
   expect(catalog.tools.find(tool => tool.directory === join(toolsRoot, 'query'))?.name).toBe('repaired')
 })
@@ -332,7 +391,7 @@ it.each(['manifest', 'directory'])('validates Expert tool %s links by their decl
     revision: broken.revision!, resolvedPath: broken.resolvedPath })).rejects.toThrow('already exists')
   await files.saveExpertFile('reader', targetPath, { content: JSON.stringify({ ...original, name: 'repaired' }),
     revision: broken.revision!, resolvedPath: broken.resolvedPath })
-  const catalog = await tools.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [], packageDirectory: join(directory, 'tools') }] })
+  const catalog = await tools.listToolSnapshot({ expertSources: [await toolSource('reader')] })
   expect(catalog.tools.find(entry => entry.directory === tool)).toMatchObject({ name: 'repaired', definition: { name: 'repaired' } })
 })
 it('rejects Expert tool edits when multiple declarations share the same manifest', async () => {
@@ -359,6 +418,7 @@ beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), 'anas-expert-package-')))
   const bundled = join(root, 'bundled')
   await cp(resolve('data/config'), join(bundled, 'config'), { recursive: true })
+  await writeFile(join(bundled, 'config/skills.json'), JSON.stringify({ version: 1, sources: [], availability: {} }))
   vi.doMock('./config/dataDir', () => ({
     getDataDir: () => root, getBundledDataDir: () => bundled,
     getBundledExamplesDir: () => resolve('data/examples'),
@@ -377,14 +437,15 @@ async function directoryFixture() {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const first = join(root, 'first-library'), second = join(root, 'second-library')
   const added = join(root, 'added-library'), concurrent = join(root, 'concurrent-library')
-  await packages.writeExpertDefinition(join(first, 'owned'), definition('owned'))
+  await writeExpertFixture(join(first, 'owned'), definition('owned'))
   await addResources(join(first, 'owned'))
   await mkdir(second); await mkdir(added); await mkdir(concurrent)
   await packages.addExternalExpertDirectory(first); await packages.addExternalExpertDirectory(second)
+  await packages.readExpertPackages(root)
   const config = join(root, 'config/experts.json'), before = await readFile(config, 'utf8')
   const settings = JSON.parse(before), firstId = settings.external_directories[0].id
-  const changed = JSON.stringify({ ...settings, order: ['owned', 'reader'], disabled: ['reader'],
-    external_directories: [settings.external_directories[0], { id: 'concurrent-library', name: 'Concurrent', path: concurrent }] })
+  const changed = JSON.stringify({ ...settings, order: [expertKey('owned'), expertKey('reader')], disabled: [expertKey('reader')],
+    external_directories: [settings.external_directories[0], { id: directoryReference(concurrent).id, name: 'Concurrent', path: concurrent }] })
   const apply = (action: 'add' | 'rename' | 'remove' | 'move') => action === 'add' ? packages.addExternalExpertDirectory(added)
     : packages.updateExternalExpertDirectory(firstId, action === 'rename' ? { id: firstId, name: 'Renamed library' }
       : action === 'remove' ? { remove: true } : { direction: 1 })
@@ -420,8 +481,8 @@ it.each([
   expect(await packages.packageExists(join(root, 'experts/.transaction'))).toBe(false)
   await fixture.apply(action)
   const settings = await packages.readExpertSettings()
-  expect(settings.disabled).toEqual(['reader'])
-  expect(settings.order).toEqual(['owned', 'reader'])
+  expect(settings.disabled).toEqual([expertKey('reader')])
+  expect(settings.order).toEqual([expertKey('owned'), expertKey('reader')])
   expect(settings.external_directories.map(item => item.path)).toEqual(action === 'add' ? [fixture.first, fixture.concurrent, fixture.added]
     : action === 'remove' ? [fixture.concurrent] : action === 'move' ? [fixture.concurrent, fixture.first] : [fixture.first, fixture.concurrent])
   if (action === 'rename') expect(settings.external_directories[0].name).toBe('Renamed library')
@@ -447,12 +508,12 @@ it('retains configuration and source files when a directory commit fails, then r
 it('keeps an offline recovery transaction retryable when its directory unreference conflicts', async () => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const config = join(root, 'config/experts.json'), stage = join(root, 'experts/.transaction')
-  const settings = await packages.readExpertSettings()
-  const before = JSON.stringify({ ...settings, external_directories: [{ id: 'offline', name: 'Offline', path: join(root, 'offline-library') }] })
+  const settings = JSON.parse(await readFile(config, 'utf8'))
+  const before = JSON.stringify({ ...settings, external_directories: [{ id: '111111111111', name: 'Offline', path: join(root, 'offline-library') }] })
   await text(config, before)
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'owned', directory: 'owned', hadPackage: true, remove: false,
-    manifest_only: true, manifest_after: '{}', before, after: 'uncommitted', externalRootId: 'offline', stageId: 'pending' }))
-  const changed = JSON.stringify({ ...JSON.parse(before), disabled: ['reader'] })
+    manifest_only: true, manifest_after: '{}', before, after: 'uncommitted', externalRootId: '111111111111', stageId: 'pending' }))
+  const changed = JSON.stringify({ ...JSON.parse(before), disabled: [expertKey('reader')] })
   let injected = false
   vi.doMock('node:fs/promises', async () => {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
@@ -470,7 +531,7 @@ it('keeps an offline recovery transaction retryable when its directory unreferen
   expect(await packages.packageExists(join(stage, 'transaction.json'))).toBe(true)
   const result = await packages.repairExpertTransaction(root, preserve)
   expect(result.readyToRestart).toBe(true)
-  expect(await packages.readExpertSettings()).toMatchObject({ disabled: ['reader'], external_directories: [] })
+  expect(await packages.readExpertSettings()).toMatchObject({ disabled: [expertKey('reader')], external_directories: [] })
   await packages.initializeExpertPackages()
   expect((await packages.findExpertPackage('reader')).enabled).toBe(false)
 })
@@ -502,14 +563,14 @@ it.each([
   ['create', false], ['edit', false], ['delete', false], ['edit', true], ['delete', true]
 ] as const)('rolls back a published %s on a late config conflict with external=%s', async (action, external) => {
   if (external) {
-    await packages.writeExpertDefinition(join(root, 'library/reader'), definition('reader'))
+    await writeExpertFixture(join(root, 'library/reader'), definition('reader'))
     await packages.addExternalExpertDirectory(join(root, 'library'))
   } else await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
   const config = join(root, 'config/experts.json'), manifest = join(expert.directory!, 'EXPERT.json')
   const original = await readFile(manifest, 'utf8')
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] })
   let injected = false
   vi.doMock('node:fs/promises', async () => {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
@@ -542,7 +603,7 @@ it.each([
 it('rolls back a manifest when config replacement retries encounter an external edit', async () => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader'), config = join(root, 'config/experts.json')
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] })
   let attempts = 0
   vi.doMock('node:fs/promises', async () => {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
@@ -586,7 +647,7 @@ it.each(['create', 'create-prompt', 'delete'] as const)('retains externally adde
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
   const config = join(root, 'config/experts.json'), stage = join(root, 'experts/.transaction')
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] })
   const note = join(root, 'experts', action === 'delete' ? 'reader' : 'new-reader', action === 'create-prompt' ? 'PROMPT.md' : 'notes.md')
   await interceptWrites(async (path, commit) => {
     if (path === config) {
@@ -616,7 +677,7 @@ it.each(['create', 'create-prompt', 'delete'] as const)('retains externally adde
 it('finishes a known committed save without overwriting later host settings or blocking reads', async () => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader'), config = join(root, 'config/experts.json')
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] })
   await interceptWrites(async (path, commit) => {
     await commit()
     if (path === config) await text(config, changed)
@@ -632,7 +693,7 @@ it('preserves an interrupted live rollback for manual repair and a usable restar
   const expert = await packages.findExpertPackage('reader'), config = join(root, 'config/experts.json')
   const stage = join(root, 'experts/.transaction'), manifest = join(expert.directory!, 'EXPERT.json')
   const original = await readFile(manifest, 'utf8')
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] })
   vi.doMock('node:fs/promises', async () => {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
     return { ...actual,
@@ -673,9 +734,9 @@ it.each([
   await addResources(draft.directory!)
   const config = join(root, 'config/experts.json'), manifest = join(draft.directory!, 'EXPERT.json')
   const original = await readFile(manifest, 'utf8')
-  const external = { id: 'new-library', name: 'New library', path: join(root, 'new-library') }
+  const external = { id: '111111111111', name: 'New library', path: join(root, 'new-library') }
   await mkdir(external.path)
-  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), order: ['writer', 'reader'], disabled: ['writer'], external_directories: [external] })
+  const changed = JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), order: [expertKey('writer'), expertKey('reader')], disabled: [expertKey('writer')], external_directories: [external] })
   let injected = false, manifestReads = 0
   vi.doMock('node:fs/promises', async () => {
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
@@ -711,12 +772,12 @@ it.each([
   // A fresh edit can succeed without losing the other writer's choices.
   const refreshed = await packages.findExpertPackage('reader')
   await packages.saveExpertPackage({ ...refreshed, name: 'renamed-after-refresh' }, refreshed, userSource())
-  expect(await packages.readExpertSettings()).toMatchObject({ disabled: ['writer'], external_directories: [external], order: ['writer', 'reader'] })
+  expect(await packages.readExpertSettings()).toMatchObject({ disabled: [expertKey('writer')], external_directories: [external], order: [expertKey('writer'), expertKey('reader')] })
 })
 
 async function interruptOriginalMove(remove: boolean, external: boolean) {
   if (external) {
-    await packages.writeExpertDefinition(join(root, 'external/reader'), definition('reader'))
+    await writeExpertFixture(join(root, 'external/reader'), definition('reader'))
     await packages.addExternalExpertDirectory(join(root, 'external'))
   } else await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader')
@@ -726,7 +787,7 @@ async function interruptOriginalMove(remove: boolean, external: boolean) {
   const source = (await packages.readExpertSettings()).external_directories[0]
   const payload = external ? join(source.path, `.anas-expert-${stageId}`) : stage
   await mkdir(stage)
-  await packages.writeExpertDefinition(join(payload, 'incoming'), { ...expert, name: 'uncommitted' })
+  await writeExpertFixture(join(payload, 'incoming'), { ...expert, name: 'uncommitted' })
   const target = remove ? expert.directory! : join(expert.directory!, 'EXPERT.json')
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'reader', directory: 'reader', hadPackage: true, remove,
     manifest_only: !remove, manifest_after: await readFile(join(payload, 'incoming/EXPERT.json'), 'utf8'),
@@ -734,7 +795,7 @@ async function interruptOriginalMove(remove: boolean, external: boolean) {
     ...(external ? { externalRootId: source.id, stageId } : {}) }))
   if (remove) await rm(join(payload, 'incoming'), { recursive: true })
   await rename(target, join(payload, 'previous'))
-  const changed = JSON.stringify({ ...JSON.parse(before), disabled: ['reader'], revision: 'external-edit' })
+  const changed = JSON.stringify({ ...JSON.parse(before), disabled: [expertKey('reader')], revision: 'external-edit' })
   await text(config, changed)
   const preservation = join(root, 'preserved')
   const preserve = async () => {
@@ -749,13 +810,13 @@ it.each([
   ['create', false], ['edit', false], ['delete', false], ['edit', true], ['delete', true]
 ] as const)('aborts an unpublished %s with external=%s while retaining newer host settings', async (action, external) => {
   if (external) {
-    await packages.writeExpertDefinition(join(root, 'external/reader'), definition('reader'))
+    await writeExpertFixture(join(root, 'external/reader'), definition('reader'))
     await packages.addExternalExpertDirectory(join(root, 'external'))
   } else await packages.saveExpertPackage(definition('reader'), null, userSource())
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
   const config = join(root, 'config/experts.json')
-  const changed = `${JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: ['reader'] }, null, 2)}\n\n`
+  const changed = `${JSON.stringify({ ...JSON.parse(await readFile(config, 'utf8')), disabled: [expertKey('reader')] }, null, 2)}\n\n`
   await interceptWrites(async (path, commit) => {
     await commit()
     if (path === join(root, 'experts/.transaction/transaction.json')) await text(config, changed)
@@ -836,7 +897,7 @@ async function publishedExpertRollback(external: boolean, operation: 'edit' | 'r
   let target = fixture.target, directory = fixture.expert.directory!
   if (operation !== 'delete') {
     if (operation === 'rename') {
-      await packages.writeExpertDefinition(join(fixture.payload, 'incoming'), { ...fixture.expert, id: 'research', name: 'Published' })
+      await writeExpertFixture(join(fixture.payload, 'incoming'), { ...fixture.expert, id: 'research', name: 'Published' })
       record.manifest_after = await readFile(join(fixture.payload, 'incoming/EXPERT.json'), 'utf8')
       record.renamed_directory = 'research'
     }
@@ -871,7 +932,7 @@ it.each(([false, true] as const).flatMap(external => (['edit', 'rename', 'delete
     if (operation !== 'delete') {
       expect(await readFile(fixture.target, 'utf8')).toBe(fixture.record.manifest_after)
       expect(await readFile(join(fixture.directory, 'tools/query/report.txt'), 'utf8')).toBe('keep')
-      expect(await readFile(fixture.config, 'utf8')).toBe(fixture.record.before)
+      expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(operation === 'rename' ? withRecoveredLocation(fixture.record.before, 'reader', 'research') : JSON.parse(fixture.record.before))
       const retained = external ? result.repaired.find(item => item.startsWith('External recovery files retained: '))!.slice('External recovery files retained: '.length)
         : join(root, 'experts', (await readdir(join(root, 'experts'))).find(name => name.startsWith('.recovery-'))!)
       expect(await readFile(join(retained, 'previous'), 'utf8')).toBe(damaged)
@@ -888,7 +949,7 @@ it.each([false, true])('retains a damaged published manifest before restoring a 
   const result = await packages.repairExpertTransaction(root, fixture.preserve)
   expect(result.readyToRestart).toBe(true)
   expect(await readFile(fixture.target, 'utf8')).toBe(original)
-  expect(await readFile(fixture.config, 'utf8')).toBe(fixture.record.before)
+  expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(JSON.parse(fixture.record.before))
   expect(await packages.findExpertPackage('reader')).toMatchObject({ name: 'reader' })
   const retained = result.repaired.find(item => item.startsWith('Expert manifest retained: '))!.slice('Expert manifest retained: '.length)
   expect(await readFile(retained, 'utf8')).toBe('{damaged published definition')
@@ -899,7 +960,7 @@ it.each([false, true])('retains a damaged published manifest before restoring a 
 it.each([false, true])('does not overwrite or discard an independent ID conflict during rollback repair, external=%s', async external => {
   const fixture = await publishedExpertRollback(external, 'edit')
   const independent = join(dirname(fixture.directory), 'other')
-  await packages.writeExpertDefinition(independent, { ...definition('reader'), name: 'Independent package' })
+  await writeExpertFixture(independent, { ...definition('reader'), name: 'Independent package' })
   const original = await readFile(fixture.previous, 'utf8'), independentManifest = await readFile(join(independent, 'EXPERT.json'), 'utf8')
   await expect(packages.initializeExpertPackages()).rejects.toThrow('Retained Expert ID is duplicated')
   expect(await readFile(fixture.previous, 'utf8')).toBe(original)
@@ -909,7 +970,7 @@ it.each([false, true])('does not overwrite or discard an independent ID conflict
   expect(result.unresolved.join('\n')).toContain('Retained Expert ID is duplicated')
   expect(await readFile(join(independent, 'EXPERT.json'), 'utf8')).toBe(independentManifest)
   expect(await readFile(fixture.target, 'utf8')).toBe(fixture.record.manifest_after)
-  expect(await readFile(fixture.config, 'utf8')).toBe(fixture.record.before)
+  expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(JSON.parse(fixture.record.before))
   await packages.initializeExpertPackages()
 })
 
@@ -923,7 +984,7 @@ it.each([false, true])('preserves a linked retained manifest without moving its 
   expect(result.readyToRestart).toBe(true)
   expect(await readFile(outside, 'utf8')).toBe(original)
   expect(await readFile(fixture.target, 'utf8')).toBe(fixture.record.manifest_after)
-  expect(await readFile(fixture.config, 'utf8')).toBe(fixture.record.before)
+  expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(JSON.parse(fixture.record.before))
   expect(await packages.findExpertPackage('reader')).toMatchObject({ name: 'uncommitted' })
 })
 
@@ -944,7 +1005,7 @@ it.each(['retain', 'restore'] as const)('keeps uncommitted manual recovery retry
     await expect(packages.repairExpertTransaction(root, fixture.preserve)).rejects.toThrow('Recovery move failed')
     expect(await packages.packageExists(fixture.stage)).toBe(true)
     expect(await readFile(fixture.previous, 'utf8')).toBe(original)
-    expect(await readFile(fixture.config, 'utf8')).toBe(fixture.record.before)
+    expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(JSON.parse(fixture.record.before))
     failing = false
     expect((await packages.repairExpertTransaction(root, fixture.preserve)).readyToRestart).toBe(true)
     expect(await packages.findExpertPackage('reader')).toMatchObject({ name: 'reader' })
@@ -1004,7 +1065,7 @@ it('allocates default names around damaged packages and unrelated entries', asyn
 
 it('allocates new names around case-insensitive IDs from another source', async () => {
   const library = join(root, 'external')
-  await packages.writeExpertDefinition(join(library, 'other-folder'), definition('CUSTOM-EXPERT-1'))
+  await writeExpertFixture(join(library, 'other-folder'), definition('CUSTOM-EXPERT-1'))
   await packages.addExternalExpertDirectory(library)
   const id = await packages.nextExpertPackageName('user')
   expect(id).toBe('custom-expert-2')
@@ -1013,13 +1074,13 @@ it('allocates new names around case-insensitive IDs from another source', async 
 })
 
 it.runIf(process.platform === 'win32')('checks filesystem casing when allocating default names', async () => {
-  await packages.writeExpertDefinition(join(root, 'experts/CUSTOM-EXPERT-1'), definition('research'))
+  await writeExpertFixture(join(root, 'experts/CUSTOM-EXPERT-1'), definition('research'))
   expect(await packages.nextExpertPackageName('user')).toBe('custom-expert-2')
 })
 
 it.each([false, true])('rejects occupied rename destinations without changing resources or identity, external=%s', async external => {
   const parent = join(root, external ? 'external' : 'experts')
-  await packages.writeExpertDefinition(join(parent, 'reader'), definition('reader'))
+  await writeExpertFixture(join(parent, 'reader'), definition('reader'))
   if (external) await packages.addExternalExpertDirectory(parent)
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
@@ -1038,10 +1099,12 @@ it.each([
   const original = join(root, 'experts/reader'), destination = join(root, 'experts', id)
   await addResources(original)
   const stage = join(root, 'experts/.transaction'), config = join(root, 'config/experts.json')
-  const before = await readFile(config, 'utf8'), after = JSON.stringify({ ...JSON.parse(before), revision: 'renamed', order: [id] })
+  const before = await readFile(config, 'utf8'), next = JSON.parse(before)
+  next.packages.find((item: { relative_path: string }) => item.relative_path === 'reader').relative_path = id
+  const after = JSON.stringify({ ...next, revision: 'renamed', order: [expertKey('reader')] })
   await mkdir(join(stage, 'incoming'), { recursive: true })
   await rename(join(original, 'EXPERT.json'), join(stage, 'previous'))
-  await packages.writeExpertDefinition(original, { ...definition('reader'), id })
+  await writeExpertFixture(original, { ...definition('reader'), id })
   const manifest = await readFile(join(original, 'EXPERT.json'), 'utf8')
   await rename(original, destination)
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'reader', directory: 'reader', renamed_directory: id, hadPackage: true, remove: false,
@@ -1057,7 +1120,7 @@ it.each([
 
 it.each([false, true])('retains a rename conflict when the old directory is recreated, then repairs without splitting resources, external=%s', async external => {
   const parent = join(root, external ? 'external' : 'experts'), original = join(parent, 'reader'), destination = join(parent, 'research')
-  await packages.writeExpertDefinition(original, definition('reader'))
+  await writeExpertFixture(original, definition('reader'))
   if (external) await packages.addExternalExpertDirectory(parent)
   const expert = await packages.findExpertPackage('reader')
   await addResources(original)
@@ -1086,7 +1149,7 @@ it.each([false, true])('retains a rename conflict when the old directory is recr
   await packages.initializeExpertPackages()
   expect(await packages.readExpertPackages(root)).toMatchObject([{ id: 'research', name: 'research', directory: destination }])
   expect((await packages.listExpertRoots()).flatMap(item => item.errors)).toEqual([])
-  expect(await readFile(config, 'utf8')).toBe(before)
+  expect(JSON.parse(await readFile(config, 'utf8'))).toEqual(withRecoveredLocation(before, 'reader', 'research'))
   expect(await readFile(join(original, 'notes.txt'), 'utf8')).toBe('Concurrent file')
   expect(await packages.packageExists(join(original, 'EXPERT.json'))).toBe(false)
   expect(await readFile(join(destination, 'tools/query/report.txt'), 'utf8')).toBe('keep')
@@ -1097,21 +1160,23 @@ it.each([false, true])('retains a rename conflict when the old directory is recr
 
 async function missingRenamedManifest(external: boolean, committed = true, id = 'research', operation: 'rename' | 'edit' | 'create' = 'rename') {
   const parent = join(root, external ? 'external' : 'experts'), original = join(parent, 'reader'), destination = join(parent, id)
-  await packages.writeExpertDefinition(original, definition('reader'))
+  await writeExpertFixture(original, definition('reader'))
   if (external) await packages.addExternalExpertDirectory(parent)
-  const expert = await packages.findExpertPackage('reader'); await addResources(original)
+  await addResources(original); const expert = await packages.findExpertPackage('reader')
   const stage = join(root, 'experts/.transaction'), config = join(root, 'config/experts.json'), before = await readFile(config, 'utf8')
-  const after = JSON.stringify({ ...JSON.parse(before), revision: 'rename-commit', order: [id] }), source = (await packages.readExpertSettings()).external_directories[0]
+  const next = JSON.parse(before)
+  next.packages.find((item: { key: string }) => item.key === expert.key).relative_path = id
+  const after = JSON.stringify({ ...next, revision: 'rename-commit', order: [expert.key] }), source = (await packages.readExpertSettings()).external_directories[0]
   const payload = external ? join(parent, '.anas-expert-rename-repair') : stage
   await mkdir(stage); await mkdir(join(payload, 'incoming'), { recursive: true })
   if (operation !== 'create') await rename(join(original, 'EXPERT.json'), join(payload, 'previous'))
-  await packages.writeExpertDefinition(original, { ...expert, id, name: 'research', description: 'Published description' })
+  await writeExpertFixture(original, { ...expert, id, name: 'research', description: 'Published description' })
   const manifest = await readFile(join(original, 'EXPERT.json'), 'utf8')
   if (original !== destination) await rename(original, destination)
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'reader', directory: 'reader', ...(operation === 'rename' ? { renamed_directory: id } : {}), hadPackage: operation !== 'create',
     remove: false, manifest_only: operation !== 'create', manifest_after: manifest, before, after,
     ...(external ? { externalRootId: source.id, stageId: 'rename-repair' } : {}) }))
-  const settings = committed ? after : JSON.stringify({ ...JSON.parse(before), disabled: ['reader'], revision: 'newer-settings' })
+  const settings = committed ? after : JSON.stringify({ ...JSON.parse(before), disabled: [expertKey('reader')], revision: 'newer-settings' })
   await writeFile(config, settings)
   const target = join(destination, 'EXPERT.json')
   await rm(target)
@@ -1152,7 +1217,7 @@ it.each([[false, false], [true, false], [false, true], [true, true]])('retains a
   const fixture = await missingRenamedManifest(external)
   await text(fixture.target, damaged ? '{broken' : fixture.manifest)
   const neighbor = join(dirname(fixture.destination), 'independent')
-  await packages.writeExpertDefinition(neighbor, { ...definition('research'), name: 'Independent package' })
+  await writeExpertFixture(neighbor, { ...definition('research'), name: 'Independent package' })
   const before = await readFile(join(neighbor, 'EXPERT.json'), 'utf8')
   await expect(packages.initializeExpertPackages()).rejects.toThrow(damaged ? 'invalid' : 'duplicated')
   expect(await packages.packageExists(fixture.stage)).toBe(true)
@@ -1324,7 +1389,7 @@ it.each([false, true])('keeps known recovery directories outside Expert load, cr
   await rm(join(parent, '.ordinary-0')); await rm(join(parent, '.ordinary-1'))
   await packages.saveExpertPackage(definition('created-after-repair'), null, source)
   const incoming = join(root, 'import-source')
-  await packages.writeExpertDefinition(incoming, definition('imported-after-repair'))
+  await writeExpertFixture(incoming, definition('imported-after-repair'))
   await packages.importExpertPackages([incoming], source)
   expect((await packages.listExpertRoots()).find(item => item.id === source.id)?.available).toBe(true)
   expect((await packages.readExpertPackages(root)).map(item => item.id)).toEqual(expect.arrayContaining(['research', 'created-after-repair', 'imported-after-repair']))
@@ -1357,7 +1422,7 @@ it.each([
     await packages.initializeExpertPackages()
     expect(await packages.findExpertPackage(committed ? id : 'reader')).toMatchObject({ name: committed ? 'research' : 'reader', directory: fixture.destination,
       description: committed ? 'Published description' : 'Private resources', enabled: committed })
-    expect(await readFile(fixture.config, 'utf8')).toBe(fixture.settings)
+    expect(JSON.parse(await readFile(fixture.config, 'utf8'))).toEqual(!committed && id.toLowerCase() !== 'reader' ? withRecoveredLocation(fixture.settings, 'reader', id) : JSON.parse(fixture.settings))
     expect(await readFile(join(fixture.destination, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     expect(await readdir(dirname(fixture.original))).not.toContain('reader')
     expect(await packages.packageExists(fixture.stage)).toBe(false)
@@ -1397,10 +1462,10 @@ it('discards an unpublished rename even if management settings changed before re
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const stage = join(root, 'experts/.transaction'), config = join(root, 'config/experts.json')
   const before = await readFile(config, 'utf8')
-  await packages.writeExpertDefinition(join(stage, 'incoming'), { ...definition('reader'), name: 'research' })
+  await writeExpertFixture(join(stage, 'incoming'), { ...definition('reader'), name: 'research' })
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'reader', directory: 'reader', renamed_directory: 'research', hadPackage: true, remove: false,
     manifest_only: true, manifest_after: await readFile(join(stage, 'incoming/EXPERT.json'), 'utf8'), before, after: 'uncommitted marker' }))
-  const changed = JSON.stringify({ ...JSON.parse(before), disabled: ['reader'] })
+  const changed = JSON.stringify({ ...JSON.parse(before), disabled: [expertKey('reader')] })
   await writeFile(config, changed)
   await packages.initializeExpertPackages()
   expect(await packages.findExpertPackage('reader')).toMatchObject({ name: 'reader', enabled: false, directory: join(root, 'experts/reader') })
@@ -1410,7 +1475,7 @@ it('discards an unpublished rename even if management settings changed before re
 
 it('imports by public ID independently of display name and source directory', async () => {
   const source = join(root, 'source/portable'), occupied = join(root, 'experts/internal-reader')
-  await packages.writeExpertDefinition(source, { ...definition('internal-reader'), name: 'research' })
+  await writeExpertFixture(source, { ...definition('internal-reader'), name: 'research' })
   await addResources(source)
   await mkdir(occupied)
   await text(join(occupied, 'keep.txt'), 'Unrelated directory')
@@ -1450,57 +1515,63 @@ it('stores definitions and resources separately from host switches and order', a
   expect((await packages.readExpertPackages(root)).map(item => item.id)).toEqual(['writer', 'reader'])
   expert.directory = (await packages.findExpertPackage('reader')).directory
   const manifest = JSON.parse(await readFile(join(expert.directory!, 'EXPERT.json'), 'utf8'))
-  expect(manifest).toMatchObject({ version: 0, id: 'reader', name: 'research', skill_directories: [directoryReference(join(root, 'extra-skills'))], capabilities: { custom_tools: { package: { query_local: false } } } })
+  expect(manifest).toMatchObject({ version: 0, id: 'reader', name: 'research' })
+  expect(manifest).not.toHaveProperty('skill_directories')
+  expect(manifest).not.toHaveProperty('capabilities')
+  const configured = await packages.findExpertPackage('reader')
+  expect(configured.skillDirectories?.[0].path).toBe(join(root, 'extra-skills'))
   expect(manifest).not.toHaveProperty('enabled'); expect(manifest).not.toHaveProperty('directory'); expect(manifest).not.toHaveProperty('loadId')
-  expect(JSON.parse(await readFile(join(root, 'config/experts.json'), 'utf8'))).toMatchObject({ disabled: ['reader'], order: ['writer', 'reader'] })
+  expect(JSON.parse(await readFile(join(root, 'config/experts.json'), 'utf8'))).toMatchObject({ disabled: [expertKey('reader')], order: [expertKey('writer'), expertKey('reader')] })
   expect(await readFile(join(expert.directory!, 'tools/query/report.txt'), 'utf8')).toBe('keep')
   expect(await readFile(join(root, 'config/settings.json'), 'utf8')).toBe('{"version":0,"keep":true}')
   expect(await readdir(join(root, 'experts'))).not.toContain('.transaction')
 })
 
-it('keeps package selections portable, scopes discovery, and freezes package source paths', async () => {
-  await packages.saveExpertPackage(definition('reader'), null, userSource())
-  const expert = await packages.findExpertPackage('reader')
-  await addResources(expert.directory!)
-  const source = (directory: string) => ({ id: expert.id, directories: [], packageDirectory: join(directory, 'skills') })
-  const before = await skills.listSkillSnapshot({ expertSources: [source(expert.directory!)] })
+it('binds portable package defaults to host keys and freezes the registered sources across a public ID rename', async () => {
+  const directory = join(root, 'experts/reader')
+  await writeExpertFixture(directory, { ...definition('reader'), capabilities: { ...defaultCapabilities,
+    skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } },
+    customTools: { ...defaultCapabilities.customTools, package: { query: false } } } })
+  await addResources(directory)
+  let expert = await packages.findExpertPackage('reader')
+  const source = () => ({ id: expert.key!, directories: [], packageSource: expert.packageSkillSource! })
+  const before = await skills.listSkillSnapshot({ expertSources: [source()] })
   const owned = before.skills.filter(item => item.source === 'expert')
-  expect(owned.map(item => item.id)).toEqual(['expert:reader:skill:package:local-guide'])
+  expect(owned).toHaveLength(1)
+  const skillKey = owned[0].id.split(':').at(-1)!
+  expect(expert.capabilities.skills.package).toEqual({ [skillKey]: false })
   expect((await skills.listSkillSnapshot()).skills.some(item => item.source === 'expert')).toBe(false)
-  expect(resolveSkillSelection({ mode: 'custom', project: false, entries: [], package: { 'local-guide': false } }, owned, false, false, undefined, true).entries[0].model).toBe(false)
-  expect(resolveSkillSelection({ mode: 'custom', project: false, entries: [] }, owned, false, false, undefined, true).entries[0]).toMatchObject({ model: true, shortcut: false })
-  const target = join(root, 'experts/renamed-directory')
-  await rename(expert.directory!, target)
-  expect((await skills.listSkillSnapshot({ expertSources: [source(target)] })).skills.filter(item => item.source === 'expert').map(item => item.id)).toEqual(owned.map(item => item.id))
-  const toolSnapshot = await tools.listToolSnapshot({ expertSources: [{ id: expert.id, directories: [], packageDirectory: join(target, 'tools') }] })
-  const ownTools = toolSnapshot.tools.filter(tool => tool.source === 'expert')
-  expect(ownTools[0].id).toBe('expert:reader:tool:package:query_local')
-  expect(resolveToolSelection({ mode: 'custom', project: false, entries: [] }, ownTools, false, true, true).entries).toEqual([ownTools[0].id])
-  expect(resolveToolSelection({ mode: 'custom', project: false, entries: [], package: { query_local: false } }, ownTools, false, true, true).entries).toEqual([])
+  expect(resolveSkillSelection(expert.capabilities.skills, owned, false, false, undefined, true).entries[0].model).toBe(false)
+  expert = await packages.saveExpertPackage({ ...expert, id: 'renamed' }, expert)
+  expect((await skills.listSkillSnapshot({ expertSources: [source()] })).skills.filter(item => item.source === 'expert').map(item => item.id)).toEqual(owned.map(item => item.id))
+  const ownTools = (await tools.listToolSnapshot({ expertSources: [await toolSource(expert.id)] })).tools.filter(tool => tool.source === 'expert')
+  expect(ownTools).toHaveLength(1)
+  expect(expert.capabilities.customTools.package).toEqual({ [ownTools[0].id.split(':').at(-1)!]: false })
+  expect(resolveToolSelection(expert.capabilities.customTools, ownTools, false, true, true).entries).toEqual([])
   expect((await tools.listToolSnapshot()).tools.some(item => item.source === 'expert')).toBe(false)
-  await expect(tools.withToolPackageDirectory(ownTools[0].definition!, directory => Promise.resolve(directory))).resolves.toBe(join(target, 'tools/query'))
-  const frozen = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false, expertSkillSources: [source(target)] }
+  await expect(tools.withToolPackageDirectory(ownTools[0].definition!, path => Promise.resolve(path))).resolves.toBe(join(expert.directory!, 'tools/query'))
+  const frozen = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false, expertSkillSources: [source()] }
   const stored = serializeRunConfiguration(frozen)
-  expect(stored.expert_skill_sources?.[0]).toEqual({ id: 'reader', directories: [], package_directory: join(target, 'skills') })
+  expect(stored.expert_skill_sources?.[0]).toMatchObject({ key: expert.key, sources: [], package_source: { key: expert.packageSkillSource!.id } })
   expect(parseRunConfiguration(stored)).toEqual(frozen)
 })
 
 it('imports independent copies, preserves identity, and rejects a conflicting batch before publishing', async () => {
   const source = join(root, 'source/reader')
-  await packages.writeExpertDefinition(source, definition('reader')); await addResources(source)
+  await writeExpertFixture(source, definition('reader')); await addResources(source)
   await packages.importExpertPackages([source], userSource())
   const imported = await packages.findExpertPackage('reader')
   await text(join(source, 'tools/query/report.txt'), 'changed source')
   expect(await readFile(join(imported.directory!, 'tools/query/report.txt'), 'utf8')).toBe('keep')
   const second = join(root, 'source/other')
-  await packages.writeExpertDefinition(second, { ...definition('reader'), name: 'Other display name' })
+  await writeExpertFixture(second, { ...definition('reader'), name: 'Other display name' })
   await expect(packages.importExpertPackages([second], userSource())).rejects.toThrow(/already exists|unique/)
   expect(await readdir(join(root, 'experts'))).toEqual(['reader'])
 })
 
 it('copies linked source contents without depending on the original files', async () => {
   const source = join(root, 'source/reader'), linked = join(root, 'actual-skills')
-  await packages.writeExpertDefinition(source, definition('reader')); await mkdir(linked)
+  await writeExpertFixture(source, definition('reader')); await mkdir(linked)
   await text(join(linked, 'guide/SKILL.md'), '---\nname: guide\ndescription: Linked guide\n---\nKeep me\n')
   await symlink(linked, join(source, 'skills'), process.platform === 'win32' ? 'junction' : 'dir')
   await packages.importExpertPackages([source], userSource())
@@ -1510,13 +1581,13 @@ it('copies linked source contents without depending on the original files', asyn
 
 it('keeps external references removable without deleting packages and retains offline switches', async () => {
   const external = join(root, 'external')
-  await packages.writeExpertDefinition(join(external, 'reader'), definition('reader'))
+  await writeExpertFixture(join(external, 'reader'), definition('reader'))
   await packages.addExternalExpertDirectory(external)
   const expert = await packages.findExpertPackage('reader')
   await packages.saveExpertPackage({ ...expert, enabled: false }, expert, userSource())
   await rename(external, `${external}-offline`)
   await packages.saveExpertPackage(definition('writer'), null, userSource())
-  expect((await packages.readExpertSettings()).disabled).toContain('reader')
+  expect((await packages.readExpertSettings()).disabled).toContain(expert.key)
   await rename(`${external}-offline`, external)
   expect((await packages.findExpertPackage('reader')).enabled).toBe(false)
   const externalRoot = (await packages.listExpertRoots()).find(item => item.kind === 'external')!
@@ -1542,7 +1613,7 @@ it('checks file revisions and identities and keeps working tools protected durin
   const expert = await packages.findExpertPackage('reader'); await addResources(expert.directory!)
   const preview = await files.readExpertFile(expert.id, 'EXPERT.json')
   await expect(files.saveExpertFile(expert.id, 'EXPERT.json', { revision: preview.revision!, resolvedPath: preview.resolvedPath, content: preview.content!.replace('"reader"', '"other"') })).rejects.toThrow(/ID/)
-  const tool = (await tools.listToolSnapshot({ expertSources: [{ id: expert.id, directories: [], packageDirectory: join(expert.directory!, 'tools') }] })).tools.find(item => item.source === 'expert')!
+  const tool = (await tools.listToolSnapshot({ expertSources: [await toolSource(expert.id)] })).tools.find(item => item.source === 'expert')!
   await tools.withToolPackageDirectory(tool.definition!, async () => {
     await expect(packages.deleteExpertPackage(expert.id, expert)).rejects.toThrow()
     await expect(packages.saveExpertPackage({ ...expert, name: 'renamed' }, expert, userSource())).rejects.toThrow()
@@ -1592,7 +1663,7 @@ it('recovers an interrupted replacement before returning the catalog', async () 
   await mkdir(stage)
   await rename(join(target, 'EXPERT.json'), join(stage, 'previous'))
   await mkdir(join(stage, 'incoming'))
-  await packages.writeExpertDefinition(target, { ...definition('reader'), name: 'uncommitted' })
+  await writeExpertFixture(target, { ...definition('reader'), name: 'uncommitted' })
   await text(join(stage, 'transaction.json'), JSON.stringify({ version: 0, original_id: 'reader', directory: 'reader', hadPackage: true, remove: false,
     manifest_only: true, manifest_after: await readFile(join(target, 'EXPERT.json'), 'utf8'), before, after: 'uncommitted marker' }))
   expect((await packages.readExpertPackages(root))[0].name).toBe('reader')
@@ -1623,7 +1694,7 @@ it.each([false, true])('preserves concurrent skill and tool edits when a manifes
 it('rejects stale definitions, stale switches and deleted drafts without overwriting newer state', async () => {
   await packages.saveExpertPackage(definition('reader'), null, userSource())
   const draft = await packages.findExpertPackage('reader')
-  await packages.writeExpertDefinition(draft.directory!, { ...draft, description: 'Externally updated' })
+  await writeExpertFixture(draft.directory!, { ...draft, description: 'Externally updated' })
   await expect(packages.saveExpertPackage({ ...draft, name: 'renamed' }, draft, userSource())).rejects.toThrow(/changed; refresh/)
   expect((await packages.findExpertPackage('reader')).description).toBe('Externally updated')
   const current = await packages.findExpertPackage('reader')
@@ -1637,7 +1708,7 @@ it('rejects stale definitions, stale switches and deleted drafts without overwri
 it.each(['prepared', 'replaced'])('repairs an offline external transaction after %s without deleting source files', async phase => {
   await packages.saveExpertPackage(definition('local'), null, userSource())
   const external = join(root, 'external'), source = join(external, 'reader')
-  await packages.writeExpertDefinition(source, definition('reader')); await addResources(source)
+  await writeExpertFixture(source, definition('reader')); await addResources(source)
   await packages.addExternalExpertDirectory(external)
   const expert = await packages.findExpertPackage('reader')
   await interceptWrites(async (path, commit) => {
@@ -1690,3 +1761,8 @@ it('preserves a conflicting manifest and recovery material before allowing start
   const retained = (await readdir(join(root, 'experts'))).find(name => name.startsWith('.recovery-'))!
   expect(await readFile(join(root, 'experts', retained, 'previous'), 'utf8')).toContain('"name": "reader"')
 })
+
+async function toolSource(id: string) {
+  const expert = await packages.findExpertPackage(id)
+  return { id: expert.key!, directories: expert.toolDirectories ?? [], packageSource: expert.packageToolSource }
+}

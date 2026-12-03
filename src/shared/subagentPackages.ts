@@ -1,4 +1,5 @@
 import { isResourceId, normalizeResourceDirectories, requireResourceId, type ResourceDirectoryUpdate } from './resourceIdentity'
+import { parseResourcePackages, serializeResourcePackages, type ResourcePackage } from './resourceTree'
 // Persisted identities also cover former presets in conversation snapshots.
 // The bundled data/subagents directory determines which Agents are currently built in.
 export const subagentPresetIds = ['general-purpose', 'web-researcher', 'project-analyst'] as const
@@ -11,6 +12,7 @@ export interface SubagentPackageSettings {
   order: string[]
   disabled: string[]
   external_directories: SubagentExternalDirectory[]
+  packages: ResourcePackage[]
 }
 
 export type SubagentDirectoryUpdate = ResourceDirectoryUpdate | { remove: true } | { direction: -1 | 1 }
@@ -32,5 +34,10 @@ export function normalizeSubagentPackageSettings(value: unknown, stored = false)
     return [...new Set(stored ? items.filter(isResourceId) : items.map(requireSubagentPackageId))]
   }
   const external = normalizeResourceDirectories(raw.external_directories, stored)
-  return { version: 1, order: ids(raw.order ?? []), disabled: ids(raw.disabled ?? []), external_directories: external }
+  const packages = stored ? parseResourcePackages(raw.packages ?? []) : parseResourcePackages(serializeResourcePackages(raw.packages ?? []))
+  return { version: 1, order: ids(raw.order ?? []), disabled: ids(raw.disabled ?? []), external_directories: external, packages }
+}
+
+export function serializeSubagentPackageSettings(value: SubagentPackageSettings) {
+  return { ...normalizeSubagentPackageSettings(value), packages: serializeResourcePackages(value.packages) }
 }

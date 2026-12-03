@@ -49,7 +49,7 @@ async function writeText(path: string, text: string): Promise<void> {
   await writeFile(path, text, 'utf8')
 }
 
-async function writeZip(path: string, entries: Array<{ name: string; data?: string }>, includeManifest = true): Promise<void> {
+async function writeZip(path: string, entries: Array<{ name: string; data?: string | Buffer }>, includeManifest = true): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const zip = new ZipFile()
     if (includeManifest) zip.addBuffer(Buffer.from(JSON.stringify(backupManifest)), backupManifestFileName)
@@ -69,8 +69,7 @@ async function writeZip(path: string, entries: Array<{ name: string; data?: stri
 async function loadBackupService(
   dataRoot: string,
   validateRestoredDataDirectory: (root: string) => Promise<void> = async () => undefined,
-  failRename?: (source: string, target: string) => boolean | string,
-  snapshotStorage: typeof import('./agent/agentDatabaseBackup').snapshotAgentStorage = async () => []
+  failRename?: (source: string, target: string) => boolean | string
 ) {
   vi.resetModules()
   documents.path = join(dirname(dataRoot), 'system-documents')
@@ -81,6 +80,7 @@ async function loadBackupService(
     customToolsConfigFileName: 'tools.json',
     configFileNames,
     getDataDir: () => dataRoot,
+    getTempDir: () => join(dataRoot, 'tmp'),
     getFileEditRecordsDir: (ownerThreadId: string) => join(dataRoot, 'db', 'projects', 'default-workspace', 'conversations', ownerThreadId, 'file_edits'),
     getProgramName: () => 'Anas'
   }))
@@ -89,9 +89,6 @@ async function loadBackupService(
   }))
   vi.doMock('./config/profileConfig', () => ({
     normalizeAppProfile: () => ({ assistant: { name: 'Test Assistant' } })
-  }))
-  vi.doMock('./agent/agentDatabaseBackup', () => ({
-    snapshotAgentStorage: snapshotStorage
   }))
   vi.doMock('./dataRestoreValidation', () => ({ validateRestoredDataDirectory }))
   return import('./backupService')
@@ -103,7 +100,6 @@ afterEach(async () => {
   vi.doUnmock('./config/dataDir')
   vi.doUnmock('./config/rawAppConfig')
   vi.doUnmock('./config/profileConfig')
-  vi.doUnmock('./agent/agentDatabaseBackup')
   vi.doUnmock('./dataRestoreValidation')
   vi.resetModules()
   // Fault-injection tests can retain a staging directory inside the fixture.
@@ -113,6 +109,152 @@ afterEach(async () => {
 })
 
 describe('data backup restore', () => {
+  it('rejects busy backup and restore without touching files or runtime services', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'sync/backup.zip')
+    await writeText(join(dataRoot, 'marker'), 'unchanged')
+    const service = await loadBackupService(dataRoot)
+    const lifecycle = { assertIdle: vi.fn(() => { throw new Error('Application data is busy.') }), deactivate: vi.fn(), activate: vi.fn(), finish: vi.fn() }
+    await expect(service.createDataBackupZip(target, lifecycle)).rejects.toThrow('busy')
+    await expect(service.restoreDataBackupZip(join(root, 'missing.zip'), lifecycle)).rejects.toThrow('busy')
+    for (const action of [lifecycle.deactivate, lifecycle.activate, lifecycle.finish]) expect(action).not.toHaveBeenCalled()
+    expect(await readdir(dataRoot)).toEqual(['marker'])
+    expect(await readFile(join(dataRoot, 'marker'), 'utf8')).toBe('unchanged')
+    await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('closes idle database handles and waits for reopening before returning a completed backup', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'sync/backup.zip')
+    await writeText(join(dataRoot, 'marker'), 'before stop')
+    const service = await loadBackupService(dataRoot)
+    let release!: () => void
+    const lifecycle = {
+      deactivate: vi.fn(async () => { await writeText(join(dataRoot, 'marker'), 'last committed write') }),
+      activate: vi.fn(() => new Promise<void>(resolve => { release = resolve })), finish: vi.fn()
+    }
+    let returned = false
+    const backup = service.createDataBackupZip(target, lifecycle).then(value => { returned = true; return value })
+    await vi.waitFor(() => expect(lifecycle.activate).toHaveBeenCalledOnce())
+    expect(returned).toBe(false)
+    expect(lifecycle.finish).not.toHaveBeenCalled()
+    release()
+    await backup
+    expect(lifecycle.finish).toHaveBeenCalledOnce()
+    const { extractBackupArchive } = await import('./backupArchive')
+    await extractBackupArchive(target, join(root, 'inspect'))
+    expect(await readFile(join(root, 'inspect/marker'), 'utf8')).toBe('last committed write')
+  })
+
+  it('rechecks tasks after validating a restore archive without stopping work that began meanwhile', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), archive = join(root, 'restore.zip')
+    await writeText(join(dataRoot, 'marker'), 'original')
+    await writeZip(archive, configFileNames.map(name => ({ name: `config/${name}`, data: '{"version":0}' })))
+    let busy = false
+    const service = await loadBackupService(dataRoot, async () => { busy = true })
+    const lifecycle = { assertIdle: () => { if (busy) throw new Error('Application data is busy.') }, deactivate: vi.fn(), activate: vi.fn() }
+    await expect(service.restoreDataBackupZip(archive, lifecycle)).rejects.toThrow('busy')
+    expect(lifecycle.deactivate).not.toHaveBeenCalled()
+    expect(lifecycle.activate).not.toHaveBeenCalled()
+    expect(await readFile(join(dataRoot, 'marker'), 'utf8')).toBe('original')
+    expect((await readdir(root)).some(name => name.startsWith('.anas-restore'))).toBe(false)
+  })
+
+  it.each(['stop', 'copy', 'reopen', 'copy-and-reopen'])('handles backup failure without falsely reporting success: %s', async phase => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'backup.zip')
+    const marker = join(dataRoot, 'marker')
+    await writeText(marker, 'original')
+    const service = await loadBackupService(dataRoot)
+    const copyFails = phase.startsWith('copy')
+    const lifecycle = {
+      deactivate: vi.fn(async () => {
+        if (phase === 'stop') throw new Error('stop failed')
+        if (copyFails) await writeText(join(dataRoot, 'config/skills.json.edit'), 'unfinished')
+      }),
+      activate: vi.fn(async () => { if (phase.endsWith('reopen')) throw new Error('reopen failed') }),
+      finish: vi.fn()
+    }
+    await expect(service.createDataBackupZip(target, lifecycle)).rejects.toThrow()
+    expect(lifecycle.activate).toHaveBeenCalledOnce()
+    expect(lifecycle.finish).toHaveBeenCalledTimes(phase.endsWith('reopen') ? 0 : 1)
+    expect(await readFile(marker, 'utf8')).toBe('original')
+    if (phase !== 'reopen') await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('serializes backups through runtime reopening', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    await writeText(join(dataRoot, 'marker'), 'saved')
+    const service = await loadBackupService(dataRoot)
+    let release!: () => void
+    const firstLifecycle = { deactivate: vi.fn(), activate: vi.fn(() => new Promise<void>(resolve => { release = resolve })) }
+    const secondLifecycle = { deactivate: vi.fn(), activate: vi.fn() }
+    const first = service.createDataBackupZip(join(root, 'first.zip'), firstLifecycle)
+    const second = service.createDataBackupZip(join(root, 'second.zip'), secondLifecycle)
+    await vi.waitFor(() => expect(firstLifecycle.activate).toHaveBeenCalledOnce())
+    expect(secondLifecycle.deactivate).not.toHaveBeenCalled()
+    release()
+    await Promise.all([first, second])
+    expect(secondLifecycle.activate).toHaveBeenCalledOnce()
+  })
+
+  it('returns a readable backup and its path when plugins could not restart', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'backup.zip')
+    await writeText(join(dataRoot, 'marker'), 'saved')
+    const service = await loadBackupService(dataRoot)
+    const result = await service.createDataBackupZip(target, {
+      deactivate: async () => {}, activate: async () => {}, finish: () => ['fixture plugin could not restart']
+    })
+    expect(result).toMatchObject({ path: target, warnings: ['fixture plugin could not restart'] })
+    const { extractBackupArchive } = await import('./backupArchive')
+    await extractBackupArchive(result.path, join(root, 'inspect'))
+    expect(await readFile(join(root, 'inspect/marker'), 'utf8')).toBe('saved')
+  })
+
+  it.each([false, true])('builds and validates under application tmp, publishing only the final ZIP (cross volume=%s)', async crossVolume => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), destination = join(root, 'synced')
+    const target = join(destination, 'backup.zip')
+    await mkdir(destination)
+    // Also exercises the second pass for highly compressible files.
+    await writeText(join(dataRoot, 'marker'), 'a'.repeat(2 * 1024 * 1024))
+    const service = await loadBackupService(dataRoot, undefined, (_source, to) => crossVolume && to === target ? 'EXDEV' : false)
+    const end = ZipFile.prototype.end
+    const inspected = vi.spyOn(ZipFile.prototype, 'end').mockImplementation(function (this: ZipFile, ...args) {
+      expect(nativeFs.readdirSync(destination)).toEqual([])
+      const staging = nativeFs.readdirSync(join(dataRoot, 'tmp'))
+      expect(staging).toHaveLength(1)
+      expect(staging[0]).toMatch(/^backup-/)
+      return end.apply(this, args)
+    })
+    try { await service.createDataBackupZip(target) } finally { inspected.mockRestore() }
+    expect(await readdir(destination)).toEqual(['backup.zip'])
+    expect(await readdir(join(dataRoot, 'tmp'))).toEqual([])
+    const { extractBackupArchive } = await import('./backupArchive')
+    const extracted = await extractBackupArchive(target, join(root, 'inspect'))
+    expect([...extracted.entryNames].some(name => name.startsWith('tmp/'))).toBe(false)
+    expect((await readFile(join(root, 'inspect/marker'))).length).toBe(2 * 1024 * 1024)
+  })
+
+  it('preserves an existing destination when an atomic replacement across volumes is unavailable', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'backup.zip')
+    await writeText(join(dataRoot, 'marker'), 'new')
+    await writeText(target, 'existing backup')
+    const service = await loadBackupService(dataRoot, undefined, (_source, to) => to === target ? 'EXDEV' : false)
+    await expect(service.createDataBackupZip(target)).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(target, 'utf8')).toBe('existing backup')
+    expect(await readdir(join(dataRoot, 'tmp'))).toEqual([])
+  })
+
+  it('copies closed database bytes and retained sidecars without rewriting the catalog', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const files = ['db/catalog.sqlite', 'db/catalog.sqlite-wal', 'db/memory.sqlite',
+      'db/projects/default-workspace/conversations/unregistered/conversation.sqlite',
+      'db/projects/default-workspace/conversations/unregistered/conversation.sqlite-journal']
+    for (const file of files) await writeText(join(dataRoot, file), `retained ${file}`)
+    const service = await loadBackupService(dataRoot)
+    const backup = await service.createDataBackupZip(join(root, 'backup.zip'))
+    const { extractBackupArchive } = await import('./backupArchive')
+    await extractBackupArchive(backup.path, join(root, 'inspect'))
+    for (const file of files) expect(await readFile(join(root, 'inspect', file))).toEqual(await readFile(join(dataRoot, file)))
+  })
+
   it('accepts a backup without the optional expert management configuration', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data'), archive = join(root, 'without-experts.zip')
     await writeText(join(dataRoot, 'config/settings.json'), 'before restore')
@@ -195,17 +337,15 @@ describe('data backup restore', () => {
     expect(await readFile(join(root, 'second/config/settings.json'), 'utf8')).toBe('second')
   })
 
-  it.each(['nested', 'linked', 'unavailable', 'snapshot-failure'])('aborts restore safely when preservation fails: %s', async kind => {
+  it.each(['nested', 'linked', 'unavailable', 'read-failure'])('aborts restore safely when preservation fails: %s', async kind => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data'), archive = join(root, 'valid.zip')
     await writeText(join(dataRoot, 'config/settings.json'), 'original')
     await writeZip(archive, configFileNames.map(name => ({ name: `config/${name}`, data: '{}' })))
-    const service = await loadBackupService(dataRoot, undefined, undefined, async () => {
-      if (kind === 'snapshot-failure') throw new Error('snapshot failed')
-      return []
-    })
+    const service = await loadBackupService(dataRoot)
     if (kind === 'nested') documents.path = join(dataRoot, 'documents')
     if (kind === 'linked') await symlink(dataRoot, documents.path, 'junction')
     if (kind === 'unavailable') await writeText(documents.path, 'blocked')
+    if (kind === 'read-failure') await writeText(join(dataRoot, 'config/skills.json.edit'), 'unfinished')
     const deactivate = vi.fn(), activate = vi.fn(), reactivatePrevious = vi.fn()
     await expect(service.restoreDataBackupZip(archive, { deactivate, activate, reactivatePrevious })).rejects.toThrow()
     expect(activate).not.toHaveBeenCalled()
@@ -213,7 +353,7 @@ describe('data backup restore', () => {
     expect(await readFile(join(dataRoot, 'config/settings.json'), 'utf8')).toBe('original')
     expect(await readdir(dataRoot)).toEqual(['config'])
     expect((await readdir(root)).filter(name => name.startsWith('.anas-restore'))).toEqual([])
-    if (kind === 'snapshot-failure') expect(await readdir(join(documents.path, 'Anas/backups/before-restore'))).toEqual([])
+    if (kind === 'read-failure') expect(await readdir(join(documents.path, 'Anas/backups/before-restore'))).toEqual([])
   })
 
   it.each([undefined, 'conversation-directories'])('rejects old backup layout %s before stopping writers and leaves old disk residues untouched', async storageLayout => {
@@ -253,10 +393,9 @@ describe('data backup restore', () => {
     expect(await readFile(interrupted, 'utf8')).toContain('old journal')
   })
 
-  it('round trips live conversation databases, attachments, recovery evidence, tool results and memory together', async () => {
+  it('round trips closed conversation databases, attachments, recovery evidence, tool results and memory together', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { snapshotAgentStorage } = await vi.importActual<typeof import('./agent/agentDatabaseBackup')>('./agent/agentDatabaseBackup')
-    const service = await loadBackupService(dataRoot, undefined, undefined, snapshotAgentStorage)
+    const service = await loadBackupService(dataRoot, undefined)
     const { AgentStorage } = await import('./agent/agentStorage')
     const { saveToolResultFile } = await import('./agent/toolResultFile')
     const { archiveAgentAttachments } = await import('./agent/agentAttachmentStore')
@@ -285,11 +424,11 @@ describe('data backup restore', () => {
       for (const [name, content] of Object.entries(sharedDocuments)) await writeText(join(dataRoot, name), content)
       for (const name of configFileNames) await writeText(join(dataRoot, 'config', name), name === 'tools.json'
         ? '{"version":0,"order":[],"external_directories":[]}' : '{}')
-      const backup = await service.createDataBackupZip(join(root, 'live.zip'))
+      storage.close()
+      const backup = await service.createDataBackupZip(join(root, 'closed.zip'))
       const { extractBackupArchive } = await import('./backupArchive')
       const extracted = await extractBackupArchive(backup.path, join(root, 'inspect'))
       expect([...extracted.entryNames].some(name => /-(wal|shm|journal)$/.test(name) || name.startsWith('tmp/'))).toBe(false)
-      storage.close()
       await rm(join(dataRoot, 'db'), { recursive: true })
       await rm(join(dataRoot, 'config', 'assets'), { recursive: true })
       await service.restoreDataBackupZip(backup.path)
@@ -308,9 +447,8 @@ describe('data backup restore', () => {
 
   it('rejects a legacy execution backup without replacing current data or rewriting the archive', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { snapshotAgentStorage } = await vi.importActual<typeof import('./agent/agentDatabaseBackup')>('./agent/agentDatabaseBackup')
     const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory, undefined, snapshotAgentStorage)
+    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
     const { AgentStorage } = await import('./agent/agentStorage')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const catalog = readFrozenStorage<{ thread: { id: string } }>('legacy-catalog')
@@ -332,46 +470,68 @@ describe('data backup restore', () => {
     expect(await readFile(backup.path)).toEqual(archive)
   }, 15_000)
 
-  it.each([true, false])('upgrades a v3 backup and restores queued records without requiring attachment files (available=%s)', async available => {
+  it.each([true, false])('restores current queued records without requiring attachment files (available=%s)', async available => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { snapshotAgentStorage } = await vi.importActual<typeof import('./agent/agentDatabaseBackup')>('./agent/agentDatabaseBackup')
     const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory, undefined, snapshotAgentStorage)
+    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const { AgentStorage } = await import('./agent/agentStorage')
     const { archiveAgentAttachments } = await import('./agent/agentAttachmentStore')
-    const { getAgentConversationDatabaseFile, getAgentAttachmentsDir } = await import('./config/dataDir')
-    const storage = AgentStorage.openNative(dataRoot), thread = storage.createThread({ title: 'From v3 backup' })
-    const file = getAgentConversationDatabaseFile(thread.id, dataRoot), source = join(root, 'notes.txt')
+    const { getAgentAttachmentsDir } = await import('./config/dataDir')
+    const storage = AgentStorage.openNative(dataRoot), thread = storage.createThread({ title: 'Current backup' })
+    const source = join(root, 'notes.txt')
     await writeText(source, 'Old attachment content')
-    const archived = await archiveAgentAttachments([{ path: source, name: 'notes.txt', kind: 'text', mimeType: 'text/plain',
+    const archived = await archiveAgentAttachments([{ path: source, sourcePath: source, name: 'notes.txt', kind: 'text', mimeType: 'text/plain',
       size: 22, contextPolicy: 'conversation' }], { threadId: thread.id, runId: 'queued', messageId: 'queued' }, getAgentAttachmentsDir(thread.id, dataRoot))
     storage.conversationForThread(thread.id).queue.createQueuedInput({ id: 'queued', threadId: thread.id, text: 'Keep queue' }, archived)
     storage.close()
-    const { default: Database } = await import('better-sqlite3')
-    const old = new Database(file)
-    old.exec('ALTER TABLE agent_attachments DROP COLUMN source_path; ALTER TABLE agent_queued_attachments DROP COLUMN source_path; PRAGMA user_version=3')
-    old.close()
     if (!available) await rm(archived[0].artifact.path)
-    const backup = await service.createDataBackupZip(join(root, 'v3.zip')), bytes = await readFile(backup.path)
+    const backup = await service.createDataBackupZip(join(root, 'current.zip')), bytes = await readFile(backup.path)
     await service.restoreDataBackupZip(backup.path)
     expect(await readFile(backup.path)).toEqual(bytes)
     const restored = AgentStorage.openNative(dataRoot)
     try {
-      expect(restored.listThreads()[0].title).toBe('From v3 backup')
+      expect(restored.listThreads()[0].title).toBe('Current backup')
       const queued = restored.conversationForThread(thread.id).queue.listQueuedInputs()[0]
       expect(queued.attachments[0].name).toBe('notes.txt')
-      expect(queued.attachments[0].sourcePath).toBeUndefined()
+      expect(queued.attachments[0].sourcePath).toBe(source)
       if (available) expect(await readFile(queued.attachments[0].path, 'utf8')).toBe('Old attachment content')
       else expect(queued.attachments[0].skippedReason).toBe('Queued attachment is no longer available.')
     } finally { restored.close() }
   })
 
-  it('backs up only registered conversations and preserves unregistered creation leftovers on disk', async () => {
+  it('rejects a v3 archive before stopping runtime or changing live data and preserves the archive', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { snapshotAgentStorage } = await vi.importActual<typeof import('./agent/agentDatabaseBackup')>('./agent/agentDatabaseBackup')
     const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory, undefined, snapshotAgentStorage)
+    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const { AgentStorage } = await import('./agent/agentStorage')
+    const { getAgentConversationDatabaseFile } = await import('./config/dataDir')
+    const storage = AgentStorage.openNative(dataRoot), thread = storage.createThread({ title: 'Keep live data' })
+    storage.close()
+    const current = await service.createDataBackupZip(join(root, 'current.zip'))
+    const staged = join(root, 'old'), { extractBackupArchive } = await import('./backupArchive')
+    const { entryNames } = await extractBackupArchive(current.path, staged)
+    const Database = (await import('better-sqlite3')).default
+    const database = new Database(getAgentConversationDatabaseFile(thread.id, staged))
+    try { database.exec('ALTER TABLE agent_attachments DROP COLUMN source_path; ALTER TABLE agent_queued_attachments DROP COLUMN source_path; PRAGMA user_version=3') }
+    finally { database.close() }
+    const archive = join(root, 'v3.zip')
+    await writeZip(archive, await Promise.all([...entryNames].filter(name => name !== backupManifestFileName).map(async name => ({
+      name, ...(name.endsWith('/') ? {} : { data: await readFile(join(staged, name)) })
+    }))))
+    const files = [archive, getAgentConversationDatabaseFile(thread.id, dataRoot), join(dataRoot, 'db/catalog.sqlite')]
+    const before = await Promise.all(files.map(file => readFile(file))), deactivate = vi.fn(), activate = vi.fn()
+    await expect(service.restoreDataBackupZip(archive, { deactivate, activate })).rejects.toThrow('Unsupported native conversation database version')
+    expect(deactivate).not.toHaveBeenCalled()
+    expect(activate).not.toHaveBeenCalled()
+    expect(await Promise.all(files.map(file => readFile(file)))).toEqual(before)
+  })
+
+  it('preserves unregistered conversation material in the backup and on disk', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
+    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
     const { AgentStorage } = await import('./agent/agentStorage')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const storage = AgentStorage.openNative(dataRoot)
@@ -388,12 +548,11 @@ describe('data backup restore', () => {
     const { extractBackupArchive } = await import('./backupArchive')
     const destination = join(root, 'restored')
     const extracted = await extractBackupArchive(backup.path, destination)
-    expect([...extracted.entryNames].some(name => name.includes('unfinished-creation'))).toBe(false)
-    await validateRestoredDataDirectory(destination)
+    expect([...extracted.entryNames].some(name => name.includes('unfinished-creation'))).toBe(true)
+    expect(await readFile(join(destination, 'db/projects/default-workspace/conversations/unfinished-creation/conversation.sqlite'))).toEqual(original)
+    // Unregistered databases remain repair material, not automatically adopted conversations.
+    await expect(validateRestoredDataDirectory(destination)).rejects.toThrow('Unexpected conversation storage entry')
     expect([...extracted.entryNames].some(name => name.startsWith('subagents/'))).toBe(false)
-    const restored = AgentStorage.openNative(destination)
-    try { expect(restored.listThreads().map(thread => thread.title)).toEqual(['Keep registered conversation']) }
-    finally { restored.close() }
     expect(await readFile(join(abandoned, 'conversation.sqlite'))).toEqual(original)
     expect(await readFile(join(abandoned, 'attachments/content.txt'), 'utf8')).toBe('unregistered material')
   })
@@ -544,7 +703,7 @@ describe('data backup restore', () => {
     expect(await readFile(join(restored, 'source.txt'), 'utf8')).toBe('retry')
   })
 
-  it.each([true, false])('keeps the export outcome when cleaning staging and snapshot directories fails (commit: %s)', async commit => {
+  it.each([true, false])('keeps the export outcome when cleaning the application temporary directory fails (commit: %s)', async commit => {
     const root = await temporaryDirectory(), data = join(root, 'data'), target = join(root, 'backup.zip')
     await writeText(join(data, 'marker'), 'new')
     await writeZip(target, [{ name: 'marker', data: 'old' }])
@@ -553,7 +712,7 @@ describe('data backup restore', () => {
     vi.doMock('node:fs/promises', async original => ({
       ...await original<typeof import('node:fs/promises')>(),
       rm: async (path: string, options: Parameters<typeof rm>[1]) => {
-        if (/[\\/]\.?anas-backup-[a-zA-Z0-9]{6}$/.test(path)) {
+        if (/[\\/]backup-[a-zA-Z0-9]{6}$/.test(path)) {
           temporaryDirectories.push(path)
           throw Object.assign(new Error('busy temporary directory'), { code: 'EBUSY' })
         }
@@ -565,7 +724,7 @@ describe('data backup restore', () => {
       const backup = service.createDataBackupZip(target)
       if (commit) await expect(backup).resolves.toMatchObject({ path: target })
       else await expect(backup).rejects.toMatchObject({ code: 'EIO' })
-      expect(log.mock.calls.filter(([level]) => level === 'warn')).toHaveLength(2)
+      expect(log.mock.calls.filter(([level]) => level === 'warn')).toHaveLength(1)
       const { extractBackupArchive } = await import('./backupArchive')
       await extractBackupArchive(target, join(root, 'restored'))
       expect(await readFile(join(root, 'restored/marker'), 'utf8')).toBe(commit ? 'new' : 'old')
@@ -573,90 +732,6 @@ describe('data backup restore', () => {
       vi.doUnmock('node:fs/promises')
       vi.doUnmock('./runtimeLogger')
     }
-  })
-
-  it('keeps referenced attachment files until the ZIP has finished while background cleanup waits', async () => {
-    const root = await temporaryDirectory()
-    const dataRoot = join(root, 'data')
-    const attachmentRoot = join(dataRoot, 'db', 'projects', 'default-workspace', 'conversations', 'thread', 'attachments')
-    const attachment = join(attachmentRoot, 'thread', 'artifact', 'content.txt')
-    await writeText(attachment, 'Attachment captured by the database snapshot')
-    const requestId = '11111111-1111-4111-8111-111111111111'
-    const requestDirectory = join(dataRoot, 'db', 'projects', 'default-workspace', 'conversations', 'thread', 'file_edits', requestId)
-    await mkdir(requestDirectory, { recursive: true })
-    let release!: () => void
-    let entered!: () => void
-    const gate = new Promise<void>(resolve => { release = resolve })
-    const snapshotReady = new Promise<void>(resolve => { entered = resolve })
-    const service = await loadBackupService(dataRoot, undefined, undefined, async (_source, destination) => {
-      entered()
-      await gate
-      const absPath = join(destination, 'db/catalog.sqlite')
-      await writeText(absPath, 'snapshot catalog')
-      return [{ absPath, relPath: 'db/catalog.sqlite', size: 16, conversationIds: ['thread'] }]
-    })
-    const { deleteArchivedAgentAttachments } = await import('./agent/agentAttachmentStore')
-    const { FileEditStore } = await import('./fileEditStore')
-    const backup = service.createDataBackupZip(join(root, 'backup.zip'))
-    await snapshotReady
-    const cleanup = deleteArchivedAgentAttachments([{ id: 'artifact', path: attachment }], attachmentRoot)
-    const editCleanup = new FileEditStore(join(dataRoot, 'db', 'projects', 'default-workspace', 'conversations', 'thread', 'file_edits')).deleteFileEditRecordsForRequest(requestId)
-    expect(await readFile(attachment, 'utf8')).toContain('captured')
-    expect((await stat(requestDirectory)).isDirectory()).toBe(true)
-    release()
-    const result = await backup
-    await cleanup
-    await editCleanup
-    await expect(stat(requestDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(stat(attachment)).rejects.toMatchObject({ code: 'ENOENT' })
-    const { extractBackupArchive } = await import('./backupArchive')
-    const extracted = join(root, 'extracted')
-    await extractBackupArchive(result.path, extracted)
-    expect(await readFile(join(extracted, 'db/projects/default-workspace/conversations/thread/attachments/thread/artifact/content.txt'), 'utf8')).toContain('captured')
-  })
-
-  it('excludes attachment trees belonging to already accepted conversation deletions', async () => {
-    const root = await temporaryDirectory()
-    const dataRoot = join(root, 'data')
-    await writeText(join(dataRoot, 'db/projects/default-workspace/conversations/deleted/attachments/artifact/content.txt'), 'Deleted large attachment')
-    await writeText(join(dataRoot, 'db/projects/default-workspace/conversations/retained/attachments/artifact/content.txt'), 'Keep this attachment')
-    const service = await loadBackupService(dataRoot, undefined, undefined, async (_source, destination) => {
-      const absPath = join(destination, 'db/catalog.sqlite')
-      await writeText(absPath, 'snapshot catalog')
-      return [{ absPath, relPath: 'db/catalog.sqlite', size: 16, conversationIds: ['retained'] }]
-    })
-    const result = await service.createDataBackupZip(join(root, 'backup.zip'))
-    const { extractBackupArchive } = await import('./backupArchive')
-    const extracted = await extractBackupArchive(result.path, join(root, 'extracted'))
-    expect([...extracted.entryNames]).toEqual(expect.arrayContaining(['db/projects/default-workspace/conversations/retained/attachments/artifact/content.txt']))
-    expect([...extracted.entryNames].some(name => name.startsWith('db/projects/default-workspace/conversations/deleted/attachments/'))).toBe(false)
-  })
-
-  it('archives SQLite snapshots without copying live databases or their sidecars', async () => {
-    const root = await temporaryDirectory()
-    const dataRoot = join(root, 'data')
-    for (const name of ['db/catalog.sqlite', 'db/catalog.sqlite-wal', 'db/projects/default-workspace/conversations/first/conversation.sqlite', 'db/projects/default-workspace/conversations/first/conversation.sqlite-shm']) {
-      await writeText(join(dataRoot, name), `live ${name}`)
-    }
-    await writeText(join(dataRoot, 'db/projects/default-workspace/conversations/first/attachments/content.txt'), 'attachment')
-    const service = await loadBackupService(dataRoot, undefined, undefined, async (_source, destination) => {
-      const files = ['db/catalog.sqlite', 'db/projects/default-workspace/conversations/first/conversation.sqlite']
-      return Promise.all(files.map(async (relPath) => {
-        const absPath = join(destination, relPath)
-        await writeText(absPath, `snapshot ${relPath}`)
-        return { absPath, relPath, size: (await stat(absPath)).size, ...(relPath === 'db/catalog.sqlite' ? { conversationIds: ['first'] } : {}) }
-      }))
-    })
-
-    const result = await service.createDataBackupZip(join(root, 'backup.zip'))
-    const { extractBackupArchive } = await import('./backupArchive')
-    const destination = join(root, 'extracted')
-    const extracted = await extractBackupArchive(result.path, destination)
-
-    expect([...extracted.entryNames].sort()).toEqual([
-      backupManifestFileName, 'db/catalog.sqlite', 'db/projects/default-workspace/conversations/first/attachments/content.txt', 'db/projects/default-workspace/conversations/first/conversation.sqlite'
-    ])
-    expect(await readFile(join(destination, 'db/projects/default-workspace/conversations/first/conversation.sqlite'), 'utf8')).toBe('snapshot db/projects/default-workspace/conversations/first/conversation.sqlite')
   })
 
   it('resets broken project metadata and all database files together, preserving unrelated data', async () => {

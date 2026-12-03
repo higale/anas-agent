@@ -1,3 +1,4 @@
+import { fixtureKey, fixturePluginKeys } from '../../../../test/resourceFixtures'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
@@ -15,8 +16,9 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
   id: 'example', name: 'Example', pluginVersion: '1.0.0', apiVersion: 2, description: '', ui: 'index.html',
   home: { defaultLocation: 'window', locations: ['window', 'sidebar'] }
 } }
+Object.assign(plugin, fixturePluginKeys(plugin.manifest!))
 const updateSkillAvailability = vi.fn()
-const skillSnapshot: SkillSnapshot = { roots: [], skills: [{ id: 'example:skill:guide', rootId: 'plugin:example', name: 'actual-skill-name', description: 'Skill summary',
+const skillSnapshot: SkillSnapshot = { roots: [], skills: [{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, rootId: 'plugin:example', name: 'actual-skill-name', description: 'Skill summary',
   modelAvailable: false, userAvailable: false, configuredAvailability: { modelAvailable: true, userAvailable: true }, source: 'plugin',
   rootName: 'Example',  linked: false, dirPath: '/plugins/example/skills/guide', relativePath: 'guide' }] }
 const renderSettings = (plugins = [plugin]) => render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={plugins} onRefresh={vi.fn(async () => {})} />)
@@ -37,6 +39,18 @@ beforeEach(() => {
 })
 
 describe('plugin settings', () => {
+  it('reveals a plugin by its registration key and keeps public IDs for backend actions', async () => {
+    const target = { ...plugin, id: 'target', key: fixtureKey('target'),
+      manifest: { ...plugin.manifest!, id: 'target', name: 'Target' } }
+    const revealed = vi.fn()
+    render(<PluginsSettings plugins={[plugin, target]} revealPluginKey={target.key} onPluginRevealed={revealed}
+      skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={vi.fn(async () => {})} />)
+    expect(screen.getByRole('button', { name: 'Target' })).toHaveAttribute('aria-pressed', 'true')
+    expect(revealed).toHaveBeenCalledOnce()
+    await userEvent.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith('target', false)
+  })
+
   it.each([true, false])('saves a titlebar shortcut without launching the plugin when enabled=%s', async enabled => {
     const refresh = vi.fn(async () => {})
     const view = render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin, enabled }]} onRefresh={refresh} />)
@@ -110,6 +124,7 @@ describe('plugin settings', () => {
         inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]
     }
   }
+  Object.assign(previewPlugin, fixturePluginKeys(previewPlugin.manifest!))
   it('saves individual and bulk capability choices without collapsing groups or changing other choices', async () => {
     let stored: PluginSummary = structuredClone(previewPlugin)
     setCapabilityEnabled.mockImplementation(async (_pluginId, kind, ids, checked) => {
@@ -144,12 +159,13 @@ describe('plugin settings', () => {
     expect(startBackend).not.toHaveBeenCalled()
   })
   it('edits and bulk-selects both uses only for the current plugin while disabled', async () => {
-    const second = { ...skillSnapshot.skills[0], id: 'example:skill:second', name: 'second' }
-    const unrelated = { ...second, id: 'other:skill:second' }
+    const second = { ...skillSnapshot.skills[0], id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`, name: 'second' }
+    const unrelated = { ...second, id: `plugin:${fixtureKey('other')}:skill:${fixtureKey('second')}` }
     let stored = { ...skillSnapshot, skills: [...skillSnapshot.skills, second, unrelated] }
     const twoSkills = { ...previewPlugin, manifest: { ...previewPlugin.manifest!, skills: [
       ...previewPlugin.manifest!.skills!, { id: 'second', path: 'skills/second/SKILL.md', tools: [] }
     ] } }
+    Object.assign(twoSkills, fixturePluginKeys(twoSkills.manifest!))
     function Editor() {
       const [snapshot, setSnapshot] = useState(stored)
       return <PluginsSettings plugins={[twoSkills]} skills={snapshot} onRefresh={vi.fn(async () => {})}
@@ -165,13 +181,13 @@ describe('plugin settings', () => {
     const uses = within(screen.getByRole('group', { name: 'actual-skill-name' }))
     expect(uses.getAllByRole('checkbox')).toHaveLength(2)
     await userEvent.click(uses.getByRole('checkbox', { name: 'settings.skill_user_available' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith('example:skill:guide', { userAvailable: false })
+    expect(updateSkillAvailability).toHaveBeenLastCalledWith(`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, { userAvailable: false })
     const group = screen.getByRole('group', { name: 'settings.skills' })
     await userEvent.click(within(group).getByRole('button', { name: 'capabilities.select_group_all' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith(['example:skill:guide', 'example:skill:second'], { userAvailable: true, modelAvailable: true })
+    expect(updateSkillAvailability).toHaveBeenLastCalledWith([`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`], { userAvailable: true, modelAvailable: true })
     for (const checkbox of within(group).getAllByRole('checkbox')) expect(checkbox).toBeChecked()
     await userEvent.click(within(group).getByRole('button', { name: 'capabilities.clear_group_all' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith(['example:skill:guide', 'example:skill:second'], { userAvailable: false, modelAvailable: false })
+    expect(updateSkillAvailability).toHaveBeenLastCalledWith([`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`], { userAvailable: false, modelAvailable: false })
     for (const checkbox of within(group).getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
     expect(group).toHaveAttribute('open')
     expect(stored.skills[2]).toEqual(unrelated)
@@ -380,7 +396,7 @@ describe('plugin settings', () => {
   it('ignores a previous plugin read after selecting another plugin', async () => {
     let finish!: (value: unknown) => void
     invoke.mockImplementation(async id => id === 'example' ? new Promise(resolve => { finish = resolve }) : { location: 'sidebar' })
-    renderSettings([plugin, { ...plugin, id: 'second', manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }])
+    renderSettings([plugin, { ...plugin, id: 'second', key: fixtureKey('second'), manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }])
     await userEvent.click(screen.getByRole('button', { name: 'Second' }))
     await waitFor(() => expect(screen.getByRole('radio', { name: 'plugins.home_sidebar' })).toBeChecked())
     await act(async () => finish({ location: 'window' }))

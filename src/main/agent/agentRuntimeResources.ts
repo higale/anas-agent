@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { expertSelected, effectiveExpertConfiguration, type Expert, type ExpertSkillSource } from '@shared/expert'
 import { subagentExpertSelection } from '@shared/subagentConfig'
 import { expertPrompt, expertInstructionPrompt } from '../../runtime/expert'
@@ -10,7 +9,7 @@ import { basename } from 'node:path'
 import type { AgentThread } from '@shared/agentTypes'
 import type { CodeReviewSnapshot } from '@shared/codeReview'
 import { type AppConfigSnapshot, type AppSettings, type Project, type ResolvedModelConfig } from '@shared/types'
-import { assertResolvedCapabilities, capabilityFeatures, defaultCapabilities, intersectCapabilities, mcpToolAllowed, resolvePluginCapabilities, resolveSkillSelection, toolAllowed, type AgentCapabilities, type ResolvedAgentCapabilities, type RunConfiguration } from '@shared/agentCapabilities'
+import { capabilityFeatures, defaultCapabilities, mcpToolAllowed, resolvePluginCapabilities, resolveSkillSelection, toolAllowed, type AgentCapabilities, type ResolvedAgentCapabilities, type RunConfiguration } from '@shared/agentCapabilities'
 import { builtinToolCatalog, enabledBuiltinFileToolNames, sortToolDefinitions } from '@shared/toolRegistry'
 import { customToolCapabilityIssue } from '@shared/customTools'
 import { resolveToolSelection } from '@shared/toolPackages'
@@ -26,7 +25,8 @@ import { fileToolDefinitions } from '../llm/fileTools'
 import { runtimeToolDefinitions } from '../llm/runtimeTools'
 import { getCachedMcpRuntime, getLoadedMcpRuntime } from '../mcpRuntimeService'
 import { resolveConfiguredLanguage } from '../languageStore'
-import { getProject } from '../projectStore'
+import { getProject, registerProjectResources } from '../projectStore'
+import { discoverResourceDirectories } from '../resourceSourceDiscovery'
 import { resolveProjectSourceFolders } from '../projectWorkspace'
 import { describeCommandShell, getCommandShell, prepareShellCommand, resultText, runShellCommand, type ShellRunResult } from '../shellRuntime'
 import { buildSkillsPrompt, listSkillSnapshot, listSubagentSkills, type SkillAgentScope } from '../skillsStore'
@@ -182,7 +182,7 @@ async function loadMcpTools(config: AppConfigSnapshot, capabilities: AgentCapabi
   const runtime = preview ? getLoadedMcpRuntime() : await getCachedMcpRuntime()
   const names = config.mcpServers.filter((server) => server.enabled).flatMap((server) =>
     runtime.loaded.filter((loaded) => loaded.id === server.id).flatMap((loaded) =>
-      loaded.toolNames.filter((name) => mcpToolAllowed(capabilities, server.id, name))))
+      loaded.toolNames.filter((name) => mcpToolAllowed(capabilities, server.key!, name))))
   const selected = new Set(names)
   return sortToolDefinitions(runtime.tools.filter((tool) => selected.has(tool.name)), tool => tool.name, names)
 }
@@ -206,42 +206,43 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   const activeSubagent = context.subagentCall?.config
   let runConfiguration = context.configuration
   const project = options.project ?? await getProject(thread.projectId)
+  const projectSkillSources = runConfiguration?.projectSkillSources ?? (runConfiguration ? []
+    : options.project ? await discoverResourceDirectories(project.skillDirectories ?? [], 'skill')
+      : await registerProjectResources(thread.projectId, 'skill'))
+  const projectToolSources = runConfiguration ? [] : options.project
+    ? await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
+    : await registerProjectResources(thread.projectId, 'tool')
   async function resolveConfiguration(selection: AgentCapabilities, expert?: Expert): Promise<RunConfiguration> {
-    const expertSources = expert ? [{ id: expert.id, directories: expert.skillDirectories ?? [], ...(expert.directory ? { packageDirectory: join(expert.directory, 'skills') } : {}) }] : []
+    const expertSources = expert && (expert.skillDirectories?.length || expert.packageSkillSource)
+      ? [{ id: expert.key!, directories: expert.skillDirectories ?? [], packageSource: expert.packageSkillSource }] : []
     const ownCapabilities = resolvePluginCapabilities(selection, await pluginRuntime().store.list(), Boolean(activeSubagent))
-    const parentLimit = activeSubagent ? context.parentConfiguration?.subagentLimit : undefined
-    const skillsEnabled = capabilityFeatures(ownCapabilities).skills && (!parentLimit || capabilityFeatures(parentLimit).skills)
+    const skillsEnabled = capabilityFeatures(ownCapabilities).skills
     const globalCatalog = skillsEnabled
-      ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: project.skillDirectories ?? [], expertSources })
+      ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: projectSkillSources, expertSources })
       : { skills: [] }
-    const globalToolCatalog = await listToolSnapshot({ toolDirectories: project.toolDirectories ?? [],
-      expertSources: expert ? [{ id: expert.id, directories: expert.toolDirectories ?? [], ...(expert.directory ? { packageDirectory: join(expert.directory, 'tools') } : {}) }] : [] })
-    const packageIds = activeSubagent?.id ? [activeSubagent.id] : []
+    const globalToolCatalog = await listToolSnapshot({ projectId: thread.projectId, toolDirectories: projectToolSources,
+      expertSources: expert && (expert.toolDirectories?.length || expert.packageToolSource)
+        ? [{ id: expert.key!, directories: expert.toolDirectories ?? [], packageSource: expert.packageToolSource }] : [] })
+    const packageIds = activeSubagent?.key ? [activeSubagent.key] : []
     const ownedSkills = skillsEnabled ? await listSubagentSkills(packageIds) : { skills: [] }
-    const ownedTools = ownCapabilities.customTools.mode !== 'off' && (!parentLimit || parentLimit.customTools.entries.length)
+    const ownedTools = ownCapabilities.customTools.mode !== 'off'
       ? await listSubagentTools(packageIds) : []
     const catalog = { skills: [...ownedSkills.skills, ...globalCatalog.skills] }
     const toolCatalog = { tools: [...ownedTools, ...globalToolCatalog.tools] }
-    const resolve = (value: AgentCapabilities, skills = catalog.skills, tools = toolCatalog.tools, child = Boolean(activeSubagent), unique = false): ResolvedAgentCapabilities => ({ ...value, pluginMode: 'custom',
-      subagents: { mode: value.subagents.mode === 'off' ? 'off' : 'custom', ids: selectedSubagents(config.subagents, value.subagents).map((subagent) => subagent.id) },
-      customTools: resolveToolSelection(value.customTools, tools.filter(tool => !customToolCapabilityIssue(tool.definition, value.backgroundTools)), child, false, Boolean(expert)),
-      skills: resolveSkillSelection(value.skills, skills, unique, child, value.pluginTools, Boolean(expert)) })
-    let capabilities = resolve(ownCapabilities)
-    if (activeSubagent && parentLimit) {
-      assertResolvedCapabilities(parentLimit)
-      capabilities = intersectCapabilities(capabilities, parentLimit)
-    }
-    // Apply the root ceiling before resolving duplicate names, so an excluded
-    // project override cannot hide an allowed tool from another source.
-    capabilities = { ...capabilities, skills: resolveSkillSelection(capabilities.skills, catalog.skills, true, false, capabilities.pluginTools), customTools: resolveToolSelection(capabilities.customTools,
-      toolCatalog.tools.filter(tool => !customToolCapabilityIssue(tool.definition, capabilities.backgroundTools))) }
+    let capabilities: ResolvedAgentCapabilities = { ...ownCapabilities, pluginMode: 'custom',
+      subagents: { mode: ownCapabilities.subagents.mode === 'off' ? 'off' : 'custom',
+        ids: selectedSubagents(config.subagents, ownCapabilities.subagents).map(subagent => subagent.key!) },
+      customTools: resolveToolSelection(ownCapabilities.customTools,
+        toolCatalog.tools.filter(tool => !customToolCapabilityIssue(tool.definition, ownCapabilities.backgroundTools)), Boolean(activeSubagent), true, Boolean(expert)),
+      skills: resolveSkillSelection(ownCapabilities.skills, catalog.skills, true, Boolean(activeSubagent), ownCapabilities.pluginTools, Boolean(expert)) }
     const rootSelection = activeSubagent
       ? context.parentConfiguration?.subagentSelectionLimit ?? context.parentConfiguration?.capabilities.subagents ?? defaultSubagentSelection
       : capabilities.subagents
     const rootSubagents = selectedSubagents(config.subagents, rootSelection)
     capabilities = { ...capabilities, subagents: { ...capabilities.subagents,
-      ids: selectedSubagents(rootSubagents, capabilities.subagents).map((subagent) => subagent.id) } }
+      ids: selectedSubagents(rootSubagents, capabilities.subagents).map((subagent) => subagent.key!) } }
     return {
+      projectSkillSources: structuredClone(projectSkillSources),
       ...(expertSources.length ? { expertSkillSources: structuredClone(expertSources) } : {}),
       customTools: structuredClone(toolCatalog.tools.filter(tool => capabilities.customTools.entries.includes(tool.id)).map(tool => tool.definition!)),
       ...(activeSubagent ? { subagentSelectionLimit: structuredClone(rootSelection) } : {}),
@@ -250,18 +251,16 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       codingMode: activeSubagent
         ? context.parentConfiguration?.codingMode === true
         : project.codingMode,
-      capabilities,
-      // Only existing frozen runs carry the former project capability ceiling.
-      ...(parentLimit ? { subagentLimit: parentLimit } : {})
+      capabilities
     }
   }
   if (!runConfiguration) {
     runConfiguration = await resolveConfiguration(activeSubagent ? activeSubagent.capabilities : project.capabilities)
     const selection = activeSubagent ? subagentExpertSelection(activeSubagent.expert) : project.expert
-    const available = (config.experts ?? []).filter(item => item.enabled && expertSelected(selection, item.id))
+    const available = (config.experts ?? []).filter(item => item.enabled && expertSelected(selection, item.key!))
     if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => {
       const additionalPrompt = item.directory ? await readExpertPrompt(item.directory) : ''
-      return { id: item.id, name: item.name, description: item.description,
+      return { key: item.key, id: item.id, name: item.name, description: item.description,
         ...(additionalPrompt.trim() ? { additionalPrompt } : {}), configuration: await resolveConfiguration(item.capabilities, item) }
     }))
     context.onConfigurationResolved?.(runConfiguration)
@@ -270,9 +269,10 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   runConfiguration = effectiveExpertConfiguration(baseConfiguration, context.loadedExpert ?? [])
   const capabilities = runConfiguration.capabilities
   const features = capabilityFeatures(capabilities)
-  const skillAgent: SkillAgentScope = activeSubagent ? { kind: 'subagent', id: activeSubagent.id } : { kind: 'main' }
+  const skillAgent: SkillAgentScope = activeSubagent ? { kind: 'subagent', id: activeSubagent.key } : { kind: 'main' }
   const { workspace, systemPrompt: rootSystemPrompt } = await prepareAgentSystemPrompt(
-    thread, config, capabilities, !activeSubagent && runConfiguration.codingMode, true, options.project, skillAgent, runConfiguration.expertSkillSources
+    thread, config, capabilities, !activeSubagent && runConfiguration.codingMode, true,
+    { ...project, skillDirectories: runConfiguration.projectSkillSources ?? [] }, skillAgent, runConfiguration.expertSkillSources
   )
   const review = options.review
   if (review && !initialModel.capabilities.toolUse) throw new ModelSelectionError('Code review requires an agent project and a model with tool use enabled.')

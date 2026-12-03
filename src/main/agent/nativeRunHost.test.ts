@@ -281,7 +281,7 @@ it.each(['completed', 'failed', 'retryable', 'interrupted'] as const)('holds par
   await h.database.runs.enter('input', h.owner)
   const child = h.database.runs.createSubagentCall({ id: 'child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'run',
     childThreadId: 'child-thread', childRunId: 'child-run', childThread: {}, description: 'Child task',
-    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+    config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
   const childServices: ConversationExecutionServices = { ...h.services, prepareModel: async (_state, request) => {
     started.resolve()
     await new Promise<void>(resolve => request.signal.addEventListener('abort', () => resolve(), { once: true }))
@@ -376,7 +376,7 @@ it('releases only the finished run directory cursors after draining', async () =
 
 it('projects a nested native child stream and durable result to its ancestors without exposing hidden child lifecycle events', async () => {
   const h = fixture(), streamed = deferred(), finish = deferred()
-  const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' }
+  const config = { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' }
   await h.database.runs.enter('input', h.owner)
   h.database.runs.createSubagentCall({ id: 'child', ownerThreadId: 'thread', parentThreadId: 'thread', parentRunId: 'run',
     childThreadId: 'child-thread', childRunId: 'child-run', childThread: {}, description: 'Child task', config })

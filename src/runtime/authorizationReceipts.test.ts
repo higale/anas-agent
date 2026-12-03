@@ -18,6 +18,12 @@ function shellReceipt(): ShellAuthorizationReceipt {
 }
 
 describe('native authorization receipts', () => {
+  it('rejects an unsupported authorization plan instead of stripping fields and accepting its grant', () => {
+    const receipt = shellReceipt()
+    const state = { anasShellAuthorization: { runId: 'run', calls: [{ ...receipt, plan: { ...receipt.plan, unsupported: true } }] } }
+    expect(shellAuthorizationFor(state, { id: receipt.id, name: receipt.name, args }, 'run')).toBeUndefined()
+  })
+
   it('records approval only for matching unanswered calls and does not mutate prior receipts', () => {
     const patch = { ...patchReceipt(), humanApproved: false }, shell = shellReceipt()
     const state = { anasPatchAuthorization: { runId: 'run', calls: [patch] }, anasShellAuthorization: { runId: 'run', calls: [shell] } }
@@ -92,19 +98,6 @@ describe('native authorization receipts', () => {
     const current = { ...receipt.plan!, [field]: field === 'paths' ? ['/different'] : '/different' }
     await expect(verifyShellReceipt(receipt, args, { accessMode: () => 'smart_approval', samePath: paths.samePath,
       inspect: async () => current })).rejects.toThrow('targets changed')
-  })
-
-  it('keeps historical Skill receipts readable without accepting their automatic grant', async () => {
-    const receipt = shellReceipt()
-    receipt.plan!.skillScript = { skillId: 'inspect', root: '/skills/inspect', script: '/skills/inspect/run.ps1', executor: '/bin/shell' }
-    const state = { anasShellAuthorization: { runId: 'run', calls: [receipt] } }
-    const loaded = shellAuthorizationFor(state, { id: 'shell', name: 'pwsh', args }, 'run')
-    expect(loaded).toEqual(receipt)
-    for (const accessMode of ['strict_approval', 'smart_approval', 'full_access'] as const) {
-      const options = { accessMode: () => accessMode, samePath: paths.samePath, inspect: async () => receipt.plan }
-      await expect(verifyShellReceipt(loaded, args, options)).rejects.toThrow('targets changed')
-      await expect(verifyShellReceipt({ ...loaded!, humanApproved: true }, args, options)).resolves.toBeUndefined()
-    }
   })
 
   it('honors explicit approval and current full access while still rejecting changed original arguments', async () => {

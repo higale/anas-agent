@@ -2,6 +2,7 @@ import { normalizeResourceDirectories } from './resourceIdentity'
 import type { CustomToolDefinition } from './customTools'
 import type { ExpertToolSource } from './expert'
 import { packageResourceEnabled, validatePackageResourceSelection, type PackageResourceSelection } from './packageResourceSelection'
+import { parseGlobalResourceSources, serializeGlobalResourceSources, type GlobalResourceSource } from './resourceTree'
 
 export interface ToolSelection {
   mode?: 'all' | 'custom' | 'off'
@@ -23,6 +24,8 @@ export interface ToolLoadError {
 
 export interface ToolRoot {
   id: string
+  entries?: import('./resourceTree').ResourceEntry[]
+  packageOwned?: boolean
   name: string
   path: string
   /** Current physical source directory, for edits opened from this catalog. */
@@ -32,6 +35,7 @@ export interface ToolRoot {
 }
 
 export interface ToolPackage {
+  packageOwned?: boolean
   enabled?: boolean
   id: string
   name: string
@@ -59,10 +63,11 @@ export interface ToolImportError {
 }
 export interface ToolDirectory { id: string; name: string; path: string }
 export interface ToolSettings {
-  version: 0
+  version: 1
   order: string[]
   disabledTools?: string[]
   externalDirectories: ToolDirectory[]
+  sources: GlobalResourceSource[]
 }
 
 export function validateToolSelection(value: unknown): ToolSelection {
@@ -75,17 +80,24 @@ export function validateToolSelection(value: unknown): ToolSelection {
 }
 
 export function normalizeToolSettings(value: unknown, stored = false): ToolSettings {
-  const v = value as { version?: unknown; order?: unknown; external_directories?: unknown; disabled_tools?: unknown } | undefined
-  if (!v || v.version !== 0) throw new Error('Unsupported tool settings version.')
+  void stored
+  const v = value as { version?: unknown; order?: unknown; sources?: unknown; disabled_tools?: unknown } | undefined
+  if (!v || v.version !== 1) throw new Error('Unsupported tool settings version.')
   if (!Array.isArray(v.order) || v.order.length > 10000 || v.order.some(x => typeof x !== 'string' || !x)) throw new Error('Invalid tool settings.')
   const disabledTools = v.disabled_tools ?? []
   if (!Array.isArray(disabledTools) || disabledTools.some(id => typeof id !== 'string' || !id)) throw new Error('Invalid disabled tools.')
-  const directories = normalizeResourceDirectories(v.external_directories, stored)
-  return { version: 0, disabledTools: [...new Set(disabledTools)], order: [...new Set(v.order)] as string[], externalDirectories: directories.map(d => ({ id: d.id, name: d.name, path: d.path })) }
+  const sources = parseGlobalResourceSources(v.sources)
+  const externalDirectories = sources.filter(source => source.kind === 'external').map(source => ({ id: source.key, name: source.name, path: source.path }))
+  return { version: 1, disabledTools: [...new Set(disabledTools)], order: [...new Set(v.order)] as string[], externalDirectories, sources }
 }
 
 export function serializeToolSettings(value: ToolSettings) {
-  return { version: value.version, order: value.order, external_directories: value.externalDirectories, disabled_tools: value.disabledTools ?? [] }
+  const directories = normalizeResourceDirectories(value.externalDirectories)
+  const sources = [...value.sources.filter(source => source.kind !== 'external'), ...directories.map(directory => ({
+    key: directory.id, kind: 'external' as const, name: directory.name, path: directory.path,
+    entries: value.sources.find(source => source.key === directory.id)?.entries ?? []
+  }))]
+  return { version: value.version, order: value.order, sources: serializeGlobalResourceSources(sources), disabled_tools: value.disabledTools ?? [] }
 }
 
 export function setAllCustomTools(selection: ToolSelection, checked: boolean): ToolSelection {
@@ -97,7 +109,7 @@ export function resolveToolSelection(selection: ToolSelection, tools: readonly T
   const names = new Set<string>()
   const entries = tools.filter(tool => {
     const enabled = selection.mode !== 'off' && tool.enabled !== false && !tool.error && tool.definition
-      && ((subagent && tool.source === 'subagent' || expertPackage && tool.source === 'expert' && tool.rootId.endsWith(':tool:package')) ? packageResourceEnabled(selection.package, tool)
+      && ((subagent && tool.source === 'subagent' || expertPackage && tool.source === 'expert' && tool.packageOwned) ? packageResourceEnabled(selection.package, tool)
         : selection.mode === 'all' || (subagent && tool.source === 'project' ? selection.project : selection.entries.includes(tool.id)))
     if (!enabled || (unique && names.has(tool.name.toLowerCase()))) return false
     names.add(tool.name.toLowerCase())

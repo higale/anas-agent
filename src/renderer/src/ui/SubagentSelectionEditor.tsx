@@ -6,7 +6,7 @@ import { CapabilityResourceRow } from './CapabilityResource'
 
 export interface SubagentSelectionProps {
   value: SubagentSelection
-  definitions: readonly Pick<SubagentConfig, 'id' | 'name' | 'description' | 'systemPrompt' | 'enabled' | 'directory'>[]
+  definitions: readonly Pick<SubagentConfig, 'id' | 'key' | 'name' | 'description' | 'systemPrompt' | 'enabled' | 'directory'>[]
   onChange(value: SubagentSelection): void
 }
 
@@ -15,9 +15,9 @@ export function SubagentSelectionEditor({ value, definitions, onChange, disabled
 }) {
   const { t } = useTranslation()
   const items = [
-    ...definitions.map((definition) => ({ ...definition, missing: false, status: !definition.enabled ? 'capabilities.globally_disabled' : isSubagentConfigured(definition) ? undefined : 'capabilities.subagent_incomplete' })),
-    ...value.ids.filter((name) => !definitions.some((definition) => definition.id === name))
-      .map((name) => ({ id: name, name, description: '', directory: undefined, missing: true, status: 'capabilities.deleted' }))
+    ...definitions.map((definition) => ({ ...definition, id: definition.key!, missing: false, status: !definition.enabled ? 'capabilities.globally_disabled' : isSubagentConfigured(definition) ? undefined : 'capabilities.subagent_incomplete' })),
+    ...value.ids.filter((name) => !definitions.some((definition) => definition.key === name))
+      .map((name) => ({ id: name, name: t('capabilities.deleted'), description: '', directory: undefined, missing: true, status: 'capabilities.deleted' }))
   ]
   const selected = new Set(value.mode === 'default' ? items.map(item => item.id) : value.mode === 'off' ? [] : value.ids)
   return <div className="ui-form-section ui-form-section-divided">

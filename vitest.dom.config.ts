@@ -12,7 +12,7 @@ export default defineConfig({
     environment: 'jsdom',
     testTimeout: 15_000,
     include: ['src/**/*.dom.test.tsx'],
-    setupFiles: ['src/renderer/src/test/setupDom.ts'],
+    setupFiles: ['src/test/isolateHome.ts', 'src/renderer/src/test/setupDom.ts'],
     restoreMocks: true,
     clearMocks: true
   }

@@ -40,7 +40,7 @@ async function verifyPluginTools(launchApplication) {
       const last = input.messages.at(-1)
       const toolName = input.tools.find(tool => tool.function.name === `plugin__example-text-tools__${mode}`)?.function.name
       const system = JSON.stringify(input.messages.filter(message => ['system', 'developer'].includes(message.role)))
-      assert.equal(/(?:example-text-tools|writing-helper):(?:tool|prompt):/.test(system), false, 'Configuration resource IDs must not be added to model instructions.')
+      assert.equal(/plugin:[a-f0-9]{12}:(?:skill|tool|prompt):/.test(system), false, 'Configuration resource IDs must not be added to model instructions.')
       assert.equal(system.includes('<plugin_instructions>'), false)
       assert.equal(system.includes('Tool names:'), false)
       if (mode === 'instructions') {
@@ -99,9 +99,10 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
         contextCompressionThreshold: 0.8, contextCompressionEnabled: false })
       await api.config.selectDefaultModel(configured.providers.find(provider => provider.id === providerId).models[0].id)
       const base = (await api.projects.list()).find(project => project.id === 'default-workspace')
+      const plugin = (await api.plugins.list()).find(item => item.id === 'example-text-tools')
       const project = await api.projects.create({ ...base, name: 'Plugin capability fixture', capabilities: { ...base.capabilities, toolMode: 'selected', tools: [], planning: false, environment: false, profile: false, workspace: false, memory: false,
           skills: { mode: 'off', project: false, entries: [] }, subagents: { mode: 'off', ids: [] }, mcp: { defaultMode: 'selected', servers: [] },
-          backgroundTools: false, pluginMode: 'off', plugins: [{ id: 'example-text-tools', mode: 'all' }], pluginTools: [] } })
+          backgroundTools: false, pluginMode: 'off', plugins: [{ id: plugin.key, mode: 'all' }], pluginTools: [] } })
       if (project.status !== 'ok') throw new Error(JSON.stringify(project))
       await api.agent.workspace.set({ mode: 'new_thread', projectId: project.value.id, modelParameterPresetId: null })
     }, server.address().port)
@@ -153,7 +154,8 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await page.screenshot({ path: join(tmpdir(), 'anas-plugin-tools-capabilities.png') })
     await capabilityDialog.getByRole('button', { name: 'Save', exact: true }).click()
     const savedCapabilities = await page.evaluate(async () => (await globalThis.gale.projects.list()).find(project => project.name === 'Plugin capability fixture').capabilities)
-    assert.deepEqual(savedCapabilities.plugins, [{ id: 'example-text-tools', mode: 'all' }])
+    const textPluginKey = await page.evaluate(async () => (await globalThis.gale.plugins.list()).find(plugin => plugin.id === 'example-text-tools').key)
+    assert.deepEqual(savedCapabilities.plugins, [{ id: textPluginKey, mode: 'all' }])
     assert.deepEqual(savedCapabilities.pluginTools, [])
     await page.locator('.sidebar-settings').click()
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
@@ -327,19 +329,23 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await page.evaluate(async () => {
       const projects = await globalThis.gale.projects.list()
       const projectId = projects.find(project => project.name === 'Plugin capability fixture').id
-      const invoked = await globalThis.gale.skills.invoke(projectId, 'proofread', 'plugin:writing-helper', 'Check this prose.')
+      const invoked = await globalThis.gale.skills.invoke(projectId, 'proofread', undefined, 'Check this prose.')
       if (!invoked.promptText.includes('preserving') && !invoked.promptText.includes('Read the supplied text')) throw new Error('Plugin skill was not invoked.')
     })
-    await page.evaluate(async () => {
-      await globalThis.gale.plugins.setCapabilityEnabled('writing-helper', 'prompt', ['writing-tone'], false)
-      await globalThis.gale.skills.updateAvailability(undefined, 'writing-helper:skill:proofread', { userAvailable: false, modelAvailable: false })
+    const writingSkillId = await page.evaluate(async () => {
+      const plugin = (await globalThis.gale.plugins.list()).find(item => item.id === 'writing-helper')
+      return (await globalThis.gale.skills.get()).skills.find(skill => skill.rootId === `plugin:${plugin.key}` && skill.name === 'proofread').id
     })
+    await page.evaluate(async id => {
+      await globalThis.gale.plugins.setCapabilityEnabled('writing-helper', 'prompt', ['writing-tone'], false)
+      await globalThis.gale.skills.updateAvailability(undefined, id, { userAvailable: false, modelAvailable: false })
+    }, writingSkillId)
     const withoutInstructions = await previewCapabilities()
     assert.equal(withoutInstructions.includes('preserve the author'), false)
     assert.equal(withoutInstructions.includes('proofread/SKILL.md'), false)
     const disabledInvocation = await page.evaluate(async () => {
       const project = (await globalThis.gale.projects.list()).find(item => item.name === 'Plugin capability fixture')
-      return globalThis.gale.skills.invoke(project.id, 'proofread', 'plugin:writing-helper', 'Check this prose.')
+      return globalThis.gale.skills.invoke(project.id, 'proofread', undefined, 'Check this prose.')
     })
     assert.equal(disabledInvocation.errorCode, 'user_unavailable')
     await page.evaluate(() => globalThis.gale.plugins.setEnabled('writing-helper', false))
@@ -356,7 +362,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await page.locator('.settings-skill-tree-select').filter({ hasText: /^proofread/ }).click()
     await page.getByRole('button', { name: 'Plugin settings', exact: true }).click()
     const usage = page.getByRole('group', { name: 'proofread', exact: true })
-    const storedSkill = () => page.evaluate(async () => (await globalThis.gale.skills.get()).skills.find(skill => skill.id === 'writing-helper:skill:proofread'))
+    const storedSkill = () => page.evaluate(async id => (await globalThis.gale.skills.get()).skills.find(skill => skill.id === id), writingSkillId)
     for (const [label, field] of [['Shortcut', 'userAvailable'], ['Available to model', 'modelAvailable']]) {
       const checkbox = usage.getByRole('checkbox', { name: label, exact: true })
       await expect(checkbox).not.toBeChecked()
@@ -400,7 +406,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await page.evaluate(() => globalThis.gale.plugins.uninstall('example-notepad', true))
     await expect(page.getByRole('button', { name: 'Workspace menu', exact: true })).toBeVisible()
     await page.evaluate(() => globalThis.gale.plugins.setEnabled('writing-helper', false))
-    await expect.poll(() => page.evaluate(async () => (await globalThis.gale.skills.get()).skills.find(skill => skill.id === 'writing-helper:skill:proofread')))
+    await expect.poll(storedSkill)
       .toMatchObject({ modelAvailable: false, userAvailable: false })
     await page.evaluate(() => globalThis.gale.plugins.setCapabilityEnabled('example-text-tools', 'tool', ['echo'], false))
     const archivePath = join(archiveRoot, 'plugin-history.zip')
@@ -410,7 +416,20 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await writeFile(join(home, 'examples/plugins/notepad/stale.txt'), 'example file from an older backup')
     await application.evaluate(({ app }, directory) => app.setPath('documents', directory), archiveRoot)
     await application.evaluate(({ dialog }, path) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: path }) }, archivePath)
-    const backup = await page.evaluate(() => globalThis.gale.app.backupData())
+    // Plugin/settings notifications can still be refreshing data. Only retry a
+    // refused operation; other failures must fail this regression immediately.
+    async function whenDataIdle(operation) {
+      let result
+      await expect.poll(async () => {
+        try { result = await operation(); return true }
+        catch (error) {
+          if (String(error).includes('Application data is busy.')) return false
+          throw error
+        }
+      }, { timeout: 10000 }).toBe(true)
+      return result
+    }
+    const backup = await whenDataIdle(() => page.evaluate(() => globalThis.gale.app.backupData()))
     assert.equal(backup.path, archivePath)
     await page.evaluate(() => globalThis.gale.plugins.uninstall('example-text-tools', true))
     assert.ok(JSON.stringify(await readHistoryImages(page, persisted.thread.id)).includes('iVBORw0KGgo'), 'Uninstalling a plugin must not remove its ordinary history images.')
@@ -430,7 +449,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     }, { timeout: 10000 }).toBe(true)
     assert.equal((await restarted.evaluate(() => globalThis.gale.agent.threads.list())).some(thread => thread.id === persisted.thread.id), false)
     await application.evaluate(({ app }, directory) => app.setPath('documents', directory), archiveRoot)
-    await restarted.evaluate(path => globalThis.gale.app.restoreData(path), archivePath)
+    await whenDataIdle(() => restarted.evaluate(path => globalThis.gale.app.restoreData(path), archivePath))
     assert.ok(JSON.stringify(await readHistoryImages(restarted, persisted.thread.id)).includes('iVBORw0KGgo'), 'Restore must recover ordinary image history.')
     assert.equal((await restarted.evaluate(() => globalThis.gale.plugins.invoke('example-text-tools', 'settings.get'))).values.prefix, 'Configured: ')
     assert.equal((await restarted.evaluate(() => globalThis.gale.plugins.list())).find(plugin => plugin.id === 'example-text-tools').backendStatus, 'stopped')

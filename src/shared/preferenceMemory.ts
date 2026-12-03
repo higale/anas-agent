@@ -40,7 +40,6 @@ export interface MemoryActivitySnapshot {
   job?: MemoryJob
 }
 export interface PreferenceMemoryApi {
-  clear(): Promise<number>
   read(scope: PreferenceScope): Promise<PreferenceFile>
   activity(): Promise<MemoryActivitySnapshot>
   onChanged(listener: () => void): () => void

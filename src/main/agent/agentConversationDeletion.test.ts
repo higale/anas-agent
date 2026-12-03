@@ -7,9 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { saveToolResultFile } from './toolResultFile'
 import { archiveAgentAttachments } from './agentAttachmentStore'
 import { AgentStorage } from './agentStorage'
-import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { NativeRuntimeCoordinator } from './nativeRuntimeCoordinator'
-import { snapshotAgentStorage } from './agentDatabaseBackup'
 import { getAgentConversationDatabaseFile, getAgentConversationDir, getAgentConversationTempDir, getAgentAttachmentsDir } from '../config/dataDir'
 
 const faults = vi.hoisted(() => ({ failRm: '', partialFile: '', unavailableFile: '', statError: 'ENOENT' }))
@@ -207,57 +205,6 @@ it('keeps cleanup failure retryable after the main thread row has been deleted',
   await coordinator.deleteThread(thread.id)
   expect(storage.listThreads()).toEqual([])
   expect(existsSync(getAgentConversationDatabaseFile(thread.id, root, thread.projectId))).toBe(false)
-})
-
-it('keeps online backups restorable while deletion waits and ordinary execution commits continue', async () => {
-  const { root, storage, coordinator } = await fixture()
-  const thread = storage.createThread({ title: 'Delete during backup' })
-  const database = storage.conversationForThread(thread.id)
-  const destination = await mkdtemp(join(tmpdir(), 'anas-online-backup-'))
-  roots.push(destination)
-  let releaseCatalog!: () => void
-  let copiedCatalog!: () => void
-  const catalogGate = new Promise<void>(resolve => { releaseCatalog = resolve })
-  const catalogReady = new Promise<void>(resolve => { copiedCatalog = resolve })
-  const backup = Database.prototype.backup
-  vi.spyOn(Database.prototype, 'backup').mockImplementation(async function (this: Database.Database, ...args) {
-    const result = await backup.apply(this, args)
-    if (this.name.endsWith('catalog.sqlite')) { copiedCatalog(); await catalogGate }
-    return result
-  })
-  const copying = snapshotAgentStorage(root, destination)
-  await catalogReady
-  const deleting = coordinator.deleteThread(thread.id)
-  try {
-    const owner = { threadId: thread.id, runId: 'backup-run' }, id = 'message'
-    database.runs.createRun({ ...owner, operation: 'agent', message: { id, value: { id, kind: 'user', content: 'Completed while backing up', context: { runId: owner.runId } } } })
-    await database.runs.enter('input', owner)
-    database.runs.store.finish({ ...owner, expectedRevisionId: database.runs.store.load(thread.id)!.revisionId }, 'completed')
-    expect(database.messages.window(thread.id).messages[0].content).toEqual([{ type: 'text', text: 'Completed while backing up' }])
-    expect(database.getThread(thread.id)?.title).toBe('Delete during backup')
-    expect(storage.isConversationDeleting(thread.id)).toBe(false)
-  } finally { releaseCatalog() }
-  await expect(copying).resolves.toHaveLength(3)
-  await deleting
-  expect(() => NativeConversationDatabase.validateBackup(getAgentConversationDatabaseFile(thread.id, destination),
-    getAgentAttachmentsDir(thread.id, destination), new Set([thread.projectId]), thread.id)).not.toThrow()
-  expect(storage.listThreads()).toEqual([])
-})
-
-it('omits accepted pending deletions from the backup catalog without changing the source', async () => {
-  const { root, storage, coordinator } = await fixture()
-  const deleted = storage.createThread({ title: 'Deleting' })
-  const retained = storage.createThread({ title: 'Keep' })
-  faults.failRm = getAgentConversationDir(deleted.id, root)
-  await expect(coordinator.deleteThread(deleted.id)).rejects.toThrow('File temporarily in use')
-  faults.failRm = ''
-  const destination = await mkdtemp(join(tmpdir(), 'anas-pending-deletion-backup-'))
-  roots.push(destination)
-  const files = await snapshotAgentStorage(root, destination)
-  expect(files.map(file => file.relPath)).toEqual(['db/catalog.sqlite', `db/projects/default-workspace/conversations/${retained.id}/conversation.sqlite`, 'db/memory.sqlite'])
-  expect(storage.isConversationDeleting(deleted.id)).toBe(true)
-  const copied = AgentStorage.openNative(destination)
-  try { expect(copied.listThreads().map(thread => thread.id)).toEqual([retained.id]) } finally { copied.close() }
 })
 
 it('deletes the whole conversation and its temporary drafts while preserving other conversations and shared data', async () => {

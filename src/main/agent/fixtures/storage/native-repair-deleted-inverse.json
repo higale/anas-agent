@@ -1,9 +1,9 @@
 {
   "name": "native-repair-deleted-inverse",
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "format": "directory",
   "bytes": 1060769,
-  "sha256": "2bc17c3344f67242a5b0ce514c6a032c596ac3d962163c5824b0096610798f39",
+  "sha256": "a4843cf022366b92991251ef65552f1d1e0a4208814645b19d1946fefb81d3db",
   "metadata": {
     "version": 1,
     "value": [
@@ -109,7 +109,7 @@
     ]
   },
   "provenance": {
-    "description": "Frozen native execution v1 repair fixture; no runtime upgrade code required.",
+    "description": "Frozen current v4 repair fixture; no runtime upgrade code required.",
     "sourceFixture": "repair-project-deleted-inverse",
     "sourceSha256": "7b257589ad69c9282454f47fe886708e84370408e5f1a81c37e1b67cbf2021de",
     "converterSource": "anas-next 553fded with portable file-history path validation",
@@ -121,6 +121,11 @@
       "sourceSchemaVersion": 2,
       "sourceSha256": "cd89feafecd4fcf16a03ea03443ac95468fe221ee3c4be5a241bb82b5b5a75c3",
       "description": "Offline v3 display index creation; all pre-existing execution and resource rows verified unchanged."
+    },
+    "attachmentSource": {
+      "sourceSchemaVersion": 3,
+      "sourceSha256": "2bc17c3344f67242a5b0ce514c6a032c596ac3d962163c5824b0096610798f39",
+      "description": "Offline v4 repair fixture; nullable attachment source_path added, all pre-existing rows verified unchanged."
     }
   }
 }

@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { ProjectOperationFailure, type ProjectIssueCode } from '@shared/projectOperation'
 
 const translationKeys: Record<ProjectIssueCode, string> = {
+  save_conflict: 'project.errors.save_conflict',
   duplicate_name: 'project.errors.duplicate_name',
   name_required: 'project.errors.name_required',
   name_too_long: 'project.errors.name_too_long',

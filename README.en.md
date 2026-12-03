@@ -2,11 +2,9 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-**Native execution:** This repository preserves the existing Anas interface, interactions, and configuration while replacing execution, conversation storage, and recovery with native implementations. LangChain, LangGraph, and Deep Agents have been removed. The default data directory is `~/.anas`. Since 5.0, Anas uses fresh native databases and does not migrate conversations, memory, or execution records from the old framework. Copy only compatible settings and extensions; see the [copying instructions](data/help/UPGRADE_TO_5.en.md). Available packages are listed in [GitHub Releases](https://github.com/higale/anas-agent/releases); see the [handoff document](docs/HANDOFF.md) for the current validation scope.
+**Native execution:** Execution, conversation storage, and recovery use native implementations. LangChain, LangGraph, and Deep Agents have been removed. The default data directory is `~/.anas`. Available packages are listed in [GitHub Releases](https://github.com/higale/anas-agent/releases); see the [handoff document](docs/HANDOFF.md) for validation scope.
 
-**5.2.0 upgrade notice: the activity display redesign uses a new v3 conversation database. v1/v2 conversations are not migrated, and backups containing old conversation databases cannot be restored. If you still use v1/v2, back up your data and clear those conversations; existing v3 conversations do not need another reset. Settings, project definitions, extensions, and the separate memory database retain their formats.** See the [5.2.0 data impact guide](data/help/UPGRADE_TO_5.en.md#upgrading-to-520-activity-display-redesign).
-
-**Upgrade notice: when upgrading from a pre-4.0 version to 4.x, previous conversations and long-term memory become unavailable. Projects, input history, plugin data, and avatars can be recovered manually. Back up first and read the [4.x upgrade data guide](data/help/UPGRADE_TO_4.en.md).** This notice concerns crossing into 4.x, not data loss on every 4.x update.
+**The next release is the 6.0.0 stable release and does not support old data.** All data upgrade code has been removed, including conversation v3 → v4. Start with an empty data directory, configure the application again, and import resource packages. Previous settings, tasks, and full backups are not migrated. See the [6.0.0 data guide](data/help/UPGRADE_TO_6.en.md).
 
 Anas is a local desktop AI agent with support for multiple models, projects, tools, skills, and subagents. Each project can choose its working folders, context, and capabilities. Configuration and conversations are stored locally; model requests send the required task content to the selected provider.
 

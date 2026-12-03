@@ -22,7 +22,7 @@ async function fixture() {
   for (const [id, parentThreadId, parentSubagentId] of [['child', 'root', undefined], ['grandchild', 'child', 'child'], ['sibling', 'root', undefined]] as const) {
     db.runs.createSubagentCall({ id, ownerThreadId: 'root', parentThreadId, parentRunId: `${parentThreadId}-run`, parentSubagentId,
       childThreadId: id, childRunId: `${id}-run`, childThread: {}, description: `Task ${id}`,
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     await db.runs.enter('input', { threadId: id, runId: `${id}-run` })
   }
   const owner = { threadId: 'grandchild', runId: 'grandchild-run' }
@@ -225,7 +225,7 @@ it('recovers missing projections of a third-level task without changing existing
   try {
     const leaf = h.db.runs.createSubagentCall({ id: 'leaf', ownerThreadId: 'root', parentThreadId: 'grandchild', parentRunId: 'grandchild-run', parentSubagentId: 'grandchild',
       childThreadId: 'leaf-thread', childRunId: 'leaf-run', childThread: {}, description: 'Third-level task',
-      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, builtIn: false, description: 'Help', systemPrompt: 'Help' } })
+      config: { capabilities: structuredClone(defaultCapabilities), index: 0, id: 'helper', name: 'helper', enabled: true, key: '111111111111', builtIn: false, description: 'Help', systemPrompt: 'Help' } })
     const identity = { threadId: leaf.childThreadId, runId: leaf.childRunId }
     await h.db.runs.enter('input', identity)
     const original = h.db.messages.activities.getSubagentActivity('grandchild-run', 'leaf')!

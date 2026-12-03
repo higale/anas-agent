@@ -416,7 +416,7 @@ describe('Skills settings tree', () => {
     expect(updateAvailability).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['name', 'id'] as const)('keeps the directory editor and list mounted while saving its %s', async field => {
+  it.each(['name'] as const)('keeps the directory editor and list mounted while saving its %s', async field => {
     const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
     let finish!: () => void
     const pending = new Promise<void>(resolve => { finish = resolve })
@@ -466,24 +466,24 @@ describe('Skills settings tree', () => {
     expect(acknowledgements.every(Boolean)).toBe(true)
   })
 
-  it('saves directory identity on blur and keeps both fields read-only until completion', async () => {
+  it('saves directory name on blur and keeps both fields read-only until completion', async () => {
     const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', removable: true }
     let finish!: () => void
     const update = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
     render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, roots: [...snapshot.roots, root] }}
       onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={update} onUpdateAvailability={vi.fn()} />)
     await userEvent.click(screen.getByRole('button', { name: /^Shared/ }))
-    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    const id = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(id)
     await userEvent.type(id, 'new-root{Enter}')
-    expect(update).toHaveBeenCalledExactlyOnceWith('shared', { id: 'new-root', name: 'Shared' })
+    expect(update).toHaveBeenCalledExactlyOnceWith('shared', { id: 'shared', name: 'new-root' })
     expect(id).toHaveAttribute('readonly')
     expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveAttribute('readonly')
     await act(async () => finish())
     expect(update).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['available', 'occupied'])('retains directory selection and ID draft when saving %s fails, then allows correction', async attempted => {
+  it.each(['available', 'occupied'])('retains directory selection and name draft when saving %s fails, then allows correction', async attempted => {
     const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
     const other = { ...root, id: 'occupied', name: 'Other', path: '/other' }
     let saved: SkillSnapshot = { roots: [root, other], skills: [{
@@ -513,10 +513,10 @@ describe('Skills settings tree', () => {
     const view = render(<Harness />)
     const tree = within(view.container.querySelector('.ui-list-pane')!)
     await userEvent.click(await tree.findByRole('button', { name: /^Shared/ }))
-    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    const id = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(id)
     await userEvent.type(id, `${attempted}{Enter}`)
-    await waitFor(() => expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: attempted, name: 'Shared' }))
+    await waitFor(() => expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'shared', name: attempted }))
     const structuralLabels = ['settings.remove_skill_directory', 'common.move_down', 'common.refresh', 'settings.new_skill', 'settings.import_skill', 'settings.add_skill_directory']
     for (const name of structuralLabels) expect(screen.getByRole('button', { name }).closest('[inert]')).not.toBeNull()
     expect(view.container.querySelector('.settings-skill-tree')).toHaveAttribute('inert')
@@ -532,24 +532,24 @@ describe('Skills settings tree', () => {
     await waitFor(() => expect(tree.getByRole('button', { name: /^Shared/ })).toHaveAttribute('aria-pressed', 'true'))
     expect(id).toBeInTheDocument()
     expect(id).toHaveValue(attempted)
-    expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveValue('Shared')
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveValue(attempted)
     expect(notice.error).toHaveBeenCalledExactlyOnceWith('resource.save_failed', { description: 'Directory update rejected' })
     for (const name of structuralLabels) expect(screen.getByRole('button', { name })).toBeEnabled()
     expect(packageButton).toBeEnabled()
     expect(view.container.querySelector('.settings-skill-tree')).not.toHaveAttribute('inert')
     await userEvent.clear(id)
     await userEvent.type(id, 'renamed{Enter}')
-    await waitFor(() => expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'renamed', name: 'Shared' }))
+    await waitFor(() => expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'shared', name: 'renamed' }))
     for (const name of structuralLabels) expect(screen.getByRole('button', { name }).closest('[inert]')).not.toBeNull()
     await act(async () => finishUpdate())
-    await waitFor(() => expect(screen.getByRole('textbox', { name: 'resource.id' })).toHaveValue('renamed'))
-    expect(tree.getByRole('button', { name: /^Shared/ })).toHaveAttribute('aria-pressed', 'true')
-    expect(saved.roots).toEqual([{ ...root, id: 'renamed' }, other])
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'resource.name' })).toHaveValue('renamed'))
+    expect(tree.getByRole('button', { name: /^renamed/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(saved.roots).toEqual([{ ...root, name: 'renamed' }, other])
     expect(updateDirectory).toHaveBeenCalledTimes(2)
     for (const name of structuralLabels) expect(screen.getByRole('button', { name })).toBeEnabled()
   })
 
-  it.each(['name', 'id'] as const)('keeps a committed directory %s when the following catalog read fails', async field => {
+  it.each(['name'] as const)('keeps a committed directory %s when the following catalog read fails', async field => {
     const root = { ...snapshot.roots[1], id: 'shared', kind: 'external' as const, name: 'Shared', path: '/shared', removable: true }
     let saved: SkillSnapshot = { roots: [root], skills: [] }
     const updateDirectory = vi.fn(async (id, update) => {
@@ -585,7 +585,7 @@ describe('Skills settings tree', () => {
     await userEvent.clear(name)
     await userEvent.type(name, 'Follow-up{Enter}')
     await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
-    expect(updateDirectory).toHaveBeenLastCalledWith(field === 'id' ? 'updated' : 'shared', { id: field === 'id' ? 'updated' : 'shared', name: 'Follow-up' })
+    expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'shared', name: 'Follow-up' })
   })
 
   it('retains a rejected directory draft without trying to infer a commit from another catalog read', async () => {
@@ -604,12 +604,12 @@ describe('Skills settings tree', () => {
     }
     render(<Harness />)
     await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
-    const input = screen.getByRole('textbox', { name: 'resource.id' })
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
     expect(get).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('textbox', { name: 'resource.id' })).toBe(input)
+    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
     expect(input).toHaveValue('updated')
     expect(screen.getByRole('button', { name: /^Shared/, pressed: true })).toBeVisible()
     expect(notice.error).toHaveBeenLastCalledWith('resource.save_failed', { description: 'Directory update failed' })
@@ -727,7 +727,7 @@ describe('Skills settings tree', () => {
     const title = within(document.querySelector('.settings-skill-viewer') as HTMLElement).getByRole('button', { name: 'settings.skill_group_system' })
     expect(title).toHaveProperty('disabled', !available)
     const heading = title.closest('.settings-detail-heading') as HTMLElement
-    expect(within(heading).getByText('@system')).toBeVisible()
+    expect(within(heading).queryByText('@system')).not.toBeInTheDocument()
     expect(screen.queryByText('settings.skill_source')).not.toBeInTheDocument()
     expect(screen.queryByText('settings.skill_shortcut_alias')).not.toBeInTheDocument()
     showItemInFolder.mockClear()

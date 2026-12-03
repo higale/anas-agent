@@ -1,16 +1,16 @@
-import { directoryReference } from '../test/resourceFixtures'
+import { directoryReference, registeredExpertSource } from '../test/resourceFixtures'
 import { invokeCapability } from '../runtime/toolInvocation'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { customToolDefaults, serializeToolManifest, type CustomToolSave } from '@shared/customTools'
 import { selectedTools } from '../test/toolPackageFixture'
 import { resolveToolSelection } from '@shared/toolPackages'
-import { defaultCapabilities, intersectCapabilities, parseRunConfiguration, resolveSkillSelection, serializeRunConfiguration } from '@shared/agentCapabilities'
+import { defaultCapabilities, parseRunConfiguration, resolveSkillSelection, serializeRunConfiguration } from '@shared/agentCapabilities'
 
 const trashItem = vi.hoisted(() => vi.fn(async (_path: string) => {}))
 const { prepareExamples } = createRequire(import.meta.url)('../../scripts/prepare-examples.cjs') as {
@@ -20,6 +20,20 @@ vi.mock('electron', () => ({ shell: { trashItem } }))
 vi.mock('./runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 let root: string
 let store: typeof import('./toolsStore')
+const toolIds = new Map<string, string>()
+const toolRoots = new Map<string, string>()
+async function toolRoot(kind: string) {
+  if (!toolRoots.has(kind)) for (const source of (await store.listToolSnapshot()).roots) toolRoots.set(source.source, source.id)
+  return toolRoots.get(kind)!
+}
+async function toolId(kind: string, name: string) {
+  const lookup = `${kind}:${name}`
+  if (toolIds.has(lookup)) return toolIds.get(lookup)!
+  const item = (await store.listToolSnapshot()).tools.find(tool => (tool.source === kind || tool.rootId === kind) && (tool.name === name || basename(tool.directory) === name))
+  if (!item) throw new Error(`Test resource is unavailable: ${lookup}`)
+  toolIds.set(lookup, item.id)
+  return item.id
+}
 async function saveToolPackage(input: Omit<CustomToolSave, 'expected'>) {
   const catalog = await store.listToolSnapshot()
   const existing = catalog.tools.find(tool => tool.id === input.originalId)
@@ -43,6 +57,7 @@ async function packageAt(directory: string, name = 'read_complete') {
 }
 beforeEach(async () => {
   vi.resetModules()
+  toolIds.clear(); toolRoots.clear()
   root = await mkdtemp(join(tmpdir(), 'anas-tool-sources-'))
   trashItem.mockReset().mockImplementation(async path => { await rename(path, join(root, 'trashed')) })
   vi.doMock('./config/dataDir', () => ({
@@ -54,60 +69,48 @@ beforeEach(async () => {
   }))
   store = await import('./toolsStore')
 })
-afterEach(async () => { vi.doUnmock('./config/dataDir'); vi.doUnmock('node:fs/promises'); await rm(root, { recursive: true, force: true }) })
+afterEach(async () => { vi.doUnmock('./config/dataDir'); vi.doUnmock('node:fs/promises'); vi.doUnmock('./renameExclusive'); await rm(root, { recursive: true, force: true }) })
 
 describe('tool directory imports', () => {
-  it('preserves local disabling and order when editing a root ID and leaves external selections invalid', async () => {
+  it('preserves keys, references, disabling and order when changing a source display name', async () => {
     const external = join(root, 'external')
-    await packageAt(join(external, 'first'), 'first')
-    await packageAt(join(external, 'second'), 'second')
+    await packageAt(join(external, 'first'), 'first'); await packageAt(join(external, 'second'), 'second')
     await store.addExternalToolDirectory(external)
     const before = (await store.listToolSnapshot()).tools
-    const rootId = before[0].rootId
-    const configPath = join(root, 'config/tools.json')
-    const config = JSON.parse(await readFile(configPath, 'utf8'))
-    config.order = [`${rootId}:second`, 'user:keep', `${rootId}:first`, 'renamed:second']
-    config.disabled_tools = [`${rootId}:first`, 'user:keep', 'renamed:second']
-    await writeFile(configPath, JSON.stringify(config))
-    await store.updateExternalToolDirectory(rootId, { id: 'renamed', name: 'Library' })
-    const saved = JSON.parse(await readFile(configPath, 'utf8'))
-    expect(saved.order).toEqual(['renamed:second', 'user:keep', 'renamed:first'])
-    expect(saved.disabled_tools).toEqual(['renamed:first', 'user:keep'])
-    const after = (await store.listToolSnapshot()).tools
-    expect(after.map(item => [item.id, item.enabled])).toEqual([['renamed:second', true], ['renamed:first', false]])
-    expect(resolveToolSelection(selectedTools(before.map(item => item.id)), after).entries).toEqual([])
+    await store.setToolEnabled(before[0].id, false)
+    await store.moveToolPackage(before[1].id, -1)
+    const configPath = join(root, 'config/tools.json'), original = JSON.parse(await readFile(configPath, 'utf8'))
+    await store.updateExternalToolDirectory(before[0].rootId, { id: before[0].rootId, name: 'Library' })
+    const after = (await store.listToolSnapshot()).tools, saved = JSON.parse(await readFile(configPath, 'utf8'))
+    expect(after.map(item => [item.id, item.enabled])).toEqual([[before[1].id, true], [before[0].id, false]])
+    expect(saved.order).toEqual(original.order); expect(saved.disabled_tools).toEqual(original.disabled_tools)
+    expect(after.every(item => item.rootName === 'Library')).toBe(true)
+    await expect(store.updateExternalToolDirectory(before[0].rootId, { id: '111111111111', name: 'Invalid' })).rejects.toThrow('cannot be edited')
     expect(await readFile(join(external, 'first/TOOL.json'), 'utf8')).toContain('first')
-    const snapshot = await readFile(configPath, 'utf8')
-    await expect(store.updateExternalToolDirectory('renamed', { id: 'user', name: 'Invalid' })).rejects.toThrow()
-    expect(await readFile(configPath, 'utf8')).toBe(snapshot)
   })
-  it('ignores unsupported stored Tool directory references without rewriting them and keeps later edits usable', async () => {
-    await store.initializeToolsStore()
-    await packageAt(join(root, 'tools/reader'))
-    const configPath = join(root, 'config/tools.json')
-    const before = JSON.stringify({ version: 0, order: [], external_directories: [{ id: 'x'.repeat(65), name: 'Old source', path: join(root, 'unused') }] })
+  it('rejects unsupported old settings without rewriting them', async () => {
+    await store.listToolSnapshot()
+    const configPath = join(root, 'config/tools.json'), before = JSON.stringify({ version: 0, order: [], external_directories: [] })
     await writeFile(configPath, before)
-    expect((await store.listToolSnapshot()).tools.map(tool => tool.id)).toEqual(['user:read_complete'])
-    await store.validateRestoredTools(root)
+    await expect(store.listToolSnapshot()).rejects.toThrow('Unsupported')
     expect(await readFile(configPath, 'utf8')).toBe(before)
-    await store.setToolEnabled('user:read_complete', false)
-    expect((await store.listToolSnapshot()).tools[0].enabled).toBe(false)
   })
   it('keeps expert tool references scoped to their owner and preserves the source files and global settings', async () => {
     const directory = join(root, 'private-tools')
     await packageAt(join(directory, 'read'))
-    await store.initializeToolsStore()
+    await store.listToolSnapshot()
     const configPath = join(root, 'config/tools.json'), before = await readFile(configPath, 'utf8')
-    const expertSources = [{ id: 'reader', directories: [directoryReference(directory), directoryReference(directory)] }]
+    const source = await registeredExpertSource(root, 'reader', [directory], 'tool')
+    const expertSources = [{ ...source, directories: [...source.directories, ...source.directories] }]
     const snapshot = await store.listToolSnapshot({ expertSources })
     expect(snapshot.roots.map(item => item.source)).toEqual(['user', 'system', 'expert'])
     expect(snapshot.tools).toEqual([expect.objectContaining({ source: 'expert', enabled: true, directory: join(directory, 'read') })])
     expect((await store.listToolSnapshot()).tools).toEqual([])
-    const other = await store.listToolSnapshot({ expertSources: [{ id: 'writer', directories: [directoryReference(directory)] }] })
+    const other = await store.listToolSnapshot({ expertSources: [await registeredExpertSource(root, 'writer', [directory], 'tool')] })
     expect(other.tools[0].id).not.toBe(snapshot.tools[0].id)
     expect(await readFile(configPath, 'utf8')).toBe(before)
     expect(await readFile(join(directory, 'read/TOOL.json'), 'utf8')).toContain('read_complete')
-    await expect(store.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [directoryReference('relative')] }] })).rejects.toThrow('absolute')
+    await expect(store.listToolSnapshot({ expertSources: [{ id: expertSources[0].id, directories: [directoryReference('relative')] }] })).rejects.toThrow('absolute')
     await expect(store.listToolSnapshot({ expertSources: [expertSources[0], expertSources[0]] })).rejects.toThrow('identity')
   })
 
@@ -116,7 +119,7 @@ describe('tool directory imports', () => {
     await packageAt(join(first, 'alpha'), 'private_read')
     await packageAt(join(first, 'zeta'), 'private_other')
     await packageAt(join(second, 'read'), 'private_read')
-    const firstSource = { id: 'reader', directories: [directoryReference(first)] }, secondSource = { id: 'writer', directories: [directoryReference(second)] }
+    const firstSource = await registeredExpertSource(root, 'reader', [first], 'tool'), secondSource = await registeredExpertSource(root, 'writer', [second], 'tool')
     const initial = await store.listToolSnapshot({ expertSources: [firstSource, secondSource] })
     const ids = initial.tools.map(tool => tool.id)
     const configPath = join(root, 'config/tools.json'), config = JSON.parse(await readFile(configPath, 'utf8'))
@@ -129,7 +132,7 @@ describe('tool directory imports', () => {
     expect(resolveToolSelection(defaultCapabilities.customTools, reversed.tools).entries).toEqual([ids[2], ids[0]])
     await packageAt(join(root, 'tools/read'), 'private_read')
     const withBaseline = await store.listToolSnapshot({ expertSources: [firstSource, secondSource] })
-    expect(resolveToolSelection(defaultCapabilities.customTools, withBaseline.tools).entries).toEqual(['user:private_read', ids[0]])
+    expect(resolveToolSelection(defaultCapabilities.customTools, withBaseline.tools).entries).toEqual([await toolId('user', 'private_read'), ids[0]])
     expect(resolveToolSelection(selectedTools(ids), withBaseline.tools).entries).toEqual(ids.slice(0, 2))
   })
 
@@ -140,7 +143,7 @@ describe('tool directory imports', () => {
     await writeFile(join(directory, 'broken/TOOL.json'), '{')
     await packageAt(join(directory, 'duplicate-one'), 'duplicate')
     await packageAt(join(directory, 'duplicate-two'), 'duplicate')
-    const snapshot = await store.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [directoryReference(missing), directoryReference(directory)] }] })
+    const snapshot = await store.listToolSnapshot({ expertSources: [await registeredExpertSource(root, 'reader', [missing, directory], 'tool')] })
     expect(snapshot.roots.find(item => item.path === missing)?.error).toMatchObject({ code: 'path_not_found', path: missing })
     expect(snapshot.tools.find(item => item.name === 'broken')?.error?.code).toBe('invalid_json')
     expect(snapshot.tools.filter(item => item.error?.code === 'duplicate_name')).toHaveLength(2)
@@ -157,9 +160,9 @@ describe('tool directory imports', () => {
     await writeFile(join(directory, 'TOOL.json'), JSON.stringify(serializeToolManifest({ ...definition, command })))
     await writeFile(join(directory, 'script.cjs'), 'process.stdout.write(require("node:fs").readFileSync("data.txt"))')
     await writeFile(join(directory, 'data.txt'), 'frozen package resource')
-    const frozen = (await store.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [directoryReference(first)] }] })).tools[0].definition!
+    const frozen = (await store.listToolSnapshot({ expertSources: [await registeredExpertSource(root, 'reader', [first], 'tool')] })).tools[0].definition!
     await packageAt(join(second, 'read'), 'private_read')
-    const replacement = (await store.listToolSnapshot({ expertSources: [{ id: 'reader', directories: [directoryReference(second)] }] })).tools[0]
+    const replacement = (await store.listToolSnapshot({ expertSources: [{ id: frozen.id.split(':')[1], directories: [directoryReference(second)] }] })).tools[0]
     expect(replacement.id).not.toBe(frozen.id)
     const configPath = join(root, 'config/tools.json'), config = JSON.parse(await readFile(configPath, 'utf8'))
     await writeFile(configPath, JSON.stringify({ ...config, disabled_tools: [frozen.id] }))
@@ -186,13 +189,14 @@ describe('tool directory imports', () => {
     await packageAt(join(templates, 'python-tool'), 'template')
     const alias = join(root, 'example-alias')
     await symlink(examples, alias, process.platform === 'win32' ? 'junction' : 'dir')
-    await store.initializeToolsStore()
+    await store.listToolSnapshot()
     const configPath = join(root, 'config/tools.json')
     const before = await readFile(configPath, 'utf8')
     const paths = [examples, join(root, 'bundled-examples'), templates, alias]
     for (const path of paths) await expect(store.addExternalToolDirectory(path)).rejects.toThrow('already managed')
     expect(await readFile(configPath, 'utf8')).toBe(before)
-    const saved = JSON.stringify({ ...JSON.parse(before), external_directories: paths.map((path, index) => ({ id: `saved-${index}`, name: 'Bundle', path })) })
+    const initial = JSON.parse(before)
+    const saved = JSON.stringify({ ...initial, sources: [...initial.sources, ...paths.map(path => ({ key: directoryReference(path).id, name: 'Bundle', path, kind: 'external', entries: [] }))] })
     await writeFile(configPath, saved)
     const snapshot = await store.listToolSnapshot({ toolDirectories: paths.map(directoryReference) })
     expect(snapshot.tools).toEqual([])
@@ -200,7 +204,7 @@ describe('tool directory imports', () => {
     await expect(deleteToolPackage('saved-1:invalid:tools')).rejects.toThrow()
     expect(trashItem).not.toHaveBeenCalled()
     expect(await readFile(configPath, 'utf8')).toBe(saved)
-    const imported = await importToolDirectories([join(templates, 'python-tool')], 'user')
+    const imported = await importToolDirectories([join(templates, 'python-tool')], await toolRoot('user'))
     const preview = await store.readToolFile(imported.ids[0], 'TOOL.json')
     expect(preview.editable).toBe(true)
     const content = JSON.stringify({ ...JSON.parse(preview.content!), description: 'User copy' })
@@ -212,12 +216,12 @@ describe('tool directory imports', () => {
     const bundled = join(root, 'bundled-data/tools/read')
     await packageAt(bundled)
     await writeFile(join(bundled, 'entry.py'), 'original')
-    const id = 'system:read_complete'
+    const id = await toolId('system', 'read_complete')
     const original = await store.readToolFile(id, 'entry.py')
     expect(original.editable).toBe(false)
     await expect(store.createToolFile(id, 'new.py', await realpath(bundled))).rejects.toThrow('read-only')
     await expect(deleteToolPackage(id)).rejects.toThrow()
-    const { ids: [copy] } = await importToolDirectories([bundled], 'user')
+    const { ids: [copy] } = await importToolDirectories([bundled], await toolRoot('user'))
     const file = await store.readToolFile(copy, 'entry.py')
     expect(file.editable).toBe(true)
     await store.saveToolFile(copy, 'entry.py', { resolvedPath: file.resolvedPath, revision: file.revision!, content: 'edited' })
@@ -242,26 +246,27 @@ describe('tool directory imports', () => {
 
   it.each(['_system', '_SYSTEM'])('allows the ordinary tool name %s when creating, renaming and importing packages', async name => {
     await store.initializeToolsStore()
-    await saveToolPackage({ rootId: 'user', ...customToolDefaults, name, description: 'An ordinary user tool.', inputSchema: { type: 'object' } })
+    await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name, description: 'An ordinary user tool.', inputSchema: { type: 'object' } })
     const created = (await store.listToolSnapshot()).tools[0]
     expect(created).toMatchObject({ name, source: 'user', definition: { name } })
     await saveToolPackage({ originalId: created.definition!.id, ...created.definition!, name: 'personal' })
-    await saveToolPackage({ originalId: 'user:personal', ...created.definition!, name })
+    await saveToolPackage({ originalId: await toolId('user', 'personal'), ...created.definition!, name })
     expect((await store.listToolSnapshot()).tools[0]).toMatchObject({ id: created.id, name })
     await saveToolPackage({ originalId: created.definition!.id, ...created.definition!, name: 'personal' })
     const source = join(root, 'incoming', name)
     await packageAt(source, name)
-    await expect(importToolDirectories([source], 'user')).resolves.toMatchObject({ ids: [`user:${name}`] })
+    const imported = await importToolDirectories([source], await toolRoot('user'))
+    expect(imported.ids).toEqual([await toolId('user', name)])
     await store.initializeToolsStore()
     expect((await store.listToolSnapshot()).tools).toEqual([
-      expect.objectContaining({ id: 'user:personal', name: 'personal', source: 'user' }),
-      expect.objectContaining({ id: `user:${name}`, name, source: 'user', definition: expect.objectContaining({ name }) })
+      expect.objectContaining({ id: await toolId('user', 'personal'), name: 'personal', source: 'user' }),
+      expect.objectContaining({ id: await toolId('user', name), name, source: 'user', definition: expect.objectContaining({ name }) })
     ])
   })
 
   it('persists global enabled state and enforces it for all, explicit and saved-run tool calls', async () => {
     await packageAt(join(root, 'tools/read'), 'read_complete')
-    const id = 'user:read_complete'
+    const id = await toolId('user', 'read_complete')
     const selected = { mode: 'custom' as const, project: false, entries: [id] }
     const all = { ...selected, mode: 'all' as const }
     const first = await store.listToolSnapshot()
@@ -285,7 +290,7 @@ describe('tool directory imports', () => {
     await packageAt(source, 'sample')
     await writeFile(join(root, 'source.py'), 'original')
     await symlink(join(root, 'source.py'), join(source, 'linked.py'), 'file')
-    const { ids } = await importToolDirectories([source], 'user')
+    const { ids } = await importToolDirectories([source], await toolRoot('user'))
     await rename(join(root, 'source.py'), join(root, 'moved.py'))
     const preview = await store.readToolFile(ids[0], 'linked.py')
     expect(preview).toMatchObject({ content: 'original', editable: true })
@@ -295,10 +300,10 @@ describe('tool directory imports', () => {
   })
 
   it('loads the tool-manager template as an independent user package', async () => {
-    const result = await importToolDirectories([resolve('data/skills/tool-manager/assets/python-tool')], 'user')
-    expect(result.ids).toEqual(['user:normalize_text'])
+    const result = await importToolDirectories([resolve('data/skills/tool-manager/assets/python-tool')], await toolRoot('user'))
+    expect(result.ids).toEqual([await toolId('user', 'normalize_text')])
     expect((await store.listToolSnapshot()).tools).toEqual([expect.objectContaining({
-      id: 'user:normalize_text', name: 'normalize_text',
+      id: await toolId('user', 'normalize_text'), name: 'normalize_text',
       definition: expect.objectContaining({ command: 'scripts/run.py {{args}}' })
     })])
     await expect(readFile(join(root, 'tools/normalize_text/scripts/run.py'), 'utf8')).resolves.toBe(
@@ -313,8 +318,8 @@ describe('tool directory imports', () => {
     const exampleNames = await readdir(examples)
     expect(exampleNames).toEqual(expect.arrayContaining(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format']))
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user')).toEqual([])
-    const result = await importToolDirectories(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format'].map(name => join(examples, name)), 'user')
-    expect(result.ids).toEqual(['user:read_text_raw', 'user:baidu_search', 'user:file_sha256', 'user:json_format'])
+    const result = await importToolDirectories(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format'].map(name => join(examples, name)), await toolRoot('user'))
+    expect(result.ids).toEqual([await toolId('user', 'read_text_raw'), await toolId('user', 'baidu_search'), await toolId('user', 'file_sha256'), await toolId('user', 'json_format')])
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user').map(tool => tool.name)).toEqual(['read_text_raw', 'baidu_search', 'file_sha256', 'json_format'])
     const hash = (await store.listToolSnapshot()).tools.find(tool => tool.name === 'file_sha256')!
     expect((await store.readToolFile(hash.id, 'scripts/run.py')).editable).toBe(true)
@@ -331,17 +336,18 @@ describe('tool directory imports', () => {
     const directory = join(root, 'tools/_system/file_sha256')
     const definition = await packageAt(directory, 'file_sha256')
     await store.initializeToolsStore()
+    await store.listToolSnapshot()
     const path = join(root, 'config/tools.json')
     const raw = JSON.parse(await readFile(path, 'utf8'))
-    const id = 'system:file_sha256'
+    const id = `${await toolRoot('system')}:111111111111`
     raw.order = [id]
     raw.disabled_tools = [id]
     const saved = JSON.stringify(raw)
     await writeFile(path, saved)
     const snapshot = await store.listToolSnapshot()
-    expect(snapshot.roots.map(source => source.id)).toEqual(['user', 'system'])
+    expect(snapshot.roots.map(source => source.id)).toEqual([await toolRoot('user'), await toolRoot('system')])
     expect(snapshot.tools).toEqual([expect.objectContaining({
-      id: 'user:invalid:_system', name: '_system', source: 'user',
+      id: await toolId('user', '_system'), name: '_system', source: 'user',
       error: { code: 'manifest_not_found', path: join(root, 'tools/_system/TOOL.json'), detail: expect.any(String) }
     })])
     expect(resolveToolSelection(selectedTools([id]), snapshot.tools).entries).toEqual([])
@@ -350,8 +356,9 @@ describe('tool directory imports', () => {
     expect(execute).not.toHaveBeenCalled()
     expect(await readFile(path, 'utf8')).toBe(saved)
     expect(JSON.parse(await readFile(join(directory, 'TOOL.json'), 'utf8'))).not.toHaveProperty('id')
-    await deleteToolPackage('user:invalid:_system')
-    expect(trashItem).toHaveBeenCalledWith(join(root, 'tools/_system'))
+    await deleteToolPackage(await toolId('user', '_system'))
+    expect(basename(trashItem.mock.calls[0][0])).toBe('_system')
+    expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(join(root, 'tools'))
     expect((await store.listToolSnapshot()).tools).toEqual([])
     expect(JSON.parse(await readFile(join(root, 'trashed/file_sha256/TOOL.json'), 'utf8'))).not.toHaveProperty('id')
   })
@@ -383,7 +390,7 @@ describe('tool directory imports', () => {
     await packageAt(first, 'fresh')
     await packageAt(second, conflict === 'name' ? 'existing' : 'occupied')
     if (conflict === 'directory') await mkdir(join(root, 'tools/occupied'))
-    const failure = await importToolDirectories([first, second], 'user').catch(reason => reason)
+    const failure = await importToolDirectories([first, second], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(failure).code).toBe(conflict === 'name' ? 'duplicate_name' : 'already_exists')
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.definition).map(tool => tool.name)).toEqual(['existing'])
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(conflict === 'name' ? ['existing'] : ['existing', 'occupied'])
@@ -397,7 +404,7 @@ describe('tool directory imports', () => {
     const before = await store.listToolSnapshot()
     expect(before.tools.filter(tool => tool.error?.code === 'duplicate_name')).toHaveLength(2)
     const config = await readFile(join(root, 'config/tools.json'), 'utf8')
-    const failure = await importToolDirectories([fresh, conflicting], 'user').catch(reason => reason)
+    const failure = await importToolDirectories([fresh, conflicting], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(failure)).toMatchObject({ code: 'duplicate_name', name: 'shared_tool' })
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(['first', 'second'])
     expect(await readFile(join(root, 'config/tools.json'), 'utf8')).toBe(config)
@@ -407,13 +414,13 @@ describe('tool directory imports', () => {
     await packageAt(first, 'first')
     await mkdir(second, { recursive: true })
     await writeFile(join(second, 'TOOL.json'), '{}')
-    const invalid = await importToolDirectories([first, second], 'user').catch(reason => reason)
+    const invalid = await importToolDirectories([first, second], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(invalid)).toMatchObject({ code: 'invalid_tool', name: 'second' })
     await packageAt(second, 'second')
     const large = join(second, 'large.bin')
     await writeFile(large, '')
     await truncate(large, 129 * 1024 * 1024)
-    const oversized = await importToolDirectories([first, second], 'user').catch(reason => reason)
+    const oversized = await importToolDirectories([first, second], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(oversized).code).toBe('too_large')
     expect(await readdir(join(root, 'tools'))).toEqual([])
   })
@@ -422,7 +429,7 @@ describe('tool directory imports', () => {
     await mkdir(directory, { recursive: true })
     const snapshot = await store.listToolSnapshot()
     expect(snapshot.tools[0].error).toMatchObject({ code: 'manifest_not_found', path: join(directory, 'TOOL.json') })
-    const failure = await importToolDirectories([directory], 'user').catch(reason => reason)
+    const failure = await importToolDirectories([directory], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(failure)).toMatchObject({ code: 'invalid_tool', name: '协作转出讲义优化',
       issue: { code: 'manifest_not_found', path: join(await realpath(directory), 'TOOL.json') } })
   })
@@ -445,23 +452,23 @@ describe('tool directory imports', () => {
     expect(snapshot.tools[0].definition).toBeUndefined()
   })
   it('rolls back published packages and ordering if a later directory cannot be installed', async () => {
-    await saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'existing', description: 'Existing.', inputSchema: { type: 'object' } })
+    await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'existing', description: 'Existing.', inputSchema: { type: 'object' } })
     const configPath = join(root, 'config/tools.json')
     const before = await readFile(configPath, 'utf8')
     const first = join(root, 'sources/first'), second = join(root, 'sources/second')
     await packageAt(first, 'first')
     await packageAt(second, 'second')
     const blockedTarget = join(await realpath(root), 'tools/second')
-    vi.doMock('node:fs/promises', async importOriginal => {
-      const fs = await importOriginal<typeof import('node:fs/promises')>()
-      return { ...fs, rename: async (source: string, target: string) => {
-        if (String(source).includes('.import-') && target === blockedTarget) throw new Error('Simulated rename failure')
-        return fs.rename(source, target)
+    vi.doMock('./renameExclusive', async importOriginal => {
+      const fs = await importOriginal<typeof import('./renameExclusive')>()
+      return { renameExclusive: (source: string, target: string) => {
+        if (target === blockedTarget) throw new Error('Simulated rename failure')
+        return fs.renameExclusive(source, target)
       } }
     })
     vi.resetModules()
     store = await import('./toolsStore')
-    await expect(importToolDirectories([first, second], 'user')).rejects.toThrow('Simulated rename failure')
+    await expect(importToolDirectories([first, second], await toolRoot('user'))).rejects.toThrow('Simulated rename failure')
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(['existing'].sort())
     expect(await readFile(configPath, 'utf8')).toBe(before)
     expect(await readFile(join(first, 'TOOL.json'), 'utf8')).toContain('first')
@@ -471,7 +478,7 @@ describe('tool directory imports', () => {
     await Promise.all(Array.from({ length: 2048 }, (_, index) => writeFile(join(root, 'tools', `item-${index}`), '')))
     const source = join(root, 'sources/sample')
     await packageAt(source)
-    const failure = await importToolDirectories([source], 'user').catch(reason => reason)
+    const failure = await importToolDirectories([source], await toolRoot('user')).catch(reason => reason)
     expect(store.toToolImportError(failure).code).toBe('too_many_tools')
     expect((await store.listToolSnapshot()).roots[0].error).toBeUndefined()
   })
@@ -543,7 +550,9 @@ describe('directory tool packages', () => {
       expect(JSON.parse(await readFile(join(shared, 'TOOL.json'), 'utf8')).name).toBe('guide')
     } else {
       await store.deleteToolPackage(opened.id, expected)
-      expect(trashItem).toHaveBeenCalledExactlyOnceWith(join(await realpath(first), 'guide'))
+      expect(trashItem).toHaveBeenCalledOnce()
+      expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(await realpath(first))
+      expect(basename(trashItem.mock.calls[0][0])).toBe('guide')
       await expect(lstat(join(first, 'guide'))).rejects.toMatchObject({ code: 'ENOENT' })
     }
     expect(await lstat(join(second, 'guide'))).toBeDefined()
@@ -562,7 +571,7 @@ describe('directory tool packages', () => {
       const fs = await importOriginal<typeof import('node:fs/promises')>()
       return { ...fs, mkdir: async (...args: Parameters<typeof fs.mkdir>) => {
         const path = String(args[0])
-        if (!retargeted && path.includes(operation === 'create' ? '.new-' : '.import-')) {
+        if (!retargeted && path.includes('.anas-publish-')) {
           retargeted = true
           await fs.unlink(link)
           await fs.symlink(replacement, link, process.platform === 'win32' ? 'junction' : 'dir')
@@ -587,7 +596,7 @@ describe('directory tool packages', () => {
   })
   it.each([false, true])('preserves external file changes immediately before the form write and restores the package path (rename: %s)', async renamed => {
     await packageAt(join(root, 'tools/original'), 'original')
-    const opened = (await store.listToolSnapshot()).tools.find(tool => tool.id === 'user:original')!
+    const opened = (await store.listToolSnapshot()).tools.find(tool => tool.source === 'user' && tool.name === 'original')!
     const files = await import('./packageFiles'), save = files.savePackageFile
     let injected = false
     const write = vi.spyOn(files, 'savePackageFile').mockImplementation(async (directory, path, update) => {
@@ -612,7 +621,7 @@ describe('directory tool packages', () => {
     const target = external ? join(root, 'external-manifest.json') : join(directory, 'manifest.json')
     await rename(join(directory, 'TOOL.json'), target)
     await symlink(external ? target : 'manifest.json', join(directory, 'TOOL.json'), 'file')
-    const opened = (await store.listToolSnapshot()).tools.find(tool => tool.id === 'user:original')!
+    const opened = (await store.listToolSnapshot()).tools.find(tool => tool.source === 'user' && tool.name === 'original')!
     await store.saveToolPackage({ ...opened.definition!, originalId: opened.id, expected: { rootPath: join(root, 'tools'), definition: opened.definition }, name: 'renamed' })
     const manifest = join(root, 'tools/renamed/TOOL.json')
     expect((await lstat(manifest)).isSymbolicLink()).toBe(true)
@@ -667,7 +676,7 @@ describe('directory tool packages', () => {
     const settingsPath = join(root, 'config/tools.json')
     if (change === 'source') {
       const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
-      settings.external_directories[0].path = sourceB
+      settings.sources.find((source: { kind: string }) => source.kind === 'external').path = sourceB
       await writeFile(settingsPath, JSON.stringify(settings))
     } else if (change === 'directory') await rename(opened.directory, join(sourceA, 'replacement'))
     else {
@@ -675,16 +684,16 @@ describe('directory tool packages', () => {
       const manifest = JSON.parse(await readFile(path, 'utf8'))
       await writeFile(path, JSON.stringify({ ...manifest, description: 'Changed while the form was open.' }))
     }
-    const current = (await store.listToolSnapshot()).tools.find(item => item.id === opened.id)!
+    const current = (await store.listToolSnapshot()).tools.find(item => change === 'directory' ? item.directory === join(sourceA, 'replacement') : item.id === opened.id)!
     const bytes = await readFile(join(current.directory, 'TOOL.json'), 'utf8')
-    await expect(store.deleteToolPackage(opened.id, { ...opened, rootPath: sourceA })).rejects.toThrow('changed before deletion')
+    await expect(store.deleteToolPackage(opened.id, { ...opened, rootPath: sourceA })).rejects.toThrow(change === 'directory' ? 'deleted here' : 'changed before deletion')
     expect(trashItem).not.toHaveBeenCalled()
     if (change !== 'definition') {
-      await expect(store.createToolFile(opened.id, 'scripts/new.py', opened.definition!.directory!)).rejects.toThrow('changed before file creation')
+      await expect(store.createToolFile(opened.id, 'scripts/new.py', opened.definition!.directory!)).rejects.toThrow(change === 'directory' ? 'not found' : 'changed before file creation')
       await expect(readFile(join(current.directory, 'scripts/new.py'))).rejects.toMatchObject({ code: 'ENOENT' })
     }
     await expect(store.saveToolPackage({ ...opened.definition!, originalId: opened.id, rootId: opened.rootId,
-      expected, description: 'Old form must not overwrite current data.' })).rejects.toThrow('changed since editing began')
+      expected, description: 'Old form must not overwrite current data.' })).rejects.toThrow(change === 'directory' ? 'valid tools' : 'changed since editing began')
     expect(await readFile(join(current.directory, 'TOOL.json'), 'utf8')).toBe(bytes)
     expect(await readdir(sourceB)).toEqual(['original'])
     // Reopening the current package establishes a new baseline and remains editable.
@@ -702,7 +711,7 @@ describe('directory tool packages', () => {
     await store.addExternalToolDirectory(sourceA)
     const source = (await store.listToolSnapshot()).roots.find(item => item.source === 'external')!
     const path = join(root, 'config/tools.json'), settings = JSON.parse(await readFile(path, 'utf8'))
-    settings.external_directories[0].path = sourceB
+    settings.sources.find((source: { kind: string }) => source.kind === 'external').path = sourceB
     await writeFile(path, JSON.stringify(settings))
     const draft = { ...customToolDefaults, name: 'created_tool', description: 'Create only in the selected directory.', inputSchema: { type: 'object' }, rootId: source.id }
     const imported = join(root, 'import-source')
@@ -729,44 +738,46 @@ describe('directory tool packages', () => {
     }
     expect(await readdir(join(root, 'tools'))).toEqual([])
   })
-  it('saves definitions separately, invalidates old selections on rename, persists ordering and moves only owned packages to trash', async () => {
-    const draft = { rootId: 'user', ...customToolDefaults, name: 'first_tool', description: 'First.', inputSchema: { type: 'object' } }
+  it('saves definitions separately, preserves selections on rename, persists ordering and moves only owned packages to trash', async () => {
+    const draft = { rootId: await toolRoot('user'), ...customToolDefaults, name: 'first_tool', description: 'First.', inputSchema: { type: 'object' } }
     await saveToolPackage(draft)
     await saveToolPackage({ ...draft, name: 'second_tool' })
     const first = (await store.listToolSnapshot()).tools[0]
     await mkdir(join(first.directory, 'scripts'))
     await writeFile(join(first.directory, 'scripts/run.py'), 'print("hello")')
     await saveToolPackage({ originalId: first.definition!.id, ...first.definition!, name: 'renamed', interactive: true })
-    const renamed = (await store.listToolSnapshot()).tools.find(item => item.id === 'user:renamed')!
-    expect(renamed.id).toBe('user:renamed')
+    const renamed = (await store.listToolSnapshot()).tools.find(item => item.source === 'user' && item.name === 'renamed')!
+    expect(renamed.id).toBe(await toolId('user', 'renamed'))
     expect(renamed.directory).toBe(join(root, 'tools/renamed'))
     expect(renamed.definition?.directory).toBe(await realpath(renamed.directory))
     await expect(readFile(join(first.directory, 'TOOL.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(join(renamed.directory, 'scripts/run.py'), 'utf8')).toBe('print("hello")')
     expect(renamed.definition?.interactive).toBe(true)
     expect(JSON.parse(await readFile(join(renamed.directory, 'TOOL.json'), 'utf8'))).not.toHaveProperty('directory')
-    expect(resolveToolSelection(selectedTools([first.id]), [renamed]).entries).toEqual([])
+    expect(renamed.id).toBe(first.id)
+    expect(resolveToolSelection(selectedTools([first.id]), [renamed]).entries).toEqual([first.id])
     await store.moveToolPackage(renamed.id, 1)
     expect((await store.listToolSnapshot()).tools.map(tool => tool.name)).toEqual(['second_tool', 'renamed'])
     const config = JSON.parse(await readFile(join(root, 'config/tools.json'), 'utf8'))
     expect(config).not.toHaveProperty('tools')
     await deleteToolPackage(renamed.id)
-    expect(trashItem).toHaveBeenCalledWith(renamed.directory)
+    expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(dirname(renamed.directory))
+    expect(basename(trashItem.mock.calls[0][0])).toBe('renamed')
     expect((await store.listToolSnapshot()).tools.map(tool => tool.name)).toEqual(['second_tool'])
   })
   it('refuses a colliding target directory without changing either package', async () => {
     const definition = await packageAt(join(root, 'tools/original'), 'original')
     await packageAt(join(root, 'tools/taken'), 'taken')
     const before = await readFile(join(root, 'tools/original/TOOL.json'), 'utf8')
-    await expect(saveToolPackage({ originalId: 'user:original', ...definition, name: 'taken' })).rejects.toThrow('already exists')
+    await expect(saveToolPackage({ originalId: await toolId('user', 'original'), ...definition, name: 'taken' })).rejects.toThrow('already exists')
     expect(await readFile(join(root, 'tools/original/TOOL.json'), 'utf8')).toBe(before)
     expect((await store.listToolSnapshot()).tools.map(tool => tool.name)).toEqual(['original', 'taken'])
   })
   it('supports case-only name changes on the current filesystem', async () => {
     const definition = await packageAt(join(root, 'tools/lowercase'), 'lowercase')
-    await saveToolPackage({ originalId: 'user:lowercase', ...definition, name: 'LowerCase' })
+    await saveToolPackage({ originalId: await toolId('user', 'lowercase'), ...definition, name: 'LowerCase' })
     expect((await readdir(join(root, 'tools'))).sort()).toEqual(['LowerCase'].sort())
-    expect((await store.listToolSnapshot()).tools[0]).toMatchObject({ id: 'user:LowerCase', name: 'LowerCase' })
+    expect((await store.listToolSnapshot()).tools[0]).toMatchObject({ id: await toolId('user', 'LowerCase'), name: 'LowerCase' })
   })
   it('restores the original directory and manifest when the updated manifest cannot be saved', async () => {
     const definition = await packageAt(join(root, 'tools/original'), 'original')
@@ -774,7 +785,7 @@ describe('directory tool packages', () => {
     const files = await import('./packageFiles')
     const write = vi.spyOn(files, 'savePackageFile').mockRejectedValue(new Error('Disk full'))
     try {
-      await expect(saveToolPackage({ originalId: 'user:original', ...definition, name: 'renamed' })).rejects.toThrow('Disk full')
+      await expect(saveToolPackage({ originalId: await toolId('user', 'original'), ...definition, name: 'renamed' })).rejects.toThrow('Disk full')
       expect((await readdir(join(root, 'tools'))).sort()).toEqual(['original'].sort())
       expect(await readFile(join(root, 'tools/original/TOOL.json'), 'utf8')).toBe(originalDocument)
     } finally { write.mockRestore() }
@@ -798,14 +809,14 @@ describe('directory tool packages', () => {
     } finally { release(); await call }
     await expect(store.withToolPackageDirectory(definition, async () => { throw new Error('Process failed') })).rejects.toThrow('Process failed')
     await saveToolPackage({ originalId: definition.id, ...definition, name: 'renamed' })
-    await expect(store.withToolPackageDirectory(definition, async () => undefined)).rejects.toThrow('unavailable')
+    await expect(store.withToolPackageDirectory(definition, async directory => directory)).resolves.toBe(await realpath(join(root, 'tools/renamed')))
     const renamed = (await store.listToolSnapshot()).tools[0]
     await store.withToolPackageDirectory(renamed.definition!, async directory => expect(directory).toBe(await realpath(join(root, 'tools/renamed'))))
     await deleteToolPackage(renamed.id)
     await expect(store.withToolPackageDirectory(definition, async () => undefined)).rejects.toThrow('unavailable')
   })
   it('keeps a captured tool callable after a description edit', async () => {
-    await saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'original', description: 'Read package data.', inputSchema: { type: 'object' },
+    await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'original', description: 'Read package data.', inputSchema: { type: 'object' },
       command: `"${process.platform === 'win32' ? process.env.npm_node_execpath : process.execPath}" script.cjs {{args}}` })
     const original = (await store.listToolSnapshot()).tools[0]
     await writeFile(join(original.directory, 'script.cjs'), 'process.stdout.write(require("node:fs").readFileSync("data.txt"))')
@@ -825,16 +836,16 @@ describe('directory tool packages', () => {
       return original(path, value)
     })
     try {
-      await expect(saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'new_tool', description: 'New.', inputSchema: { type: 'object' } })).rejects.toThrow('Disk full')
+      await expect(saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'new_tool', description: 'New.', inputSchema: { type: 'object' } })).rejects.toThrow('Disk full')
       expect((await store.listToolSnapshot()).tools).toEqual([])
     } finally { write.mockRestore() }
   })
   it('keeps the catalog available when creating a package would exceed the source entry budget', async () => {
     await store.listToolSnapshot()
     await Promise.all(Array.from({ length: 2047 }, (_, index) => writeFile(join(root, 'tools', `.entry-${index}`), '')))
-    await saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'last_tool', description: 'Last available entry.', inputSchema: { type: 'object' } })
+    await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'last_tool', description: 'Last available entry.', inputSchema: { type: 'object' } })
     const before = await readFile(join(root, 'config/tools.json'), 'utf8')
-    await expect(saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'overflow', description: 'One too many.', inputSchema: { type: 'object' } })).rejects.toThrow('2048')
+    await expect(saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'overflow', description: 'One too many.', inputSchema: { type: 'object' } })).rejects.toThrow('2048')
     expect(await readdir(join(root, 'tools'))).toHaveLength(2048)
     expect(await readFile(join(root, 'config/tools.json'), 'utf8')).toBe(before)
     const snapshot = await store.listToolSnapshot()
@@ -861,7 +872,7 @@ describe('directory tool packages', () => {
     await mkdir(directory, { recursive: true })
     await symlink(join(source, 'TOOL.json'), join(directory, 'TOOL.json'), 'file')
     const snapshot = await store.listToolSnapshot()
-    expect(snapshot.tools[0].definition).toMatchObject({ id: 'user:read_complete', name: 'read_complete' })
+    expect(snapshot.tools[0].definition).toMatchObject({ id: await toolId('user', 'read_complete'), name: 'read_complete' })
   })
   it.skipIf(process.platform === 'win32').each(['direct', 'linked'])('rejects a %s FIFO manifest without blocking subsequent catalog operations', async kind => {
     const directory = join(root, 'tools/fifo_tool')
@@ -877,7 +888,7 @@ describe('directory tool packages', () => {
         timer = setTimeout(() => reject(new Error('Catalog scan blocked on the FIFO manifest.')), 2000)
       })])
       expect(snapshot.tools[0].error).toMatchObject({ code: 'not_file', path: manifest })
-      await saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'working_tool', description: 'Still usable.', inputSchema: { type: 'object' } })
+      await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'working_tool', description: 'Still usable.', inputSchema: { type: 'object' } })
       expect((await store.listToolSnapshot()).tools.find(tool => tool.name === 'working_tool')?.definition).toBeDefined()
     } finally {
       clearTimeout(timer)
@@ -902,7 +913,7 @@ describe('directory tool packages', () => {
     expect(catalog.roots.filter(source => source.source === 'project').map(source => source.path)).toEqual([first, second])
     expect(catalog.tools).toHaveLength(2)
     expect(resolveToolSelection(defaultCapabilities.customTools, catalog.tools).entries).toEqual([catalog.tools[0].id])
-    const reordered = await store.listToolSnapshot({ toolDirectories: [directoryReference(second), directoryReference(first)] })
+    const reordered = await store.listToolSnapshot({ toolDirectories: catalog.roots.filter(item => item.source === 'project').map(item => ({ ...item, id: item.id.split(':')[1] })).reverse() })
     expect(reordered.tools.map(tool => tool.id)).toEqual(catalog.tools.map(tool => tool.id).reverse())
     expect((await store.listToolSnapshot({ toolDirectories: [] })).tools).toEqual([])
     expect(await readFile(join(first, 'read/TOOL.json'), 'utf8')).toContain('read_complete')
@@ -920,11 +931,12 @@ describe('directory tool packages', () => {
     expect(resolveToolSelection(selectedTools(snapshot.tools.map(tool => tool.id)), snapshot.tools).entries).toEqual([snapshot.tools[0].id])
     const select = { project: false, entries: snapshot.tools.slice(1).map(tool => tool.id) }
     expect(resolveToolSelection(select, snapshot.tools).entries).toEqual([snapshot.tools[1].id])
-    expect(resolveToolSelection({ ...select, entries: snapshot.tools.slice(2).map(tool => tool.id) }, snapshot.tools).entries).toEqual(['user:read_complete'])
+    expect(resolveToolSelection({ ...select, entries: snapshot.tools.slice(2).map(tool => tool.id) }, snapshot.tools).entries).toEqual([await toolId('user', 'read_complete')])
     const global = await store.listToolSnapshot()
-    expect(resolveToolSelection(defaultCapabilities.customTools, global.tools).entries).toEqual(['user:read_complete'])
-    expect(resolveToolSelection({ ...select, entries: ['user:read_complete'] }, global.tools).entries).toEqual(['user:read_complete'])
-    const other = await store.listToolSnapshot({ toolDirectories: [directoryReference(folders[1])] })
+    expect(resolveToolSelection(defaultCapabilities.customTools, global.tools).entries).toEqual([await toolId('user', 'read_complete')])
+    expect(resolveToolSelection({ ...select, entries: [await toolId('user', 'read_complete')] }, global.tools).entries).toEqual([await toolId('user', 'read_complete')])
+    const second = snapshot.roots.find(item => item.path === folders[1])!
+    const other = await store.listToolSnapshot({ toolDirectories: [{ ...second, id: second.id.split(':')[1] }] })
     expect(other.tools.filter(tool => tool.source === 'project').map(tool => tool.id)).toEqual([snapshot.tools[1].id])
   })
   it('isolates broken packages, missing sources, duplicate names and symlinks', async () => {
@@ -937,14 +949,15 @@ describe('directory tool packages', () => {
     expect(snapshot.tools.filter(tool => tool.error)).toHaveLength(2)
     expect(snapshot.tools.find(tool => tool.name === 'broken')?.error).toMatchObject({ code: 'invalid_json', path: join(root, 'tools/broken/TOOL.json') })
     expect(snapshot.tools.find(tool => tool.name === 'link')?.error).toMatchObject({ code: 'manifest_not_found', path: join(root, 'tools/link/TOOL.json') })
-    expect(resolveToolSelection(selectedTools(snapshot.tools.map(tool => tool.id)), snapshot.tools).entries).toEqual(['user:read_complete'])
+    expect(resolveToolSelection(selectedTools(snapshot.tools.map(tool => tool.id)), snapshot.tools).entries).toEqual([await toolId('user', 'read_complete')])
     await packageAt(join(root, 'tools/duplicate'))
     snapshot = await store.listToolSnapshot()
     expect(snapshot.tools.filter(tool => tool.definition)).toHaveLength(0)
     expect(snapshot.tools.find(tool => tool.name === 'read_complete')?.error?.code).toBe('duplicate_name')
     expect(new Set(snapshot.tools.map(tool => tool.id)).size).toBe(snapshot.tools.length)
-    await deleteToolPackage('user:invalid:link')
-    expect(trashItem).toHaveBeenCalledWith(join(root, 'tools/link'))
+    await deleteToolPackage(await toolId('user', 'link'))
+    expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(join(root, 'tools'))
+    expect(basename(trashItem.mock.calls[0][0])).toBe('link')
   })
   it('uses managed roots and refuses project edits through global settings', async () => {
     const project = join(root, 'project')
@@ -961,13 +974,13 @@ describe('directory tool packages', () => {
   it('uses saved ordering for selected user tools', async () => {
     await packageAt(join(root, 'tools/first'), 'first')
     await packageAt(join(root, 'tools/second'), 'second')
-    expect(resolveToolSelection(selectedTools(['user:first', 'user:second']), (await store.listToolSnapshot()).tools).entries).toEqual(['user:first', 'user:second'])
-    await store.moveToolPackage('user:second', -1)
-    expect(resolveToolSelection(selectedTools(['user:first', 'user:second']), (await store.listToolSnapshot()).tools).entries).toEqual(['user:second', 'user:first'])
+    expect(resolveToolSelection(selectedTools([await toolId('user', 'first'), await toolId('user', 'second')]), (await store.listToolSnapshot()).tools).entries).toEqual([await toolId('user', 'first'), await toolId('user', 'second')])
+    await store.moveToolPackage(await toolId('user', 'second'), -1)
+    expect(resolveToolSelection(selectedTools([await toolId('user', 'first'), await toolId('user', 'second')]), (await store.listToolSnapshot()).tools).entries).toEqual([await toolId('user', 'second'), await toolId('user', 'first')])
   })
   it('rejects a saved manifest that would exceed the read limit without replacing the working tool', async () => {
     const definition = await packageAt(join(root, 'tools/read'))
-    await expect(saveToolPackage({ originalId: 'user:read_complete', ...definition, inputSchema: {
+    await expect(saveToolPackage({ originalId: await toolId('user', 'read_complete'), ...definition, inputSchema: {
       type: 'object', description: '读'.repeat(50000)
     } })).rejects.toThrow('128 KiB')
     expect((await store.listToolSnapshot()).tools[0].definition?.inputSchema).toEqual(definition.inputSchema)
@@ -980,17 +993,15 @@ describe('directory tool packages', () => {
     expect(resolveToolSelection(policy, catalog.tools, true).entries).toEqual([])
     const own = resolveToolSelection({ ...policy, project: true }, catalog.tools, true)
     expect(own.entries).toEqual([catalog.tools[0].id])
-    const capabilities = { ...defaultCapabilities, skills: resolveSkillSelection(defaultCapabilities.skills, []), customTools: own }
-    expect(intersectCapabilities(capabilities, { ...capabilities, customTools: policy }).customTools.entries).toEqual([])
-    expect(intersectCapabilities(capabilities, capabilities).customTools.entries).toEqual(own.entries)
   })
 })
 
 describe('tool source settings', () => {
   it('rejects invalid current settings without rewriting them', async () => {
     await mkdir(join(root, 'config'), { recursive: true })
+    await store.listToolSnapshot()
     const path = join(root, 'config/tools.json')
-    const raw = '{"version":0,"order":"invalid","external_directories":[]}'
+    const raw = '{"version":1,"order":"invalid","sources":[]}'
     await writeFile(path, raw)
     await expect(store.listToolSnapshot()).rejects.toThrow('Invalid tool settings')
     expect(await readFile(path, 'utf8')).toBe(raw)
@@ -1048,7 +1059,7 @@ describe('tool source settings', () => {
     await store.addExternalToolDirectory(external)
     await symlink(external, alias, 'dir')
     await expect(store.addExternalToolDirectory(alias)).rejects.toThrow('already managed')
-    await importToolDirectories([join(external, 'read')], 'user')
+    await importToolDirectories([join(external, 'read')], await toolRoot('user'))
     expect((await store.listToolSnapshot()).tools.map(t => t.source)).toEqual(['user', 'external'])
   })
 
@@ -1056,14 +1067,14 @@ describe('tool source settings', () => {
     const directory = join(root, 'tools/read')
     await packageAt(directory)
     await writeFile(join(directory, 'README.md'), 'Tool documentation')
-    const nodes = await store.listToolFiles('user:read_complete')
+    const nodes = await store.listToolFiles(await toolId('user', 'read_complete'))
     expect(nodes.map(n => n.name)).toContain('TOOL.json')
-    expect(await store.readToolFile('user:read_complete', 'README.md')).toMatchObject({ content: 'Tool documentation', kind: 'text' })
-    await expect(store.readToolFile('user:read_complete', '../secret')).rejects.toThrow('invalid')
+    expect(await store.readToolFile(await toolId('user', 'read_complete'), 'README.md')).toMatchObject({ content: 'Tool documentation', kind: 'text' })
+    await expect(store.readToolFile(await toolId('user', 'read_complete'), '../secret')).rejects.toThrow('invalid')
     await writeFile(join(directory, 'large.txt'), 'x'.repeat(1024 * 1024 + 1))
-    await expect(store.readToolFile('user:read_complete', 'large.txt')).rejects.toThrow('exceeds')
+    await expect(store.readToolFile(await toolId('user', 'read_complete'), 'large.txt')).rejects.toThrow('exceeds')
     await symlink(join(directory, 'README.md'), join(directory, 'linked.md'))
-    expect(await store.readToolFile('user:read_complete', 'linked.md')).toMatchObject({ content: 'Tool documentation', linkTarget: join(directory, 'README.md') })
+    expect(await store.readToolFile(await toolId('user', 'read_complete'), 'linked.md')).toMatchObject({ content: 'Tool documentation', linkTarget: join(directory, 'README.md') })
   })
 })
 
@@ -1117,13 +1128,13 @@ it.each(['manifest', 'directory'])('preserves global tool name validation throug
   await mkdir(external)
   await symlink(directory, join(external, 'same-manifest'), 'dir')
   await store.addExternalToolDirectory(external)
-  const preview = await store.readToolFile('user:read_complete', 'definition.json')
+  const preview = await store.readToolFile(await toolId('user', 'read_complete'), 'definition.json')
   const original = JSON.parse(preview.content!)
   for (const path of ['TOOL.json', 'definition.json']) {
-    await expect(store.saveToolFile('user:read_complete', path, { content: JSON.stringify({ ...original, name: 'renamed' }),
+    await expect(store.saveToolFile(await toolId('user', 'read_complete'), path, { content: JSON.stringify({ ...original, name: 'renamed' }),
       revision: preview.revision!, resolvedPath: preview.resolvedPath })).rejects.toThrow('Edit the tool name')
   }
-  await store.saveToolFile('user:read_complete', 'definition.json', { content: JSON.stringify({ ...original, description: 'Updated through a link.' }),
+  await store.saveToolFile(await toolId('user', 'read_complete'), 'definition.json', { content: JSON.stringify({ ...original, description: 'Updated through a link.' }),
     revision: preview.revision!, resolvedPath: preview.resolvedPath })
   expect(JSON.parse(await readFile(join(directory, 'TOOL.json'), 'utf8')).description).toBe('Updated through a link.')
 })
@@ -1163,7 +1174,7 @@ describe('managing added tool directories', () => {
 
   it('creates, renames and deletes in the selected source while preserving files and other sources', async () => {
     const source = await addSource()
-    await saveToolPackage({ rootId: 'user', ...customToolDefaults, name: 'example', description: 'User.', inputSchema: { type: 'object' } })
+    await saveToolPackage({ rootId: await toolRoot('user'), ...customToolDefaults, name: 'example', description: 'User.', inputSchema: { type: 'object' } })
     await saveToolPackage({ ...customToolDefaults, rootId: source.id, name: 'example', description: 'Shared.', inputSchema: { type: 'object' } })
     const tool = (await store.listToolSnapshot()).tools.find(tool => tool.rootId === source.id)!
     expect(tool.directory).toBe(join(source.path, 'example'))
@@ -1171,15 +1182,17 @@ describe('managing added tool directories', () => {
     const manifest = JSON.parse(await readFile(join(tool.directory, 'TOOL.json'), 'utf8'))
     expect(manifest).not.toHaveProperty('rootId')
     await saveToolPackage({ originalId: tool.definition!.id, ...tool.definition!, name: 'renamed' })
-    const renamed = (await store.listToolSnapshot()).tools.find(item => item.id === `${source.id}:renamed`)!
+    const renamed = (await store.listToolSnapshot()).tools.find(item => item.id === tool.id)!
     expect(renamed.directory).toBe(join(source.path, 'renamed'))
     expect(JSON.parse(await readFile(join(renamed.directory, 'TOOL.json'), 'utf8'))).not.toHaveProperty('id')
-    expect(resolveToolSelection(selectedTools([tool.id]), [renamed]).entries).toEqual([])
+    expect(renamed.id).toBe(tool.id)
+    expect(resolveToolSelection(selectedTools([tool.id]), [renamed]).entries).toEqual([tool.id])
     expect(await readFile(join(renamed.directory, 'script.py'), 'utf8')).toBe('# keep this')
-    await expect(saveToolPackage({ originalId: renamed.definition!.id, ...renamed.definition!, rootId: 'user' })).rejects.toThrow('another source')
+    await expect(saveToolPackage({ originalId: renamed.definition!.id, ...renamed.definition!, rootId: await toolRoot('user') })).rejects.toThrow('another source')
     await deleteToolPackage(renamed.id)
-    expect(trashItem).toHaveBeenCalledWith(renamed.directory)
-    expect((await store.listToolSnapshot()).tools.map(tool => tool.rootId)).toEqual(['user'])
+    expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(dirname(renamed.directory))
+    expect(basename(trashItem.mock.calls[0][0])).toBe('renamed')
+    expect((await store.listToolSnapshot()).tools.map(tool => tool.rootId)).toEqual([await toolRoot('user')])
     expect(await readFile(join(root, 'trashed/script.py'), 'utf8')).toBe('# keep this')
   })
 
@@ -1188,14 +1201,14 @@ describe('managing added tool directories', () => {
     const original = join(root, 'incoming/example')
     await packageAt(original)
     await writeFile(join(original, 'script.py'), '# original')
-    await importToolDirectories([original], 'user')
+    await importToolDirectories([original], await toolRoot('user'))
     const result = await importToolDirectories([original], source.id)
-    expect(result.ids).toEqual([`${source.id}:read_complete`])
+    expect(result.ids).toEqual([await toolId(source.id, 'read_complete')])
     expect(await readFile(join(source.path, 'read_complete/script.py'), 'utf8')).toBe('# original')
     await writeFile(join(source.path, 'read_complete/script.py'), '# edited')
     expect(await readFile(join(original, 'script.py'), 'utf8')).toBe('# original')
     const order = JSON.parse(await readFile(join(root, 'config/tools.json'), 'utf8')).order
-    expect(order).toEqual(['user:read_complete', `${source.id}:read_complete`])
+    expect(order).toEqual([await toolId('user', 'read_complete'), await toolId(source.id, 'read_complete')])
     await expect(importToolDirectories([original], source.id)).rejects.toThrow()
     const duplicate = join(root, 'incoming/duplicate')
     await packageAt(duplicate)
@@ -1208,7 +1221,7 @@ describe('managing added tool directories', () => {
     const source = await addSource()
     const original = join(root, 'incoming/example')
     await packageAt(original)
-    const draft = { rootId: 'user', ...customToolDefaults, id: 'example', name: 'example', description: 'Example.', inputSchema: { type: 'object' } }
+    const draft = { rootId: await toolRoot('user'), ...customToolDefaults, id: 'example', name: 'example', description: 'Example.', inputSchema: { type: 'object' } }
     await store.removeExternalToolDirectory(source.id)
     for (const rootId of [source.id, 'missing', 'system']) {
       await expect(saveToolPackage({ ...draft, rootId })).rejects.toThrow()
@@ -1237,8 +1250,9 @@ describe('managing added tool directories', () => {
       await expect(deleteToolPackage(tool.id)).rejects.toThrow('in use')
     } finally { release(); await call }
     await saveToolPackage({ originalId: tool.definition!.id, ...tool.definition!, name: 'renamed' })
-    await deleteToolPackage(`${source.id}:renamed`)
-    expect(trashItem).toHaveBeenCalledWith(join(source.path, 'renamed'))
+    await deleteToolPackage(tool.id)
+    expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(source.path)
+    expect(basename(trashItem.mock.calls[0][0])).toBe('renamed')
   })
 
   it('rolls back an external import batch and ordering after a publication failure', async () => {
@@ -1247,13 +1261,14 @@ describe('managing added tool directories', () => {
     const first = join(root, 'incoming/first'), second = join(root, 'incoming/second')
     await packageAt(first, 'first')
     await packageAt(second, 'second')
+    await store.listToolSnapshot()
     const before = await readFile(join(root, 'config/tools.json'), 'utf8')
     const blockedTarget = join(await realpath(source.path), 'second')
-    vi.doMock('node:fs/promises', async importOriginal => {
-      const fs = await importOriginal<typeof import('node:fs/promises')>()
-      return { ...fs, rename: async (from: string, to: string) => {
-        if (from.includes('.import-') && to === blockedTarget) throw new Error('Publication failed')
-        return fs.rename(from, to)
+    vi.doMock('./renameExclusive', async importOriginal => {
+      const fs = await importOriginal<typeof import('./renameExclusive')>()
+      return { renameExclusive: (from: string, to: string) => {
+        if (to === blockedTarget) throw new Error('Publication failed')
+        return fs.renameExclusive(from, to)
       } }
     })
     vi.resetModules()

@@ -45,7 +45,6 @@ import type {
   AgentRuntimeEvent,
   AgentSystemContextPreview,
   AgentSystemContextPreviewInput,
-  AgentThreadCleanupResult,
   AgentThreadSnapshot,
   AgentThreadUpdate,
   AgentWorkspaceState
@@ -129,9 +128,7 @@ function currentDatabase(threadId?: string): AgentApplicationReadModel {
 function currentRuntime(): NativeRuntimeCoordinator {
   if (!runtime) {
     runtime = new NativeRuntimeCoordinator(currentStorage(), { push: publishAgentEvent })
-    runtime.onMemoryChanged = () => {
-      for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('memory:changed')
-    }
+    runtime.onMemoryChanged = notifyMemoryChanged
   }
   return runtime
 }
@@ -479,7 +476,6 @@ export function registerAgentIpcHandlers(): void {
     event,
     request: AgentEventSubscriptionRequest = {}
   ): AgentEventSubscription => subscribeAgentEvents(event.sender, request))
-  handleAgentIpc('memory:clear', () => enqueueWorkspaceMutation(() => currentRuntime().memory.clear()))
   handleAgentIpc('agent:workspace:get', (): AgentWorkspaceState => (
     currentStorage().getWorkspaceState()
   ))
@@ -663,17 +659,6 @@ export function registerAgentIpcHandlers(): void {
     await currentRuntime().deleteThread(threadId)
     panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent') && content.threadId === threadId)
   })
-  handleAgentIpc('agent:threads:cleanup', (): Promise<AgentThreadCleanupResult> => (
-    enqueueWorkspaceMutation(async () => {
-      const result = await currentRuntime().cleanupThreads()
-      const deleted = new Set(result.deletedThreadIds)
-      panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent') && !!content.threadId && deleted.has(content.threadId))
-      return result
-    })
-  ))
-  handleAgentIpc('agent:database:compact', (): Promise<void> => (
-    enqueueWorkspaceMutation(async () => currentRuntime().compactDatabase())
-  ))
   handleAgentIpc('agent:storage:getUsage', (): Promise<AgentStorageUsageSnapshot> => (
     currentRuntime().getStorageUsage()
   ))
@@ -940,6 +925,17 @@ export function registerAgentIpcHandlers(): void {
     _event,
     input: AgentMessageWindowInput
   ): Promise<AgentThreadSnapshot> => currentRuntime().loadEarlierMessages(input).then(displaySnapshot))
+}
+
+export function notifyMemoryChanged(): void {
+  for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) {
+    try { window.webContents.send('memory:changed') }
+    catch (error) { runtimeLog('warn', 'memory', 'Failed to notify a window of changed memory.', { error }) }
+  }
+}
+
+export function hasAgentWork(): boolean {
+  return activeAgentIpcOperations > 0 || pendingRunSubmissions.size > 0 || (runtime?.hasLiveWork() ?? false)
 }
 
 export async function closeAgentRuntime(options: {

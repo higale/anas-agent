@@ -7,10 +7,12 @@ import { join } from 'node:path'
 import { ZipFile } from 'yazl'
 import { PluginStore } from './pluginStore'
 import { pluginDisplayText } from '@shared/plugins'
+import { pluginResourceRef } from '@shared/pluginTools'
 
 let root: string
 let source: string
 let store: PluginStore
+async function toolRef(id: string) { return pluginResourceRef(await store.read(manifest.id), 'tool', id) }
 const manifest = { version: 0, id: 'test-plugin', name: 'Test', plugin_version: '1.0.0', api_version: 2, ui: 'index.html' }
 beforeEach(async () => {
   root = await realpath(await mkdtemp(join(tmpdir(), 'anas-plugins-test-')))
@@ -24,6 +26,41 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }) })
 
 describe('plugin installation and data', () => {
+  it('isolates a damaged sibling installation without losing healthy registrations or duplicate-key checks', async () => {
+    const first = await store.install(source)
+    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'healthy-plugin' }))
+    const healthy = await store.install(source)
+    const damagedPath = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
+    const original = JSON.parse(await readFile(damagedPath, 'utf8'))
+    const broken = '{broken installation'
+    await writeFile(damagedPath, broken)
+    expect(await store.read(healthy.id)).toMatchObject({ key: healthy.key, enabled: true, error: undefined })
+    expect((await store.read(first.id)).error).toBeTruthy()
+    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'new-plugin' }))
+    const added = await store.install(source)
+    expect(added.error).toBeUndefined()
+    expect(added.key).toMatch(/^[a-f0-9]{12}$/)
+    expect(added.key).not.toBe(healthy.key)
+    expect(await readFile(damagedPath, 'utf8')).toBe(broken)
+    await writeFile(damagedPath, JSON.stringify({ ...original, key: healthy.key }))
+    expect((await store.read(healthy.id)).error).toContain('Duplicate plugin registration key')
+  })
+
+  it('keeps registration outside packages, preserves replacement, and gives copied packages independent keys', async () => {
+    const first = await store.install(source)
+    const sourceText = await readFile(join(source, 'PLUGIN.json'), 'utf8')
+    const preview = await store.prepareInstall(source)
+    const replaced = await store.finishInstall(preview.token, { replace: true })
+    expect(replaced.key).toBe(first.key)
+    const copy = join(root, 'copy')
+    await cp(source, copy, { recursive: true })
+    await writeFile(join(copy, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'copied-plugin' }))
+    const copied = await store.install(copy)
+    expect(copied.key).not.toBe(first.key)
+    expect(await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')).toBe(sourceText)
+    await store.uninstall(manifest.id)
+    expect((await store.install(source)).key).not.toBe(first.key)
+  })
   it('installs linked manifests and read-only entries as independent writable files', async () => {
     await rename(join(source, 'PLUGIN.json'), join(source, 'manifest.json'))
     await symlink('manifest.json', join(source, 'PLUGIN.json'), 'file')
@@ -45,13 +82,13 @@ describe('plugin installation and data', () => {
     await expect(stat(old)).rejects.toMatchObject({ code: 'ENOENT' })
     await store.setEnabled(manifest.id, false)
     await store.setShowInTitlebar(manifest.id, true)
-    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ version: 0, enabled: false, show_in_titlebar: true })
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 0, enabled: false, show_in_titlebar: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
     const previous = '{"version":0,"enabled":false,"show_in_titlebar":true}'
     await writeFile(old, previous)
     await rm(path)
     store = new PluginStore(join(root, 'data'))
     expect(await store.read(manifest.id)).toMatchObject({ enabled: true, showInTitlebar: false, error: undefined })
-    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(JSON.parse(await readFile(path, 'utf8')).key).toMatch(/^[a-f0-9]{12}$/)
     expect(await readFile(old, 'utf8')).toBe(previous)
     await store.setShowInTitlebar(manifest.id, true)
     expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ enabled: true, show_in_titlebar: true })
@@ -274,7 +311,7 @@ describe('plugin installation and data', () => {
     await store.setEnabled(manifest.id, true)
     expect(await new PluginStore(join(root, 'data')).read(manifest.id)).toMatchObject({ enabled: true, showInTitlebar: true })
     expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), 'utf8')))
-      .toEqual({ version: 0, enabled: true, show_in_titlebar: true })
+      .toMatchObject({ version: 0, enabled: true, show_in_titlebar: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
   })
 
   it('keeps built-in titlebar preferences separate from bundled code updates', async () => {
@@ -949,7 +986,7 @@ describe('plugin tool resolution', () => {
       { id: 'echo', handler: 'echo', description: 'Echo.', effect: 'read', input_schema: { type: 'object' } }
     ] }))
     await store.install(join(source, 'PLUGIN.json'))
-    return (await store.resolveTools(['test-plugin:tool:echo']))[0]
+    return (await store.resolveTools([await toolRef('echo')]))[0]
   }
   it('resolves stable tool names after restart and replacement without installation fingerprints', async () => {
     const tool = await installTools()
@@ -962,16 +999,16 @@ describe('plugin tool resolution', () => {
     const preview = await store.prepareInstall(join(source, 'PLUGIN.json'))
     await store.finishInstall(preview.token, { replace: true })
     await store.requireTool(tool)
-    expect((await store.resolveTools(['test-plugin:tool:echo']))[0]).toEqual(tool)
-    expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), 'utf8'))).toEqual({ version: 0, enabled: true })
+    expect((await store.resolveTools([await toolRef('echo')]))[0]).toEqual(tool)
+    expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), 'utf8'))).toMatchObject({ version: 0, enabled: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
     expect(tool).not.toHaveProperty('binding')
     expect(tool).not.toHaveProperty('pluginVersion')
   })
   it('does not silently drop a selected tool that is missing or disabled', async () => {
     await installTools()
-    await expect(store.resolveTools(['test-plugin:tool:missing'])).rejects.toThrow('unavailable')
+    await expect(store.resolveTools(['plugin:111111111111:tool:222222222222'])).rejects.toThrow('unavailable')
     await store.setEnabled(manifest.id, false)
-    await expect(store.resolveTools(['test-plugin:tool:echo'])).rejects.toThrow('disabled')
+    await expect(store.resolveTools([await toolRef('echo')])).rejects.toThrow('unavailable')
   })
 })
 
@@ -1044,7 +1081,7 @@ it('persists host capability switches across toggles, restart and replacement wi
   const path = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
   const before = await readFile(path, 'utf8')
   const pluginBefore = await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')
-  expect((await store.read(manifest.id)).capabilityChoices).toBeUndefined()
+  expect((await store.read(manifest.id)).capabilityChoices).toEqual({ tool: {}, prompt: {} })
   expect(await readFile(path, 'utf8')).toBe(before)
   await store.setCapabilityEnabled(manifest.id, 'tool', ['echo', 'second'], false)
   await store.setCapabilityEnabled(manifest.id, 'prompt', ['tone'], false)
@@ -1053,15 +1090,17 @@ it('persists host capability switches across toggles, restart and replacement wi
   await store.setShowInTitlebar(manifest.id, true)
   await store.setEnabled(manifest.id, true)
   expect((await new PluginStore(join(root, 'data')).read(manifest.id)).capabilityChoices).toEqual(choices)
-  expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ version: 0, enabled: true, show_in_titlebar: true, capability_choices: choices })
+  const registered = await store.read(manifest.id)
+  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 0, enabled: true, show_in_titlebar: true, key: registered.key,
+    capability_choices: { tool: { [registered.resourceKeys!.tool.echo]: false, [registered.resourceKeys!.tool.second]: false }, prompt: { [registered.resourceKeys!.prompt.tone]: false } } })
   expect(await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')).toBe(pluginBefore)
-  await expect(store.resolveTools(['test-plugin:tool:echo'])).rejects.toThrow('unavailable')
+  await expect(store.resolveTools([await toolRef('echo')])).rejects.toThrow('unavailable')
   const saved = await readFile(path, 'utf8')
   await expect(store.setCapabilityEnabled(manifest.id, 'tool', ['echo', 'unknown'], true)).rejects.toThrow('unavailable')
   expect(await readFile(path, 'utf8')).toBe(saved)
   await store.finishInstall((await store.prepareInstall(join(source, 'PLUGIN.json'))).token, { replace: true })
   expect((await store.read(manifest.id)).capabilityChoices).toEqual(choices)
   await store.setCapabilityEnabled(manifest.id, 'tool', ['echo'], true)
-  expect((await store.resolveTools(['test-plugin:tool:echo']))[0].name).toBe('plugin__test-plugin__echo')
+  expect((await store.resolveTools([await toolRef('echo')]))[0].name).toBe('plugin__test-plugin__echo')
   expect((await store.read(manifest.id)).capabilityChoices).toEqual({ ...choices, tool: { echo: true, second: false } })
 })

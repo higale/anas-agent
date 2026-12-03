@@ -38,6 +38,27 @@ afterEach(async () => {
 })
 
 describe('data cleanup service', () => {
+  it('returns completed deletion results and nonfatal restart warnings', async () => {
+    await mkdir(paths.temp)
+    await writeFile(join(paths.temp, 'completed-task'), 'remove')
+    const { cleanupData } = await import('./dataCleanupService')
+    const result = await cleanupData({ temp_folder: true }, undefined, {
+      deactivate: async () => {}, activate: async () => {}, finish: () => ['fixture plugin could not restart']
+    })
+    expect(result).toEqual({ items: [{ target: 'temp_folder', path: paths.temp, ok: true, skipped: false }], warnings: ['fixture plugin could not restart'] })
+    await expect(lstat(paths.temp)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+  it('rejects all cleanup selections before deleting any files or closing a busy runtime', async () => {
+    await mkdir(paths.temp)
+    await writeFile(join(paths.temp, 'running-task'), 'keep')
+    const { cleanupData } = await import('./dataCleanupService')
+    const lifecycle = { assertIdle: vi.fn(() => { throw new Error('Application data is busy.') }), deactivate: vi.fn(), activate: vi.fn() }
+    const clearElectronCache = vi.fn()
+    await expect(cleanupData({ temp_folder: true, cache_folder: true, agent_unpinned_threads: true, memories: true },
+      { clearElectronCache }, lifecycle)).rejects.toThrow('busy')
+    expect(await readFile(join(paths.temp, 'running-task'), 'utf8')).toBe('keep')
+    for (const action of [lifecycle.deactivate, lifecycle.activate, clearElectronCache]) expect(action).not.toHaveBeenCalled()
+  })
   it('refuses developer trace cleanup through a linked parent', async () => {
     const outside = await mkdtemp(join(tmpdir(), 'anas-trace-external-'))
     try {
