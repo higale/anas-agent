@@ -5,6 +5,7 @@ const { join } = require('node:path')
 const { _electron: electron } = require('playwright')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
+const { verifyWindowDrag } = require('./electron-window-drag.cjs')
 
 // Run the built main process with a supervised probe held until the real
 // renderer is interactive. No product test mode or timed sleep is needed.
@@ -118,6 +119,7 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
       assert.equal(tool.name, name)
     }
     await expect.poll(() => application.evaluate(() => globalThis.__anasEnvironmentProbe?.pending)).toBe(true)
+    await verifyWindowDrag(application, page)
     const initial = await page.evaluate(async () => (await globalThis.gale.config.get()).settings.environmentContext)
     assert.equal(initial.customInformationEnabled, true)
     assert.equal(initial.customInformation, '')

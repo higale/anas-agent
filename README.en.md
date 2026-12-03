@@ -4,7 +4,7 @@
 
 **Native execution:** Execution, conversation storage, and recovery use native implementations. LangChain, LangGraph, and Deep Agents have been removed. The default data directory is `~/.anas`. Available packages are listed in [GitHub Releases](https://github.com/higale/anas-agent/releases); see the [handoff document](docs/HANDOFF.md) for validation scope.
 
-**The next release is the 6.0.0 stable release and does not support old data.** All data upgrade code has been removed, including conversation v3 → v4. Start with an empty data directory, configure the application again, and import resource packages. Previous settings, tasks, and full backups are not migrated. See the [6.0.0 data guide](data/help/UPGRADE_TO_6.en.md).
+**Version 6.0.0 and later do not support data from versions before 6.0.0.** All data upgrade code has been removed, including conversation v3 → v4. When switching from a version before 6.0.0, start with an empty data directory, configure the application again, and import resource packages. Previous settings, tasks, and full backups are not migrated. See the [6.0.0 data guide](data/help/UPGRADE_TO_6.en.md).
 
 Anas is a local desktop AI agent with support for multiple models, projects, tools, skills, and subagents. Each project can choose its working folders, context, and capabilities. Configuration and conversations are stored locally; model requests send the required task content to the selected provider.
 
