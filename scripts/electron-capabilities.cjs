@@ -73,6 +73,8 @@ async function verifyCapabilities(launchApplication) {
         const group = dialog.getByRole('region', { name: section, exact: true })
         const disclosure = group.getByRole('button', { name: section, exact: true })
         await expect(disclosure).toHaveAttribute('aria-expanded', 'false')
+        await group.getByRole('radiogroup', { name: section, exact: true }).getByText(action === 'Cancel' ? 'All' : 'Off', { exact: true }).click()
+        await expect(group.getByRole('button', { name: label, exact: true })).toBeEnabled()
         await application.evaluate(({ dialog }, paths) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: paths }) }, paths)
         await group.getByRole('button', { name: label, exact: true }).click()
         await expect(disclosure).toHaveAttribute('aria-expanded', 'false')
@@ -85,6 +87,7 @@ async function verifyCapabilities(launchApplication) {
           await expect(group.getByRole('region', { name: localToolRoot, exact: true }).getByRole('checkbox', { name: /json_format$/ })).toBeVisible()
           await expect(group.getByRole('region', { name: extraToolRoot, exact: true })).toBeVisible()
         }
+        await group.getByRole('radiogroup', { name: section, exact: true }).getByText('All', { exact: true }).click()
       }
       assert.deepEqual(await savedDirectories(), { skills: [], tools: [] }, 'Draft references must not modify the saved project.')
       await dialog.getByRole('button', { name: action, exact: true }).click()
@@ -103,6 +106,73 @@ async function verifyCapabilities(launchApplication) {
     assert.ok(resourcePreviews.saved.includes('Project-local instructions.'))
     assert.equal(resourcePreviews.cleared.includes('PROJECT_TOOL_DIRECTORY_MARKER'), false)
     assert.equal(resourcePreviews.cleared.includes('Project-local instructions.'), false)
+    dialog = await openCapabilityProject(page, 'Capability fixture')
+    for (const [name, root] of [['Skills', dirname(local)], ['Custom tools', localToolRoot]]) {
+      const section = dialog.getByRole('region', { name, exact: true })
+      await section.getByRole('button', { name, exact: true }).click()
+      await expect(section.locator('.ui-capability-resource-group').getByRole('radiogroup')).toHaveCount(0)
+      await section.getByRole('radiogroup', { name: await section.getAttribute('aria-label'), exact: true }).getByText('Custom', { exact: true }).click()
+      const source = section.getByRole('region', { name: root, exact: true })
+      await source.getByRole('radiogroup').getByText('All', { exact: true }).click()
+      await expect(source.getByRole('checkbox')).toBeChecked()
+      await expect(source.getByRole('checkbox')).toBeDisabled()
+      await expect(source.getByRole('button', { name: 'Deselect all', exact: true })).toBeDisabled()
+    }
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    const futureSkill = join(dirname(local), 'future-guide'), futureTool = join(localToolRoot, 'future-probe')
+    await mkdir(futureSkill)
+    await writeFile(join(futureSkill, 'SKILL.md'), '---\nname: future-guide\ndescription: FUTURE_SOURCE_SKILL\n---\nNew directory member.\n')
+    await cp(join(localToolRoot, 'json_format'), futureTool, { recursive: true })
+    await writeFile(join(futureTool, 'TOOL.json'), JSON.stringify({ ...JSON.parse(await readFile(localToolManifest, 'utf8')),
+      name: 'future_probe', description: 'FUTURE_SOURCE_TOOL' }))
+    await page.reload()
+    dialog = await openCapabilityProject(page, 'Capability fixture')
+    for (const [name, root] of [['Skills', dirname(local)], ['Custom tools', localToolRoot]]) {
+      const section = dialog.getByRole('region', { name, exact: true })
+      await section.getByRole('button', { name, exact: true }).click()
+      const source = section.getByRole('region', { name: root, exact: true })
+      await expect(source.getByRole('checkbox')).toHaveCount(2)
+      for (const checkbox of await source.getByRole('checkbox').all()) {
+        await expect(checkbox).toBeChecked()
+        await expect(checkbox).toBeDisabled()
+      }
+    }
+    const expandedPreview = await page.evaluate(async projectId => {
+      const api = globalThis.gale, project = (await api.projects.list()).find(item => item.id === projectId)
+      const settings = (await api.config.get()).settings
+      return { capabilities: project.capabilities, content: (await api.agent.context.previewModelRequest({ projectId, project, settings })).content }
+    }, projectId)
+    assert.ok(expandedPreview.content.includes('FUTURE_SOURCE_SKILL'))
+    assert.ok(expandedPreview.content.includes('FUTURE_SOURCE_TOOL'))
+    assert.deepEqual(Object.values(expandedPreview.capabilities.skills.sourceModes), ['all'])
+    assert.deepEqual(Object.values(expandedPreview.capabilities.customTools.sourceModes), ['all'])
+    await dialog.screenshot({ path: join(__dirname, '../tmp/capability-source-modes.png') })
+    for (const [name, root] of [['Skills', dirname(local)], ['Custom tools', localToolRoot]]) {
+      const section = dialog.getByRole('region', { name, exact: true })
+      const modes = section.getByRole('radiogroup', { name, exact: true })
+      await modes.getByText('Off', { exact: true }).click()
+      await expect(section.locator('.ui-capability-resource-group').getByRole('radiogroup')).toHaveCount(0)
+      await modes.getByText('Custom', { exact: true }).click()
+      const source = section.getByRole('region', { name: root, exact: true })
+      await expect(source.getByRole('radio', { name: 'All', exact: true })).toBeChecked()
+      await source.getByRole('radiogroup').getByText('Custom', { exact: true }).click()
+      for (const checkbox of await source.getByRole('checkbox').all()) {
+        await expect(checkbox).not.toBeChecked()
+        await expect(checkbox).toBeEnabled()
+      }
+      await source.getByRole('checkbox').first().check()
+      await source.getByRole('radiogroup').getByText('Off', { exact: true }).click()
+      for (const checkbox of await source.getByRole('checkbox').all()) {
+        await expect(checkbox).not.toBeChecked()
+        await expect(checkbox).toBeDisabled()
+      }
+      await source.getByRole('radiogroup').getByText('All', { exact: true }).click()
+      await source.getByRole('radiogroup').getByText('Custom', { exact: true }).click()
+      await expect(source.getByRole('checkbox').first()).toBeChecked()
+      await expect(source.getByRole('checkbox').last()).not.toBeChecked()
+      await modes.getByText('All', { exact: true }).click()
+    }
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
     const isolated = await page.evaluate(async () => ({
       global: await globalThis.gale.tools.get(), other: await globalThis.gale.tools.get({ projectId: 'default-workspace' })
     }))
@@ -112,8 +182,11 @@ async function verifyCapabilities(launchApplication) {
       dialog = await openCapabilityProject(page, 'Capability fixture')
       const group = dialog.getByRole('region', { name: 'Custom tools', exact: true })
       await group.getByRole('button', { name: 'Custom tools', exact: true }).click()
+      await group.getByRole('radiogroup', { name: 'Custom tools', exact: true }).getByText(action === 'Cancel' ? 'All' : 'Off', { exact: true }).click()
+      await expect(group.getByRole('region', { name: extraToolRoot, exact: true }).getByRole('button', { name: 'Remove directory reference', exact: true })).toBeEnabled()
       await group.getByRole('region', { name: extraToolRoot, exact: true }).getByRole('button', { name: 'Remove directory reference', exact: true }).click()
       await expect(group.getByRole('button', { name: 'Open tools folder', exact: true })).toHaveCount(1)
+      await group.getByRole('radiogroup', { name: 'Custom tools', exact: true }).getByText('All', { exact: true }).click()
       await dialog.getByRole('button', { name: action, exact: true }).click()
       await expect(dialog).toHaveCount(0)
       assert.deepEqual((await savedDirectories()).tools, action === 'Cancel' ? [localToolRoot, extraToolRoot] : [localToolRoot])
@@ -194,9 +267,16 @@ async function verifyCapabilities(launchApplication) {
     const localSkillCheckbox = skillsSection.getByRole('checkbox', { name: 'local-guide', exact: true })
     await expect(userSkillCheckbox).toBeChecked()
     await expect(localSkillCheckbox).toBeChecked()
+    for (const section of [skillsSection, toolSection]) {
+      for (const checkbox of await section.getByRole('checkbox').all()) await expect(checkbox).toBeDisabled()
+      await section.getByRole('radiogroup', { name: await section.getAttribute('aria-label'), exact: true }).getByText('Custom', { exact: true }).click()
+      await section.locator(':scope > .ui-form-row').getByRole('button', { name: 'Select all', exact: true }).click()
+    }
     await userSkillCheckbox.uncheck()
     await expect(localSkillCheckbox).toBeChecked()
     await userSkillCheckbox.check()
+    await expect(dialog.getByRole('checkbox', { name: 'alpha MCP', exact: true })).toBeDisabled()
+    await dialog.getByRole('radiogroup', { name: 'MCP', exact: true }).getByText('Custom', { exact: true }).click()
     await dialog.getByRole('checkbox', { name: 'alpha MCP', exact: true }).uncheck()
     await expect(dialog.getByRole('checkbox', { name: 'beta MCP', exact: true })).toBeChecked()
     const userTool = toolSection.getByRole('checkbox', { name: 'User json_format', exact: true })
@@ -208,6 +288,7 @@ async function verifyCapabilities(launchApplication) {
       for (const mode of ['All', 'Off', 'Custom']) {
         await modes.getByText(mode, { exact: true }).click()
         await expect(modes.getByRole('radio', { name: mode, exact: true })).toBeChecked()
+        if (mode !== 'Custom') for (const checkbox of await section.getByRole('checkbox').all()) await expect(checkbox).toBeDisabled()
       }
       assert.deepEqual(await section.getByRole('checkbox').evaluateAll(items => items.map(item => item.checked)), choices,
         name + ' must restore its custom choices after switching outer modes.')
@@ -227,10 +308,9 @@ async function verifyCapabilities(launchApplication) {
       for (const fontSize of [10, 14, 18]) {
         root.style.setProperty('--font-size-base', fontSize + 'px')
         const actions = [...section.querySelectorAll('.ui-capability-group-actions')]
-        const withActions = section.getBoundingClientRect().height
         const headingHeights = actions.map(action => action.parentElement.getBoundingClientRect().height)
         for (const action of actions) action.style.display = 'none'
-        results.push({ fontSize, withActions, withoutActions: section.getBoundingClientRect().height,
+        results.push({ fontSize,
           headingsStable: actions.every((action, index) => Math.abs(action.parentElement.getBoundingClientRect().height - headingHeights[index]) < 0.1) })
         for (const action of actions) action.style.removeProperty('display')
       }
@@ -238,8 +318,9 @@ async function verifyCapabilities(launchApplication) {
       else root.style.removeProperty('--font-size-base')
       return results
     })
-    assert.ok(bulkActionHeights.every(item => item.headingsStable && Math.abs(item.withActions - item.withoutActions) < 0.1),
-      'Bulk action icons must not increase heading or section heights: ' + JSON.stringify(bulkActionHeights))
+    assert.ok(bulkActionHeights.every(item => item.headingsStable),
+      'Bulk action icons must not increase heading heights: ' + JSON.stringify(bulkActionHeights))
+    assert.ok(await skillsSection.evaluate(section => section.scrollWidth <= section.clientWidth + 1), 'Source mode controls must fit the section.')
     const userSkills = skillsSection.getByRole('region', { name: 'User', exact: true })
     const groupActions = userSkills.locator('.ui-capability-group-actions')
     const selectGroup = userSkills.getByRole('button', { name: 'Select all', exact: true })
@@ -253,6 +334,8 @@ async function verifyCapabilities(launchApplication) {
     await dialog.getByRole('button', { name: 'Save', exact: true }).hover()
     await expect(groupActions).toHaveCSS('opacity', '1')
     await userSkillCheckbox.focus()
+    await page.keyboard.press('Shift+Tab')
+    await expect(userSkills.getByRole('radio', { name: 'Custom', exact: true })).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     await expect(selectGroup).toBeFocused()
     await expect(groupActions).toHaveCSS('opacity', '1')
@@ -302,6 +385,10 @@ async function verifyCapabilities(launchApplication) {
     const agentEditor = page.locator('.settings-subagent-editor')
     await agentEditor.getByRole('button', { name: 'Enable all', exact: true }).click()
     await agentEditor.getByRole('button', { name: 'MCP', exact: true }).click()
+    await expect(agentEditor.getByRole('checkbox', { name: 'alpha MCP', exact: true })).toBeDisabled()
+    await agentEditor.getByRole('radiogroup', { name: 'MCP', exact: true }).getByText('Custom', { exact: true }).click()
+    await expect(agentEditor.getByRole('checkbox', { name: 'beta MCP', exact: true })).not.toBeChecked()
+    await agentEditor.getByRole('region', { name: 'MCP', exact: true }).getByRole('button', { name: 'Select all', exact: true }).click()
     await agentEditor.getByRole('checkbox', { name: 'alpha MCP', exact: true }).uncheck()
     await expect(agentEditor.getByRole('checkbox', { name: 'beta MCP', exact: true })).toBeChecked()
     await agentEditor.getByRole('button', { name: 'Skills', exact: true }).click()

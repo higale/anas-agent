@@ -17,7 +17,7 @@ import { runtimeLog } from './runtimeLogger'
 import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
 import { samePath } from './pathContainment'
 import { readPackageFile, savePackageFile } from './packageFiles'
-import { registerNativePackage, discoverNativePackageSources, bindPackageDefaults, portablePackageCapabilities } from './nativeResourceRegistration'
+import { registerNativePackage, discoverNativePackageSources, portablePackageCapabilities } from './nativeResourceRegistration'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 
 const configPath = (root: string) => join(root, 'config', 'subagents.json')
@@ -56,7 +56,7 @@ export async function writeSubagentDefinition(directory: string, agent: RawSubag
     expert: _expert, model_config_id: _model, model_parameter_preset_id: _preset, system_prompt, ...definition } = agent
   requireSubagentPackageId(definition.id)
   normalizeSubagent({ ...agent, enabled: agent.enabled ?? true }, 0)
-  if (agent.key !== undefined) definition.capabilities = serializeCapabilities(portablePackageCapabilities(parseCapabilities(agent.capabilities), agent.packageSkillSource, agent.packageToolSource))
+  if (agent.key !== undefined) definition.capabilities = serializeCapabilities(portablePackageCapabilities(parseCapabilities(agent.capabilities)))
   await mkdir(directory, { recursive: true })
   await writeJsonFileAtomic(join(directory, 'AGENT.json'), { ...definition, version: 0 })
   await writeFile(join(directory, 'PROMPT.md'), `${system_prompt?.trim() ?? ''}\n`)
@@ -455,9 +455,7 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
           const sources = await discoverNativePackageSources(registration, agent.directory!)
           const defaults = parseCapabilities(agent.capabilities)
           const binding = source.kind === 'system' ? undefined : registration.settings
-          const capabilities = binding?.capabilities === undefined ? serializeCapabilities({ ...defaults,
-            skills: { ...defaults.skills, package: bindPackageDefaults(defaults.skills.package, sources.packageSkillSource) },
-            customTools: { ...defaults.customTools, package: bindPackageDefaults(defaults.customTools.package, sources.packageToolSource) } }) : binding.capabilities
+          const capabilities = binding?.capabilities === undefined ? serializeCapabilities(defaults) : binding.capabilities
           const configured: RawSubagentConfig = { ...agent, key: registration.key, packageSkillSource: sources.packageSkillSource, packageToolSource: sources.packageToolSource,
             ...(binding?.model_config_id === undefined ? {} : { model_config_id: binding.model_config_id as string }),
             ...(binding?.model_parameter_preset_id === undefined ? {} : { model_parameter_preset_id: binding.model_parameter_preset_id as string | null }),

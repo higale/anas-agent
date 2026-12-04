@@ -33,6 +33,15 @@ it('lets each child load its own expert independently of the project and release
     { id: 'disabled', name: 'disabled', description: 'Globally disabled', enabled: false, capabilities: emptyExpertCapabilities() }
   ]
   await registerExpertFixtures(fixtures.root, snapshot)
+  const childDirectory = join(fixtures.root, 'subagents', 'selective-child')
+  await writeSkill(join(childDirectory, 'skills'), 'disabled-child-guide', 'DISABLED_CHILD_PACKAGE_SKILL', 'Unselected child instructions.')
+  await writeTool(join(childDirectory, 'tools'), 'disabled_child_probe')
+  await writeFile(join(childDirectory, 'AGENT.json'), JSON.stringify({ version: 0, id: 'selective-child', name: 'Selective child', description: 'Choose package resources.' }))
+  await writeFile(join(childDirectory, 'PROMPT.md'), 'Complete the delegated task.')
+  const registeredChild = (await (await import('../subagentPackages')).readSubagentPackages(fixtures.root)).find(agent => agent.id === 'selective-child')!
+  const childCapabilities = emptyExpertCapabilities()
+  childCapabilities.skills.sourceModes = { [`subagent:${registeredChild.key}:skill:${registeredChild.packageSkillSource!.id}`]: 'off' }
+  childCapabilities.customTools.sourceModes = { [`subagent:${registeredChild.key}:tool:${registeredChild.packageToolSource!.id}`]: 'off' }
   fixtures.project.mockResolvedValue(project); fixtures.config.mockResolvedValue(snapshot)
   await writeFile(join(fixtures.root, 'child.txt'), 'CHILD_EXPERT_CONTENT')
   const global = new Database(':memory:')
@@ -47,7 +56,7 @@ it('lets each child load its own expert independently of the project and release
     for (const expert of [{ mode: 'custom' as const, ids: [fixtureKey('reader-id'), fixtureKey('disabled')] }, undefined, { mode: 'all' as const, ids: [] }]) {
       const call = database.runs.createSubagentCall({ id: randomUUID(), ownerThreadId: parent.id, parentThreadId: parent.id, parentRunId: 'parent',
         childThreadId: randomUUID(), childRunId: randomUUID(), description: 'Read the delegated file.',
-        config: { ...snapshot.subagents[0], preset: undefined, builtIn: false, name: 'reader-child', expert, capabilities: emptyExpertCapabilities() },
+        config: { ...snapshot.subagents[0], key: registeredChild.key, preset: undefined, builtIn: false, name: 'reader-child', expert, capabilities: childCapabilities },
         childThread: { title: 'Child', projectId: parent.projectId, modelConfigId: 'preview-model' } })
       expect(call.config.expert).toEqual(expert)
       const requests: { tools?: { function: { name: string } }[]; messages: { role: string; content: string }[] }[] = []
@@ -67,6 +76,10 @@ it('lets each child load its own expert independently of the project and release
         expect(result.result.status).toBe('fulfilled')
         expect(result.observationErrors).toEqual([])
         const names = requests.map(request => request.tools?.map(tool => tool.function.name) ?? [])
+        for (const [index, request] of requests.entries()) {
+          expect(names[index]).not.toContain('disabled_child_probe')
+          expect(JSON.stringify(request.messages)).not.toContain('DISABLED_CHILD_PACKAGE_SKILL')
+        }
         expect(JSON.stringify(requests[0].messages)).not.toContain('CHILD_PRIVATE_SKILL')
         expect(JSON.stringify(requests[0].messages)).not.toContain('CHILD_EXPERT_INSTRUCTIONS')
         expect(names[0]).not.toContain('read_file')

@@ -78,6 +78,51 @@ beforeEach(() => { getSkills.mockReset(); getTools.mockReset(); saveProject.mock
 afterEach(() => vi.unstubAllGlobals())
 
 describe('embedded resource directory identity edits', () => {
+  it.each((['project', 'expert'] as const).flatMap(host => (['skill', 'tool'] as const).flatMap(kind =>
+    (['all', 'off'] as const).map(mode => ({ host, kind, mode })))))(
+    'adds and removes $host $kind directories without changing $mode mode', async ({ host, kind, mode }) => {
+      const value = configure(host)
+      const capabilities = host === 'project' ? value.project.capabilities : config.experts![0].capabilities
+      capabilities.skills.mode = mode === 'all' ? 'default' : 'off'
+      capabilities.customTools.mode = mode
+      getSkills.mockImplementation(async input => {
+        const directory = input.expertSources?.[0]?.directories[0] ?? input.skillDirectories?.[0]
+        return directory ? catalog(host, 'skill', directory) as SkillSnapshot : { roots: [], skills: [] }
+      })
+      getTools.mockImplementation(async input => {
+        const directory = input.expertSources?.[0]?.directories[0] ?? input.toolDirectories?.[0]
+        return directory ? catalog(host, 'tool', directory) as ToolSnapshot : { roots: [], tools: [] }
+      })
+      window.gale.projects.chooseSkillDirectories = vi.fn(async () => ({ status: 'ok' as const, value: [directories.skill] }))
+      window.gale.projects.chooseToolDirectories = vi.fn(async () => ({ status: 'ok' as const, value: [directories.tool] }))
+      if (host === 'project') render(<ProjectDialog open project={value.project} config={value.config} onClose={vi.fn()} onSave={saveProject} />)
+      else render(<ExpertHarness />)
+      const label = kind === 'skill' ? 'settings.capability_skills' : 'custom_tools.title'
+      await userEvent.click(screen.getByRole('button', { name: label }))
+      const directory = await screen.findByRole('region', { name: directories[kind].path })
+      await waitFor(() => expect(within(directory).getByRole('button', { name: `project.remove_${kind}_directory` })).toBeEnabled())
+      expect(within(directory).getByRole('checkbox')).toBeDisabled()
+      expect(within(directory).getByRole('textbox', { name: 'resource.name' })).toBeDisabled()
+      await userEvent.click(within(directory).getByRole('button', { name: `project.remove_${kind}_directory` }))
+      await waitFor(() => expect(screen.queryByRole('region', { name: directories[kind].path })).not.toBeInTheDocument())
+      await userEvent.click(screen.getByRole('button', { name: `project.add_${kind}_directories` }))
+      const restored = await screen.findByRole('region', { name: directories[kind].path })
+      expect(within(restored).getByRole('checkbox')).toBeDisabled()
+      expect(within(restored).getByRole('checkbox')).toHaveProperty('checked', mode === 'all')
+      expect(within(screen.getByRole('radiogroup', { name: label })).getByRole('radio', { name: `capabilities.${mode}` })).toBeChecked()
+      const field = kind === 'skill' ? 'skillDirectories' : 'toolDirectories'
+      const selection = kind === 'skill' ? 'skills' : 'customTools'
+      const expectedMode = kind === 'skill' && mode === 'all' ? 'default' : mode
+      if (host === 'project') {
+        await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+        expect(saveProject).toHaveBeenCalledWith(expect.objectContaining({
+          [field]: [directories[kind]], capabilities: expect.objectContaining({ [selection]: expect.objectContaining({ mode: expectedMode, entries: [] }) })
+        }))
+      } else await waitFor(() => expect(config.experts![0]).toMatchObject({
+        [field]: [directories[kind]], capabilities: { [selection]: { mode: expectedMode, entries: [] } }
+      }))
+    })
+
   it('keeps project tool selections read-only until their first catalog is available', async () => {
     const value = configure('project')
     let finish!: () => void
@@ -142,6 +187,7 @@ describe('embedded resource directory identity edits', () => {
     const props = { project, config: value.config, onClose: vi.fn(), onSave: saveProject }
     const view = render(<ProjectDialog {...props} open />)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
     await userEvent.click(screen.getByRole('button', { name: 'project.add_skill_directories' }))
     await screen.findByRole('region', { name: canceled.path })
     await userEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
@@ -167,7 +213,7 @@ describe('embedded resource directory identity edits', () => {
     window.gale.experts.resources = resources
     const props = { actionsTarget: null, sectionClass: '', onConfigChange: vi.fn() }
     const view = render(<ExpertSettings {...props} config={config} />)
-    await screen.findByRole('checkbox', { name: 'First package guide' })
+    await screen.findByText('First package guide', { exact: true })
     let finish!: () => void
     const pending = new Promise<void>(resolve => { finish = resolve })
     resources.mockImplementationOnce(async () => { await pending; throw new Error('New package read failed') })
@@ -177,13 +223,13 @@ describe('embedded resource directory identity edits', () => {
     await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
     await waitFor(() => expect(resources).toHaveBeenCalledTimes(2))
     expect(resources).toHaveBeenLastCalledWith('reader')
-    expect(screen.queryByRole('checkbox', { name: 'First package guide' })).not.toBeInTheDocument()
+    expect(screen.queryByText('First package guide', { exact: true })).not.toBeInTheDocument()
     await act(async () => finish())
     expect(await screen.findByRole('alert')).toHaveTextContent('New package read failed')
-    expect(screen.queryByRole('checkbox', { name: 'First package guide' })).not.toBeInTheDocument()
+    expect(screen.queryByText('First package guide', { exact: true })).not.toBeInTheDocument()
     resources.mockResolvedValue({ skills: nextSkills, tools: [] })
     await userEvent.click(screen.getByRole('button', { name: 'common.retry' }))
-    expect(await screen.findByRole('checkbox', { name: 'Next package guide' })).toBeEnabled()
+    expect(await screen.findByText('Next package guide', { exact: true })).toBeInTheDocument()
     expect(resources).toHaveBeenLastCalledWith('reader')
     expect(window.gale.experts.save).not.toHaveBeenCalled()
   })
@@ -227,7 +273,7 @@ describe('embedded resource directory identity edits', () => {
     await user.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
     const directory = await screen.findByRole('region', { name: directories.skill.path })
     const input = within(directory).getByRole('textbox', { name: 'resource.name' })
-    const choice = screen.getByRole('checkbox', { name: 'Package guide' })
+    const choice = screen.getByText('Package guide', { exact: true })
     let finish!: () => void
     const waiting = new Promise<void>(resolve => { finish = resolve })
     resources.mockImplementationOnce(async () => {

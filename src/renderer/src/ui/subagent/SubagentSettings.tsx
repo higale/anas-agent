@@ -2,6 +2,7 @@ import { SettingsSelectionActions } from '../settings/SettingsListActions'
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Bot, ListTree } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useScrollReset } from '../useScrollReset'
 import type { AppConfigSnapshot, McpToolStatus, RuntimeToolStatus, SkillSnapshot, SubagentConfig } from '@shared/types'
 import type { SubagentRootSummary, SubagentDirectoryUpdate } from '@shared/subagentPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
@@ -63,6 +64,9 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
     ? agents.find(agent => agent.id === draft.originalId) ?? { ...draft, index: draft.index ?? -1 }
     : agents.find(agent => agent.index === editingIndex)) : undefined
   const root = selection?.kind === 'root' ? roots.find(root => root.id === selection.id) : undefined
+  const detailRef = useScrollReset(JSON.stringify([selection?.kind,
+    selection?.kind === 'agent' ? selected?.key : selection && 'id' in selection ? selection.id : undefined,
+    selection?.kind === 'file' ? selection.file.relativePath : undefined]))
   const external = roots.filter(root => root.kind === 'external')
   const rootIndex = external.findIndex(item => item.id === root?.id)
   const selectedRoot = roots.find(item => selected?.id && item.agentIds.includes(selected.id))
@@ -232,7 +236,7 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
         </PackageTreeRoot>)}
       </div>
     </div>
-    <div className="ui-editor settings-skill-viewer" inert={working}>
+    <div className="ui-editor settings-skill-viewer" inert={working} ref={detailRef}>
       {groupAgents && <>
         <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
           <div>{root ? <><button type="button" className="ui-link-button" disabled={!root.available} onClick={() => void showFolder(root.path)}>{label(root)}</button><small>{root.path}</small></> : <strong>{t('settings.subagent_group_all')}</strong>}</div>

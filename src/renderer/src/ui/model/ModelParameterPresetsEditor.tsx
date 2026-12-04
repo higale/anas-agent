@@ -12,6 +12,7 @@ import { SegmentedControl } from '../SegmentedControl'
 import { SettingsListActions } from '../settings/SettingsListActions'
 import { UI_ICON_SIZE_LARGE, UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
 import type { ModelDraft, ModelParameterPresetDraft } from './modelDraft'
+import { useScrollReset } from '../useScrollReset'
 
 interface ModelParameterPresetsEditorProps {
   draft: ModelDraft
@@ -61,6 +62,7 @@ export function ModelParameterPresetsEditor({
       : undefined
   const selectedIndex = visiblePresets.findIndex((preset) => preset.id === resolvedSelectedId)
   const selected = selectedIndex >= 0 ? visiblePresets[selectedIndex] : undefined
+  const detailRef = useScrollReset(JSON.stringify([draft.modelConfigId, draft.parameterPresetMode, resolvedSelectedId]))
 
   useEffect(() => {
     if (modelConfigIdRef.current !== draft.modelConfigId) {
@@ -289,7 +291,7 @@ export function ModelParameterPresetsEditor({
                 ))}
             </div>
           </div>
-          <div className="ui-editor">
+          <div className="ui-editor" ref={detailRef}>
             {selected && (
               <div className="ui-field-stack">
                 <div className="model-parameter-preset-heading ui-field-heading">

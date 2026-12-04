@@ -6,6 +6,7 @@ const { _electron: electron } = require('playwright')
 const { expect } = require('playwright/test')
 const { panelPage } = require('./electron-panel-helpers.cjs')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
+const { verifyWindowDrag } = require('./electron-window-drag.cjs')
 
 async function verifyUnifiedPanels() {
   const repository = resolve(__dirname, '..')
@@ -133,6 +134,12 @@ async function verifyUnifiedPanels() {
         await main.locator(`[role="tab"][data-panel-id="${state.panelId}"]`).click({ button: 'right' })
         await main.getByRole('menuitem', { name: 'Move to window', exact: true }).click()
         const target = await panelPage(application, content.kind, 'window')
+        if (round === 0) {
+          const scrollSelector = { document: '.ui-document-panel', files: '.ui-diff-panel-content', subagent: '.agent-subagent-panel-body' }[content.kind]
+          await verifyWindowDrag(application, target, { scrollSelector, titleSelector: '.panel-window-titlebar > strong',
+            controlSelector: '.panel-window-titlebar > button', sharedControls: true })
+          console.log('Native window dragging passed:', content.kind)
+        }
         const page = (await target.evaluate(() => globalThis.panelWindow.pages.list()))[0]
         assert.notEqual(page.pageId, state.pageId)
         assert.equal(page.panelId, state.panelId)

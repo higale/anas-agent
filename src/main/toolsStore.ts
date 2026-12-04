@@ -12,8 +12,6 @@ import { customToolsConfigFileName, getBundledConfigFile, getBundledDataDir, get
 import { parseToolManifest, serializeToolManifest, validateCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
 import { normalizeToolSettings, serializeToolSettings, type ToolCatalogInput, type ToolImportError, type ToolLoadError, type ToolPackage, type ToolRoot, type ToolSnapshot, type ToolSettings } from '@shared/toolPackages'
 import type { ExpertToolSource } from '@shared/expert'
-import { parseCapabilities } from '@shared/agentCapabilities'
-import { packageResourceEnabled } from '@shared/packageResourceSelection'
 import { assertUserResourceDirectory } from './bundledDirectories'
 import { samePath } from './pathContainment'
 import { newResourceKey, registerResourceEntries, relocateResourceEntry } from './resourceRegistration'
@@ -237,8 +235,7 @@ async function readSubagentTools(agent: import('./config/rawAppConfig').RawSubag
   const root: ToolRoot = { ...source, id: `subagent:${agent.key}:tool:${source.id}`, source: 'subagent', name: agent.name!, packageOwned: true }
   const tools = await scan(root, { version: 1, order: [], externalDirectories: [], sources: [] })
   if (root.error && root.error.code !== 'path_not_found') throw new Error(root.error.detail ?? root.error.code)
-  const selection = parseCapabilities(agent.capabilities).customTools.package
-  return tools.map(tool => ({ ...tool, enabled: packageResourceEnabled(selection, tool) }))
+  return tools.map(tool => ({ ...tool, enabled: true }))
 }
 
 export function setToolEnabled(id: string, enabled: boolean): Promise<void> {

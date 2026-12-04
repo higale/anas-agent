@@ -65,6 +65,32 @@ function Harness() {
 const nameInput = () => screen.getByRole('textbox', { name: 'resource.name' })
 
 describe('expert package overview', () => {
+  it('resets detail scrolling between experts but preserves it while saving or renaming the same expert', async () => {
+    render(<Harness />)
+    const writer = await screen.findByRole('button', { name: /^writer/, pressed: false })
+    const editor = nameInput().closest<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 360 } })
+    await userEvent.click(writer)
+    expect(nameInput()).toHaveValue('writer')
+    expect(editor.scrollTop).toBe(0)
+
+    fireEvent.scroll(editor, { target: { scrollTop: 240 } })
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Memory' }))
+    await waitFor(() => expect(server.experts![1].capabilities.memory).toBe(true))
+    expect(editor.scrollTop).toBe(240)
+    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    fireEvent.change(id, { target: { value: 'writer-renamed' } }); fireEvent.blur(id)
+    await waitFor(() => expect(server.experts![1].id).toBe('writer-renamed'))
+    expect(editor.scrollTop).toBe(240)
+
+    await userEvent.click(screen.getByRole('button', { name: /^reader/, pressed: false }))
+    expect(nameInput()).toHaveValue('reader')
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+    await userEvent.click(screen.getByRole('button', { name: /^reader/, pressed: true }))
+    expect(editor.scrollTop).toBe(180)
+  })
+
   it('opens its first editing baseline from the latest catalog rather than App startup', async () => {
     let replace!: (value: AppConfigSnapshot) => void
     function AppHarness() {
@@ -1014,14 +1040,14 @@ describe('expert settings autosave', () => {
       skillDirectories: [{ id: 'docs', name: 'Docs', path: '/skills' }],
       toolDirectories: [{ id: 'commands', name: 'Commands', path: '/tools' }],
       capabilities: { ...server.experts![0].capabilities,
-        skills: { mode, project: true, package: { local: false }, entries: [
+        skills: { mode, project: true, entries: [
           { id: 'expert:reader:skill:docs:guide', model: true, shortcut: false },
           { id: 'expert:reader:skill:other:notes', model: false, shortcut: false },
           { id: 'expert:reader-extra:skill:docs:guide', model: true, shortcut: false },
           { id: 'user:guide', model: true, shortcut: true },
           { id: 'expert:renamed:skill:stale:guide', model: true, shortcut: false }
         ] },
-        customTools: { mode: mode === 'default' ? 'all' : mode, project: true, package: { local: false }, entries: [
+        customTools: { mode: mode === 'default' ? 'all' : mode, project: true, entries: [
           'expert:reader:tool:commands:lookup', 'expert:writer:tool:commands:lookup', 'user:format', 'expert:renamed:tool:stale:lookup'
         ] }
       } }

@@ -6,6 +6,7 @@ import { UI_ICON_SIZE_NAV, UI_ICON_SIZE_SMALL } from '../uiConstants'
 import { CapabilityResourceGroup } from '../CapabilityResourceGroup'
 import { resourceLocalId, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
 import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { resourceSourceMode, type ResourceSourceSelection, type ResourceSelectionMode } from '@shared/resourceSelection'
 
 interface ResourceRoot { id: string; name: string; path: string; available: boolean; error?: string }
 export interface ProjectDirectoryControls {
@@ -43,7 +44,7 @@ function ResourceFolder({ root, kind }: { root: ResourceRoot; kind: 'skill' | 't
 }
 
 /** Project references share directory actions; resource rows keep their own controls. */
-export function ProjectResourceGroup<T extends { rootId: string }>({ kind, source = 'project', roots, items, disabled, onRemoveDirectory, onUpdateDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
+export function ProjectResourceGroup<T extends { rootId: string }>({ kind, source = 'project', roots, items, disabled, onRemoveDirectory, onUpdateDirectory, renderItem, onSelectionChange, isAllSelected, selectionDisabled, sourceSelection = {}, onSourceModeChange }: Omit<ProjectDirectoryControls, 'onAddDirectories'> & {
   kind: 'skill' | 'tool'
   source?: 'project' | 'expert'
   roots: ResourceRoot[]
@@ -52,6 +53,8 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
   onSelectionChange?(items: T[], checked: boolean): void
   isAllSelected?(items: T[]): boolean
   selectionDisabled?: boolean
+  sourceSelection?: ResourceSourceSelection
+  onSourceModeChange?(ids: readonly string[], mode: ResourceSelectionMode): void
 }) {
   const { t } = useTranslation()
   function rootActions(root: ResourceRoot) {
@@ -68,9 +71,11 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
     inactiveReason={root.error}
     allSelected={isAllSelected?.(items.filter(item => item.rootId === root.id))}
     onSelectionChange={onSelectionChange ? checked => onSelectionChange(items.filter(item => item.rootId === root.id), checked) : undefined}
-    selectionDisabled={disabled || selectionDisabled || !items.some(item => item.rootId === root.id)}
+    selectionDisabled={disabled || selectionDisabled || Boolean(onSourceModeChange && resourceSourceMode(sourceSelection, root.id) !== 'custom') || !items.some(item => item.rootId === root.id)}
+    sourceMode={onSourceModeChange ? { value: resourceSourceMode(sourceSelection, root.id), disabled: disabled || selectionDisabled,
+      onChange: mode => onSourceModeChange([root.id], mode) } : undefined}
     count={items.filter(item => item.rootId === root.id).length} actions={rootActions(root)}>
-    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} showId={false} disabled={disabled}
+    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} showId={false} disabled={disabled || selectionDisabled}
       onCommit={update => onUpdateDirectory(root.path, update)} />}
     <div className="ui-grid-auto">{items.filter(item => item.rootId === root.id).map(renderItem)}</div>
   </CapabilityResourceGroup>)}</>

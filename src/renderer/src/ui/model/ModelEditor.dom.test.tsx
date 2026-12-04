@@ -695,6 +695,30 @@ describe('model token controls', () => {
     expect(onUpdateDraft).not.toHaveBeenCalled()
   })
 
+  it('resets detail scrolling between parameter presets but preserves it while editing', async () => {
+    const user = userEvent.setup()
+    const draft = {
+      ...emptyModelDraft(), parameterPresetMode: 'custom' as const,
+      parameterPresets: [
+        { id: 'first', name: 'First', parametersJson: '{"temperature":0.5}' },
+        { id: 'second', name: 'Second', parametersJson: '{"temperature":1}' }
+      ]
+    }
+    render(<ModelEditor candidates={[]} listLoading={false} modelDraft={draft} provider={providerForDraft(draft)}
+      selectedModelIndex={0} onRefreshCandidates={vi.fn()} onUpdateDraft={vi.fn()} onSaveDetails={vi.fn()} />)
+    const dialog = await openModelDetails(user)
+    await user.click(within(dialog).getByRole('option', { name: 'First' }))
+    const editor = within(dialog).getByLabelText('settings.model_parameter_preset_parameters').closest<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 160 } })
+    await user.click(within(dialog).getByRole('option', { name: 'Second' }))
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 120 } })
+    await user.click(within(dialog).getByRole('checkbox', { name: 'common.default' }))
+    expect(editor.scrollTop).toBe(120)
+    await user.click(within(dialog).getByRole('option', { name: 'First' }))
+    expect(editor.scrollTop).toBe(0)
+  })
+
   it('shows an explicit expression example when no model list URL is configured', async () => {
     const user = userEvent.setup()
     const draft = { ...emptyModelDraft(), baseUrl: 'https://example.com/v1' }

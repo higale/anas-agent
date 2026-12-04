@@ -217,16 +217,15 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       ? [{ id: expert.key!, directories: expert.skillDirectories ?? [], packageSource: expert.packageSkillSource }] : []
     const ownCapabilities = resolvePluginCapabilities(selection, await pluginRuntime().store.list(), Boolean(activeSubagent))
     const skillsEnabled = capabilityFeatures(ownCapabilities).skills
-    const globalCatalog = skillsEnabled
+    const globalCatalog = skillsEnabled || expert?.packageSkillSource
       ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: projectSkillSources, expertSources })
       : { skills: [] }
     const globalToolCatalog = await listToolSnapshot({ projectId: thread.projectId, toolDirectories: projectToolSources,
       expertSources: expert && (expert.toolDirectories?.length || expert.packageToolSource)
         ? [{ id: expert.key!, directories: expert.toolDirectories ?? [], packageSource: expert.packageToolSource }] : [] })
-    const packageIds = activeSubagent?.key ? [activeSubagent.key] : []
-    const ownedSkills = skillsEnabled ? await listSubagentSkills(packageIds) : { skills: [] }
-    const ownedTools = ownCapabilities.customTools.mode !== 'off'
-      ? await listSubagentTools(packageIds) : []
+    const packageIds = !expert && activeSubagent?.key ? [activeSubagent.key] : []
+    const ownedSkills = await listSubagentSkills(packageIds)
+    const ownedTools = await listSubagentTools(packageIds)
     const catalog = { skills: [...ownedSkills.skills, ...globalCatalog.skills] }
     const toolCatalog = { tools: [...ownedTools, ...globalToolCatalog.tools] }
     let capabilities: ResolvedAgentCapabilities = { ...ownCapabilities, pluginMode: 'custom',

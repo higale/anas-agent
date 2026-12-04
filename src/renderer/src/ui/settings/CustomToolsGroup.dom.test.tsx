@@ -48,6 +48,22 @@ function openToolCapabilities() {
 }
 
 describe('custom tool settings', () => {
+  it('resets detail scrolling between tools but preserves it after a catalog refresh', async () => {
+    serverTools = [toolPackageFixture(definition), toolPackageFixture({ ...definition, id: 'second', name: 'second_tool' })]
+    const view = render(<CustomToolsGroup tools={serverTools} onConfigChange={vi.fn()} />)
+    const tree = within(view.container.querySelector('.ui-list-pane')!)
+    await openGroup(await tree.findByRole('button', { name: /^settings.skill_group_user/ }))
+    await userEvent.click(tree.getByRole('button', { name: /^submit_result/, pressed: false }))
+    const editor = view.container.querySelector<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 300 } })
+    await userEvent.click(tree.getByRole('button', { name: /^second_tool/, pressed: false }))
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+    view.rerender(<CustomToolsGroup tools={[...serverTools]} onConfigChange={vi.fn()} />)
+    await waitFor(() => expect(toolApi.get).toHaveBeenCalledTimes(2))
+    expect(editor.scrollTop).toBe(180)
+  })
+
   it('applies a delayed tool refresh without replacing newer settings or experts', async () => {
     const old = { customTools: [], settings: { language: 'old' }, experts: [{ id: 'old' }] } as unknown as AppConfigSnapshot
     const updatedTool = toolPackageFixture(definition)
@@ -1016,7 +1032,7 @@ describe('custom tool settings', () => {
     if (status === 'error') expect(notice.error).toHaveBeenCalledWith('custom_tools.import_error_already_exists', { id: 'settings-tool-status' })
     else expect(notice.error).not.toHaveBeenCalled()
   })
-  it.each([false, true])('selects individual custom tools from default and off states (%s)', subagent => {
+  it.each([false, true])('edits individual tools only in custom mode and preserves selections through off (%s)', async subagent => {
     function Capabilities() {
       const [value, setValue] = useState(structuredClone(defaultCapabilities))
       return <CapabilityEditor subagent={subagent} value={value} onChange={setValue}
@@ -1024,15 +1040,25 @@ describe('custom tool settings', () => {
     }
     render(<Capabilities />)
     openToolCapabilities()
+    const mode = within(screen.getByRole('radiogroup', { name: 'custom_tools.title' }))
     expect(capabilityToggle('User submit_result')).toBeChecked()
-    fireEvent.click(capabilityToggle('User submit_result'))
+    expect(capabilityToggle('User submit_result')).toBeDisabled()
+    await userEvent.click(capabilityToggle('User submit_result'))
+    expect(capabilityToggle('User submit_result')).toBeChecked()
+    await userEvent.click(mode.getByRole('radio', { name: 'capabilities.custom' }))
     expect(capabilityToggle('User submit_result')).not.toBeChecked()
-    expect(capabilityToggle('User other_tool')).toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: 'settings.capabilities_disable_all' }))
-    fireEvent.click(capabilityToggle('User submit_result'))
+    await userEvent.click(capabilityToggle('User submit_result'))
     expect(capabilityToggle('User submit_result')).toBeChecked()
     expect(capabilityToggle('User other_tool')).not.toBeChecked()
-    if (subagent) expect(capabilityToggle('custom_tools.project_tools')).not.toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capabilities_disable_all' }))
+    expect(capabilityToggle('User submit_result')).not.toBeChecked()
+    expect(capabilityToggle('User submit_result')).toBeDisabled()
+    await userEvent.click(capabilityToggle('User other_tool'))
+    expect(capabilityToggle('User other_tool')).not.toBeChecked()
+    await userEvent.click(mode.getByRole('radio', { name: 'capabilities.custom' }))
+    expect(capabilityToggle('User submit_result')).toBeChecked()
+    expect(capabilityToggle('User other_tool')).not.toBeChecked()
+    if (subagent) expect(capabilityToggle('custom_tools.project_tools')).toBeChecked()
   })
   it('shows the project tools grant in the collapsed subagent summary independently of individual tools', () => {
     function Capabilities() {

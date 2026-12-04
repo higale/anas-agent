@@ -20,9 +20,8 @@
   background: var(--bg-sidebar);
 }
 
-.ui-sidebar :is(button, input, textarea, select, a),
 .ui-sidebar .ui-scroll-list {
-  -webkit-app-region: no-drag;
+  -webkit-app-region: initial;
 }
 
 .ui-sidebar-inset {
@@ -1229,7 +1228,9 @@ button.ui-icon-box:focus-visible {
   min-width: 0;
 }
 
+.ui-fieldset,
 fieldset.ui-form-section {
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
@@ -2197,6 +2198,11 @@ button.ui-avatar:has(> img):focus-visible,
   border-radius: 999px;
   background: var(--bg-surface);
   font-size: var(--font-size-ui);
+}
+
+.topbar :is(.ui-checkbox-button, .ui-segmented-control),
+.panel-window-titlebar :is(.ui-checkbox-button, .ui-segmented-control),
+.workspace-panels-titlebar :is(.ui-checkbox-button, .ui-segmented-control) {
   -webkit-app-region: no-drag;
 }
 
@@ -2279,7 +2285,7 @@ button.ui-avatar:has(> img):focus-visible,
   cursor: pointer;
 }
 
-.ui-segmented-option > input[type="radio"]:not(:disabled):not(:checked) + span:hover,
+.ui-segmented-option:has(> input[type="radio"]:not(:disabled):not(:checked)):hover > span,
 .ui-checkbox-button:has(> .ui-checkbox:not(:disabled)):hover,
 .ui-segmented-option.ui-checkbox-field:has(> .ui-checkbox:not(:disabled)):hover {
   background: var(--bg-muted);
@@ -2306,6 +2312,43 @@ button.ui-avatar:has(> img):focus-visible,
 .ui-segmented-option > input[type="radio"]:disabled + span {
   opacity: 0.48;
   cursor: not-allowed;
+}
+
+/* The inline strip is visually smaller; its labels retain the full control height. */
+.ui-segmented-control[data-embedded] {
+  position: relative;
+  isolation: isolate;
+  padding-inline: 1px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font-size: var(--font-size-small);
+}
+
+.ui-segmented-control[data-embedded]::before {
+  position: absolute;
+  inset: 4px 0;
+  z-index: -1;
+  border: 1px solid var(--border-muted);
+  border-radius: inherit;
+  background: var(--bg-surface);
+  content: '';
+  pointer-events: none;
+}
+
+.ui-segmented-control[data-embedded] > .ui-segmented-option {
+  align-items: center;
+}
+
+.ui-segmented-control[data-embedded] > .ui-segmented-option::before {
+  inset-block: 11px;
+}
+
+.ui-segmented-control[data-embedded] > .ui-segmented-option > span {
+  height: calc(100% - 10px);
+  padding-inline: 6px;
+  border-radius: 3px;
+  line-height: var(--font-line-height-small);
 }
 
 .ui-popover,

@@ -416,10 +416,10 @@ describe('native capability snapshots', () => {
     } finally { database.close() }
   })
 
-  it.each([false, true])('keeps package resources private and uses the child’s own choices (%s)', async (enabled) => {
+  it.each(['custom', 'off'] as const)('keeps package resources private and available with the child’s %s external choices', async (mode) => {
       const snapshot = previewConfig()
       snapshot.subagents = ['owner', 'other'].map((id, index) => ({ ...snapshot.subagents[0], id, key: fixtureKey(id), index, name: id, preset: undefined, builtIn: false,
-        capabilities: { ...structuredClone(defaultCapabilities), skills: { mode: 'custom', project: false, entries: [], package: { [fixtureKey('guide')]: enabled } }, customTools: { mode: 'custom', project: false, entries: [], package: { [fixtureKey('query')]: enabled } } } }))
+        capabilities: { ...structuredClone(defaultCapabilities), skills: { mode, project: false, entries: [] }, customTools: { mode, project: false, entries: [] } } }))
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const ownedTools = ['owner', 'other'].map(id => ({ ...toolPackageFixture({ ...customToolDefaults, id: `subagent:${fixtureKey(id)}:tool:${fixtureKey('tool')}:${fixtureKey('query')}`, name: 'query', description: 'Private query', inputSchema: { type: 'object' } }), rootId: `subagent:${fixtureKey(id)}:tool:${fixtureKey('tool')}`, source: 'subagent' as const, packageOwned: true }))
       const ownedSkills = ['owner', 'other'].map(id => ({ id: `subagent:${fixtureKey(id)}:skill:${fixtureKey('skill')}:${fixtureKey('guide')}`, rootId: `subagent:${fixtureKey(id)}:skill:${fixtureKey('skill')}`, name: 'guide', description: 'Private guide', source: 'subagent' as const, packageOwned: true,
@@ -457,9 +457,8 @@ describe('native capability snapshots', () => {
       })
         const configured = resolved.mock.lastCall![0]
         expect(childResources.requestSystemPrompt(childResources.initialModel).text).toContain(`OWNED_SKILL_CATALOG_${fixtureKey('owner')}`)
-        const allowed = enabled
-        expect(configured.customTools.map((t: { id: string }) => t.id)).toEqual(allowed ? [`subagent:${fixtureKey('owner')}:tool:${fixtureKey('tool')}:${fixtureKey('query')}`] : [])
-        expect(configured.capabilities.skills.entries.filter((s: { model: boolean }) => s.model).map((s: { id: string }) => s.id)).toEqual(allowed ? [`subagent:${fixtureKey('owner')}:skill:${fixtureKey('skill')}:${fixtureKey('guide')}`] : [])
+        expect(configured.customTools.map((t: { id: string }) => t.id)).toEqual([`subagent:${fixtureKey('owner')}:tool:${fixtureKey('tool')}:${fixtureKey('query')}`])
+        expect(configured.capabilities.skills.entries.filter((s: { model: boolean }) => s.model).map((s: { id: string }) => s.id)).toEqual([`subagent:${fixtureKey('owner')}:skill:${fixtureKey('skill')}:${fixtureKey('guide')}`])
       } finally { database.close() }
     })
 

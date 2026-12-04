@@ -10,6 +10,8 @@ export function ProjectSkillGroup({ skills, source = 'project', renderSkill, ...
   onSelectionChange?(skills: SkillSummary[], checked: boolean): void
   isAllSelected?(skills: SkillSummary[]): boolean
   selectionDisabled?: boolean
+  sourceSelection?: import('@shared/resourceSelection').ResourceSourceSelection
+  onSourceModeChange?(ids: readonly string[], mode: import('@shared/resourceSelection').ResourceSelectionMode): void
 }) {
   const { t } = useTranslation()
   return <ProjectResourceGroup kind="skill" source={source} {...controls}

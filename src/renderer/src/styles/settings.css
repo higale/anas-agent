@@ -688,9 +688,9 @@
   margin-block-start: 8px;
 }
 
-.ui-capability-resource-group > .ui-row > :first-child {
-  flex: 1;
-  min-width: 0;
+.ui-capability-source-heading {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .ui-capability-group-actions {

@@ -1,15 +1,13 @@
 import { normalizeResourceDirectories } from './resourceIdentity'
 import type { CustomToolDefinition } from './customTools'
 import type { ExpertToolSource } from './expert'
-import { packageResourceEnabled, validatePackageResourceSelection, type PackageResourceSelection } from './packageResourceSelection'
 import { parseGlobalResourceSources, serializeGlobalResourceSources, type GlobalResourceSource } from './resourceTree'
+import { resourceSourceMode, validateSourceModes, type ResourceSourceSelection } from './resourceSelection'
 
-export interface ToolSelection {
+export interface ToolSelection extends ResourceSourceSelection {
   mode?: 'all' | 'custom' | 'off'
   project: boolean
   entries: string[]
-  /** Owning Agent package resources default on; omitted map means no overrides. */
-  package?: PackageResourceSelection
 }
 
 export interface ResolvedToolSelection extends ToolSelection { project: false }
@@ -75,8 +73,8 @@ export function validateToolSelection(value: unknown): ToolSelection {
   if (!v || typeof v.project !== 'boolean' || !Array.isArray(v.entries)
     || v.entries.some(id => typeof id !== 'string' || !id.trim())) throw new Error('Invalid custom tool selection.')
   if (v.mode !== undefined && !['all', 'custom', 'off'].includes(v.mode)) throw new Error('Invalid custom tool selection mode.')
-  const packageTools = validatePackageResourceSelection(v.package)
-  return { ...(v.mode !== undefined ? { mode: v.mode } : {}), project: v.project, entries: [...new Set(v.entries)], ...(Object.keys(packageTools).length ? { package: packageTools } : {}) }
+  return { ...(v.mode !== undefined ? { mode: v.mode } : {}), project: v.project, entries: [...new Set(v.entries)],
+    ...(v.sourceModes === undefined ? {} : { sourceModes: validateSourceModes(v.sourceModes) }) }
 }
 
 export function normalizeToolSettings(value: unknown, stored = false): ToolSettings {
@@ -108,9 +106,13 @@ export function setAllCustomTools(selection: ToolSelection, checked: boolean): T
 export function resolveToolSelection(selection: ToolSelection, tools: readonly ToolPackage[], subagent = false, unique = true, expertPackage = false): ResolvedToolSelection {
   const names = new Set<string>()
   const entries = tools.filter(tool => {
-    const enabled = selection.mode !== 'off' && tool.enabled !== false && !tool.error && tool.definition
-      && ((subagent && tool.source === 'subagent' || expertPackage && tool.source === 'expert' && tool.packageOwned) ? packageResourceEnabled(selection.package, tool)
-        : selection.mode === 'all' || (subagent && tool.source === 'project' ? selection.project : selection.entries.includes(tool.id)))
+    const owned = subagent && tool.source === 'subagent' || expertPackage && tool.source === 'expert' && tool.packageOwned
+    const sourceMode = resourceSourceMode(selection, tool.rootId, Boolean(owned))
+    const sourceSelected = sourceMode === 'all' || sourceMode === 'custom' && selection.entries.includes(tool.id)
+    const enabled = tool.enabled !== false && !tool.error && tool.definition
+      && (owned ? sourceSelected
+        : selection.mode !== 'off' && (selection.mode === 'all' || (subagent && tool.source === 'project' ? selection.project
+          : sourceSelected)))
     if (!enabled || (unique && names.has(tool.name.toLowerCase()))) return false
     names.add(tool.name.toLowerCase())
     return true

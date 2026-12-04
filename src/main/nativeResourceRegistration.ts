@@ -41,18 +41,10 @@ export function saveNativePackageSources(current: ResourceSource[], directories:
   })]
 }
 
-/** Portable package defaults address local paths; saved overrides address registered children. */
-export function bindPackageDefaults(selection: Record<string, boolean> | undefined, source: ResourceDirectory): Record<string, boolean> | undefined {
-  if (selection === undefined) return undefined
-  return Object.fromEntries((source.entries ?? []).filter(entry => Object.hasOwn(selection, entry.relativePath)).map(entry => [entry.key, selection[entry.relativePath]]))
-}
-
 /** Export portable defaults, never installation-specific references or keys. */
-export function portablePackageCapabilities(capabilities: AgentCapabilities, skills?: ResourceDirectory, tools?: ResourceDirectory): AgentCapabilities {
-  const local = (selection: Record<string, boolean> | undefined, source?: ResourceDirectory) => selection === undefined ? undefined
-    : Object.fromEntries((source?.entries ?? []).filter(entry => Object.hasOwn(selection, entry.key)).map(entry => [entry.relativePath, selection[entry.key]]))
+export function portablePackageCapabilities(capabilities: AgentCapabilities): AgentCapabilities {
   return { ...capabilities, subagents: { ...capabilities.subagents, ids: [] },
-    skills: { ...capabilities.skills, entries: [], package: local(capabilities.skills.package, skills) },
-    customTools: { ...capabilities.customTools, entries: [], package: local(capabilities.customTools.package, tools) },
+    skills: { mode: capabilities.skills.mode, project: capabilities.skills.project, entries: [] },
+    customTools: { mode: capabilities.customTools.mode, project: capabilities.customTools.project, entries: [] },
     plugins: [], pluginTools: [], pluginPrompts: [], mcp: { ...capabilities.mcp, servers: [] } }
 }

@@ -39,6 +39,21 @@ beforeEach(() => {
 })
 
 describe('plugin settings', () => {
+  it('resets detail scrolling between plugins but preserves it after status updates', async () => {
+    const second = { ...plugin, id: 'second', key: fixtureKey('second'), manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
+    const view = renderSettings([plugin, second])
+    const editor = view.container.querySelector<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 300 } })
+    await userEvent.click(screen.getByRole('button', { name: 'Second', pressed: false }))
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+    view.rerender(<PluginsSettings plugins={[plugin, { ...second, backendStatus: 'running' }]} skills={skillSnapshot}
+      onUpdateSkillAvailability={updateSkillAvailability} onRefresh={vi.fn(async () => {})} />)
+    expect(editor.scrollTop).toBe(180)
+    await userEvent.click(screen.getByRole('button', { name: 'Example', pressed: false }))
+    expect(editor.scrollTop).toBe(0)
+  })
+
   it('reveals a plugin by its registration key and keeps public IDs for backend actions', async () => {
     const target = { ...plugin, id: 'target', key: fixtureKey('target'),
       manifest: { ...plugin.manifest!, id: 'target', name: 'Target' } }

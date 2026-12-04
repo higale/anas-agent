@@ -98,6 +98,8 @@ export function SubagentEditor({
 
       <CapabilityEditor customTools={customTools} value={draft.capabilities} subagent skills={skills} mcpStatus={mcpStatus} mcpServers={mcpServers} runtimeToolStatus={runtimeToolStatus}
         subagents={subagents} subagentId={packageId} packageDirectory={packageDirectory}
+        packageSkillSourceId={draft.key && draft.packageSkillSource ? `subagent:${draft.key}:skill:${draft.packageSkillSource.id}` : undefined}
+        packageToolSourceId={draft.key && draft.packageToolSource ? `subagent:${draft.key}:tool:${draft.packageToolSource.id}` : undefined}
         additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor
           entries={config?.experts ?? []} value={subagentExpertSelection(draft.expert)} subagent
           onChange={expert => onUpdate({ expert })} /></div>}

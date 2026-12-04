@@ -46,13 +46,14 @@ it('keeps Agent registration, local resources and host bindings when the invocat
   const source = original.packageToolSource!, child = source.entries![0]
   const capabilities = parseCapabilities(original.capabilities)
   const changed = { ...original, id: 'new-call-id', enabled: false, model_config_id: 'local-model', model_parameter_preset_id: null,
-    capabilities: serializeCapabilities({ ...capabilities, customTools: { ...capabilities.customTools, package: { [child.key]: false } } }) }
+    capabilities: serializeCapabilities({ ...capabilities, customTools: { ...capabilities.customTools, sourceModes: { [`subagent:${original.key}:tool:${source.id}`]: 'off' } } }) }
   await packages.writeSubagentPackages(opening.map(item => item.key === original.key ? changed : item), opening)
   const saved = await packages.findSubagentPackage('new-call-id')
   expect(saved).toMatchObject({ key: original.key, enabled: false, model_config_id: 'local-model', model_parameter_preset_id: null })
   expect(saved.packageToolSource?.id).toBe(source.id)
   expect(saved.packageToolSource?.entries).toEqual(source.entries)
-  expect(parseCapabilities(saved.capabilities).customTools.package?.[child.key]).toBe(false)
+  expect(parseCapabilities(saved.capabilities).customTools.sourceModes).toEqual({ [`subagent:${original.key}:tool:${source.id}`]: 'off' })
+  expect(parseCapabilities(saved.capabilities).customTools).not.toHaveProperty('package')
   const manifest = await readFile(join(saved.directory!, 'AGENT.json'), 'utf8')
   expect(manifest).not.toContain(original.key)
   expect(manifest).not.toContain(child.key)
@@ -881,14 +882,14 @@ describe('Agent directory packages', () => {
     const agent = values.find(a => a.id === 'reporter')!
     agent.name = 'renamed'
     agent.system_prompt = 'Updated instructions.'
-    agent.capabilities = serializeCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools, package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } })
+    agent.capabilities = serializeCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools } })
     agent.enabled = false
     await packages.writeSubagentPackages([agent, ...values.filter(a => a.id !== agent.id)], undefined, { id: 'user', path: join(root, 'subagents') })
     await packages.initializeSubagentPackages()
     const renamed = directory
     expect(await packages.packageExists(directory)).toBe(true)
     expect((await packages.readSubagentPackages(root))[0]).toMatchObject({ id: 'reporter', name: 'renamed', enabled: false, directory: renamed,
-      capabilities: { custom_tools: { package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } }, system_prompt: 'Updated instructions.' })
+      capabilities: { custom_tools: { mode: 'all' } }, system_prompt: 'Updated instructions.' })
     expect(await readFile(join(renamed, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     const saved = JSON.parse(await readFile(join(renamed, 'AGENT.json'), 'utf8'))
     expect(saved).not.toHaveProperty('enabled')
@@ -982,15 +983,15 @@ describe('Agent directory packages', () => {
     expect(selection.entries).toEqual([{ id: agentResource('reporter', 'skill'), model: true, shortcut: false }])
     expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: agentKey('reporter') }, selection: selection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
     expect(resolveToolSelection({ mode: 'custom', project: false, entries: [] }, ownTools, true).entries).toEqual([agentResource('reporter', 'tool')])
-    expect(resolveToolSelection({ mode: 'off', project: false, entries: [] }, ownTools, true).entries).toEqual([])
-    expect(resolveSkillSelection({ ...selection, mode: 'off' }, ownSkills.skills, true, true).entries.every(s => !s.model)).toBe(true)
+    expect(resolveToolSelection({ mode: 'off', project: false, entries: [] }, ownTools, true).entries).toEqual([agentResource('reporter', 'tool')])
+    expect(resolveSkillSelection({ ...selection, mode: 'off' }, ownSkills.skills, true, true).entries.every(s => s.model)).toBe(true)
     const agents = await packages.readSubagentPackages(root)
     agents.find(a => a.id === 'reporter')!.capabilities = serializeCapabilities({ ...defaultCapabilities,
-      skills: { ...defaultCapabilities.skills, package: { [agentResource('reporter', 'skill').split(':').at(-1)!]: false } }, customTools: { ...defaultCapabilities.customTools, package: { [agentResource('reporter', 'tool').split(':').at(-1)!]: false } } })
+      skills: { ...defaultCapabilities.skills }, customTools: { ...defaultCapabilities.customTools } })
     await packages.writeSubagentPackages(agents, undefined, { id: 'user', path: join(root, 'subagents') })
-    expect(resolveToolSelection({ mode: 'all', project: true, entries: [] }, await tools.listSubagentTools([agentKey('reporter')]), true).entries).toEqual([])
-    expect(resolveSkillSelection(selection, (await skills.listSubagentSkills([agentKey('reporter')])).skills, true, true).entries.every(s => !s.model)).toBe(true)
-    await expect(tools.withToolPackageDirectory(ownTools[0].definition!, async () => 'executed')).rejects.toThrow('unavailable')
+    expect(resolveToolSelection({ mode: 'all', project: true, entries: [] }, await tools.listSubagentTools([agentKey('reporter')]), true).entries).toEqual([agentResource('reporter', 'tool')])
+    expect(resolveSkillSelection(selection, (await skills.listSubagentSkills([agentKey('reporter')])).skills, true, true).entries.every(s => s.model)).toBe(true)
+    await expect(tools.withToolPackageDirectory(ownTools[0].definition!, async () => 'executed')).resolves.toBe('executed')
   })
 
   it('keeps main-session shortcuts independent of saved grants after deleting a subagent', async () => {
@@ -1169,22 +1170,21 @@ describe('Agent directory packages', () => {
   it('imports the whole folder, copies linked files and rejects collisions, and never imports its destination', async () => {
     const source = join(root, 'incoming')
     await packages.writeSubagentDefinition(source, { ...agentDefinition('imported'), capabilities: serializeCapabilities({ ...defaultCapabilities,
-      skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } }, customTools: { ...defaultCapabilities.customTools, package: { query: false } } }) })
+      skills: { ...defaultCapabilities.skills }, customTools: { ...defaultCapabilities.customTools } }) })
     await addResources(source)
     await packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })
     const directory = (await packages.findSubagentPackage('imported')).directory!
     expect(await readFile(join(directory, 'tools/query/report.txt'), 'utf8')).toBe('keep')
-    expect(parseCapabilities((await packages.findSubagentPackage('imported')).capabilities)).toMatchObject({
-      skills: { package: { [agentResource('imported', 'skill').split(':').at(-1)!]: false } }, customTools: { package: { [agentResource('imported', 'tool').split(':').at(-1)!]: false } } })
-    expect((await tools.listSubagentTools([agentKey('imported')]))[0].enabled).toBe(false)
-    expect((await skills.listSubagentSkills([agentKey('imported')])).skills[0].modelAvailable).toBe(false)
+    expect(parseCapabilities((await packages.findSubagentPackage('imported')).capabilities)).toEqual(defaultCapabilities)
+    expect((await tools.listSubagentTools([agentKey('imported')]))[0].enabled).toBe(true)
+    expect((await skills.listSubagentSkills([agentKey('imported')])).skills[0].modelAvailable).toBe(true)
     await expect(packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('already exists')
     const imported = await packages.findSubagentPackage('imported')
     await packages.writeSubagentDefinition(source, { ...imported, id: 'copied', name: 'copied' })
     await packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })
     await packages.findSubagentPackage('copied')
-    expect((await tools.listSubagentTools([agentKey('copied')]))[0]).toMatchObject({ id: agentResource('copied', 'tool'), enabled: false })
-    expect((await skills.listSubagentSkills([agentKey('copied')])).skills[0]).toMatchObject({ id: agentResource('copied', 'skill'), modelAvailable: false })
+    expect((await tools.listSubagentTools([agentKey('copied')]))[0]).toMatchObject({ id: agentResource('copied', 'tool'), enabled: true })
+    expect((await skills.listSubagentSkills([agentKey('copied')])).skills[0]).toMatchObject({ id: agentResource('copied', 'skill'), modelAvailable: true })
     await packages.writeSubagentDefinition(source, agentDefinition('linked'))
     await symlink('PROMPT.md', join(source, 'alias'))
     await rename(join(source, 'PROMPT.md'), join(source, 'source-prompt.md'))

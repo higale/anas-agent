@@ -18,15 +18,16 @@ import { notice } from '../notice'
 import { PackageList, PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey } from './PackageTree'
 import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
 import { PackageActions } from './PackageActions'
+import { useScrollReset } from '../useScrollReset'
 
 const toolNoticeId = 'settings-tool-status'
 
 type Selection = { kind: 'all' } | { kind: 'root'; id: string } | { kind: 'tool'; id: string } | { kind: 'file'; id: string; file: PackageFileNode }
 
-export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, catalogNavigation, catalogView, onSelectCustom }: {
+export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, catalogNavigation, catalogView, catalogKey, onSelectCustom }: {
   actionsTarget?: HTMLElement | null
   tools: ToolPackage[]; onConfigChange: Dispatch<SetStateAction<AppConfigSnapshot | undefined>>
-  catalogNavigation?: ReactNode; catalogView?: ReactNode; onSelectCustom?(): void
+  catalogNavigation?: ReactNode; catalogView?: ReactNode; catalogKey?: string; onSelectCustom?(): void
 }) {
   const { t } = useTranslation()
   const [snapshot, setSnapshot] = useState<ToolSnapshot>()
@@ -51,6 +52,8 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
   const catalogIdentity = useRef('')
   const mounted = useRef(false)
   const showingCatalog = Boolean(catalogView)
+  const detailRef = useScrollReset(showingCatalog ? `catalog:${catalogKey}` : JSON.stringify([
+    selection?.kind, selection && 'id' in selection ? selection.id : undefined, selection?.kind === 'file' ? selection.file.relativePath : undefined]))
   const selected = selection && 'id' in selection ? snapshot?.tools.find(tool => tool.id === selection.id) : undefined
   const commandFile = selected?.definition ? getCustomToolCommandFile(selected.definition.command) : undefined
   const root = selection?.kind === 'root' ? snapshot?.roots.find(root => root.id === selection.id) : undefined
@@ -362,7 +365,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
         </PackageTreeRoot>)}
       </div>
     </div>
-    <div className="ui-editor settings-skill-viewer" inert={working}>
+    <div className="ui-editor settings-skill-viewer" inert={working} ref={detailRef}>
       {directoryRefresh?.error && <div role="alert" className="ui-row">
         <span>{t('custom_tools.update_failed')}: {directoryRefresh.error}</span>
         <button type="button" className="ui-button" onClick={() => void refreshDirectory(directoryRefresh.selection)}>{t('common.retry')}</button>

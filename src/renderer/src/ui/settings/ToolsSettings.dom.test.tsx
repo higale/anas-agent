@@ -42,6 +42,19 @@ function plugin(id: string, enabled = true): PluginSummary {
 beforeEach(() => { vi.stubGlobal('gale', { tools: { get: vi.fn(async () => ({ roots: [], tools: [] })) } }) })
 
 describe('tool catalog', () => {
+  it('resets detail scrolling between catalog groups but keeps runtime updates in place', async () => {
+    const view = render(<ToolsSettings {...props} />)
+    const editor = view.container.querySelector<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 300 } })
+    await userEvent.click(screen.getByRole('button', { name: /^settings\.mcp\s*0$/ }))
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+    view.rerender(<ToolsSettings {...props} runtimeToolStatus={{ ...runtimeToolStatus, checkedAt: 'updated' }} />)
+    expect(editor.scrollTop).toBe(180)
+    await userEvent.click(screen.getByRole('button', { name: /^custom_tools.builtin/ }))
+    expect(editor.scrollTop).toBe(0)
+  })
+
   it('switches and copies patch formats from one catalog entry and resets on reopen', async () => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText')

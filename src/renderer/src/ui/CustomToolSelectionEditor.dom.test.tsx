@@ -20,6 +20,52 @@ function tool(root: ToolRoot, name: string): ToolPackage {
 const tools = [tool(roots[0], 'format'), tool(roots[1], 'inspect')]
 const toggle = (name: string) => screen.getByRole('checkbox', { name })
 
+it('keeps empty directory policies, locks new tools and preserves package choices during external bulk edits', async () => {
+  const changed = vi.fn()
+  function Editor({ catalog }: { catalog: ToolPackage[] }) {
+    const [value, setValue] = useState<ToolSelection>({ mode: 'custom', project: false, entries: ['owned:private'] })
+    return <CustomToolSelectionEditor value={value} tools={catalog} roots={roots} excludedSources={['owned']} backgroundTools
+      onChange={next => { setValue(next); changed(next) }} />
+  }
+  const view = render(<Editor catalog={[]} />)
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  const user = within(screen.getByRole('region', { name: 'settings.skill_group_user' }))
+  await userEvent.click(user.getByRole('radio', { name: 'capabilities.all' }))
+  view.rerender(<Editor catalog={tools} />)
+  expect(toggle('User format')).toBeChecked()
+  expect(toggle('User format')).toBeDisabled()
+  expect(user.getByRole('button', { name: 'capabilities.clear_group_all' })).toBeDisabled()
+  expect(toggle('Workspace inspect')).not.toBeChecked()
+  const project = within(screen.getByRole('region', { name: 'project.local_tools' }))
+  await userEvent.click(project.getByRole('button', { name: 'capabilities.select_group_all' }))
+  expect(changed.mock.lastCall![0].entries).toEqual(['owned:private', tools[1].id])
+  await userEvent.click(user.getByRole('radio', { name: 'capabilities.custom' }))
+  expect(toggle('User format')).not.toBeChecked()
+  expect(toggle('User format')).toBeEnabled()
+  expect(toggle('Workspace inspect')).toBeChecked()
+  await userEvent.click(toggle('User format'))
+  for (const mode of ['off', 'all'] as const) {
+    await userEvent.click(user.getByRole('radio', { name: `capabilities.${mode}` }))
+    expect(toggle('User format')).toBeDisabled()
+    expect(toggle('User format')).toHaveProperty('checked', mode === 'all')
+    await userEvent.click(project.getByRole('button', { name: 'capabilities.clear_group_all' }))
+    expect(changed.mock.lastCall![0].entries).toContain(tools[0].id)
+    await userEvent.click(project.getByRole('button', { name: 'capabilities.select_group_all' }))
+  }
+  await userEvent.click(user.getByRole('radio', { name: 'capabilities.custom' }))
+  expect(toggle('User format')).toBeChecked()
+  expect(toggle('User format')).toBeEnabled()
+})
+
+it('lets a removed source policy be removed even with no saved individual tool IDs', async () => {
+  const changed = vi.fn()
+  render(<CustomToolSelectionEditor value={{ mode: 'custom', project: false, entries: [], sourceModes: { gone: 'all' } }} tools={[]} backgroundTools onChange={changed} />)
+  await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+  const missing = within(screen.getByRole('region', { name: 'capabilities.other_tools' }))
+  await userEvent.click(missing.getByRole('button', { name: 'capabilities.remove_missing_group' }))
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', project: false, entries: [], sourceModes: {} })
+})
+
 it.each(['all', 'custom', 'off'] as const)('manages expert tool directories through the shared controls in %s mode', async mode => {
   const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
   const privateRoot: ToolRoot = { id: 'expert:reader:tool:0123456789abcdef', name: 'Private', source: 'expert', path: '/private/tools' }
@@ -37,16 +83,21 @@ it.each(['all', 'custom', 'off'] as const)('manages expert tool directories thro
   await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   const local = within(screen.getByRole('region', { name: privateRoot.path }))
   expect(local.getByText('settings.skill_group_expert - Private')).toBeVisible()
-  expect(local.getByRole('checkbox', { name: 'Private lookup' })).toBeEnabled()
   expect(screen.getAllByRole('checkbox', { name: 'Private lookup' })).toHaveLength(1)
-  if (mode === 'all') await userEvent.click(local.getByRole('checkbox', { name: 'Private lookup' }))
-  await userEvent.click(local.getByRole('checkbox', { name: 'Private lookup' }))
-  expect(changed.mock.lastCall![0]).toMatchObject({ mode: 'custom', entries: expect.arrayContaining([privateTool.id]) })
-  expect(screen.getByRole('region', { name: offline.path })).toHaveAccessibleDescription('custom_tools.load_error_path_not_found')
   const unavailable = within(screen.getByRole('region', { name: offline.path }))
   expect(unavailable.getByRole('button', { name: 'project.open_tools_folder' })).toBeDisabled()
   await userEvent.click(unavailable.getByRole('button', { name: 'project.remove_tool_directory' }))
-  expect(remove).toHaveBeenCalledWith(offline.path)
+  expect(remove).toHaveBeenCalledExactlyOnceWith(offline.path)
+  expect(changed).not.toHaveBeenCalled()
+  if (mode !== 'custom') {
+    expect(local.getByRole('checkbox', { name: 'Private lookup' })).toBeDisabled()
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'custom_tools.title' })).getByRole('radio', { name: 'capabilities.custom' }))
+  }
+  expect(add).toHaveBeenCalledOnce()
+  expect(local.getByRole('checkbox', { name: 'Private lookup' })).toBeEnabled()
+  await userEvent.click(local.getByRole('checkbox', { name: 'Private lookup' }))
+  expect(changed.mock.lastCall![0]).toMatchObject({ mode: 'custom', entries: expect.arrayContaining([privateTool.id]) })
+  expect(screen.getByRole('region', { name: offline.path })).toHaveAccessibleDescription('custom_tools.load_error_path_not_found')
 })
 
 it('disables incomplete catalog selections while keeping the expert directory picker available', async () => {
@@ -57,7 +108,7 @@ it('disables incomplete catalog selections while keeping the expert directory pi
   expect(screen.getByText('capabilities.loading')).toBeVisible()
   expect(toggle('capabilities.deleted')).toBeDisabled()
   for (const button of screen.getAllByRole('button', { name: /capabilities\.(select|clear)_group_all/ })) expect(button).toBeDisabled()
-  expect(screen.getByRole('radio', { name: 'capabilities.all' })).toBeDisabled()
+  expect(within(screen.getByRole('radiogroup', { name: 'custom_tools.title' })).getByRole('radio', { name: 'capabilities.all' })).toBeDisabled()
   await userEvent.click(toggle('capabilities.deleted'))
   expect(changed).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'project.add_tool_directories' }))
@@ -69,7 +120,7 @@ it('applies group actions once, preserves other directories and never enables an
   const another = tool(roots[0], 'another')
   const broken = { ...tool(roots[0], 'broken'), definition: undefined, error: { code: 'invalid_json' as const, path: '/tools/broken/TOOL.json' } }
   function Harness() {
-    const [value, setValue] = useState<ToolSelection>({ mode: 'custom', project: true, entries: [tools[1].id, another.id], package: { owned: false } })
+    const [value, setValue] = useState<ToolSelection>({ mode: 'custom', project: true, entries: [tools[1].id, another.id] })
     return <CustomToolSelectionEditor value={value} tools={[...tools, another, broken]} roots={roots} backgroundTools
       projectTools={{ onAddDirectories: vi.fn(), onRemoveDirectory: vi.fn() }}
       onChange={next => { setValue(next); changed(next) }} />
@@ -78,7 +129,7 @@ it('applies group actions once, preserves other directories and never enables an
   await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   const group = within(screen.getByRole('region', { name: 'settings.skill_group_user' }))
   const select = group.getByRole('button', { name: 'capabilities.select_group_all' })
-  expect(group.getAllByRole('button')).toHaveLength(1)
+  expect(group.getByRole('radio', { name: 'capabilities.custom' })).toBeChecked()
   expect(select).not.toHaveAttribute('aria-pressed')
   await userEvent.click(select)
   expect(changed).toHaveBeenCalledTimes(1)
@@ -91,7 +142,7 @@ it('applies group actions once, preserves other directories and never enables an
   expect(changed).toHaveBeenCalledTimes(2)
   expect(toggle('User another')).not.toBeChecked()
   expect(select).toHaveAccessibleName('capabilities.select_group_all')
-  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', project: true, entries: [tools[1].id], package: { owned: false } })
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', project: true, entries: [tools[1].id] })
   const project = within(screen.getByRole('region', { name: roots[1].path }))
   await userEvent.click(project.getByRole('button', { name: 'capabilities.clear_group_all' }))
   expect(toggle('Workspace inspect')).not.toBeChecked()
@@ -124,7 +175,7 @@ it('keeps project bulk actions disabled while its directory controls are locked'
   expect(within(screen.getByRole('region', { name: 'settings.skill_group_user' })).getByRole('button', { name: 'capabilities.select_group_all' })).toBeEnabled()
 })
 
-it.each(['all', 'custom', 'off'] as const)('keeps project directory management available in %s mode with empty and offline roots', async mode => {
+it.each(['all', 'custom', 'off'] as const)('allows project directory management in every mode with empty and offline roots (%s)', async mode => {
   const add = vi.fn(), remove = vi.fn(), openDirectory = vi.fn().mockResolvedValue(undefined), changed = vi.fn()
   vi.stubGlobal('gale', { files: { openDirectory } })
   const offline: ToolRoot = { id: 'offline', name: 'Offline', source: 'project', path: '/offline', error: { code: 'path_not_found', path: '/offline' } }
@@ -141,15 +192,31 @@ it.each(['all', 'custom', 'off'] as const)('keeps project directory management a
   expect(screen.queryByRole('button', { name: 'settings.skill_group_project' })).not.toBeInTheDocument()
   const liveGroup = within(screen.getByRole('region', { name: roots[1].path }))
   await userEvent.click(liveGroup.getByRole('button', { name: 'project.open_tools_folder' }))
-  expect(openDirectory).toHaveBeenCalledWith(roots[1].path)
-  expect(toggle('Workspace inspect')).toBeEnabled()
+  expect(openDirectory).toHaveBeenCalledExactlyOnceWith(roots[1].path)
+  if (mode === 'custom') expect(toggle('Workspace inspect')).toBeEnabled()
+  else expect(toggle('Workspace inspect')).toBeDisabled()
   const missing = within(screen.getByRole('region', { name: '/offline' }))
   expect(screen.getByRole('region', { name: '/offline' })).toHaveAccessibleDescription('custom_tools.load_error_path_not_found')
   expect(missing.getByRole('button', { name: 'project.open_tools_folder' })).toBeDisabled()
   await userEvent.click(missing.getByRole('button', { name: 'project.remove_tool_directory' }))
-  expect(remove).toHaveBeenCalledWith('/offline')
+  expect(remove).toHaveBeenCalledExactlyOnceWith('/offline')
   expect(changed).not.toHaveBeenCalled()
 })
+
+it.each((['all', 'custom', 'off'] as const).flatMap(mode => ['editor', 'directory'].map(locked => ({ mode, locked }))))(
+  'keeps directory mutations disabled by the $locked lock in $mode mode', async ({ mode, locked }) => {
+    const add = vi.fn(), remove = vi.fn()
+    render(<CustomToolSelectionEditor value={{ mode, project: false, entries: [] }} tools={[tools[1]]} roots={[roots[1]]}
+      backgroundTools disabled={locked === 'editor'} projectTools={{ disabled: locked === 'directory', onAddDirectories: add, onRemoveDirectory: remove }} onChange={vi.fn()} />)
+    await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
+    for (const label of ['project.add_tool_directories', 'project.remove_tool_directory']) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toBeDisabled()
+      await userEvent.click(button)
+    }
+    expect(add).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+  })
 
 it('shows all inner sources immediately and preserves selections when the top-level section folds', async () => {
   const openDirectory = vi.fn().mockResolvedValue(undefined), changed = vi.fn(), user = userEvent.setup()
@@ -170,18 +237,18 @@ it('shows all inner sources immediately and preserves selections when the top-le
   expect(screen.getByText('format').compareDocumentPosition(projectGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   for (const item of tools) {
     expect(toggle(`${item.rootName} ${item.name}`)).toBeChecked()
-    expect(toggle(`${item.rootName} ${item.name}`)).toBeEnabled()
+    expect(toggle(`${item.rootName} ${item.name}`)).toBeDisabled()
   }
   expect(changed).not.toHaveBeenCalled()
-  await user.click(toggle('User format'))
+  await user.click(within(screen.getByRole('radiogroup', { name: 'custom_tools.title' })).getByRole('radio', { name: 'capabilities.custom' }))
   expect(toggle('User format')).not.toBeChecked()
   expect(toggle('Workspace inspect')).toBeChecked()
-  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', project: true, entries: [tools[1].id] })
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', project: false, entries: [tools[1].id] })
   await user.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   expect(projectGroup).not.toBeVisible()
   await user.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   expect(toggle('Workspace inspect')).toBeChecked()
-  expect(screen.getAllByRole('radiogroup')).toHaveLength(1)
+  expect(screen.getByRole('radiogroup', { name: 'custom_tools.title' })).toBeVisible()
 })
 
 it('retains unavailable choices for removal and displays project root and package errors', async () => {
@@ -243,19 +310,26 @@ it.each([
   expect(changed.mock.lastCall![0].entries).toEqual([tools[0].id])
 })
 
-it.each(['all', 'custom', 'off'] as const)('removes only the targeted missing tool group while preserving %s mode', async mode => {
+it.each(['all', 'custom', 'off'] as const)('removes only the targeted missing tool group after choosing Custom from %s', async mode => {
   const changed = vi.fn()
   function Editor() {
-    const [value, setValue] = useState<ToolSelection>({ mode, project: true, package: { local: false },
+    const [value, setValue] = useState<ToolSelection>({ mode, project: true,
       entries: [tools[0].id, 'expert:first:tool:docs:lookup', 'expert:first:tool:docs:second', 'expert:second:tool:docs:lookup'] })
     return <CustomToolSelectionEditor value={value} tools={[tools[0]]} roots={[roots[0]]} backgroundTools
       onChange={next => { setValue(next); changed(next) }} />
   }
   render(<Editor />)
   await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
-  await userEvent.click(within(screen.getAllByRole('region', { name: 'capabilities.other_tools' })[0]).getByRole('button', { name: 'capabilities.remove_missing_group' }))
+  const remove = within(screen.getAllByRole('region', { name: 'capabilities.other_tools' })[0]).getByRole('button', { name: 'capabilities.remove_missing_group' })
+  if (mode !== 'custom') {
+    expect(remove).toBeDisabled()
+    await userEvent.click(remove)
+    expect(changed).not.toHaveBeenCalled()
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'custom_tools.title' })).getByRole('radio', { name: 'capabilities.custom' }))
+  }
+  await userEvent.click(remove)
   expect(screen.getAllByRole('region', { name: 'capabilities.other_tools' })).toHaveLength(1)
-  expect(changed.mock.lastCall![0]).toEqual({ mode, project: true, package: { local: false }, entries: [tools[0].id, 'expert:second:tool:docs:lookup'] })
+  expect(changed.mock.lastCall![0]).toEqual({ mode: 'custom', project: true, entries: [tools[0].id, 'expert:second:tool:docs:lookup'] })
 })
 
 it('shows all entries as on in all mode while retaining availability warnings and custom choices', async () => {
@@ -273,15 +347,15 @@ it('shows all entries as on in all mode while retaining availability warnings an
   expect(toggle('Workspace format')).toHaveAccessibleDescription('custom_tools.shadowed_by')
   expect(screen.queryByText('custom_tools.shadowed')).toBeNull()
   expect(toggle('User disabled')).toBeChecked()
-  expect(toggle('User disabled')).toBeEnabled()
+  expect(toggle('User disabled')).toBeDisabled()
   expect(toggle('User interactive')).toBeChecked()
-  expect(toggle('User interactive')).toBeEnabled()
+  expect(toggle('User interactive')).toBeDisabled()
   expect(toggle('User disabled')).toHaveAccessibleDescription('capabilities.globally_disabled')
   expect(screen.queryByText('capabilities.inactive')).toBeNull()
   expect(toggle('User interactive')).toHaveAccessibleDescription('custom_tools.requires_background')
   expect(screen.getByText('custom_tools.requires_background')).not.toBeVisible()
   await userEvent.click(toggle('User disabled'))
-  expect(changed.mock.lastCall![0].entries).not.toContain(disabled.id)
+  expect(changed).not.toHaveBeenCalled()
   for (const mode of ['off', 'custom'] as const) {
     view.rerender(<CustomToolSelectionEditor value={{ ...value, mode }} tools={fixture} roots={roots} backgroundTools={false} onChange={changed} />)
     expect(toggle('User disabled')).not.toBeChecked()
@@ -289,9 +363,9 @@ it('shows all entries as on in all mode while retaining availability warnings an
   }
 })
 
-it('keeps inherited project tools and package overrides independent in subagent settings', async () => {
+it('keeps inherited project tools independent in subagent settings', async () => {
   const changed = vi.fn()
-  const value: ToolSelection = { mode: 'custom', entries: [], project: false, package: { retained: false } }
+  const value: ToolSelection = { mode: 'custom', entries: [], project: false }
   render(<CustomToolSelectionEditor value={value} tools={tools} roots={roots} subagent backgroundTools onChange={changed} />)
   await userEvent.click(screen.getByRole('button', { name: 'custom_tools.title' }))
   expect(screen.queryByRole('button', { name: 'settings.skill_group_project' })).not.toBeInTheDocument()
@@ -302,14 +376,14 @@ it('keeps inherited project tools and package overrides independent in subagent 
 it.each([false, true])('bulk selects the main tool section including project inheritance for a subagent: %s', async subagent => {
   const changed = vi.fn()
   function Editor() {
-    const [value, setValue] = useState<ToolSelection>({ mode: 'custom', entries: [], project: false, package: { own: false } })
+    const [value, setValue] = useState<ToolSelection>({ mode: 'custom', entries: [], project: false })
     return <CustomToolSelectionEditor value={value} tools={tools} roots={roots} subagent={subagent} backgroundTools
       onChange={next => { setValue(next); changed(next) }} />
   }
   render(<Editor />)
   const button = screen.getByRole('button', { name: 'capabilities.select_group_all' })
   await userEvent.click(button)
-  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', entries: subagent ? [tools[0].id] : tools.map(tool => tool.id), project: subagent, package: { own: false } })
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', entries: subagent ? [tools[0].id] : tools.map(tool => tool.id), project: subagent })
   await userEvent.click(button)
-  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', entries: [], project: false, package: { own: false } })
+  expect(changed).toHaveBeenLastCalledWith({ mode: 'custom', entries: [], project: false })
 })

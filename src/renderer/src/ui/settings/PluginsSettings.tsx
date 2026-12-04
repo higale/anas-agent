@@ -16,6 +16,7 @@ import { PluginPreferences } from './PluginPreferences'
 import { PluginContributions } from './PluginContributions'
 import { dataTransferHasFiles } from '../dragDrop'
 import type { SkillAvailabilityUpdate, SkillSnapshot } from '@shared/types'
+import { useScrollReset } from '../useScrollReset'
 
 function PluginLaunchSettings({ plugin, busy }: {
   plugin: PluginSummary; busy: boolean
@@ -184,6 +185,7 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
   const hasCapabilities = Boolean(selected?.manifest && (selected.manifest.tools.length || selected.manifest.skills?.length || selected.manifest.prompts?.length))
   const tabs = ['overview', ...(selected?.manifest?.settings?.length ? ['settings'] : [])]
   const tab = selected?.id === section.id && tabs.includes(section.tab) ? section.tab : 'overview'
+  const detailRef = useScrollReset(JSON.stringify([selected?.id, tab]))
   async function act(operation: () => Promise<unknown>) {
     setBusy(true)
     try { await operation(); await onRefresh() } catch (reason) { notice.error(t('plugins.operation_failed'), { description: errorDetail(reason) }) }
@@ -266,7 +268,7 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
         })}
       </div>
     </aside>
-    <div className="ui-editor">
+    <div className="ui-editor" ref={detailRef}>
       {error && <div className="ui-note ui-note-danger" role="alert"><p>{t('plugins.load_failed')}</p><p>{error}</p></div>}
       {selected ? <>
         <PluginHeading key={JSON.stringify([selected.id, selected.manifest?.icon])} plugin={selected} busy={busy} onRefresh={onRefresh} />

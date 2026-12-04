@@ -158,6 +158,7 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
   return (
     <>
       <CustomToolsGroup actionsTarget={actionsTarget} tools={customTools} onConfigChange={onConfigChange} onSelectCustom={() => setSelectedGroup('customTools')}
+        catalogKey={selectedGroup}
         catalogNavigation={<>{(['builtin', 'mcp', 'plugins'] as const).map(group => <button key={group} type="button"
           className={`ui-list-item ui-list-item-split${selectedGroup === group ? ' active' : ''}`} aria-pressed={selectedGroup === group}
           onClick={() => { setSelectedGroup(group); setSelectedToolKey(undefined) }}>

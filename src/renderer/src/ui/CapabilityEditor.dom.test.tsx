@@ -17,6 +17,62 @@ function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: {
     onChange={(next) => { setValue(next); onChange(next) }} />
 }
 describe('shared capability editor', () => {
+  it('keeps independent package skill choices when editing the external group before the package catalog loads', async () => {
+    const changed = vi.fn(), source = 'expert:owner:skill:local'
+    const entry = { id: `${source}:guide`, model: true, shortcut: false }
+    function Editor() {
+      const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities,
+        skills: { mode: 'off', project: false, entries: [entry], sourceModes: { [source]: 'custom' } } })
+      return <CapabilityEditor value={value} skills={skills} packageSkillSourceId={source}
+        onChange={next => { setValue(next); changed(next) }} />
+    }
+    render(<Editor />)
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    const section = within(screen.getByRole('region', { name: 'settings.capability_skills' }))
+    expect(section.queryByRole('checkbox', { name: 'capabilities.deleted' })).not.toBeInTheDocument()
+    expect(section.getByRole('checkbox', { name: 'private' })).toBeDisabled()
+    await userEvent.click(within(section.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
+    await userEvent.click(section.getByRole('checkbox', { name: 'private' }))
+    expect(changed.mock.lastCall![0].skills.entries).toContainEqual(entry)
+    const sourceGroup = within(section.getByRole('region', { name: 'settings.skill_group_user' }))
+    await userEvent.click(sourceGroup.getByRole('radio', { name: 'capabilities.all' }))
+    expect(changed.mock.lastCall![0].skills).toMatchObject({ entries: expect.arrayContaining([entry]), sourceModes: { [source]: 'custom', user: 'all' } })
+    await userEvent.click(within(section.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.off' }))
+    expect(changed.mock.lastCall![0].skills.entries).toContainEqual(entry)
+  })
+
+  it('keeps future directory skills selected, locks choices and retains the policy across parent modes', async () => {
+    const changed = vi.fn()
+    function Editor({ catalog }: { catalog: SkillSnapshot }) {
+      const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false, entries: [] } })
+      return <CapabilityEditor value={value} skills={catalog} onChange={next => { setValue(next); changed(next) }} />
+    }
+    const view = render(<Editor catalog={{ ...skills, skills: [] }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
+    const section = within(screen.getByRole('region', { name: 'settings.capability_skills' }))
+    const source = within(screen.getByRole('region', { name: 'settings.skill_group_user' }))
+    await userEvent.click(source.getByRole('radio', { name: 'capabilities.all' }))
+    expect(changed.mock.lastCall![0].skills).toMatchObject({ sourceModes: { user: 'all' }, entries: [] })
+    view.rerender(<Editor catalog={skills} />)
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeChecked()
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeDisabled()
+    expect(source.getByRole('button', { name: 'capabilities.clear_group_all' })).toBeDisabled()
+    await userEvent.click(within(section.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.off' }))
+    expect(source.queryByRole('radiogroup')).not.toBeInTheDocument()
+    expect(source.getByRole('checkbox', { name: 'private' })).not.toBeChecked()
+    await userEvent.click(within(section.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.all' }))
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeChecked()
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeDisabled()
+    await userEvent.click(within(section.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
+    expect(source.getByRole('radio', { name: 'capabilities.all' })).toBeChecked()
+    await userEvent.click(source.getByRole('radio', { name: 'capabilities.custom' }))
+    expect(source.getByRole('checkbox', { name: 'private' })).not.toBeChecked()
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeEnabled()
+    await userEvent.click(source.getByRole('button', { name: 'capabilities.select_group_all' }))
+    expect(source.getByRole('checkbox', { name: 'private' })).toBeChecked()
+    expect(source.getByRole('radio', { name: 'capabilities.custom' })).toBeChecked()
+  })
+
   it('binds expert tool directory controls and waits for their scoped catalog', async () => {
     const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
     const root = { id: 'expert:reader:tool:0123456789abcdef', name: 'Private', source: 'expert' as const, path: '/private/tools' }
@@ -69,7 +125,7 @@ describe('shared capability editor', () => {
     const broken = { ...skills.skills[0], id: 'user:broken', name: 'broken', loadError: { code: 'missing_frontmatter' as const } }
     const catalog = { roots: [...skills.roots, projectRoot], skills: [...skills.skills, broken, local] }
     const initial = { ...structuredClone(defaultCapabilities), skills: { mode: 'custom' as const, project: false,
-      entries: [{ id: local.id, model: true, shortcut: true }], package: { owned: false } } }
+      entries: [{ id: local.id, model: true, shortcut: true }] } }
     const changed = vi.fn()
     function Editor() {
       const [value, setValue] = useState<AgentCapabilities>(initial)
@@ -84,7 +140,7 @@ describe('shared capability editor', () => {
     expect(screen.getByRole('checkbox', { name: 'private' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'broken' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'local' })).toBeChecked()
-    expect(changed.mock.lastCall![0].skills.package).toEqual({ owned: false })
+    expect(changed.mock.lastCall![0].skills).not.toHaveProperty('package')
     const project = within(screen.getByRole('region', { name: projectRoot.path }))
     await userEvent.click(project.getByRole('button', { name: 'capabilities.clear_group_all' }))
     expect(screen.getByRole('checkbox', { name: 'local' })).not.toBeChecked()
@@ -212,15 +268,20 @@ describe('shared capability editor', () => {
     expect(changed.mock.lastCall![0].skills.entries).toEqual([retained])
   })
 
-  it.each(['default', 'off'] as const)('removes a missing skill group without changing %s mode or other groups', async mode => {
+  it.each(['default', 'off'] as const)('requires Custom before removing a missing skill group from %s', async mode => {
     const retained = { id: 'other:guide', model: true, shortcut: true }
     const changed = vi.fn()
     render(<Harness onChange={changed} initial={{ ...defaultCapabilities,
-      skills: { mode, project: true, package: { local: false }, entries: [retained, { id: 'gone:guide', model: false, shortcut: false }] } }} />)
+      skills: { mode, project: true, entries: [retained, { id: 'gone:guide', model: false, shortcut: false }] } }} />)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
-    await userEvent.click(within(screen.getAllByRole('region', { name: 'capabilities.other_skills' })[1]).getByRole('button', { name: 'capabilities.remove_missing_group' }))
+    const remove = within(screen.getAllByRole('region', { name: 'capabilities.other_skills' })[1]).getByRole('button', { name: 'capabilities.remove_missing_group' })
+    expect(remove).toBeDisabled()
+    await userEvent.click(remove)
+    expect(changed).not.toHaveBeenCalled()
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
+    await userEvent.click(remove)
     expect(screen.getAllByRole('region', { name: 'capabilities.other_skills' })).toHaveLength(1)
-    expect(changed.mock.lastCall![0].skills).toEqual({ mode, project: true, package: { local: false }, entries: [retained] })
+    expect(changed.mock.lastCall![0].skills).toEqual({ mode: 'custom', project: true, entries: [retained] })
   })
 
   it.each([false, true])('controls user input independently in subagent mode %s', async (subagent) => {
@@ -334,21 +395,30 @@ describe('shared capability editor', () => {
     expect(checkbox).toBeChecked()
     expect(screen.getByRole('radiogroup', { name: 'settings.capability_mcp' })).toBeVisible()
     expect(screen.queryByRole('checkbox', { name: 'search' })).toBeNull()
+    expect(checkbox).toBeDisabled()
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_mcp' })).getByRole('radio', { name: 'capabilities.custom' }))
     await userEvent.click(checkbox)
     expect(mcpToolAllowed(changed.mock.lastCall![0], 'alpha', 'search')).toBe(false)
     expect(mcpToolAllowed(changed.mock.lastCall![0], 'other', 'read')).toBe(true)
     await userEvent.click(checkbox)
     expect(mcpToolAllowed(changed.mock.lastCall![0], 'alpha', 'new-tool')).toBe(true)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capabilities_disable_all' }))
+    expect(checkbox).toBeDisabled()
     await userEvent.click(checkbox)
-    expect(mcpToolAllowed(changed.mock.lastCall![0], 'alpha', 'search')).toBe(true)
+    expect(mcpToolAllowed(changed.mock.lastCall![0], 'alpha', 'search')).toBe(false)
     expect(mcpToolAllowed(changed.mock.lastCall![0], 'other', 'read')).toBe(false)
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_mcp' })).getByRole('radio', { name: 'capabilities.custom' }))
+    expect(checkbox).toBeChecked()
+    await userEvent.click(checkbox)
+    expect(mcpToolAllowed(changed.mock.lastCall![0], 'alpha', 'search')).toBe(false)
+    expect(mcpToolAllowed(changed.mock.lastCall![0], 'other', 'read')).toBe(true)
   })
   it.each([false, true])('uses one ordinary-skill checkbox and follows global availability (subagent %s)', async subagent => {
     const changed = vi.fn()
     const catalog = { ...skills, skills: [{ ...skills.skills[0], modelAvailable: false, userAvailable: true }] }
     function SkillHarness() {
-      const [value, setValue] = useState(defaultCapabilities)
+      const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false,
+        entries: [{ id: 'user:private', model: true, shortcut: true }] } })
       return <CapabilityEditor subagent={subagent} skills={catalog} value={value} onChange={next => { setValue(next); changed(next) }} />
     }
     render(<SkillHarness />)
@@ -366,12 +436,15 @@ describe('shared capability editor', () => {
     expect(resolveSkillSelection(changed.mock.lastCall![0].skills, enabledCatalog, false, subagent).entries[0].model).toBe(true)
     await userEvent.click(screen.getByRole('button', { name: 'settings.capabilities_disable_all' }))
     expect(checkbox).not.toBeChecked()
+    expect(checkbox).toBeDisabled()
     await userEvent.click(checkbox)
+    expect(checkbox).not.toBeChecked()
+    await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
     expect(checkbox).toBeChecked()
     await userEvent.click(screen.getByRole('button', { name: 'settings.capabilities_enable_all' }))
     expect(checkbox).toBeChecked()
   })
-  it.each(['default', 'custom', 'off'] as const)('keeps project directories and both skill uses editable from %s', async mode => {
+  it.each(['default', 'custom', 'off'] as const)('manages project directories in every mode and edits skill choices only in Custom, starting from %s', async mode => {
     const add = vi.fn(), remove = vi.fn(), openDirectory = vi.fn().mockResolvedValue(undefined), changed = vi.fn()
     vi.stubGlobal('gale', { files: { openDirectory } })
     const root = { ...skills.roots[0], id: 'project', kind: 'project' as const, name: 'Workspace', path: '/project-skills' }
@@ -388,16 +461,21 @@ describe('shared capability editor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'settings.capability_skills' }))
     expect(changed).not.toHaveBeenCalled()
     const checkbox = screen.getByRole('checkbox', { name: 'local' })
-    expect(checkbox).toBeEnabled()
     expect(checkbox).toHaveProperty('checked', mode === 'default')
-    if (mode === 'default') await userEvent.click(checkbox)
+    await userEvent.click(screen.getByRole('button', { name: 'project.open_skills_folder' }))
+    expect(openDirectory).toHaveBeenCalledExactlyOnceWith(root.path)
+    await userEvent.click(screen.getByRole('button', { name: 'project.remove_skill_directory' }))
+    expect(remove).toHaveBeenCalledExactlyOnceWith(root.path)
+    expect(changed).not.toHaveBeenCalled()
+    if (mode !== 'custom') {
+      expect(checkbox).toBeDisabled()
+      await userEvent.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_skills' })).getByRole('radio', { name: 'capabilities.custom' }))
+    }
+    expect(add).toHaveBeenCalledOnce()
+    expect(checkbox).toBeEnabled()
     await userEvent.click(checkbox)
     expect(resolveSkillSelection(changed.mock.lastCall![0].skills, catalog.skills).entries)
       .toContainEqual({ id: local.id, model: true, shortcut: true })
-    await userEvent.click(screen.getByRole('button', { name: 'project.open_skills_folder' }))
-    expect(openDirectory).toHaveBeenCalledWith(root.path)
-    await userEvent.click(screen.getByRole('button', { name: 'project.remove_skill_directory' }))
-    expect(remove).toHaveBeenCalledWith(root.path)
   })
   it.each([false, true])('keeps long-description skills selectable with a warning (subagent %s)', async subagent => {
     const changed = vi.fn()
@@ -412,7 +490,8 @@ describe('shared capability editor', () => {
     const broken = { ...skills.skills[0], loadError: { code: 'missing_frontmatter' as const } }
     const changed = vi.fn()
     function BrokenHarness() {
-      const [value, setValue] = useState(defaultCapabilities)
+      const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false,
+        entries: [{ id: broken.id, model: true, shortcut: true }] } })
       return <CapabilityEditor value={value} skills={{ ...skills, skills: [broken] }} onChange={next => { setValue(next); changed(next) }} />
     }
     render(<BrokenHarness />)
@@ -467,6 +546,6 @@ it.each(['settings.capability_mcp', 'settings.capability_subagents', 'settings.c
   expect(next.skills.mode).toBe('custom')
   expect(next.subagents.mode).toBe('custom')
   expect(next.profile).toBe(initial.profile)
-  await userEvent.click(section.getByRole('radio', { name: 'capabilities.off' }))
+  await userEvent.click(within(section.getByRole('radiogroup', { name: label })).getByRole('radio', { name: 'capabilities.off' }))
   expect(section.queryByRole('button', { name: 'capabilities.select_group_all' })).toBeNull()
 })

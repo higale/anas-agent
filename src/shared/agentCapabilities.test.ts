@@ -99,35 +99,36 @@ describe('compression configuration compatibility', () => {
   })
 })
 
-describe('package resource capability selections', () => {
+describe('owning package resources', () => {
   const skills = ['guide', 'extra'].map(name => ({ ...skill(`subagent:owner:skill:${name}`, true, false), name, source: 'subagent' as const, rootId: 'subagent:owner:skill' }))
   const tools = ['query', 'extra'].map(name => ({ ...toolPackageFixture({ ...customToolDefaults, id: `subagent:owner:tool:${name}`, name,
     description: name, inputSchema: { type: 'object' } }), source: 'subagent' as const, rootId: 'subagent:owner:tool' }))
 
-  it('defaults absent package choices on and round trips explicit true and false inside capabilities', () => {
+  it('always enables package resources and drops obsolete package choices when saving', () => {
     const original = parseCapabilities(serializeCapabilities(defaultCapabilities))
     expect(resolveSkillSelection(original.skills, skills, true, true).entries.every(entry => entry.model)).toBe(true)
     expect(resolveToolSelection(original.customTools, tools, true).entries).toEqual(tools.map(tool => tool.id))
     const value = { ...original, skills: { ...original.skills, package: { guide: false, extra: true } },
       customTools: { ...original.customTools, package: { query: false, extra: true } } }
-    expect(parseCapabilities(serializeCapabilities(value))).toEqual(value)
+    expect(parseCapabilities(serializeCapabilities(value))).toEqual(original)
     const frozen = parseRunConfiguration(serializeRunConfiguration({ capabilities: value, customTools: [], codingMode: false }))
-    expect(frozen.capabilities).toEqual(value)
+    expect(frozen.capabilities).toEqual(original)
   })
 
-  it.each(['all', 'custom', 'off'] as const)('honors package choices and the %s group mode before resolving runtime entries', mode => {
+  it.each(['all', 'custom', 'off'] as const)('keeps package resources enabled independently of the %s external group mode', mode => {
     const value = { ...defaultCapabilities, skills: { ...defaultCapabilities.skills, mode: mode === 'all' ? 'default' as const : mode, package: { guide: false } },
       customTools: { ...defaultCapabilities.customTools, mode, package: { query: false } } }
     const resolved = { ...value, skills: resolveSkillSelection(value.skills, skills, true, true), customTools: resolveToolSelection(value.customTools, tools, true) }
-    expect(resolved.skills.entries.filter(entry => entry.model).map(entry => entry.id)).toEqual(mode === 'off' ? [] : [skills[1].id])
-    expect(resolved.customTools.entries).toEqual(mode === 'off' ? [] : [tools[1].id])
+    expect(resolved.skills.mode).toBe('custom')
+    expect(resolved.skills.entries.filter(entry => entry.model).map(entry => entry.id)).toEqual(skills.map(skill => skill.id))
+    expect(resolved.customTools.entries).toEqual(tools.map(tool => tool.id))
     expect(resolved.skills).not.toHaveProperty('package')
     expect(resolved.customTools).not.toHaveProperty('package')
   })
 
-  it.each([null, [], false, { guide: 0 }, { guide: 'false' }])('rejects malformed package switches instead of silently enabling resources: %j', invalid => {
-    expect(() => validateCapabilities({ ...defaultCapabilities, skills: { ...defaultCapabilities.skills, package: invalid } })).toThrow(/package resource/i)
-    expect(() => validateCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools, package: invalid } })).toThrow(/package resource/i)
+  it.each([null, [], false, { guide: 0 }, { guide: 'false' }])('does not read removed package switches: %j', invalid => {
+    expect(validateCapabilities({ ...defaultCapabilities, skills: { ...defaultCapabilities.skills, package: invalid } })).toEqual(defaultCapabilities)
+    expect(validateCapabilities({ ...defaultCapabilities, customTools: { ...defaultCapabilities.customTools, package: invalid } })).toEqual(defaultCapabilities)
   })
 })
 

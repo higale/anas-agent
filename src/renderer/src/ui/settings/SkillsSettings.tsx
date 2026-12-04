@@ -13,6 +13,7 @@ import { PackageActions } from './PackageActions'
 import { PackageFileEditDialog } from './PackageFileEditDialog'
 import type { PackageFilePreview, PackageFileUpdate } from '@shared/packageFiles'
 import { errorDetail } from '@shared/recovery'
+import { useScrollReset } from '../useScrollReset'
 
 interface Props {
   actionsTarget: HTMLElement | null
@@ -62,6 +63,7 @@ export function SkillsSettings({
   const [children, setChildren] = useState<Record<string, SkillFileNode[]>>({})
   const pendingRootUpdates = useRef(new Map<string, SkillRootUpdate>())
   const [selection, setSelection] = useState<Selection>()
+  const detailRef = useScrollReset(JSON.stringify(selection))
   const [preview, setPreview] = useState<SkillFilePreview>()
   const [working, setBusy] = useState(false)
   const [savingDirectory, setSavingDirectory] = useState(false)
@@ -327,7 +329,7 @@ export function SkillsSettings({
         </div>
       </div>
 
-      <div className="ui-editor settings-skill-viewer" inert={working}>
+      <div className="ui-editor settings-skill-viewer" inert={working} ref={detailRef}>
         {selection?.kind === 'all' && (
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
             <div><strong>{t('settings.skill_group_all')}</strong><small>{t('settings.skill_total', { count: allSkills.length })}</small></div>

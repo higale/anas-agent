@@ -1,4 +1,5 @@
 import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { removeResourceSources } from '@shared/resourceSelection'
 import { acceptDirectoryDiscovery, mergeResourceDirectories, updateResourceDirectory, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ListTree } from 'lucide-react'
@@ -22,6 +23,7 @@ import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
 import { unwrapProjectResult } from '@shared/projectOperation'
 import type { ToolSnapshot } from '@shared/toolPackages'
 import { useResourceCatalog } from '../useResourceCatalog'
+import { useScrollReset } from '../useScrollReset'
 
 type Selection = { kind: 'all' } | { kind: 'expert' | 'root'; id: string } | { kind: 'file'; id: string; file: PackageFileNode }
 
@@ -58,6 +60,8 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   const selected = selection.kind === 'expert' ? state.selected : undefined
   const rootId = selection.kind === 'root' ? selection.id : undefined
   const fileSelection = selection.kind === 'file' ? selection : undefined
+  const detailRef = useScrollReset(JSON.stringify([selection.kind,
+    selection.kind === 'expert' ? selected?.key : 'id' in selection ? selection.id : undefined, fileSelection?.file.relativePath]))
   const currentRoot = roots.find(root => root.id === rootId)
   const selectedRoot = roots.find(root => selected && root.expertIds.includes(selected.id))
   const actionSource = currentRoot ?? roots.find(root => (selection.kind === 'expert' ? selected && root.expertIds.includes(selected.id) : selection.kind === 'file' && root.expertIds.includes(selection.id)))
@@ -236,16 +240,14 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     if (!current) return
     const roots = selectedSkills?.roots.filter(root => root.kind === 'expert' && root.path === path) ?? []
     update(current.id, { skillDirectories: (current.skillDirectories ?? []).filter(directory => directory.path !== path),
-      capabilities: { ...current.capabilities, skills: { ...current.capabilities.skills,
-        entries: current.capabilities.skills.entries.filter(entry => !roots.some(root => entry.id.startsWith(`${root.id}:`))) } } })
+      capabilities: { ...current.capabilities, skills: removeResourceSources(current.capabilities.skills, roots.map(root => root.id)) } })
   }
   function removeToolDirectory(path: string) {
     const current = entriesRef.current.find(item => item.id === selected?.id)
     if (!current) return
     const roots = selectedTools?.roots.filter(root => root.source === 'expert' && root.path === path) ?? []
     update(current.id, { toolDirectories: (current.toolDirectories ?? []).filter(directory => directory.path !== path),
-      capabilities: { ...current.capabilities, customTools: { ...current.capabilities.customTools,
-        entries: current.capabilities.customTools.entries.filter(id => !roots.some(root => id.startsWith(`${root.id}:`))) } } })
+      capabilities: { ...current.capabilities, customTools: removeResourceSources(current.capabilities.customTools, roots.map(root => root.id)) } })
   }
   async function refresh(discard = false) {
     if (busyRef.current) return
@@ -314,7 +316,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
         </PackageTreeRoot>)}
       </div>
     </div>
-    <div className="ui-editor settings-skill-viewer" inert={working}>
+    <div className="ui-editor settings-skill-viewer" inert={working} ref={detailRef}>
       {fileSelection ? <PackageFileViewer onOpen={async path => { await window.gale.files.showItemInFolder(path) }} preview={preview} file={fileSelection.file} t={t} onSave={async update => {
         const request = fileRequest.current, target = fileSelection
         await edits.waitForIdle()
@@ -358,6 +360,8 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
           <span>{t('expert.tools_load_failed')}</span><button type="button" className="ui-button" onClick={toolCatalog.retry}>{t('common.retry')}</button>
         </div>}
         <CapabilityEditor key={selected.id} pending={catalogPending} packageDirectory={selected.directory} packageRevision={`${skillCatalogRevision}:${toolCatalogRevision}`} expertId={selected.directory ? selected.id : undefined} value={selected.capabilities} onChange={capabilities => update(selected.id, { capabilities })}
+          packageSkillSourceId={selected.key && selected.packageSkillSource ? `expert:${selected.key}:skill:${selected.packageSkillSource.id}` : undefined}
+          packageToolSourceId={selected.key && selected.packageToolSource ? `expert:${selected.key}:tool:${selected.packageToolSource.id}` : undefined}
           expertSkills={{ disabled: choosingDirectories, onAddDirectories: () => void chooseDirectories('skill'), onUpdateDirectory: (path, value) => editDirectory('skill', path, value), onRemoveDirectory: removeSkillDirectory }}
           expertTools={{ disabled: choosingDirectories, onAddDirectories: () => void chooseDirectories('tool'), onUpdateDirectory: (path, value) => editDirectory('tool', path, value), onRemoveDirectory: removeToolDirectory }}
           skills={selectedSkills} customTools={selectedTools?.tools} customToolRoots={selectedTools?.roots} mcpServers={config.mcpServers} mcpStatus={mcpStatus} runtimeToolStatus={runtimeToolStatus} subagents={config.subagents} />

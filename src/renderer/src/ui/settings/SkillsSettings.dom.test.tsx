@@ -89,6 +89,20 @@ async function openGroup(button: HTMLElement): Promise<void> {
   if (toggle) await userEvent.click(toggle)
 }
 
+it('resets detail scrolling between skills but keeps it when reselecting the same skill', async () => {
+  renderSkills({ ...snapshot, skills: [...snapshot.skills, { ...snapshot.skills[0], id: 'system:review', name: 'review', relativePath: 'review' }] })
+  const tree = within(document.querySelector('.ui-list-pane')!)
+  await openGroup(tree.getByRole('button', { name: /^settings.skill_group_system/ }))
+  await userEvent.click(tree.getByRole('button', { name: 'config', pressed: false }))
+  const editor = document.querySelector<HTMLElement>('.ui-editor')!
+  fireEvent.scroll(editor, { target: { scrollTop: 300 } })
+  await userEvent.click(tree.getByRole('button', { name: 'review', pressed: false }))
+  expect(editor.scrollTop).toBe(0)
+  fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+  await userEvent.click(tree.getByRole('button', { name: 'review', pressed: true }))
+  expect(editor.scrollTop).toBe(180)
+})
+
 describe('Skills settings tree', () => {
   it.each([false, true])('clears the previous file edit target while another file loads (failed: %s)', async failed => {
     const skill = { ...snapshot.skills[0], id: 'user:guide', rootId: 'user', name: 'guide', source: 'user' as const }

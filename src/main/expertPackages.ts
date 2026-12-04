@@ -16,7 +16,7 @@ import { assertToolDirectoryTreeIdle } from './toolsStore'
 import { assertUserResourceDirectory } from './bundledDirectories'
 import { samePath } from './pathContainment'
 import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
-import { registerNativePackage, discoverNativePackageSources, saveNativePackageSources, bindPackageDefaults } from './nativeResourceRegistration'
+import { registerNativePackage, discoverNativePackageSources, saveNativePackageSources } from './nativeResourceRegistration'
 import { parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { mergeResourceRegistrations } from './resourceSourceDiscovery'
 
@@ -447,9 +447,7 @@ async function readCatalogExclusive(root: string, recovery?: { stage: string; pa
           if (ids.has(id.toLowerCase())) { duplicateIds.add(id.toLowerCase()); throw new Error(`Duplicate Expert ID: ${id}`) }
           const registration = registerNativePackage(settings.packages, source.id, entry.name)
           const sources = await discoverNativePackageSources(registration, expert.directory!)
-          const capabilities = registration.settings?.capabilities === undefined ? { ...expert.capabilities,
-            skills: { ...expert.capabilities.skills, package: bindPackageDefaults(expert.capabilities.skills.package, sources.packageSkillSource) },
-            customTools: { ...expert.capabilities.customTools, package: bindPackageDefaults(expert.capabilities.customTools.package, sources.packageToolSource) } }
+          const capabilities = registration.settings?.capabilities === undefined ? expert.capabilities
             : parseCapabilities(registration.settings.capabilities)
           const configured = { ...expert, ...sources, key: registration.key, capabilities, enabled: !settings.disabled.includes(registration.key) }
           validateExpert([...result, configured])

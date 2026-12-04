@@ -6,7 +6,7 @@ Anas 的配置引用使用宿主管理的 `key`。key 是 12 位随机十六进�
 
 - Skill 保持标准 `SKILL.md`；工具保持 `TOOL.json`；专家和子 Agent 保持可分发的包清单及提示词。资源文件不保存 Anas 登记 key。
 - `config/skills.json`、`config/tools.json` 使用 v1 的 `sources → entries` 登记树。来源包含 key、显示名和路径，条目包含同层唯一 key 与相对路径。用途、启停和排序引用登记后的资源。
-- `config/experts.json` v0、`config/subagents.json` v1 的 `packages` 保存包 key、来源与相对位置，以及包内／外部 `skill_sources`、`tool_sources` 和宿主设置。模型选择、专家选择及具体能力引用属于宿主设置；包清单只保留可分发定义和包内相对路径默认选择。
+- `config/experts.json` v0、`config/subagents.json` v1 的 `packages` 保存包 key、来源与相对位置，以及包内／外部 `skill_sources`、`tool_sources` 和宿主设置。模型选择、专家选择及具体能力引用属于宿主设置；包清单只保留可分发定义。包内资源独立展示，默认“全部”，切到“定制”后可逐项选择，不受外部分组关闭影响。
 - 项目 `project.json` v0 的 `skill_sources`、`tool_sources` 保存该项目独立的来源树。
 - MCP key 保存在 `config/mcp_servers.json` 的服务对象。公开服务 ID 继续参与实际工具调用名；`disabled_tools` 保存服务内工具名称，修改服务 ID 不丢失停用选择。
 - 插件 key 和贡献登记保存在宿主安装状态 `db/plugins/<公开ID>/anas-installation.json`，不进入 `PLUGIN.json`。声明方的 ID 用于解析贡献和生成调用名称，配置选择使用登记 key。
@@ -20,9 +20,11 @@ Anas 的配置引用使用宿主管理的 `key`。key 是 12 位随机十六进�
 | 专家／子 Agent 资源 | `expert或subagent:包key:skill或tool:来源key:条目key` |
 | 插件贡献 | `plugin:包key:skill或tool或prompt:贡献key` |
 
-这是固定层级的登记树，不是磁盘文件树。脚本、参考资料和普通包内文件不逐个登记；能力选择仍保存组合引用，不复制整棵树。内置包同样从程序包读取定义，由本机登记分配 key；包内默认选择按相对路径绑定，内置执行工具仍使用应用定义的调用名称。内置文件不嵌入任何本机 key。
+这是固定层级的登记树，不是磁盘文件树。脚本、参考资料和普通包内文件不逐个登记；能力选择仍保存组合引用，不复制整棵树。内置包同样从程序包读取定义，由本机登记分配 key；包内资源按登记发现并默认生效，内置执行工具仍使用应用定义的调用名称。内置文件不嵌入任何本机 key。
 
 ## 发现、复制和改名
+
+技能和工具能力选择的可选 `source_modes` 按完整来源引用保存 `all`／`custom`／`off`，TypeScript 使用 `sourceModes`。缺失映射视为空；普通来源默认定制，所属包的包内来源默认全部。普通来源只在总组定制时生效；包内来源独立生效。全部包含扫描后新增的条目，关闭停用该来源，切换模式不清空逐项选择。导出包定义不携带来源 key 或本机选择，导入后包内来源使用默认值。任务冻结只保存解析后的条目，不保留动态来源规则；不升级配置或数据库版本，不保留开发阶段的布尔来源开关或迁移代码。
 
 首次扫描发现新资源时分配 key。启动、设置刷新和运行前目录发现都会经过登记入口；登记持久化成功后才向正式目录发布新引用。直接复制 Skill 或工具进已添加目录后，下一次扫描即可发现，无需修改资源文件。
 

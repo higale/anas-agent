@@ -38,20 +38,21 @@ function withRecoveredLocation(content: string, directory: string, renamed: stri
 }
 const definition = (id: string): Expert => ({ id, name: id, description: 'Private resources', enabled: true, capabilities: structuredClone(defaultCapabilities) })
 
-it('keeps host keys and child selections when the public Expert ID changes', async () => {
+it('keeps host and child registration keys when the public Expert ID changes', async () => {
   let expert = await packages.saveExpertPackage(definition('registered'), null, userSource())
   await addResources(expert.directory!)
   expert = await packages.findExpertPackage(expert.id)
   const key = expert.key, source = expert.packageToolSource!
   const child = source.entries![0]
   expert = await packages.saveExpertPackage({ ...expert, enabled: false, capabilities: { ...expert.capabilities,
-    customTools: { ...expert.capabilities.customTools, package: { [child.key]: false } } } }, expert)
+    customTools: { ...expert.capabilities.customTools, sourceModes: { [`expert:${key}:tool:${source.id}`]: 'off' } } } }, expert)
   const renamed = await packages.saveExpertPackage({ ...expert, id: 'new-call-id' }, expert)
   expect(renamed.key).toBe(key)
   expect(renamed.enabled).toBe(false)
   expect(renamed.packageToolSource?.id).toBe(source.id)
   expect(renamed.packageToolSource?.entries).toEqual(source.entries)
-  expect(renamed.capabilities.customTools.package?.[child.key]).toBe(false)
+  expect(renamed.capabilities.customTools.sourceModes).toEqual({ [`expert:${key}:tool:${source.id}`]: 'off' })
+  expect(renamed.capabilities.customTools).not.toHaveProperty('package')
   const content = await readFile(join(renamed.directory!, 'EXPERT.json'), 'utf8')
   expect(JSON.parse(content)).toMatchObject({ id: 'new-call-id' })
   expect(content).not.toContain(key)
@@ -1510,7 +1511,7 @@ it('stores definitions and resources separately from host switches and order', a
   const expert = await packages.findExpertPackage('reader')
   await addResources(expert.directory!)
   await packages.saveExpertPackage({ ...expert, name: 'research', enabled: false,
-    skillDirectories: [directoryReference(join(root, 'extra-skills'))], toolDirectories: [], capabilities: { ...expert.capabilities, customTools: { ...expert.capabilities.customTools, package: { query_local: false } } } }, expert, userSource())
+    skillDirectories: [directoryReference(join(root, 'extra-skills'))], toolDirectories: [], capabilities: { ...expert.capabilities, customTools: { ...expert.capabilities.customTools } } }, expert, userSource())
   await packages.moveExpertPackage('writer', -1)
   expect((await packages.readExpertPackages(root)).map(item => item.id)).toEqual(['writer', 'reader'])
   expert.directory = (await packages.findExpertPackage('reader')).directory
@@ -1527,27 +1528,26 @@ it('stores definitions and resources separately from host switches and order', a
   expect(await readdir(join(root, 'experts'))).not.toContain('.transaction')
 })
 
-it('binds portable package defaults to host keys and freezes the registered sources across a public ID rename', async () => {
+it('enables package resources and freezes the registered sources across a public ID rename', async () => {
   const directory = join(root, 'experts/reader')
   await writeExpertFixture(directory, { ...definition('reader'), capabilities: { ...defaultCapabilities,
-    skills: { ...defaultCapabilities.skills, package: { 'local-guide': false } },
-    customTools: { ...defaultCapabilities.customTools, package: { query: false } } } })
+    skills: { ...defaultCapabilities.skills },
+    customTools: { ...defaultCapabilities.customTools } } })
   await addResources(directory)
   let expert = await packages.findExpertPackage('reader')
   const source = () => ({ id: expert.key!, directories: [], packageSource: expert.packageSkillSource! })
   const before = await skills.listSkillSnapshot({ expertSources: [source()] })
   const owned = before.skills.filter(item => item.source === 'expert')
   expect(owned).toHaveLength(1)
-  const skillKey = owned[0].id.split(':').at(-1)!
-  expect(expert.capabilities.skills.package).toEqual({ [skillKey]: false })
+  expect(expert.capabilities.skills).not.toHaveProperty('package')
   expect((await skills.listSkillSnapshot()).skills.some(item => item.source === 'expert')).toBe(false)
-  expect(resolveSkillSelection(expert.capabilities.skills, owned, false, false, undefined, true).entries[0].model).toBe(false)
+  expect(resolveSkillSelection({ ...expert.capabilities.skills, mode: 'off' }, owned, false, false, undefined, true).entries[0].model).toBe(true)
   expert = await packages.saveExpertPackage({ ...expert, id: 'renamed' }, expert)
   expect((await skills.listSkillSnapshot({ expertSources: [source()] })).skills.filter(item => item.source === 'expert').map(item => item.id)).toEqual(owned.map(item => item.id))
   const ownTools = (await tools.listToolSnapshot({ expertSources: [await toolSource(expert.id)] })).tools.filter(tool => tool.source === 'expert')
   expect(ownTools).toHaveLength(1)
-  expect(expert.capabilities.customTools.package).toEqual({ [ownTools[0].id.split(':').at(-1)!]: false })
-  expect(resolveToolSelection(expert.capabilities.customTools, ownTools, false, true, true).entries).toEqual([])
+  expect(expert.capabilities.customTools).not.toHaveProperty('package')
+  expect(resolveToolSelection({ ...expert.capabilities.customTools, mode: 'off' }, ownTools, false, true, true).entries).toEqual([ownTools[0].id])
   expect((await tools.listToolSnapshot()).tools.some(item => item.source === 'expert')).toBe(false)
   await expect(tools.withToolPackageDirectory(ownTools[0].definition!, path => Promise.resolve(path))).resolves.toBe(join(expert.directory!, 'tools/query'))
   const frozen = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false, expertSkillSources: [source()] }

@@ -41,8 +41,7 @@ import { getProject, registerProjectResources } from './projectStore'
 import { discoverResourceDirectories } from './resourceSourceDiscovery'
 import { registeredExpertSources } from './expertPackages'
 import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
-import { parseCapabilities, resolveSkillSelection, defaultCapabilities, resolvePluginCapabilities, type SkillSelection } from '@shared/agentCapabilities'
-import { packageResourceEnabled } from '@shared/packageResourceSelection'
+import { resolveSkillSelection, defaultCapabilities, resolvePluginCapabilities, type SkillSelection } from '@shared/agentCapabilities'
 import type { ExpertSkillSource } from '@shared/expert'
 import type { SkillCatalogInput } from '@shared/types'
 import { parseGlobalResourceSources, serializeGlobalResourceSources, type GlobalResourceSource } from '@shared/resourceTree'
@@ -517,9 +516,8 @@ export async function listSubagentSkills(ids: readonly string[]): Promise<SkillS
     const root: SkillRootSummary = { ...source, id: `${subagentSkillRootId(id)}:${source.id}`, kind: 'subagent', name: agent.name!,
       removable: false, available: true, packageOwned: true }
     const scan = await scanRoot(root, { version: 1, external_directories: [], availability: {}, sources: [] })
-    const selection = parseCapabilities(agent.capabilities).skills.package
     for (const skill of scan.skills) {
-      skill.summary.modelAvailable = packageResourceEnabled(selection, skill.summary)
+      skill.summary.modelAvailable = true
       skill.summary.userAvailable = false
     }
     scans.push(scan)

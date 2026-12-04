@@ -37,6 +37,7 @@ import { compressionPromptError, COMPRESSION_PROMPT_MAX_LENGTH, summaryPromptFor
 import { getLanguageOptions, resolveLanguagePreference } from '../../i18n'
 import type { ToolSnapshot } from '@shared/toolPackages'
 import { useResourceCatalog } from '../useResourceCatalog'
+import { removeResourceSources } from '@shared/resourceSelection'
 
 interface ProjectDialogProps {
   open: boolean
@@ -494,13 +495,21 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
                     disabled: choosingTools,
                     onAddDirectories: () => void chooseDirectories('tool'),
                     onUpdateDirectory: (path, update) => editDirectory('tool', path, update),
-                    onRemoveDirectory: path => setToolDirectories(current => current.filter(directory => directory.path !== path))
+                    onRemoveDirectory: path => {
+                      const ids = toolDirectories.filter(directory => directory.path === path).map(directory => `project:${directory.id}`)
+                      setToolDirectories(current => current.filter(directory => directory.path !== path))
+                      setCapabilities(current => ({ ...current, customTools: removeResourceSources(current.customTools, ids) }))
+                    }
                   }}
                   projectSkills={{
                     disabled: choosingSkills,
                     onAddDirectories: () => void chooseDirectories('skill'),
                     onUpdateDirectory: (path, update) => editDirectory('skill', path, update),
-                    onRemoveDirectory: path => setSkillDirectories(current => current.filter(directory => directory.path !== path))
+                    onRemoveDirectory: path => {
+                      const ids = skillDirectories.filter(directory => directory.path === path).map(directory => `project:${directory.id}`)
+                      setSkillDirectories(current => current.filter(directory => directory.path !== path))
+                      setCapabilities(current => ({ ...current, skills: removeResourceSources(current.skills, ids) }))
+                    }
                   }}
                   onSetAll={(capabilities, checked) => { setCapabilities(capabilities); setExpert(current => ({ ...current, mode: checked ? 'all' : 'off' })) }} />
               </section>

@@ -14,15 +14,13 @@ import { builtinToolCatalog } from './toolRegistry'
 import { parseCustomTools, serializeCustomTool, validateCustomTools, type CustomToolDefinition } from './customTools'
 import { validateToolSelection, type ToolSelection, type ResolvedToolSelection } from './toolPackages'
 import type { AgentFeatures, SkillSummary, SkillSnapshot } from './types'
-import { packageResourceEnabled, validatePackageResourceSelection, type PackageResourceSelection } from './packageResourceSelection'
+import { resourceSourceMode, validateSourceModes, type ResourceSourceSelection } from './resourceSelection'
 
-export interface SkillSelection {
+export interface SkillSelection extends ResourceSourceSelection {
   mode: 'default' | 'custom' | 'off'
   /** Include the current project's skills in custom subagent selections. */
   project: boolean
   entries: Array<{ id: string; shortcut: boolean; model: boolean }>
-  /** Owning Agent package resources default on; omitted map means no overrides. */
-  package?: PackageResourceSelection
 }
 
 export interface McpServerToolSelection {
@@ -143,7 +141,6 @@ export function validateCapabilities(value: unknown): AgentCapabilities {
     return { id: entry.id, shortcut: boolean(entry.shortcut), model: boolean(entry.model) }
   })
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length) throw new Error('Duplicate skill ID.')
-  const packageSkills = validatePackageResourceSelection(skills.package)
   return {
     profile: boolean(raw.profile), environment: boolean(raw.environment), workspace: boolean(raw.workspace), memory: boolean(raw.memory),
     applicationEnvironment: boolean(raw.applicationEnvironment),
@@ -159,19 +156,28 @@ export function validateCapabilities(value: unknown): AgentCapabilities {
     pluginPrompts: validatePluginPromptSelection(raw.pluginPrompts),
     customTools: validateToolSelection(raw.customTools),
     mcp: { ...(mcpMode === undefined ? {} : { mode: mcpMode }), defaultMode: mcp.defaultMode, servers },
-    skills: { mode: skills.mode, project: boolean(skills.project), entries, ...(Object.keys(packageSkills).length ? { package: packageSkills } : {}) }
+    skills: { mode: skills.mode, project: boolean(skills.project), entries,
+      ...(skills.sourceModes === undefined ? {} : { sourceModes: validateSourceModes(skills.sourceModes) }) }
   }
 }
 
 export function parseCapabilities(value: unknown): AgentCapabilities {
   const raw = object(value)
   const mcp = object(raw.mcp)
-  return validateCapabilities({ ...raw, pluginGroupMode: raw.plugin_group_mode, pluginMode: raw.plugin_mode, pluginTools: raw.plugin_tools, pluginPrompts: raw.plugin_prompts, customTools: raw.custom_tools, mcp: { ...mcp, defaultMode: mcp.default_mode }, applicationEnvironment: raw.application_environment, backgroundTools: raw.background_tools, toolMode: raw.tool_mode })
+  const skills = object(raw.skills), tools = object(raw.custom_tools)
+  return validateCapabilities({ ...raw, skills: { ...skills, sourceModes: skills.source_modes },
+    pluginGroupMode: raw.plugin_group_mode, pluginMode: raw.plugin_mode, pluginTools: raw.plugin_tools, pluginPrompts: raw.plugin_prompts,
+    customTools: { ...tools, sourceModes: tools.source_modes }, mcp: { ...mcp, defaultMode: mcp.default_mode }, applicationEnvironment: raw.application_environment, backgroundTools: raw.background_tools, toolMode: raw.tool_mode })
 }
 
 export function serializeCapabilities(value: AgentCapabilities) {
-  const { applicationEnvironment, backgroundTools, toolMode, customTools, pluginGroupMode, pluginMode, pluginTools, pluginPrompts, mcp, ...rest } = validateCapabilities(value)
-  return { ...rest, ...(pluginGroupMode === undefined ? {} : { plugin_group_mode: pluginGroupMode }), plugin_mode: pluginMode, plugin_tools: pluginTools, plugin_prompts: pluginPrompts, custom_tools: customTools, mcp: { ...(mcp.mode === undefined ? {} : { mode: mcp.mode }), default_mode: mcp.defaultMode, servers: mcp.servers }, application_environment: applicationEnvironment, background_tools: backgroundTools, tool_mode: toolMode }
+  const { applicationEnvironment, backgroundTools, toolMode, customTools, skills, pluginGroupMode, pluginMode, pluginTools, pluginPrompts, mcp, ...rest } = validateCapabilities(value)
+  const { sourceModes: skillSources, ...skillSelection } = skills
+  const { sourceModes: toolSources, ...toolSelection } = customTools
+  return { ...rest, skills: { ...skillSelection, ...(skillSources === undefined ? {} : { source_modes: skillSources }) },
+    ...(pluginGroupMode === undefined ? {} : { plugin_group_mode: pluginGroupMode }), plugin_mode: pluginMode, plugin_tools: pluginTools, plugin_prompts: pluginPrompts,
+    custom_tools: { ...toolSelection, ...(toolSources === undefined ? {} : { source_modes: toolSources }) },
+    mcp: { ...(mcp.mode === undefined ? {} : { mode: mcp.mode }), default_mode: mcp.defaultMode, servers: mcp.servers }, application_environment: applicationEnvironment, background_tools: backgroundTools, tool_mode: toolMode }
 }
 
 /** Shared initial capabilities; saved custom selections are never replaced by these defaults. */
@@ -217,7 +223,7 @@ export function normalizeCapabilityChoices(value: AgentCapabilities): AgentCapab
     pluginTools: [], pluginPrompts: [],
     skills: { ...value.skills, entries: value.skills.entries.filter(entry => !isPluginSkillId(entry.id))
       .map(entry => ({ id: entry.id, model: entry.model || entry.shortcut,
-        shortcut: !/^expert:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:skill:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:/.test(entry.id) && (entry.model || entry.shortcut) })) }
+        shortcut: !/^(expert|subagent):[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:skill:[A-Za-z0-9_][A-Za-z0-9_-]{0,63}:/.test(entry.id) && (entry.model || entry.shortcut) })) }
   }
 }
 
@@ -236,8 +242,10 @@ export function setPluginEnabled(value: AgentCapabilities, id: string, enabled: 
       mode: pluginSelectionMode(next, plugin.id) })), { id, mode: enabled ? 'all' : 'off' }] }
 }
 
-export function skillSelected(selection: SkillSelection, id: string): boolean {
-  return selection.mode === 'default' || (selection.mode === 'custom' && selection.entries.some(entry => entry.id === id && (entry.model || entry.shortcut)))
+export function skillSelected(selection: SkillSelection, id: string, resource?: Pick<SkillSummary, 'rootId' | 'packageOwned'>): boolean {
+  const sourceMode = resourceSourceMode(selection, resource?.rootId ?? id.slice(0, id.lastIndexOf(':')), resource?.packageOwned)
+  return selection.mode === 'default' || (selection.mode === 'custom' && (sourceMode === 'all'
+    || sourceMode === 'custom' && selection.entries.some(entry => entry.id === id && (entry.model || entry.shortcut))))
 }
 
 export function editableSkillSelection(selection: SkillSelection, skills: readonly SkillSummary[]): SkillSelection {
@@ -249,6 +257,8 @@ export function editableSkillSelection(selection: SkillSelection, skills: readon
 }
 
 export function setSkillEnabled(selection: SkillSelection, skills: readonly SkillSummary[], id: string, enabled: boolean): SkillSelection {
+  const skill = skills.find(skill => skill.id === id)
+  if (selection.mode === 'custom' && skill && resourceSourceMode(selection, skill.rootId, skill.packageOwned) !== 'custom') return selection
   const next = editableSkillSelection(selection, skills)
   const shortcut = enabled && skills.find(skill => skill.id === id)?.source !== 'expert'
   return { ...next, entries: [...next.entries.filter(entry => entry.id !== id), { id, model: enabled, shortcut }] }
@@ -438,18 +448,18 @@ export function capabilityFeatures(value: AgentCapabilities): AgentFeatures {
 
 export function resolveSkillSelection(selection: SkillSelection, skills: readonly SkillSummary[], uniqueModels = false, subagent = false, pluginTools?: readonly string[], expertPackage = false): ResolvedSkillSelection {
   const modelNames = new Set<string>()
-  return {
-    mode: skillSelectionEnabled(selection) ? 'custom' : 'off',
-    project: false,
-    entries: skills.filter((skill) => !skill.loadError).map((skill) => {
+  const entries = skills.filter((skill) => !skill.loadError).map((skill) => {
       const plugin = skill.source === 'plugin'
-      const enabled = plugin || selection.mode !== 'off'
-      const chosen = plugin ? selection.entries.find(entry => entry.id === skill.id) : (subagent && skill.source === 'subagent' || expertPackage && skill.source === 'expert' && skill.packageOwned)
-        ? { shortcut: false, model: packageResourceEnabled(selection.package, skill) } : selection.mode === 'default'
+      const owned = subagent && skill.source === 'subagent' || expertPackage && skill.source === 'expert' && skill.packageOwned
+      const sourceMode = resourceSourceMode(selection, skill.rootId, Boolean(owned))
+      const enabled = owned || plugin || selection.mode !== 'off'
+      const chosen = plugin ? selection.entries.find(entry => entry.id === skill.id)
+        : owned ? (sourceMode === 'all' ? { shortcut: false, model: true } : sourceMode === 'custom' ? selection.entries.find(entry => entry.id === skill.id) : undefined)
+        : selection.mode === 'default' || selection.mode === 'custom' && sourceMode === 'all'
         ? { shortcut: skill.source === 'project' || skill.userAvailable, model: skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable }
         : subagent && skill.source === 'project'
           ? { shortcut: false, model: selection.project }
-          : selection.entries.find((entry) => entry.id === skill.id)
+          : sourceMode === 'custom' ? selection.entries.find((entry) => entry.id === skill.id) : undefined
       const name = skill.name.toLowerCase()
       const available = !pluginTools || !skill.requiredTools?.some(id => !pluginTools.includes(id))
       const modelAllowed = skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable
@@ -458,7 +468,7 @@ export function resolveSkillSelection(selection: SkillSelection, skills: readonl
       if (model) modelNames.add(name)
       return { id: skill.id, shortcut: !subagent && available && enabled && shortcutAllowed && Boolean(chosen?.shortcut), model }
     })
-  }
+  return { mode: skillSelectionEnabled(selection) || entries.some(entry => entry.model) ? 'custom' : 'off', project: false, entries }
 }
 
 export function projectSkillSnapshot(snapshot: SkillSnapshot | undefined, selection: SkillSelection, pluginTools?: readonly string[]): SkillSnapshot | undefined {

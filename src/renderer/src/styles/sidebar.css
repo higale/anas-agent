@@ -16,12 +16,6 @@
   z-index: 1000;
 }
 
-.thread-list,
-.composer,
-.settings-workspace {
-  -webkit-app-region: no-drag;
-}
-
 .sidebar {
   --ui-sidebar-gap: 0;
 
@@ -37,12 +31,16 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  -webkit-app-region: no-drag;
 }
 
-.sidebar button,
-.sidebar input,
-.sidebar nav {
+.sidebar-footer {
   -webkit-app-region: no-drag;
+}
+
+/* Keep native exclusions on stationary containers, not scrolling descendants. */
+.sidebar-footer > * {
+  -webkit-app-region: initial;
 }
 
 .sidebar-profile-header {
@@ -194,7 +192,7 @@
   font-weight: 600;
 }
 
-.usage-meter { max-height: 50vh; overflow: auto; -webkit-app-region: no-drag; }
+.usage-meter { max-height: 50vh; overflow: auto; }
 .usage-meter-header > [tabindex] { flex: 1; }
 .usage-meter-refresh { flex: none; }
 .usage-meter-refresh > svg { grid-area: 1 / 1; }

@@ -1,20 +1,20 @@
 import { useId, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
 import { UI_ICON_SIZE_SMALL } from './uiConstants'
 import { CapabilityGroupActions } from './CapabilityGroupActions'
-import { SegmentedControl } from './SegmentedControl'
+import { CapabilityModeControl } from './CapabilityModeControl'
 
 export type CapabilityMode = 'all' | 'custom' | 'off'
 
-export function CapabilitySection({ label, selected, total, countSuffix, actions, mode, disabled, onChange, onSelectionChange, allSelected = selected === total, selectionDisabled, children }: {
+export function CapabilitySection({ label, selected, total, countSuffix, actions, mode, disabled, onChange, onSelectionChange, allSelected = selected === total, selectionDisabled, lockContent = true, children }: {
   label: string; selected: number; total: number; countSuffix?: ReactNode
   mode: CapabilityMode; disabled?: boolean; onChange(mode: CapabilityMode): void
   actions?: ReactNode; children: ReactNode
   onSelectionChange?(checked: boolean): void
   allSelected?: boolean; selectionDisabled?: boolean
+  /** Mixed directory management views apply mode locking to their selection controls. */
+  lockContent?: boolean
 }) {
-  const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const contentId = useId()
   return <section className="ui-form-section ui-capability-section" aria-label={label}>
@@ -27,12 +27,10 @@ export function CapabilitySection({ label, selected, total, countSuffix, actions
         </button>
         {mode === 'custom' && onSelectionChange && <CapabilityGroupActions allSelected={allSelected}
           disabled={disabled || (selectionDisabled ?? total === 0)} onChange={onSelectionChange} />}
-        {actions}
+        {actions && <div className="ui-row">{actions}</div>}
       </div>
-      <SegmentedControl ariaLabel={label} value={mode} disabled={disabled}
-        options={(['all', 'custom', 'off'] as const).map(value => ({ value, label: t(`capabilities.${value}`) }))}
-        onChange={onChange} />
+      <CapabilityModeControl ariaLabel={label} value={mode} disabled={disabled} onChange={onChange} />
     </div>
-    <div id={contentId} hidden={!expanded}>{children}</div>
+    <fieldset className="ui-fieldset" id={contentId} hidden={!expanded} disabled={disabled || lockContent && mode !== 'custom'}>{children}</fieldset>
   </section>
 }

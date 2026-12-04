@@ -9,6 +9,7 @@ import type { PackageFilePreview } from '@shared/packageFiles'
 import { SubagentSettings } from './SubagentSettings'
 import { subagentToDraft } from './subagentDraft'
 import { notice } from '../notice'
+import { fixtureKey } from '../../../../test/resourceFixtures'
 
 vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { name: string }) => values?.name ? `${key} ${values.name}` : key }) }))
@@ -53,6 +54,25 @@ function harness(items = agents) {
 }
 
 describe('subagent source tree', () => {
+  it('resets detail scrolling between subagents but preserves it after catalog updates', async () => {
+    api()
+    const registered = agents.map(agent => ({ ...agent, key: fixtureKey(agent.id!) }))
+    const view = harness(registered)
+    await userEvent.click(await view.tree.findByRole('button', { name: 'settings.package_group_expand Shared agents' }))
+    const editor = view.container.querySelector<HTMLElement>('.ui-editor')!
+    fireEvent.scroll(editor, { target: { scrollTop: 300 } })
+    await userEvent.click(view.tree.getByRole('button', { name: /^reporter/, pressed: false }))
+    await screen.findByText('Editor: reporter')
+    expect(editor.scrollTop).toBe(0)
+    fireEvent.scroll(editor, { target: { scrollTop: 180 } })
+    act(() => view.publishConfig(registered.map(agent => ({ ...agent, description: 'Updated description' }))))
+    expect(editor.scrollTop).toBe(180)
+    await userEvent.click(view.tree.getByRole('button', { name: 'settings.package_group_expand settings.skill_group_system' }))
+    await userEvent.click(view.tree.getByRole('button', { name: /^builtin/, pressed: false }))
+    await screen.findByText('Editor: builtin')
+    expect(editor.scrollTop).toBe(0)
+  })
+
   it('keeps a newer automatic source catalog when an older manual refresh finishes later', async () => {
     const config = api()
     const original = await config.listSubagentRoots()
