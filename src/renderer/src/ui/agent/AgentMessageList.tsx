@@ -613,17 +613,19 @@ function ToolResultDisclosure({ tool, output }: { tool: AgentRunActivity['tools'
   )
 }
 
-function sleepDeadline(tool: AgentRunActivity['tools'][number]): number | undefined {
-  if (tool.call.name !== 'sleep' || !tool.startedAt || tool.completedAt) return undefined
+function waitDeadline(tool: AgentRunActivity['tools'][number]): number | undefined {
+  if (!['sleep', 'wait_call'].includes(tool.call.name) || !tool.startedAt || tool.completedAt) return undefined
   const args = tool.call.args
-  if (!args || typeof args !== 'object' || !('seconds' in args)) return undefined
-  const seconds = args.seconds
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
+  const waitingForCall = tool.call.name === 'wait_call'
+  const seconds = waitingForCall ? ('timeout' in args && args.timeout !== undefined ? args.timeout : 30)
+    : 'seconds' in args ? args.seconds : undefined
   const startedAt = Date.parse(tool.startedAt)
-  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 300 || !Number.isFinite(startedAt)) return undefined
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < (waitingForCall ? 10 : 1) || seconds > 300 || !Number.isFinite(startedAt)) return undefined
   return startedAt + seconds * 1000
 }
 
-function SleepCountdown({ deadline }: { deadline: number }) {
+function WaitCountdown({ deadline }: { deadline: number }) {
   const { t } = useTranslation()
   const [remaining, setRemaining] = useState(() => Math.max(0, Math.ceil((deadline - Date.now()) / 1000)))
   useEffect(() => {
@@ -636,7 +638,7 @@ function SleepCountdown({ deadline }: { deadline: number }) {
     update()
     return () => window.clearInterval(timer)
   }, [deadline])
-  return <small className="agent-sleep-countdown" role="timer" aria-live="off">
+  return <small className="agent-wait-countdown" role="timer" aria-live="off">
     {remaining > 0 ? t('agent.sleep_remaining', { seconds: remaining }) : t('agent.sleep_finishing')}
   </small>
 }
@@ -671,7 +673,7 @@ function ToolActivityDisclosure({ tool, progress, active, standalone = false, pr
   const waitingForApproval = tool.approval?.status === 'pending_approval'
   const executing = active && tool.status === 'running' && !tool.completedAt && !progress && !waitingForApproval
   const shimmer = active && tool.status === 'running' && !tool.completedAt && !waitingForApproval && tool.call.name !== 'request_user_input'
-  const deadline = executing ? sleepDeadline(tool) : undefined
+  const deadline = executing ? waitDeadline(tool) : undefined
   return (
     <ActivityDisclosure
       stateKey={`tool:${tool.call.id}`}
@@ -682,7 +684,7 @@ function ToolActivityDisclosure({ tool, progress, active, standalone = false, pr
       icon={standalone && tool.call.name !== 'load_expert' && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name)}
       statusIndicator={waitingForApproval
         ? <ShieldAlert size={13} />
-        : deadline !== undefined ? <SleepCountdown key={`${tool.call.id}:${deadline}`} deadline={deadline} /> : undefined}
+        : deadline !== undefined ? <WaitCountdown key={`${tool.call.id}:${deadline}`} deadline={deadline} /> : undefined}
       label={<ToolActivityLabel tool={tool} progress={progress} active={executing} />}
       renderWhenEmpty
     >
@@ -782,7 +784,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   if (active?.type === 'tool') label = <ToolActivityLabel tool={active.tool} progress={active.progress} active={toolIsActive(run, active.tool)} />
   else if (active?.type === 'model') label = thinking ? <ReasoningActivityLabel model={active.model} /> : t('agent.process_waiting')
   const recovery = active?.type === 'model' ? active.model.recovery : undefined
-  const deadline = active?.type === 'tool' && !active.progress ? sleepDeadline(active.tool) : undefined
+  const deadline = active?.type === 'tool' && !active.progress ? waitDeadline(active.tool) : undefined
   let icon: ReactNode = <Activity size={13} />
   if (recovery) icon = <RotateCcw size={13} />
   else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name)
@@ -793,7 +795,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
       <span className="agent-activity-summary-content">
         <span className="agent-activity-summary-icon">{icon}</span>
         <span className="agent-activity-summary-label">{recovery ? <span role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</span> : label}</span>
-        <span className="agent-activity-summary-status">{deadline !== undefined ? <SleepCountdown deadline={deadline} /> : active && <LoaderCircle className="agent-spin" size={13} />}</span>
+        <span className="agent-activity-summary-status">{deadline !== undefined ? <WaitCountdown deadline={deadline} /> : active && <LoaderCircle className="agent-spin" size={13} />}</span>
       </span>
       <ChevronRight className="agent-activity-disclosure-chevron" size={13} />
     </summary>

@@ -45,6 +45,23 @@ describe('activity display ownership', () => {
     expect(displayEvent(displayEvent(completed))).toMatchObject({ call: { args: { summary: 'research, code-review' } }, output: undefined })
     expect(source).toEqual(original)
   })
+  it.each([undefined, 10, 75, 300])('preserves the wait timeout %s in pages and replay without retaining other arguments', (timeout) => {
+    const source = run()
+    source.status = 'running'
+    source.tools[0] = { ...source.tools[0], status: 'running', startedAt: '2026-12-06T12:00:00Z',
+      call: { id: 'wait', name: 'wait_call', args: { call_id: 'BACKGROUND_CALL_ID', summary: 'Wait for build',
+        ...(timeout === undefined ? {} : { timeout }) } } }
+    const original = structuredClone(source)
+    const expected = { summary: 'Wait for build', ...(timeout === undefined ? {} : { timeout }) }
+    const page = displayActivityPage('thread', source)
+    expect(page.tools[0].call.args).toEqual(expected)
+    expect(displayActivityPage('thread', page).tools[0].call.args).toEqual(expected)
+    expect(displayRunSummary('thread', source).tools[0].call.args).toEqual(expected)
+    const event: AgentRuntimeEvent = { type: 'tool_started', threadId: 'thread', runId: 'r', sequence: 1,
+      startedAt: source.tools[0].startedAt, call: source.tools[0].call }
+    expect(displayEvent(displayEvent(event))).toMatchObject({ startedAt: source.tools[0].startedAt, call: { args: expected } })
+    expect(source).toEqual(original)
+  })
   it('retains no completed inner items in a collapsed run summary', () => {
     const summary = displayRunSummary('thread', run())
     expect([summary.models, summary.tools, summary.subagents, summary.memoryRecalls]).toEqual([[], [], [], []])

@@ -350,7 +350,7 @@
   white-space: nowrap;
 }
 
-.agent-sleep-countdown {
+.agent-wait-countdown {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }

@@ -180,6 +180,8 @@ This capability has its own switch in project and subagent settings, independent
 
 The chat entry shows a clock icon and remaining seconds. When the countdown reaches zero it waits for the actual result, then shows the elapsed time.
 
+The background tool `wait_call` also shows an approximate countdown for the current wait, defaulting to 30 seconds when no duration is supplied. The background task may finish early or continue running after this wait returns.
+
 ### File Read
 
 Reads and inspects local files without requiring **Command execution**. Verified reads are exempt in every access mode, including files outside project folders.

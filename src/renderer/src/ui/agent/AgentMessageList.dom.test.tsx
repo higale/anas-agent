@@ -311,32 +311,34 @@ it('displays the model summary for document conversion and keeps its format mark
   expect(result.querySelector('pre')?.textContent).toBe(output)
 })
 
-describe('sleep countdown', () => {
+describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
   const props = { title: 'Thread', messages, panelRef: { current: null }, followOutputRef: { current: true },
     speech: { status: 'idle' as const }, onSpeak: vi.fn() }
-  function sleeping(): AgentRunActivity {
+  const durationKey = toolName === 'sleep' ? 'seconds' : 'timeout'
+  const remainingKey = 'agent.sleep_remaining'
+  function waiting(): AgentRunActivity {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-10-11T12:00:05Z'))
     const run = activity('running')
     run.tools[0] = { ...run.tools[0], startedAt: '2026-10-11T12:00:00Z',
-      call: { id: 'sleep-call', name: 'sleep', args: { seconds: 15, summary: 'Wait for a reply' } } }
+      call: { id: 'wait-call', name: toolName, args: { [durationKey]: 15, summary: 'Wait for a reply' } } }
     return run
   }
   afterEach(() => vi.useRealTimers())
 
   it('counts from the recorded start and resumes correctly after leaving the conversation', () => {
-    const run = sleeping()
+    const run = waiting()
     const view = render(<AgentMessageList {...props} activities={[run]} />)
-    expect(screen.getByRole('timer')).toHaveTextContent('agent.sleep_remaining: 10')
-    expect(view.container.querySelector('.agent-activity-tool > summary .lucide-clock')).not.toBeNull()
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 10`)
+    if (toolName === 'sleep') expect(view.container.querySelector('.agent-activity-tool > summary .lucide-clock')).not.toBeNull()
     expect(screen.getByRole('timer').closest('summary')).toHaveTextContent('Wait for a reply')
     act(() => vi.advanceTimersByTime(1000))
-    expect(screen.getByRole('timer')).toHaveTextContent('agent.sleep_remaining: 9')
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 9`)
     view.unmount()
     expect(vi.getTimerCount()).toBe(0)
     act(() => vi.advanceTimersByTime(3000))
     const reopened = render(<AgentMessageList {...props} activities={[run]} />)
-    expect(screen.getByRole('timer')).toHaveTextContent('agent.sleep_remaining: 6')
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 6`)
     // Deliver the native details toggle task before checking the countdown's timer cleanup.
     act(() => vi.advanceTimersByTime(0))
     reopened.unmount()
@@ -344,7 +346,7 @@ describe('sleep countdown', () => {
   })
 
   it('waits for the actual result at zero, then shows the completed duration', () => {
-    const run = sleeping()
+    const run = waiting()
     const view = render(<AgentMessageList {...props} activities={[run]} />)
     act(() => vi.advanceTimersByTime(10_000))
     expect(screen.getByRole('timer')).toHaveTextContent('agent.sleep_finishing')
@@ -359,7 +361,7 @@ describe('sleep countdown', () => {
   })
 
   it.each(['cancelled', 'failed', 'completed'] as const)('stops on a %s run even if tool activity has not settled', (status) => {
-    const run = sleeping()
+    const run = waiting()
     const view = render(<AgentMessageList {...props} activities={[run]} />)
     expect(screen.getByRole('timer')).toBeInTheDocument()
     view.rerender(<AgentMessageList {...props} activities={[{ ...run, status }]} />)
@@ -369,23 +371,63 @@ describe('sleep countdown', () => {
   })
 
   it('ends a cancelled subagent countdown while the parent keeps running', () => {
-    const run = sleeping()
+    const run = waiting()
     run.tools[0].subagentId = 'child'
     run.subagents = [{ id: 'child', name: 'Child', sequence: 0, status: 'running' }]
     const view = render(<AgentSubagentPanel run={run} subagentId="child" />)
-    expect(screen.getByRole('timer')).toHaveTextContent('agent.sleep_remaining: 10')
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 10`)
     view.rerender(<AgentSubagentPanel run={{ ...run, subagents: [{ ...run.subagents[0], status: 'cancelled' }] }} subagentId="child" />)
     expect(screen.queryByRole('timer')).toBeNull()
   })
 
   it.each(['arguments', 'timestamp', 'other-tool'] as const)('does not invent a countdown for invalid %s', (invalid) => {
-    const run = sleeping()
-    if (invalid === 'arguments') run.tools[0].call.args = { seconds: '15' }
+    const run = waiting()
+    if (invalid === 'arguments') run.tools[0].call.args = { [durationKey]: '15' }
     if (invalid === 'timestamp') run.tools[0].startedAt = 'invalid'
     if (invalid === 'other-tool') run.tools[0].call.name = 'other-tool'
     render(<AgentMessageList {...props} activities={[run]} />)
     expect(screen.queryByRole('timer')).toBeNull()
   })
+
+  it('starts when complete call arguments become available and stops on an early result', () => {
+    const run = waiting()
+    const partial = { ...run, tools: [{ ...run.tools[0], startedAt: undefined, call: { ...run.tools[0].call, args: undefined } }] }
+    const view = render(<AgentMessageList {...props} activities={[partial]} />)
+    expect(screen.queryByRole('timer')).toBeNull()
+    view.rerender(<AgentMessageList {...props} activities={[run]} />)
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 10`)
+    act(() => vi.advanceTimersByTime(1000))
+    const completed = { ...run, tools: [{ ...run.tools[0], status: 'completed' as const,
+      completedAt: '2026-10-11T12:00:06Z', output: { status: 'running' } }] }
+    view.rerender(<AgentMessageList {...props} activities={[completed]} />)
+    expect(screen.queryByRole('timer')).toBeNull()
+    expect(view.container.querySelector('.agent-activity-tool > summary')).toHaveTextContent('6.0 s')
+  })
+
+  if (toolName === 'wait_call') {
+    it.each([[undefined, 25], [10, 5], [75, 70], [300, 295]] as const)('uses timeout %s through projected activity pages and collapsed groups', (timeout, remaining) => {
+      const run = waiting()
+      run.tools[0].call.args = { summary: 'Wait for build', ...(timeout === undefined ? {} : { timeout }) }
+      run.models = [{ id: 'model', sequence: 0, status: 'completed', text: '', reasoning: '', toolCallIds: ['wait-call'] }]
+      const view = render(<AgentMessageList {...props} activities={[displayActivityPage('thread', run)]} />)
+      expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining}`)
+      const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+      if (group.open) expand(group)
+      expect(group.open).toBe(false)
+      expect(screen.getByRole('timer').closest('summary')).toBe(group.querySelector('summary'))
+      act(() => vi.advanceTimersByTime(1000))
+      expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
+      expand(group)
+      expect(group.open).toBe(true)
+      for (const timer of screen.getAllByRole('timer')) expect(timer).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
+    })
+    it.each([0, 9, 10.5, 301])('does not show a countdown for invalid timeout %s', timeout => {
+      const run = waiting()
+      run.tools[0].call.args = { timeout }
+      render(<AgentMessageList {...props} activities={[displayActivityPage('thread', run)]} />)
+      expect(screen.queryByRole('timer')).toBeNull()
+    })
+  }
 })
 
 describe('expert loading activity labels', () => {

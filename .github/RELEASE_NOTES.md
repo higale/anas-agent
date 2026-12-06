@@ -1,17 +1,11 @@
-## Anas v6.0.3
+## Anas v6.0.4
 
 ### 中文
 
-- 新建项目时，名称留空且已选择目录，会使用目录最后一段的名称；按当前操作系统处理路径分隔符。
-- 技能、插件附加提示词与工具独立启停，不再检查工具依赖；关闭工具不会连带停用技能或提示词，技能页移除依赖工具信息。
-- 插件 API 保持 2，已安装插件无需因本次调整重新安装；旧依赖声明不再影响技能与提示词的可用性。
-- 图片查看工具的本地文件预算提高到单张及每批合计 1 GiB；模型请求仍按所选模型的图片输入限制校验。
-- 修复日志通道重复初始化导致的渲染进程预加载问题。
+- `wait_call` 新增等待倒计时，与 `sleep` 统一显示“剩余 N 秒”；未指定时长时默认 30 秒。
+- 倒计时支持折叠摘要、展开条目和子 Agent，切换对话后继续计时；调用结束后移除，到零后等待实际结果。
 
 ### English
 
-- When creating a project with a selected folder and no name, use the folder's final path segment as the project name, respecting the current operating system's path separators.
-- Skills, plugin prompts and tools can be enabled independently. Tool dependencies are no longer checked, disabling a tool no longer disables skills or prompts, and skill details no longer show tool dependency information.
-- Plugin API remains at version 2. Existing plugins do not need to be reinstalled for this change; old dependency declarations no longer affect skill or prompt availability.
-- Increase the image viewer's local file budget to 1 GiB per image and per batch. Model requests still enforce the selected model's image input limits.
-- Fix renderer preload issues caused by repeated log channel initialization.
+- Add a countdown to `wait_call`, using the same “N s remaining” label as `sleep`. The default wait is 30 seconds when no duration is specified.
+- Show the countdown in collapsed summaries, expanded entries and subagents, preserving elapsed time when switching conversations. Remove it when the call ends and wait for the actual result when it reaches zero.

@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdir, mkdtemp, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, dirname, basename } = require('node:path')
 const { expect } = require('playwright/test')
 
 async function verifyToolArguments(launchApplication) {
+  const screenshots = join(__dirname, '..', 'tmp')
+  await mkdir(screenshots, { recursive: true })
   const home = await mkdtemp(join(tmpdir(), 'anas-tool-arguments-'))
   if (dirname(home) !== tmpdir() || !basename(home).startsWith('anas-tool-arguments-')) throw new Error('Unexpected test directory')
   let app
@@ -56,7 +58,7 @@ async function verifyToolArguments(launchApplication) {
             }
           }
           for (const tool of activity.tools) add({ type: 'tool', key: keys.get(tool.call.id) || `tool:${tool.call.id}`,
-            tool: { ...tool, call: { ...tool.call, args: { summary: tool.call.args.summary, seconds: tool.call.args.seconds } }, output: undefined,
+            tool: { ...tool, call: { ...tool.call, args: { summary: tool.call.args.summary, seconds: tool.call.args.seconds, timeout: tool.call.args.timeout } }, output: undefined,
               detail: reference('tool', tool.call.id) } }, tool.sequence)
           entries.sort((a, b) => a.start.sequence - b.start.sequence || a.start.part - b.start.part)
           if (!entries.length) return { version: String(globalThis.__toolArgumentEvents.length), items: [], removed: [] }
@@ -398,12 +400,28 @@ async function verifyToolArguments(launchApplication) {
     await settleScroll()
     await page.locator('.agent-activity-process[open] > summary').click()
     await expect(reviewedCard).toHaveCount(0)
-    const waitCall = { id: 'wait', name: 'wait_call', args: { summary: '等待 Electron 非法 URL 测试结束' } }
-    await send({ ...common, type: 'tool_started', call: waitCall, sequence: 7, startedAt: now })
+    const waitStarted = new Date(Date.now() - 5000).toISOString()
+    const waitCall = { id: 'wait', name: 'wait_call', args: { summary: '等待 Electron 非法 URL 测试结束', timeout: 75 } }
+    const waitEvent = { ...common, call: waitCall, sequence: 7, startedAt: waitStarted }
+    await send({ ...waitEvent, type: 'tool_started' })
     await expect(processSummary).toContainText('wait_call')
     await expect(processSummary).toContainText(waitCall.args.summary)
+    await expect(processSummary.getByRole('timer')).toHaveText(/^\d+ s remaining$/)
+    assert.ok(Number((await processSummary.getByRole('timer').textContent()).match(/\d+/)[0]) > 30, 'The explicit timeout survives the activity display projection.')
     await expect(page.locator('.agent-activity-process')).not.toHaveAttribute('open')
     if (process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT) await processSummary.screenshot({ path: process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'zh-CN', theme: 'dark' }))
+    await expect(processSummary.getByRole('timer')).toHaveText(/^剩余 \d+ 秒$/)
+    await processSummary.click()
+    const waitCard = page.locator('.agent-activity-tool').filter({ has: page.locator('code').filter({ hasText: /^wait_call$/ }) })
+    await expect(waitCard.getByRole('timer')).toHaveText(/^剩余 \d+ 秒$/)
+    await waitCard.screenshot({ path: join(screenshots, 'anas-wait-call-dark.png') })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'en', theme: 'light' }))
+    await expect(waitCard.getByRole('timer')).toHaveText(/^\d+ s remaining$/)
+    await waitCard.screenshot({ path: join(screenshots, 'anas-wait-call-light.png') })
+    await send({ ...waitEvent, type: 'tool_completed', completedAt: new Date().toISOString(), output: { status: 'running' } })
+    await expect(waitCard.getByRole('timer')).toHaveCount(0)
+    await page.locator('.agent-activity-process[open] > summary').click()
     const expertStarted = new Date().toISOString()
     const expertCall = { id: 'expert-load', name: 'load_expert', args: { ids: ['research', 'docs'], summary: 'research, docs' } }
     const expertEvent = { ...common, call: expertCall, sequence: 8, startedAt: expertStarted }

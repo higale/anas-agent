@@ -25,6 +25,7 @@ export function displayTool(threadId: string, runId: string, tool: AgentToolActi
     && typeof output.subagent_id === 'string' ? output.subagent_id : undefined
   return { ...tool, call: { ...tool.call, args: { summary: toolCallSummary(tool.call, 240) || undefined,
     ...(typeof args?.seconds === 'number' ? { seconds: args.seconds } : {}),
+    ...(tool.call.name === 'wait_call' && typeof args?.timeout === 'number' ? { timeout: args.timeout } : {}),
     ...(typeof args?.description === 'string' ? { description: caption(args.description) } : {}) } },
     output: childId ? { subagent_id: childId } : undefined,
     freeform: tool.call.name === 'apply_patch' && !!args && Object.keys(args).length === 1 && typeof args.input === 'string',
