@@ -215,7 +215,7 @@ describe('plugin installation and data', () => {
     await store.settings(manifest.id, { revision: saved.revision, values: { query_id: '', query_key: '' } })
     expect((await store.settings(manifest.id)).values).toEqual(initial.values)
   })
-  it('installs pure static contributions and validates their files and dependencies before replacement', async () => {
+  it('installs pure static contributions and validates their files and scopes before replacement', async () => {
     const staticManifest = { ...manifest, ui: undefined, skills: [{ id: 'local-guide', path: 'skills/guide/SKILL.md' }],
       prompts: [{ id: 'tone', path: 'tone.md', description: 'A concise tone.' }] }
     await mkdir(join(source, 'skills/guide'), { recursive: true })
@@ -223,14 +223,13 @@ describe('plugin installation and data', () => {
     await writeFile(join(source, 'tone.md'), 'Be concise.')
     await writeFile(join(source, 'PLUGIN.json'), JSON.stringify(staticManifest))
     const installed = await store.install(join(source, 'PLUGIN.json'))
-    expect(installed.manifest).toMatchObject({ skills: [{ id: 'local-guide', tools: [] }], prompts: [{ id: 'tone', scope: 'all', tools: [] }] })
+    expect(installed.manifest).toMatchObject({ skills: [{ id: 'local-guide' }], prompts: [{ id: 'tone', scope: 'all' }] })
     expect(installed.skillSummaries).toEqual([{ id: 'local-guide', name: 'guide', description: 'Guide' }])
     expect(installed.manifest?.backend).toBeUndefined()
     expect(await store.promptText(manifest.id, 'tone.md')).toBe('Be concise.')
     for (const changes of [
       { skills: [{ id: 'guide', path: 'missing/SKILL.md' }] },
       { prompts: [{ id: 'tone', path: '../tone.md', description: 'Invalid' }] },
-      { prompts: [{ id: 'tone', path: 'tone.md', description: 'Invalid', tools: ['missing'] }] },
       { prompts: [{ id: 'tone', path: 'tone.md', description: 'Invalid', scope: 'request-hook' }] }
     ]) {
       await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...staticManifest, ...changes }))

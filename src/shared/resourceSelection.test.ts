@@ -35,7 +35,7 @@ describe('persistent source selection', () => {
   it.each(['subagent', 'expert'] as const)('defaults %s package resources on independently of external groups and honors explicit package choices', source => {
     const own = { ...skill(`${source}:owner:skill:local`, 'guide', true), source }, external = skill('outside', 'external')
     const ownTool = { ...tool(`${source}:owner:tool:local`, 'query', true), source }
-    const selectedSkills = (selection: Parameters<typeof resolveSkillSelection>[0], skills: SkillSummary[]) => resolveSkillSelection(selection, skills, true, source === 'subagent', undefined, source === 'expert')
+    const selectedSkills = (selection: Parameters<typeof resolveSkillSelection>[0], skills: SkillSummary[]) => resolveSkillSelection(selection, skills, true, source === 'subagent', source === 'expert')
     const selectedTools = (selection: Parameters<typeof resolveToolSelection>[0], tools: ToolPackage[]) => resolveToolSelection(selection, tools, source === 'subagent', true, source === 'expert')
     const off = { mode: 'off' as const, project: false, entries: [] }
     expect(selectedSkills(off, [own, external]).entries.filter(entry => entry.model).map(entry => entry.id)).toEqual([own.id])

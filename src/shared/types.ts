@@ -672,7 +672,7 @@ export interface SkillSummary {
   compatibility?: string
   modelAvailable: boolean
   userAvailable: boolean
-  /** Saved usage choices before plugin capability and dependency restrictions. */
+  /** Saved usage choices before plugin availability restrictions. */
   configuredAvailability?: { modelAvailable: boolean; userAvailable: boolean }
   dirPath: string
   linked: boolean
@@ -685,7 +685,6 @@ export interface SkillSummary {
   modelShadowedBy?: string
   userShadowedBy?: string
   loadError?: SkillLoadIssue
-  requiredTools?: string[]
 }
 
 export type SkillLoadIssueCode =
@@ -756,7 +755,7 @@ export type ToolImportResult =
   | { status: 'imported'; ids: string[]; names: string[] }
   | { status: 'error'; error: import('./toolPackages').ToolImportError }
 
-export type SkillInvocationErrorCode = 'user_unavailable' | 'source_not_found' | 'source_skill_not_found' | 'tools_unavailable'
+export type SkillInvocationErrorCode = 'user_unavailable' | 'source_not_found' | 'source_skill_not_found'
 
 export interface SkillInvocationResult {
   handled: boolean
@@ -764,7 +763,6 @@ export interface SkillInvocationResult {
   displayText: string
   errorCode?: SkillInvocationErrorCode
   errorName?: string
-  missingTools?: string[]
 }
 
 export interface GaleApi {

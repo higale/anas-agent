@@ -12,13 +12,13 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en
 const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'stopped', manifest: parsePluginManifest({
   version: 0, api_version: 2, id: 'example', name: 'Example', plugin_version: '1.0.0', backend: 'backend.cjs',
   tools: [{ id: 'echo', handler: 'echo', description: 'Echo', effect: 'read', input_schema: { type: 'object', properties: {} } }],
-  skills: [{ id: 'review', path: 'review/SKILL.md', tools: ['echo'] }],
-  prompts: [{ id: 'help', path: 'help.md', description: 'Help instructions', scope: 'subagent', tools: ['echo'] }]
+  skills: [{ id: 'review', path: 'review/SKILL.md' }],
+  prompts: [{ id: 'help', path: 'help.md', description: 'Help instructions', scope: 'subagent' }]
 }) }
 Object.assign(plugin, fixturePluginKeys(plugin.manifest!))
 const skills: SkillSnapshot = { roots: [], skills: [{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('review')}`, name: 'review', description: 'Review', rootId: 'plugin:example',
   rootName: 'Example', source: 'plugin',  dirPath: '/example/review', relativePath: 'review', linked: false,
-  modelAvailable: true, userAvailable: true, requiredTools: [`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`] }] }
+  modelAvailable: true, userAvailable: true }] }
 function Harness({ initial = defaultCapabilities, plugins = [plugin], changed = vi.fn() }: {
   initial?: AgentCapabilities; plugins?: PluginSummary[]; changed?: (value: AgentCapabilities) => void
 }) {
@@ -58,7 +58,7 @@ it.each([false, true])('selects the complete plugin including applicable prompts
   const resolved = resolvePluginCapabilities(changed.mock.lastCall![0], [plugin], subagent)
   expect(resolved.pluginTools).toEqual([`plugin:${fixtureKey('example')}:tool:${fixtureKey('echo')}`])
   expect(resolved.pluginPrompts).toEqual(subagent ? [`plugin:${fixtureKey('example')}:prompt:${fixtureKey('help')}`] : [])
-  expect(resolveSkillSelection(resolved.skills, skills.skills, false, subagent, resolved.pluginTools).entries)
+  expect(resolveSkillSelection(resolved.skills, skills.skills, false, subagent).entries)
     .toEqual([{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('review')}`, model: true, shortcut: !subagent }])
   await userEvent.click(checkbox)
   expect(resolvePluginCapabilities(changed.mock.lastCall![0], [plugin], subagent).pluginTools).toEqual([])

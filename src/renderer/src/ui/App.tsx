@@ -621,7 +621,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     setInput,
     skills: (() => {
       const capabilities = resolvePluginCapabilities(activeProject ? activeProject.capabilities : defaultCapabilities, pluginRegistry.plugins)
-      return projectSkillSnapshot(projectSkills, capabilities.skills, capabilities.pluginTools)
+      return projectSkillSnapshot(projectSkills, capabilities.skills)
     })(),
     skillShortcutsEnabled: agentCapabilitiesEnabled,
     t
@@ -813,7 +813,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
             if (!invocation.handled) {
               throw new Error(t('settings.skill_not_found', { name }))
             }
-            if (invocation.errorCode === 'tools_unavailable') throw new Error(t('plugins.missing_tools_detail', { tools: invocation.missingTools?.join(', ') }))
             if (invocation.errorCode === 'user_unavailable') {
               throw new Error(t('chat.skill_user_unavailable', {
                 name: invocation.errorName ?? name
@@ -1068,10 +1067,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           slashSkill.args
         )
         if (invocation.handled) {
-          if (invocation.errorCode === 'tools_unavailable') {
-            agent.setThreadError(threadId, t('plugins.missing_tools_detail', { tools: invocation.missingTools?.join(', ') }))
-            return
-          }
           if (invocation.errorCode === 'user_unavailable') {
             agent.setThreadError(threadId, t('chat.skill_user_unavailable', { name: invocation.errorName ?? slashSkill.name }))
             return

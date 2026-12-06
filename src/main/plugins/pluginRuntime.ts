@@ -56,7 +56,7 @@ export async function resolvePluginTools(selection: readonly string[]): Promise<
   return store.exclusive(() => store.resolveTools(selection))
 }
 
-export async function buildPluginPrompts(selection: readonly string[], selectedTools: readonly string[], agent: 'main' | 'subagent'): Promise<string> {
+export async function buildPluginPrompts(selection: readonly string[], agent: 'main' | 'subagent'): Promise<string> {
   if (!selection.length) return ''
   const { store } = pluginRuntime()
   return store.exclusive(async () => {
@@ -73,9 +73,6 @@ export async function buildPluginPrompts(selection: readonly string[], selectedT
       const pluginId = plugin.id, localId = prompt.id
       if (!plugin.enabled || plugin.error || !pluginCapabilityEnabled(plugin.capabilityChoices, 'prompt', localId)) continue
       if (!prompt || (prompt.scope !== 'all' && prompt.scope !== agent)) continue
-      const dependencies = prompt.tools.map(id => pluginResourceRef(plugin, 'tool', id))
-      if (dependencies.some(id => !selectedTools.includes(id))
-        || prompt.tools.some(id => !pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', id))) continue
       const contents = await store.promptText(pluginId, prompt.path)
       bytes += Buffer.byteLength(contents)
       if (bytes > 64 * 1024) throw new Error('Selected plugin prompts exceed 64 KiB.')

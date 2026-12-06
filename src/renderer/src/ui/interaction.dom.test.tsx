@@ -1298,7 +1298,7 @@ describe('renderer interaction accessibility', () => {
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: '', sourceFolders: [] }))
   })
 
-  it('sends a blank project name for automatic numbering while allowing an empty prompt', async () => {
+  it('sends a blank project name for automatic naming while allowing an empty prompt', async () => {
     const user = userEvent.setup()
     const onSave = vi.fn(async () => ({
       id: 'project-1',

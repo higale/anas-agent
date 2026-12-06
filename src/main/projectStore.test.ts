@@ -2,7 +2,7 @@ import { directoryReference } from '../test/resourceFixtures'
 import { defaultCapabilities } from '@shared/agentCapabilities'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WORKSPACE_PROJECT_ID, type Project, type ProjectCreateRequest } from '@shared/types'
 import { serializeCapabilities } from '@shared/agentCapabilities'
@@ -122,6 +122,34 @@ describe('project store', () => {
     await store.updateProjectState(second.id, { pinned: true })
     expect((await store.listProjects()).every(project => project.sourceFolders.length === 0)).toBe(true)
     expect(JSON.parse(await readSnapshot()).projects.every((project: Project) => project.sourceFolders.length === 0)).toBe(true)
+  })
+
+  it('uses the primary folder name for unnamed new projects and previews, preserving explicit names and edit behavior', async () => {
+    const store = await import('./projectStore')
+    const primary = join(tempDir, '目录名称'), secondary = join(tempDir, 'another-folder')
+    await Promise.all([mkdir(primary), mkdir(secondary)])
+    const request = { ...projectSettings(), name: '  ', sourceFolders: [primary + '/', secondary], prompt: '' }
+    expect(await store.prepareProjectPreview(request)).toMatchObject({ name: '目录名称' })
+    const created = await store.createProject(request)
+    expect(created).toMatchObject({ name: '目录名称', sourceFolders: [primary, secondary] })
+    expect(await store.getProject(created.id)).toMatchObject({ name: '目录名称' })
+    expect(JSON.parse(await readFile(join(tempDir, 'db/projects', created.id, 'project.json'), 'utf8')).project.name).toBe('目录名称')
+    await expect(store.createProject(request)).rejects.toMatchObject({ issue: { code: 'duplicate_name', name: '目录名称' } })
+    expect(await store.createProject({ ...request, name: 'Custom name' })).toMatchObject({ name: 'Custom name' })
+    expect(await store.createProject({ ...request, sourceFolders: [secondary, primary] })).toMatchObject({ name: 'another-folder' })
+    expect(await store.prepareProjectPreview(request, created.id)).toMatchObject({ name: '未命名项目1' })
+    expect(await store.updateProject(created.id, request)).toMatchObject({ name: '未命名项目1' })
+  })
+
+  it('rejects folder-derived names longer than the project name limit without creating a project', async () => {
+    const store = await import('./projectStore')
+    const folder = join(tempDir, 'a'.repeat(81))
+    await mkdir(folder)
+    const before = await store.listProjects()
+    const request = { ...projectSettings(), name: '', sourceFolders: [folder], prompt: '' }
+    await expect(store.prepareProjectPreview(request)).rejects.toMatchObject({ issue: { code: 'name_too_long' } })
+    await expect(store.createProject(request)).rejects.toMatchObject({ issue: { code: 'name_too_long' } })
+    expect(await store.listProjects()).toEqual(before)
   })
   it.each([undefined, 'workspace', 'simple_chat'])('reads v0 projects with missing settings independently of kind %s without rewriting files', async kind => {
     const store = await import('./projectStore')
@@ -657,7 +685,7 @@ describe('project store', () => {
       prompt: ''
     })
     await expect(createProject({ ...projectSettings(), name: '   ', prompt: '' }))
-      .resolves.toMatchObject({ name: '未命名项目1' })
+      .resolves.toMatchObject({ name: basename(tempDir) })
 
     const updated = await updateProject(project.id, {
       ...projectSettings(),

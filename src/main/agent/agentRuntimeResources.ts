@@ -153,11 +153,11 @@ export async function prepareAgentSystemPrompt(
     memoryPrompt(features.memory, config.settings.memoryMode === 'foreground'),
     features.skills ? buildSkillsPrompt({ agent, projectId: project.id, selection: effective.skills,
       modelOrder: effective.skills.entries.filter(entry => entry.model).map(entry => entry.id),
-      pluginTools: effective.pluginTools, skillDirectories: project.skillDirectories ?? [], expertSources }) : Promise.resolve(''),
+      skillDirectories: project.skillDirectories ?? [], expertSources }) : Promise.resolve(''),
     shouldIncludeCommandShell(process.platform, config.settings, features)
       ? getCommandShell().then(describeCommandShell)
       : Promise.resolve(undefined),
-    toolsEnabled ? buildPluginPrompts(effective.pluginPrompts, effective.pluginTools, agent.kind) : Promise.resolve('')
+    buildPluginPrompts(effective.pluginPrompts, agent.kind)
   ])
   return {
     workspace,
@@ -233,7 +233,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
         ids: selectedSubagents(config.subagents, ownCapabilities.subagents).map(subagent => subagent.key!) },
       customTools: resolveToolSelection(ownCapabilities.customTools,
         toolCatalog.tools.filter(tool => !customToolCapabilityIssue(tool.definition, ownCapabilities.backgroundTools)), Boolean(activeSubagent), true, Boolean(expert)),
-      skills: resolveSkillSelection(ownCapabilities.skills, catalog.skills, true, Boolean(activeSubagent), ownCapabilities.pluginTools, Boolean(expert)) }
+      skills: resolveSkillSelection(ownCapabilities.skills, catalog.skills, true, Boolean(activeSubagent), Boolean(expert)) }
     const rootSelection = activeSubagent
       ? context.parentConfiguration?.subagentSelectionLimit ?? context.parentConfiguration?.capabilities.subagents ?? defaultSubagentSelection
       : capabilities.subagents

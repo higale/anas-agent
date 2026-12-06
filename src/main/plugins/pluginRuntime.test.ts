@@ -67,12 +67,12 @@ it('ignores retired system resources without changing their files', async () => 
   expect(state.fork).not.toHaveBeenCalled()
 })
 
-it('assembles selected static prompts without a backend, gates dependencies and scope, and reads replacements', async () => {
+it('assembles selected static prompts without a backend, honors prompt scope independently of tool switches, and reads replacements', async () => {
   const { store } = runtime.pluginRuntime()
   await store.install(resolve('data/examples/plugins/writing-helper/PLUGIN.json'))
   const selected = [await ref('writing-helper', 'prompt', 'writing-tone')]
-  expect(await runtime.buildPluginPrompts([], [], 'main')).toBe('')
-  expect(await runtime.buildPluginPrompts(selected, [], 'main')).toContain('preserve the author')
+  expect(await runtime.buildPluginPrompts([], 'main')).toBe('')
+  expect(await runtime.buildPluginPrompts(selected, 'main')).toContain('preserve the author')
   expect(state.fork).not.toHaveBeenCalled()
   const path = await store.packageFile('example-text-tools', 'PLUGIN.json')
   const manifest = JSON.parse(await readFile(path, 'utf8'))
@@ -83,25 +83,26 @@ it('assembles selected static prompts without a backend, gates dependencies and 
   manifest.prompts = [{ id: 'help', path: 'prompts/help.md', description: 'Help', scope: 'subagent', tools: ['echo'] }]
   await writeFile(path, JSON.stringify(manifest))
   const own = [await ref('example-text-tools', 'prompt', 'help')], tools = [await ref('example-text-tools', 'tool', 'echo')]
-  expect(await runtime.buildPluginPrompts(own, [], 'subagent')).toBe('')
-  expect(await runtime.buildPluginPrompts(own, tools, 'main')).toBe('')
-  const text = await runtime.buildPluginPrompts([...own, ...own], tools, 'subagent')
+  expect(await runtime.buildPluginPrompts(own, 'subagent')).toBe(instructions)
+  expect(await runtime.buildPluginPrompts(own, 'main')).toBe('')
+  const text = await runtime.buildPluginPrompts([...own, ...own], 'subagent')
   expect(text).toBe(instructions)
-  expect(await runtime.buildPluginPrompts([...selected, ...own, ...selected], tools, 'subagent')).toBe(
+  expect(await runtime.buildPluginPrompts([...selected, ...own, ...selected], 'subagent')).toBe(
     instructions + '\n\n' + await store.promptText('writing-helper', 'prompts/tone.md'))
   expect((await runtime.resolvePluginTools(tools)).map(tool => tool.name)).toEqual(['plugin__example-text-tools__echo'])
   expect(state.fork).not.toHaveBeenCalled()
   await store.setCapabilityEnabled('example-text-tools', 'prompt', ['help'], false)
-  expect(await runtime.buildPluginPrompts(own, tools, 'subagent')).toBe('')
+  expect(await runtime.buildPluginPrompts(own, 'subagent')).toBe('')
   await store.setCapabilityEnabled('example-text-tools', 'prompt', ['help'], true)
   await store.setCapabilityEnabled('example-text-tools', 'tool', ['echo'], false)
-  expect(await runtime.buildPluginPrompts(own, tools, 'subagent')).toBe('')
+  expect(await runtime.buildPluginPrompts(own, 'subagent')).toBe(instructions)
+  await expect(runtime.resolvePluginTools(tools)).rejects.toThrow('Plugin tool is unavailable')
   await store.setCapabilityEnabled('example-text-tools', 'tool', ['echo'], true)
   await store.setEnabled('example-text-tools', false)
-  expect(await runtime.buildPluginPrompts(own, tools, 'subagent')).toBe('')
+  expect(await runtime.buildPluginPrompts(own, 'subagent')).toBe('')
   await store.setEnabled('example-text-tools', true)
   await writeFile(join(root, 'prompts/help.md'), 'Updated instructions.')
-  expect(await runtime.buildPluginPrompts(own, tools, 'subagent')).toContain('Updated instructions.')
+  expect(await runtime.buildPluginPrompts(own, 'subagent')).toContain('Updated instructions.')
 })
 
 it('cancels during activation without dispatching later or killing another caller’s backend', async () => {

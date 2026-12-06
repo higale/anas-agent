@@ -8,21 +8,23 @@ import { toolSummarySchema } from './toolSummary'
 
 type ImageToolContent = { type: 'text'; text: string } | { type: 'image'; mimeType: string; data: string }
 
-const maxImageBytes = 8 * 1024 * 1024
-const maxBatchBytes = 16 * 1024 * 1024
+const maxImageBytes = 1024 * 1024 * 1024
+const maxBatchBytes = maxImageBytes
 const maxImages = 10
 const mimeTypes = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const
 
-async function readImage(path: string, signal?: AbortSignal) {
+async function readImage(path: string, remainingBytes: number, signal?: AbortSignal) {
   signal?.throwIfAborted()
   const source = await stat(path)
   if (!source.isFile()) throw new Error('path is not a regular file')
-  if (source.size === 0 || source.size > maxImageBytes) throw new Error('image must be between 1 byte and 8 MiB')
+  if (source.size === 0 || source.size > maxImageBytes) throw new Error('image must be between 1 byte and 1 GiB')
+  if (source.size > remainingBytes) throw new Error('batch image data exceeds 1 GiB; request fewer images')
   const file = await open(path, 'r')
   let bytes: Buffer
   try {
     const info = await file.stat()
-    if (!info.isFile() || info.size === 0 || info.size > maxImageBytes) throw new Error('image must be a regular file between 1 byte and 8 MiB')
+    if (!info.isFile() || info.size === 0 || info.size > maxImageBytes) throw new Error('image must be a regular file between 1 byte and 1 GiB')
+    if (info.size > remainingBytes) throw new Error('batch image data exceeds 1 GiB; request fewer images')
     const buffer = Buffer.alloc(info.size + 1)
     let offset = 0
     while (offset < buffer.length) {
@@ -52,11 +54,11 @@ export function imageToolDefinitions(options: { primaryFolder: string; signal?: 
       let path = requestedPath
       try {
         path = resolveWorkspacePath(requestedPath, options.primaryFolder)
-        const { bytes, mimeType } = await readImage(path, signal)
-        if (total + bytes.length > maxBatchBytes) throw new Error('batch image data exceeds 16 MiB; request fewer images')
+        const { bytes, mimeType } = await readImage(path, maxBatchBytes - total, signal)
+        const data = bytes.toString('base64')
         total += bytes.length
         if (labelImages) content.push({ type: 'text', text: path })
-        content.push({ type: 'image', mimeType, data: bytes.toString('base64') })
+        content.push({ type: 'image', mimeType, data })
       } catch (error) {
         signal?.throwIfAborted()
         failed = true
@@ -67,11 +69,11 @@ export function imageToolDefinitions(options: { primaryFolder: string; signal?: 
   }
   const path = z.string().trim().min(1).describe('Local image path, absolute or relative to the primary/default folder.')
   const usage = 'Use only for local images whose content is not already included in the current context, or when the user explicitly requests rereading the file. Inspect attached images directly without calling this tool. Use paths supplied by the user or obtained from tool results; never guess a local path from an attachment filename.'
-  const limits = 'Supports PNG, JPEG and WebP. Requires a vision-capable model. Maximum 8 MiB per image. Returns the original image as image content without resizing or re-encoding.'
+  const limits = 'Supports PNG, JPEG and WebP. Requires a vision-capable model. Local file budget: 1 GiB per image before base64 encoding. The current model\'s configured image input limits are checked when preparing its request. Returns the original image as image content without resizing or re-encoding.'
   return [
     defineTool({ name: 'view_image', description: `View one local image. ${usage} ${limits}`,
       inputSchema: z.object({ summary: toolSummarySchema, path }).strict(), execute: input => read([input.path], false) }),
-    defineTool({ name: 'view_multiple_images', description: `View up to 10 local images in input order. ${usage} Each image is preceded by its path; failed files return individual errors without discarding successful images. Maximum 16 MiB total output image data before base64 encoding. ${limits}`,
+    defineTool({ name: 'view_multiple_images', description: `View up to 10 local images in input order. ${usage} Each image is preceded by its path; failed files return individual errors without discarding successful images. Local batch budget: 1 GiB total output image data before base64 encoding. ${limits}`,
       inputSchema: z.object({ summary: toolSummarySchema, paths: z.array(path).min(1).max(maxImages) }).strict(), execute: input => read(input.paths, true) })
   ]
 }

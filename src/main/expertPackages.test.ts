@@ -1541,7 +1541,7 @@ it('enables package resources and freezes the registered sources across a public
   expect(owned).toHaveLength(1)
   expect(expert.capabilities.skills).not.toHaveProperty('package')
   expect((await skills.listSkillSnapshot()).skills.some(item => item.source === 'expert')).toBe(false)
-  expect(resolveSkillSelection({ ...expert.capabilities.skills, mode: 'off' }, owned, false, false, undefined, true).entries[0].model).toBe(true)
+  expect(resolveSkillSelection({ ...expert.capabilities.skills, mode: 'off' }, owned, false, false, true).entries[0].model).toBe(true)
   expert = await packages.saveExpertPackage({ ...expert, id: 'renamed' }, expert)
   expect((await skills.listSkillSnapshot({ expertSources: [source()] })).skills.filter(item => item.source === 'expert').map(item => item.id)).toEqual(owned.map(item => item.id))
   const ownTools = (await tools.listToolSnapshot({ expertSources: [await toolSource(expert.id)] })).tools.filter(tool => tool.source === 'expert')

@@ -170,16 +170,14 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
   const bulkSkills = [...visibleSkills.filter(skill => skillRootIds.has(skill.rootId)), ...missingSkills]
     .filter(skill => !skillSourceLocked(skill.id) && !('source' in skill && skill.source === skillDirectorySource && skillDirectories?.disabled))
   const hasProjectSkillToggle = subagent && Boolean(skills?.roots.some(root => root.kind === 'project'))
-  function renderSkill(skill: { id: string; name: string; description: string; unavailable: boolean; missing?: boolean; modelAvailable?: boolean; userAvailable?: boolean; source?: string; requiredTools?: string[]; dirPath?: string; loadError?: SkillSummary['loadError'] }) {
-    const missing = skill.requiredTools?.filter(id => !value.pluginTools.includes(id)) ?? []
+  function renderSkill(skill: { id: string; name: string; description: string; unavailable: boolean; missing?: boolean; modelAvailable?: boolean; userAvailable?: boolean; source?: string; dirPath?: string; loadError?: SkillSummary['loadError'] }) {
     const selected = isSkillSelected(skill.id)
     const available = skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable !== false || (!subagent && skill.source !== 'subagent' && skill.userAvailable !== false)
     const directoryControls = skill.source === skillDirectorySource ? skillDirectories : undefined
     const inactiveReason = [skill.missing && t('capabilities.missing_references'),
       skill.loadError && [t(`settings.skill_issue_${skill.loadError.code}`, { name: skill.loadError.name, expected: skill.loadError.expected }), skill.loadError.detail].filter(Boolean).join('\n'),
       skill.unavailable && !skill.missing && !skill.loadError && t('capabilities.inactive'),
-      !available && t(subagent || skill.source === 'subagent' ? 'capabilities.skill_model_disabled' : 'capabilities.skill_uses_disabled'),
-      missing.length > 0 && t('plugins.missing_tools_detail', { tools: missing.join(', ') })].filter(Boolean).join('\n')
+      !available && t(subagent || skill.source === 'subagent' ? 'capabilities.skill_model_disabled' : 'capabilities.skill_uses_disabled')].filter(Boolean).join('\n')
     return <div className="ui-field-stack" key={skill.id}>
       <div className="ui-capability-resource">
         <CheckboxField className="ui-checkbox-field-inline" checked={selected} aria-label={skill.name}

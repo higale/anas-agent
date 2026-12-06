@@ -18,7 +18,7 @@ import {
 } from '@shared/types'
 import { findProviderModelConfig } from '@shared/modelConfig'
 import { unwrapProjectResult } from '@shared/projectOperation'
-import { getAvailableProjectName } from '@shared/projectName'
+import { getAvailableProjectName, getProjectFolderName } from '@shared/projectName'
 import { projectErrorDescription } from './projectErrorDescription'
 import { defaultCapabilities, defaultProjectSettings, removeEmptyMissingMcpSelections } from '@shared/agentCapabilities'
 import type { SkillSnapshot, McpToolStatus, RuntimeToolStatus } from '@shared/types'
@@ -353,7 +353,8 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
                       readOnly={defaultWorkspace}
                       maxLength={80}
                       onChange={(event) => setName(event.target.value)}
-                      placeholder={getAvailableProjectName(projects, t('project.untitled_name_prefix'), project?.id)}
+                      placeholder={(!editing && getProjectFolderName(sourceFolders[0], document.documentElement.dataset.platform === 'win32'))
+                        || getAvailableProjectName(projects, t('project.untitled_name_prefix'), project?.id)}
                     />
                   </div>
 

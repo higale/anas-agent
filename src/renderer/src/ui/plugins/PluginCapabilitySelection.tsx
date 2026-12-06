@@ -4,7 +4,7 @@ import { pluginDisplayText, type PluginSummary } from '@shared/plugins'
 import { CheckboxField } from '../CheckboxField'
 import { CapabilitySection } from '../CapabilitySection'
 
-/** A plugin is selected as one unit; applicability and dependencies are resolved at runtime. */
+/** A plugin is selected as one unit; each contribution follows its own availability and scope. */
 export function PluginCapabilitySelection({ value: storedValue, plugins, error, onChange, disabled = false }: {
   value: AgentCapabilities; plugins: PluginSummary[]; error?: string
   disabled?: boolean; onChange(value: AgentCapabilities): void

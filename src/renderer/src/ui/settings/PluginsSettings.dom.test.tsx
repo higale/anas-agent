@@ -133,8 +133,8 @@ describe('plugin settings', () => {
   const previewPlugin: PluginSummary = { ...plugin, enabled: false,
     skillSummaries: [{ id: 'guide', name: 'actual-skill-name', description: 'Skill summary' }],
     manifest: { ...plugin.manifest!, ui: undefined, backend: 'backend.cjs',
-      skills: [{ id: 'guide', path: 'skills/actual-skill-name/SKILL.md', tools: ['echo'] }],
-      prompts: [{ id: 'tone', path: 'tone.md', description: 'Prompt summary', scope: 'all', tools: [] }],
+      skills: [{ id: 'guide', path: 'skills/actual-skill-name/SKILL.md' }],
+      prompts: [{ id: 'tone', path: 'tone.md', description: 'Prompt summary', scope: 'all' }],
       tools: [{ id: 'echo', description: 'Echo text', handler: 'echo', effect: 'read', timeoutSeconds: 60,
         inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }]
     }

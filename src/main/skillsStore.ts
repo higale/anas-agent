@@ -1,5 +1,4 @@
 import { normalizeResourceDirectory, normalizeResourceDirectories, type ResourceDirectory } from '@shared/resourceIdentity'
-import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
 import { findSubagentRegistration } from './subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
 import { listPackageFiles, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
@@ -76,7 +75,6 @@ interface RootScan {
 
 interface SkillDirectory {
   id?: string
-  requiredTools?: string[]
   name: string
   path: string
   linked: boolean
@@ -429,8 +427,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
         ...(directory.resolvedPath ? { resolvedDirPath: directory.resolvedPath } : {}),
         relativePath: directory.name,
         source: root.kind,
-        rootName: root.name,
-        ...(directory.requiredTools?.length ? { requiredTools: directory.requiredTools } : {})
+        rootName: root.name
       }
     })
   }
@@ -453,14 +450,11 @@ async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins
       const root: SkillRootSummary = { id: `plugin:${plugin.key}`, kind: 'plugin', name: plugin.manifest.name,
         path, removable: false, available: true }
       const scan = await scanRoot(root, config, plugin.manifest.skills.map(skill => ({
-        id: pluginResourceRef(plugin, 'skill', skill.id), name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false,
-        requiredTools: skill.tools.map(id => pluginResourceRef(plugin, 'tool', id))
+        id: pluginResourceRef(plugin, 'skill', skill.id), name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false
       })))
       for (const skill of scan.skills) {
         skill.summary.configuredAvailability = { modelAvailable: skill.summary.modelAvailable, userAvailable: skill.summary.userAvailable }
-        const declaration = plugin.manifest.skills.find(item => pluginResourceRef(plugin, 'skill', item.id) === skill.summary.id)!
-        if (!plugin.enabled
-          || declaration.tools.some(id => !pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', id))) {
+        if (!plugin.enabled) {
           skill.summary.modelAvailable = false
           skill.summary.userAvailable = false
         }
@@ -533,7 +527,6 @@ export interface SkillCatalogRequest extends SkillCatalogInput {
   selection?: SkillSelection
   /** Frozen model selection order; shortcut discovery keeps ordinary source precedence. */
   modelOrder?: readonly string[]
-  pluginTools?: readonly string[]
   includeDisabledPlugins?: boolean
 }
 
@@ -546,7 +539,7 @@ function loadCatalog(request: SkillCatalogRequest): Promise<{ roots: SkillRootSu
   })
 }
 
-async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, pluginTools, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
   if (projectId && skillDirectories === undefined) {
     skillDirectories = await registerProjectResources(projectId, 'skill')
   }
@@ -558,7 +551,7 @@ async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, p
   scans.push(...await loadPluginSkills(config, includeDisabledPlugins))
   if (agent.kind === 'subagent' && agent.id) {
     const prefix = `${subagentSkillRootId(agent.id)}:`
-    // Resolved custom selections enumerate dependencies within the explicit owner's scope.
+    // Resolved custom selections enumerate resources within the explicit owner's scope.
     const needsOwnedSkills = !selection || selection.mode === 'default' || selection.mode === 'custom'
       && selection.entries.some(entry => entry.model && entry.id.startsWith(prefix) && entry.id.length > prefix.length)
     if (needsOwnedSkills) {
@@ -567,7 +560,7 @@ async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, p
     }
   }
   if (selection) {
-    const resolved = resolveSkillSelection(selection, scans.flatMap(scan => scan.skills.map(skill => skill.summary)), false, false, pluginTools)
+    const resolved = resolveSkillSelection(selection, scans.flatMap(scan => scan.skills.map(skill => skill.summary)))
     const entries = new Map(resolved.entries.map(entry => [entry.id, entry]))
     for (const scan of scans) for (const skill of scan.skills) {
       skill.summary.modelAvailable = entries.get(skill.summary.id)?.model ?? false
@@ -930,8 +923,6 @@ export async function buildUserSkillInvocation(projectId: string | undefined, na
   }
   const skill = candidates.find((candidate) => candidate.summary.userAvailable)
   if (!skill) return { handled: true, promptText: '', displayText: command, errorCode: 'user_unavailable', errorName: name }
-  const missingTools = skill.summary.requiredTools?.filter(id => !capabilities.pluginTools.includes(id))
-  if (missingTools?.length) return { handled: true, promptText: '', displayText: command, errorCode: 'tools_unavailable', errorName: name, missingTools }
   const trimmedArgs = args.trimStart()
   const displayText = `${command}${trimmedArgs ? ` ${trimmedArgs}` : ''}`
   const skillPath = join(skill.summary.dirPath, 'SKILL.md')
@@ -959,7 +950,7 @@ const skillsIntro = "A skill is a set of local instructions to follow that is st
 const skillsUsage = "- Discovery: The list above is the skills available in this session (name + description + absolute path). Skill bodies live on disk at the listed paths.\n- Trigger rules: If the user names a skill (with `$SkillName` or plain text) OR the task clearly matches a skill's description shown above, you must use that skill for that turn. Multiple mentions mean use them all. Do not carry skills across turns unless re-mentioned.\n- Missing/blocked: If a named skill isn't in the list or the path can't be read, say so briefly and continue with the best fallback.\n- How to use a skill (progressive disclosure):\n  1) After deciding to use a skill, the main agent must open the listed absolute path and read its `SKILL.md` completely before taking task actions. If a read is truncated or paginated, continue until EOF.\n  2) When `SKILL.md` references relative paths (e.g., `scripts/foo.py`), resolve them relative to the directory containing that `SKILL.md` first, and only consider other paths if needed.\n  3) If `SKILL.md` points to extra folders such as `references/`, use its routing instructions to identify the files required for the task. The main agent must read each required instruction or reference file itself before acting on it. Do not delegate reading, summarizing, or interpreting skill instructions to a subagent. Subagents may still perform task work when the selected skill allows it.\n  4) If `scripts/` exist, prefer running or patching them instead of retyping large code blocks.\n  5) If `assets/` or templates exist, reuse them instead of recreating from scratch.\n- Coordination and sequencing:\n  - If multiple skills apply, choose the minimal set that covers the request and state the order you'll use them.\n  - Announce which skill(s) you're using and why (one short line). If you skip an obvious skill, say why.\n- Context hygiene:\n  - Progressive disclosure applies to selecting relevant files, not partially reading a selected instruction file. Do not load unrelated references, scripts, or assets.\n  - Avoid deep reference-chasing: prefer opening only files directly linked from `SKILL.md` unless you're blocked.\n  - When variants exist (frameworks, providers, domains), pick only the relevant reference file(s) and note that choice.\n- Safety and fallback: If a skill can't be applied cleanly (missing files, unclear instructions), state the issue, pick the next-best approach, and continue."
 
 export async function buildSkillsPrompt(request: SkillCatalogRequest): Promise<string> {
-  const catalog = await loadCatalog({ ...request, selection: request.selection ?? defaultCapabilities.skills, pluginTools: request.pluginTools ?? [] })
+  const catalog = await loadCatalog({ ...request, selection: request.selection ?? defaultCapabilities.skills })
   const winners = catalog.skills.filter((skill) => (
         !skill.summary.loadError
         && skill.summary.modelAvailable

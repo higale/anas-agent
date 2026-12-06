@@ -210,7 +210,7 @@ function channelLogger(channel: string): typeof log {
   if (current) return current
 
   const logger = log.create({ logId: `channel:${safeChannel}` })
-  logger.initialize()
+  // Renderer preload initialization is shared; channel file transports need no initialization.
   configureLogInstance(logger, () => logFilePath(new Date(), safeChannel), false)
   channelLoggers.set(safeChannel, logger)
   return logger

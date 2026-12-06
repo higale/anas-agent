@@ -304,6 +304,15 @@ describe('native capability snapshots', () => {
     if (workspace) expect(sections.findIndex((section) => section.kind === 'project_instruction')).toBeLessThan(sections.findIndex((section) => section.kind === 'workspace'))
   })
 
+  it.each([false, true])('includes selected plugin instructions independently of model tool support (%s)', async toolsEnabled => {
+    const runtime = await import('../plugins/pluginRuntime')
+    vi.spyOn(runtime, 'buildPluginPrompts').mockResolvedValue('Independent plugin instructions.')
+    const capabilities = { ...structuredClone(defaultCapabilities), pluginTools: [],
+      pluginPrompts: [`plugin:${fixtureKey('example')}:prompt:${fixtureKey('help')}`] }
+    const prepared = await prepareAgentSystemPrompt(thread(), config(), capabilities, false, toolsEnabled)
+    expect(prepared.systemPrompt.text).toContain('Independent plugin instructions.')
+  })
+
   it('changes memory instructions and offered tools together on later requests of the same run', async () => {
     projectStoreMocks.getProject.mockResolvedValue(defaultWorkspaceProject())
     memoryStoreMocks.buildMemoryRulesPrompt.mockResolvedValue('Background extraction only')
@@ -498,7 +507,7 @@ describe('native capability snapshots', () => {
       expect(catalog).toHaveBeenCalledWith({ projectId: owner.projectId, skillDirectories: [], expertSources: [] })
       expect(prompt).toHaveBeenCalledWith({ agent: { kind: 'subagent', id: fixtureKey('general-purpose') }, projectId: owner.projectId, selection,
         modelOrder: ['current-project:search'],
-        pluginTools: resolved.mock.lastCall![0].capabilities.pluginTools, skillDirectories: [], expertSources: [] })
+        skillDirectories: [], expertSources: [] })
     } finally { database.close(); catalog.mockRestore(); prompt.mockRestore() }
   })
 

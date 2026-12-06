@@ -60,6 +60,7 @@ async function verifyPluginTools(launchApplication) {
     const fixture = join(home, 'fixture'), callsFile = join(home, 'calls.jsonl'), startedCallsFile = join(home, 'started-calls.jsonl')
     await cp(resolve(__dirname, '../data/examples/plugins/text-tools'), fixture, { recursive: true })
     const fixtureManifest = JSON.parse(await readFile(join(fixture, 'PLUGIN.json'), 'utf8'))
+    // Existing API 2 packages may retain dependency metadata; it must have no effect.
     fixtureManifest.skills = [{ id: 'echo-guide', path: 'skills/echo-guide/SKILL.md', tools: ['echo'] }]
     fixtureManifest.prompts = [{ id: 'echo-hint', path: 'echo-hint.md', description: 'Echo dependency fixture.', tools: ['echo'] }]
     await mkdir(join(fixture, 'skills/echo-guide'), { recursive: true })
@@ -144,6 +145,8 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await expect(pluginCheckbox).not.toBeChecked()
     await expect(capabilityDialog.getByRole('radiogroup', { name: 'Plugins', exact: true })).toBeVisible()
     assert.equal((await page.evaluate(() => globalThis.gale.plugins.list()))[0].backendStatus, 'stopped')
+    await expect(pluginCheckbox).toBeDisabled()
+    await capabilityDialog.getByRole('radiogroup', { name: 'Plugins', exact: true }).getByText('Custom', { exact: true }).click()
     await pluginCheckbox.check()
     await pluginCheckbox.uncheck()
     await pluginCheckbox.check()
@@ -187,12 +190,13 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     await echoChoice.uncheck()
     await expect(echoChoice).not.toBeChecked()
     await expect(echoChoice).not.toHaveAttribute('aria-busy', 'true')
+    assert.equal(await readFile(join(home, 'plugins/example-text-tools/PLUGIN.json'), 'utf8'), JSON.stringify(fixtureManifest))
     const saveSamples = await page.evaluate(() => globalThis.__finishPluginSaveSamples())
     assert.ok(saveSamples.every(sample => sample.sameNode && sample.opacity === '1' && sample.height === saveSamples[0].height),
       'Saving one capability must not dim, remount or resize unrelated controls: ' + JSON.stringify(saveSamples))
     assert.equal((await previewCapabilities()).includes('plugin__example-text-tools__echo'), false)
-    assert.equal((await previewCapabilities()).includes('ECHO_DEPENDENCY_HINT'), false)
-    assert.equal((await previewCapabilities()).replace(/\\+/g, '/').includes('echo-guide/SKILL.md'), false)
+    assert.equal((await previewCapabilities()).includes('ECHO_DEPENDENCY_HINT'), true)
+    assert.equal((await previewCapabilities()).replace(/\\+/g, '/').includes('echo-guide/SKILL.md'), true)
     for (const theme of ['dark', 'light']) {
       await page.evaluate(theme => globalThis.gale.config.updateSettings({ theme }), theme)
       for (const name of ['echo-guide', 'echo-hint']) {
@@ -202,15 +206,15 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
           ? page.getByRole('group', { name, exact: true }).getByRole('checkbox', { name: 'Shortcut', exact: true })
           : page.getByRole('checkbox', { name, exact: true })
         await expect(choice).toBeChecked()
-        await expect(dependent).toHaveAttribute('data-tooltip', /plugin__example-text-tools__echo/)
-        await expectWarningColor(dependentName)
+        await expect(dependent).not.toHaveAttribute('data-tooltip', /plugin__example-text-tools__echo/)
+        await expect(dependentName).not.toHaveClass(/ui-resource-unavailable/)
         await dependent.hover()
-        await expectWarningColor(dependentName)
+        await expect(dependentName).not.toHaveClass(/ui-resource-unavailable/)
         if (name === 'echo-hint') {
           await choice.focus()
           await page.keyboard.press('Tab')
           await expect(dependent).toBeFocused()
-          await expectWarningColor(dependentName)
+          await expect(dependentName).not.toHaveClass(/ui-resource-unavailable/)
         }
       }
       await page.locator('[data-settings-tab="tools"]').click()
@@ -222,7 +226,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
       await expectWarningColor(disabledTool.locator('code'))
       await page.locator('[data-settings-tab="plugins"]').click()
     }
-    await page.screenshot({ path: resolve('tmp/plugin-dependency-warning.png') })
+    await page.screenshot({ path: resolve('tmp/plugin-independent-contributions.png') })
     await page.evaluate(() => globalThis.gale.config.updateSettings({ theme: 'dark' }))
     const toolChoices = page.getByRole('group', { name: 'Tools', exact: true })
     await toolChoices.getByRole('button', { name: 'Select all', exact: true }).click()

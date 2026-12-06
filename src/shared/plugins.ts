@@ -125,13 +125,13 @@ export interface PluginManifest {
   widgets?: PluginWidgetDefinition[]
 }
 
-export interface PluginSkillDefinition { id: string; path: string; tools: string[] }
+export interface PluginSkillDefinition { id: string; path: string }
 export interface PluginPromptDefinition extends PluginSkillDefinition {
   description: string
   scope: 'all' | 'main' | 'subagent'
 }
 
-function parseContributions(value: unknown, kind: 'skill' | 'prompt', toolIds: Set<string>): PluginSkillDefinition[] {
+function parseContributions(value: unknown, kind: 'skill' | 'prompt'): PluginSkillDefinition[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 128) throw new Error(`Invalid plugin ${kind} declarations.`)
   const items = value.map(raw => {
@@ -139,9 +139,7 @@ function parseContributions(value: unknown, kind: 'skill' | 'prompt', toolIds: S
       || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(raw.id) || raw.id.length > 64) throw new Error(`Invalid plugin ${kind} ID.`)
     const path = requirePluginPath(raw.path)
     if (kind === 'skill' ? !path.endsWith('/SKILL.md') : !path.endsWith('.md')) throw new Error(`Invalid plugin ${kind} path.`)
-    const dependencies = raw.tools ?? []
-    if (!Array.isArray(dependencies) || dependencies.some(id => !toolIds.has(id)) || new Set(dependencies).size !== dependencies.length) throw new Error(`Invalid plugin ${kind} tool dependencies.`)
-    const item = { id: raw.id, path, tools: dependencies }
+    const item = { id: raw.id, path }
     if (kind === 'skill') return item
     const scope = raw.scope ?? 'all'
     if (!['all', 'main', 'subagent'].includes(scope) || typeof raw.description !== 'string' || !raw.description.trim() || raw.description.length > 1024) throw new Error('Invalid plugin prompt description or scope.')
@@ -229,9 +227,8 @@ export function parsePluginManifest(value: unknown): PluginManifest {
   if (tools.some(tool => pluginToolName(id, tool.id).length > 64)) {
     throw new Error('Plugin model tool names must be at most 64 characters. Shorten the plugin ID or tool ID.')
   }
-  const toolIds = new Set(tools.map(tool => tool.id))
-  const skills = parseContributions(raw.skills, 'skill', toolIds)
-  const prompts = parseContributions(raw.prompts, 'prompt', toolIds) as PluginPromptDefinition[]
+  const skills = parseContributions(raw.skills, 'skill')
+  const prompts = parseContributions(raw.prompts, 'prompt') as PluginPromptDefinition[]
   if (!ui && !backend && !skills.length && !prompts.length) throw new Error('A plugin must provide an entry, skill or prompt.')
   if (ui && !/\.html$/i.test(ui)) throw new Error('Plugin UI entry must be HTML.')
   if (backend && !backend.endsWith('.cjs')) throw new Error('Plugin backend entry must be .cjs.')

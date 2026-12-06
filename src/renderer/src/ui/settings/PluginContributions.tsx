@@ -5,7 +5,7 @@ import { notice } from '../notice'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginPromptPreview, PluginSummary } from '@shared/plugins'
-import { pluginResourceRef, pluginToolName } from '@shared/pluginTools'
+import { pluginResourceRef } from '@shared/pluginTools'
 import { errorDetail } from '@shared/recovery'
 import { ContentPreviewDialog } from './ContentPreviewDialog'
 import { PackageMarkdownPreview } from './PackageTree'
@@ -38,8 +38,6 @@ function PromptDetails({ plugin, id, onClose }: { plugin: PluginSummary; id: str
         <dt>{t('plugins.declaration_id')}</dt><dd><code>{id}</code></dd>
         <dt>{t('plugins.file_path')}</dt><dd><code>{prompt.path}</code></dd>
         <dt>{t('plugins.prompt_scope')}</dt><dd>{t(`plugins.scope_${prompt.scope}`)}</dd>
-        {Boolean(prompt.tools.length) && <><dt>{t('plugins.required_tools')}</dt><dd>{prompt.tools.map(localId =>
-          <code key={localId}>{pluginToolName(plugin.id, localId)}</code>)}</dd></>}
       </dl>
       {prompt.description && <p className="ui-field-hint">{prompt.description}</p>}
       {error ? <div className="ui-note ui-note-danger" role="alert">
@@ -94,7 +92,7 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
     { kind: 'prompt', label: t('plugins.prompts'), items: (manifest.prompts ?? []).map(item => ({ ...item, name: item.id })) },
     { kind: 'skill', label: t('settings.skills'), items: (manifest.skills ?? []).map(item => {
       const summary = plugin.skillSummaries?.find(summary => summary.id === item.id)
-      return { id: item.id, tools: item.tools, name: summary?.name ?? item.id, description: summary?.description ?? '' }
+      return { id: item.id, name: summary?.name ?? item.id, description: summary?.description ?? '' }
     }) },
     { kind: 'tool', label: t('plugins.tools'), items: manifest.tools.map(item => ({ ...item, name: item.id })) }
   ] as const
@@ -116,9 +114,7 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
         <div className="ui-form-section">
           {items.map(item => {
             const { skillId, availability } = item
-            const missing = item.tools.filter(id => !enabled('tool', id))
-            const reason = !plugin.enabled ? t('plugins.disabled')
-              : missing.length ? t('plugins.missing_tools_detail', { tools: missing.map(id => pluginToolName(plugin.id, id)).join(', ') }) : undefined
+            const reason = !plugin.enabled ? t('plugins.disabled') : undefined
             return <div key={item.id} className="ui-form-row ui-form-row-fit-control">
               <code className={`settings-tool-catalog-name ui-tool-name${reason ? ' ui-resource-unavailable' : ''}`}
                 data-tooltip={[reason, item.description].filter(Boolean).join('\n') || undefined}>{item.name}</code>
@@ -141,15 +137,13 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
         </span></summary>
       <div className="settings-tool-catalog">
         {group.items.map(item => {
-          const missing = ('tools' in item ? item.tools : []).filter(id => !enabled('tool', id))
-          const reason = missing.length ? t('plugins.missing_tools_detail', { tools: missing.map(id => pluginToolName(plugin.id, id)).join(', ') }) : undefined
           if (group.kind === 'tool') return <CheckboxField key={item.id} aria-label={item.name}
             label={<code className="ui-tool-name">{item.name}</code>} tooltip={item.description}
             checked={enabled('tool', item.id)} disabled={busy || Boolean(plugin.error)}
             aria-disabled={saving || undefined} aria-busy={saving || undefined}
             onChange={checked => void save('tool', [item.id], checked)} />
           return <CapabilityPreviewItem key={item.id} name={item.name} checked={enabled(group.kind, item.id)}
-            disabled={busy || Boolean(plugin.error)} busy={saving} description={item.description} inactiveReason={reason}
+            disabled={busy || Boolean(plugin.error)} busy={saving} description={item.description}
             onChange={checked => void save(group.kind, [item.id], checked)}
             onPreview={() => setSelectedPrompt(item.id)} />
         })}

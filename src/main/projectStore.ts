@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path'
 import { getProjectStoreFile } from './config/dataDir'
 import { getAppSettings } from './config/appConfig'
 import { getConfiguredTranslator } from './languageStore'
-import { getAvailableProjectName, hasDuplicateProjectName } from '@shared/projectName'
+import { getAvailableProjectName, getProjectFolderName, hasDuplicateProjectName } from '@shared/projectName'
 import { isProjectDirectoryId, isProjectStorageEntry } from './projectStorageEntries'
 import { parseResourceDirectories } from './resourceDirectories'
 import { DEFAULT_WORKSPACE_ICON, PROJECT_ICON_COLORS, PROJECT_ICON_NAMES } from '@shared/projectAppearance'
@@ -520,8 +520,8 @@ function projectCapabilities(request: ProjectCreateRequest) {
   return { expert, skillDirectories: parseResourceDirectories(request.skillDirectories), toolDirectories: parseResourceDirectories(request.toolDirectories), accessMode: validateProjectAccessMode(request.accessMode), compressionPrompt: normalizeCompressionPrompt(request.compressionPrompt), capabilities, codingMode: request.codingMode, prompt: validateProjectPrompt(request.prompt) }
 }
 
-async function resolveProjectName(name: unknown, projects: Project[], excludedProjectId?: string): Promise<string> {
-  const normalized = validateProjectName(name)
+async function resolveProjectName(name: unknown, projects: Project[], excludedProjectId?: string, sourceFolder?: string): Promise<string> {
+  const normalized = validateProjectName(name) || validateProjectName(getProjectFolderName(sourceFolder, process.platform === 'win32'))
   if (normalized) return normalized
   const t = await getConfiguredTranslator((await getAppSettings()).language)
   return getAvailableProjectName(projects, t('project.untitled_name_prefix'), excludedProjectId)
@@ -552,21 +552,23 @@ export function registerProjectResources(projectId: string, kind: 'skill' | 'too
   })
 }
 
-export async function prepareProjectPreview(request: ProjectCreateRequest, projectId = 'project-preview'): Promise<Project> {
+export async function prepareProjectPreview(request: ProjectCreateRequest, projectId?: string): Promise<Project> {
   if (!request || typeof request !== 'object' || Array.isArray(request)) {
     throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Project request is invalid.')
   }
+  const sourceFolders = await validateProjectSourceFolders(request.sourceFolders)
   const timestamp = now()
   const common = {
-    id: projectId,
-    name: projectId === DEFAULT_WORKSPACE_PROJECT_ID ? initialDefaultWorkspaceName() : await resolveProjectName(request.name, (await readStore()).projects, projectId),
+    id: projectId ?? 'project-preview',
+    name: projectId === DEFAULT_WORKSPACE_PROJECT_ID ? initialDefaultWorkspaceName()
+      : await resolveProjectName(request.name, (await readStore()).projects, projectId, projectId ? undefined : sourceFolders[0]),
     ...validateProjectModelSelection(request),
     pinned: false,
     collapsed: false,
     createdAt: timestamp,
     updatedAt: timestamp
   }
-  return { ...common, sourceFolders: await validateProjectSourceFolders(request.sourceFolders), ...projectCapabilities(request) }
+  return { ...common, sourceFolders, ...projectCapabilities(request) }
 }
 
 export async function createProject(request: ProjectCreateRequest): Promise<Project> {
@@ -575,7 +577,8 @@ export async function createProject(request: ProjectCreateRequest): Promise<Proj
       throw new ProjectOperationFailure({ code: 'invalid_settings' }, 'Project request is invalid.')
     }
     const store = await readStore()
-    const name = await resolveProjectName(request.name, store.projects)
+    const sourceFolders = await validateProjectSourceFolders(request.sourceFolders)
+    const name = await resolveProjectName(request.name, store.projects, undefined, sourceFolders[0])
     if (hasDuplicateProjectName(store.projects, name)) {
       throw new ProjectOperationFailure({ code: 'duplicate_name', name }, `A project named "${name}" already exists.`)
     }
@@ -591,7 +594,7 @@ export async function createProject(request: ProjectCreateRequest): Promise<Proj
       createdAt: timestamp,
       updatedAt: timestamp
     }
-    const project: Project = { ...common, sourceFolders: await validateProjectSourceFolders(request.sourceFolders), ...projectCapabilities(request) }
+    const project: Project = { ...common, sourceFolders, ...projectCapabilities(request) }
     project.skillDirectories = await discoverResourceDirectories(project.skillDirectories ?? [], 'skill')
     project.toolDirectories = await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
     placeAtGroupStart(project, store.projects)

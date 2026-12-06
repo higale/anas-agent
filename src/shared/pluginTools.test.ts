@@ -7,6 +7,17 @@ import { defaultCapabilities, parseCapabilities, serializeCapabilities, parseRun
 const declaration = { id: 'echo', handler: 'echo', description: 'Echo text.', effect: 'read', input_schema: { type: 'object' } }
 
 describe('static plugin tool contracts', () => {
+  it.each([undefined, ['missing'], 'retired-value'])('loads API 2 contributions without interpreting retired dependency metadata (%j)', tools => {
+    const raw = { version: 0, api_version: 2, id: 'static', name: 'Static', plugin_version: '1.0.0',
+      skills: [{ id: 'guide', path: 'guide/SKILL.md', tools }],
+      prompts: [{ id: 'help', path: 'help.md', description: 'Help', tools }] }
+    const before = structuredClone(raw)
+    const parsed = parsePluginManifest(raw)
+    expect(parsed.skills).toEqual([{ id: 'guide', path: 'guide/SKILL.md' }])
+    expect(parsed.prompts).toEqual([{ id: 'help', path: 'help.md', description: 'Help', scope: 'all' }])
+    expect(parsed.tools).toEqual([])
+    expect(raw).toEqual(before)
+  })
   it('uses readable namespaces and rejects overlong declarations before installation', () => {
     expect(pluginToolName('rdp', 'connect')).toBe('plugin__rdp__connect')
     expect(pluginToolName('other', 'connect')).toBe('plugin__other__connect')

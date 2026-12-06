@@ -46,7 +46,51 @@ beforeEach(() => {
     mcp: { onStatus: vi.fn(() => () => {}), status: vi.fn(async () => null) }, app: { getRuntimeTools: vi.fn(async () => ({ tools: [] })) }
   })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  delete document.documentElement.dataset.platform
+})
+
+describe('new project folder name suggestions', () => {
+  it.each([
+    { platform: 'win32', method: 'choose', folder: 'D:\\Work\\目录名称\\', expected: '目录名称' },
+    { platform: 'darwin', method: 'drop', folder: '/work/目录名称/', expected: '目录名称' },
+    { platform: 'win32', method: 'choose', folder: 'D:\\', expected: 'project.untitled_name_prefix1' },
+    { platform: 'darwin', method: 'drop', folder: '/', expected: 'project.untitled_name_prefix1' },
+    ...['darwin', 'linux'].flatMap(platform => [
+      { platform, method: 'choose', folder: '/work/client\\alpha', expected: 'client\\alpha' },
+      { platform, method: 'drop', folder: '/work/repository\\', expected: 'repository\\' }
+    ])
+  ])('suggests $expected for $folder through $method on $platform', async ({ platform, method, folder, expected }) => {
+    document.documentElement.dataset.platform = platform
+    ;(method === 'choose' ? chooseSourceFolders : fromDroppedFiles).mockResolvedValueOnce({ status: 'ok', value: [folder] })
+    const props = { onClose: vi.fn(), onSave: vi.fn(async (_request: ProjectCreateRequest) => first) }
+    const view = render(<ProjectDialog {...props} open />)
+    const name = screen.getByRole('textbox', { name: 'project.name' })
+    expect(name).toHaveAttribute('placeholder', 'project.untitled_name_prefix1')
+    if (method === 'choose') await userEvent.click(screen.getByRole('button', { name: 'project.add_folders' }))
+    else fireEvent.drop(view.baseElement.querySelector('.project-folders')!, { dataTransfer: { types: ['Files'], files: [new File(['x'], 'source.txt')] } })
+    await waitFor(() => expect(name).toHaveAttribute('placeholder', expected))
+    expect(name).toHaveValue('')
+    await userEvent.click(screen.getByRole('button', { name: 'project.create' }))
+    expect(props.onSave).toHaveBeenCalledWith(expect.objectContaining({ name: '', sourceFolders: [folder] }))
+  })
+
+  it('follows the primary folder without replacing an entered name', async () => {
+    chooseSourceFolders.mockResolvedValueOnce({ status: 'ok', value: ['/work/first-folder', '/work/second-folder'] })
+    const props = { onClose: vi.fn(), onSave: vi.fn(async (_request: ProjectCreateRequest) => first) }
+    render(<ProjectDialog {...props} open />)
+    const name = screen.getByRole('textbox', { name: 'project.name' })
+    await userEvent.type(name, 'My name')
+    await userEvent.click(screen.getByRole('button', { name: 'project.add_folders' }))
+    expect(name).toHaveAttribute('placeholder', 'first-folder')
+    await userEvent.click(screen.getByRole('button', { name: 'project.set_primary_folder' }))
+    expect(name).toHaveAttribute('placeholder', 'second-folder')
+    expect(name).toHaveValue('My name')
+    await userEvent.click(screen.getByRole('button', { name: 'project.create' }))
+    expect(props.onSave).toHaveBeenCalledWith(expect.objectContaining({ name: 'My name', sourceFolders: ['/work/second-folder', '/work/first-folder'] }))
+  })
+})
 
 describe('project editor asynchronous session isolation', () => {
   it.each((['skill', 'tool'] as const).flatMap(kind => [first, second].map(reopened => ({ kind, reopened }))))(

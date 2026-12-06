@@ -377,7 +377,6 @@ export function SkillsSettings({
           <p>{selectedSkill.description}</p>
           {selectedSkill.compatibility && <p><strong>{t('settings.skill_compatibility')}：</strong>{selectedSkill.compatibility}</p>}
           <dl className="settings-skill-metadata">
-            {selectedSkill.requiredTools?.length ? <><dt>{t('plugins.required_tools')}</dt><dd>{selectedSkill.requiredTools.join(', ')}</dd></> : null}
             <dt>{t('settings.skill_path')}</dt><dd><button className="ui-link-button" type="button"
               disabled={selectedSkill.linked && !selectedSkill.resolvedDirPath}
               onClick={() => void showItemInFolder(selectedSkill.dirPath)}>{selectedSkill.dirPath}</button></dd>
