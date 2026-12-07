@@ -44,7 +44,8 @@ const { verifyModelRetry } = require('./electron-model-retry.cjs')
 const { verifyModelRecovery } = require('./electron-model-recovery.cjs')
 const { verifySpeechReply, verifyLiveSpeech } = require('./electron-speech-reply.cjs')
 const { verifyAttachmentPreviews } = require('./electron-attachment-previews.cjs')
-const { verifyAvatarCrop } = require('./electron-avatar-crop.cjs')
+const { verifyIcons } = require('./electron-icons.cjs')
+const { verifyResourceIcons } = require('./electron-resource-icons.cjs')
 
 const repositoryRoot = resolve(__dirname, '..')
 const packagedExecutable = process.env.ANAS_E2E_EXECUTABLE
@@ -613,7 +614,7 @@ async function verifyProjectModelSelection(electronApplication) {
   await newProjectItem.click()
   const creationCodingMode = dialog.getByRole('checkbox', { name: 'Coding mode', exact: true })
   await expect(creationCodingMode).not.toBeChecked()
-  const creationIcon = dialog.locator('.project-appearance-trigger svg').first()
+  const creationIcon = dialog.locator('.icon-picker-trigger svg').first()
   const initialIcon = await creationIcon.getAttribute('class')
   await creationCodingMode.check()
   await expect(creationIcon).toHaveAttribute('class', initialIcon)
@@ -1198,7 +1199,7 @@ async function main() {
     await verifyProjectModelPicker(launchApplication)
     return
   }
-  if (process.argv.includes('--project-appearance-only')) {
+  if (process.argv.includes('--icon-picker-only')) {
     await verifyProjectAppearance(launchApplication)
     return
   }
@@ -1230,8 +1231,9 @@ async function main() {
     await verifyGlobalSettings(launchApplication)
     return
   }
-  if (process.argv.includes('--avatar-crop-only')) {
-    await verifyAvatarCrop(launchApplication)
+  if (process.argv.includes('--icons-only')) {
+    await verifyIcons(launchApplication)
+    await verifyResourceIcons(launchApplication)
     return
   }
   if (process.argv.includes('--control-layout-only')) {
@@ -1283,7 +1285,8 @@ async function main() {
     await verifySpeechReply(launchApplication)
     await verifyCapabilities(launchApplication)
     await verifyGlobalSettings(launchApplication)
-    await verifyAvatarCrop(launchApplication)
+    await verifyIcons(launchApplication)
+    await verifyResourceIcons(launchApplication)
     await verifyControlLayout(launchApplication)
     await verifyCustomTools(launchApplication)
     await verifyPackageCreation(launchApplication)

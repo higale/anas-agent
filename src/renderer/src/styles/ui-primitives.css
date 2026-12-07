@@ -873,6 +873,8 @@ details[open] > .ui-disclosure-trigger .ui-disclosure-count > .ui-disclosure-che
 }
 
 .ui-icon-image { display: block; flex: none; object-fit: contain; }
+.ui-icon-image-transformed { position: relative; overflow: hidden; width: var(--icon-image-size); height: var(--icon-image-size); }
+.ui-icon-image-transformed > img { position: absolute; max-width: none; max-height: none; object-fit: fill; }
 
 button.ui-icon-box {
   padding: 0;
@@ -880,7 +882,7 @@ button.ui-icon-box {
   cursor: pointer;
 }
 
-.ui-icon-box img {
+.ui-icon-box > img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1835,8 +1837,8 @@ fieldset.ui-form-section {
   flex: 0 0 var(--ui-avatar-size, 36px);
   overflow: hidden;
   border-radius: var(--ui-avatar-radius, 8px);
-  background: var(--control-emphasis-bg);
-  color: var(--control-emphasis-text);
+  background: transparent;
+  color: var(--text-secondary);
 }
 
 button.ui-avatar {
@@ -1845,7 +1847,7 @@ button.ui-avatar {
   cursor: pointer;
 }
 
-.ui-avatar img {
+.ui-avatar > .ui-icon-image {
   position: absolute;
   inset: 0;
   display: block;
@@ -1856,12 +1858,10 @@ button.ui-avatar {
   object-position: center;
 }
 
-.ui-avatar:has(> img) {
-  background: transparent;
-}
+.ui-avatar > .ui-icon-image { object-fit: contain; }
 
-.ui-avatar-contain img {
-  position: static;
+.ui-avatar-contain > .ui-icon-image {
+  position: relative;
   width: calc(100% - 16px);
   height: calc(100% - 16px);
   border-radius: 0;
@@ -1887,9 +1887,9 @@ button.ui-avatar:focus-visible,
   box-shadow: 0 0 0 2px var(--control-field-focus-ring);
 }
 
-button.ui-avatar:has(> img):hover:not(:disabled),
-button.ui-avatar:has(> img):focus-visible,
-.ui-avatar-active:has(> img) {
+button.ui-avatar:has(> .ui-icon-image):hover:not(:disabled),
+button.ui-avatar:has(> .ui-icon-image):focus-visible,
+.ui-avatar-active:has(> .ui-icon-image) {
   background-color: transparent;
 }
 
@@ -2790,6 +2790,14 @@ html.ui-tab-dragging, html.ui-tab-dragging * { cursor: grabbing !important; user
 .ui-adaptive-text[data-condensed] > [data-short-text] { visibility: visible; }
 
 /* Resource identities share a compact row, wrapping only when space is limited. */
+.ui-resource-identity {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--ui-grid-gap, 12px);
+  min-width: 0;
+}
+
 .ui-resource-identity-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));

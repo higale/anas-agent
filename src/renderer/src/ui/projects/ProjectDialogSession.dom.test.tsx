@@ -13,7 +13,7 @@ import { ProjectDialog } from './ProjectDialog'
 const translate = vi.hoisted(() => (key: string) => key)
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: translate }) }))
 vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
-vi.mock('./ProjectAppearancePicker', () => ({ ProjectAppearancePicker: () => null }))
+vi.mock('../icons/IconPicker', () => ({ IconPicker: () => null }))
 vi.mock('./ProjectPromptPreviews', () => ({ ProjectPromptPreviews: () => null }))
 vi.mock('../model/ModelPicker', () => ({ ModelPicker: () => null }))
 vi.mock('../model/ModelParameterPresetPicker', () => ({ ModelParameterPresetPicker: () => null }))

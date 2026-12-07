@@ -48,7 +48,7 @@ const config = { customTools: [],
   mcpServers: [],
   settings: {
     profile: {
-      assistant: { name: 'Ananas', role: '', newAvatarPath: '' },
+      assistant: { name: 'Ananas', role: '', newAvatar: null },
       user: { preferredName: '', personalInfo: '' }
     },
     speechReply: { enabled: false, voice: '', speed: 1 },
@@ -476,11 +476,12 @@ describe('model settings state', () => {
     expect(saveModelProvider).not.toHaveBeenCalled()
   })
 
-  it('allows leaving after failure and restores the provider draft when switching back', async () => {
+  it.each([{ iconData: '', iconEmoji: '🍍' }, { iconData: '', icon: 'heart', iconColor: 'red' }] as const)('restores the failed provider draft and appearance after switching back: %j', async appearance => {
     const initial = structuredClone(config)
     initial.providers.push({ ...initial.providers[0], id: 'provider-2', index: 1, name: 'Other provider' })
     const saved = structuredClone(initial)
     saved.providers[0].name = 'Changed provider'
+    Object.assign(saved.providers[0], appearance)
     const saveModelProvider = vi.fn().mockRejectedValueOnce(new Error('save failed')).mockResolvedValue(saved)
     vi.stubGlobal('gale', { config: { saveModelProvider } })
     const { result } = renderHook(() => useModelSettingsState({
@@ -494,7 +495,7 @@ describe('model settings state', () => {
     }))
 
     await waitFor(() => expect(result.current.editingProvider?.id).toBe('provider-1'))
-    act(() => result.current.updateModelDraft({ name: 'Changed provider' }))
+    act(() => result.current.updateModelDraft({ name: 'Changed provider', ...appearance }))
     await waitFor(() => expect(notice.error).toHaveBeenCalledWith(
       'settings.failed_save_model',
       expect.objectContaining({ id: 'settings-model-status' })
@@ -509,10 +510,12 @@ describe('model settings state', () => {
     expect(result.current.modelDraft.name).toBe('Other provider')
     await act(async () => { await result.current.editModel(0) })
     expect(result.current.modelDraft.name).toBe('Changed provider')
+    expect(result.current.modelDraft).toMatchObject(appearance)
     expect(saveModelProvider).toHaveBeenCalledOnce()
     const action = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     await act(async () => action.onClick())
     await waitFor(() => expect(saveModelProvider).toHaveBeenCalledTimes(2))
+    expect(saveModelProvider).toHaveBeenLastCalledWith(expect.objectContaining(appearance))
     await act(async () => { expect(await result.current.selectProviderModel(1)).toBe(true) })
   })
   it('saves all model fields in one request and leaves the original state intact on failure', async () => {

@@ -8,7 +8,7 @@ Call `update_config` with `config: "settings"` and one key below. Use the stored
 | --- | --- | --- |
 | `profile.assistant.name` | non-empty string | Assistant display name. |
 | `profile.assistant.role` | string | Who the assistant is: identity, purpose, abilities, and character. Empty clears it. |
-| `profile.assistant.new_avatar_path` | non-empty image path string or `"default"` | One-time avatar request. Use an absolute path or a path relative to the active workspace to replace the avatar; use the exact string `"default"` to restore the default avatar. Supported image formats are PNG, JPG, WebP, GIF, and BMP. Anas clears this value after the attempt. |
+| `profile.assistant.new_avatar` | typed object | One-time avatar request. See [avatar values and supported icons](avatar.md). The request is cleared after the attempt. |
 
 For an avatar request, report success only when the tool returns `ok: true` and `avatar_updated: true`. A handled failure is cleared and is not retried by later configuration refreshes; retry only after the user asks or provides another path.
 

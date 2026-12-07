@@ -1,5 +1,7 @@
 import { PanelLeftOpen, PanelRightOpen } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { resourceIconCatalog } from '@shared/iconChoice'
+import { ResourceIcons } from './ResourceActivityIcon'
 import type { DragEvent, FormEvent, KeyboardEvent, RefObject } from 'react'
 import { useLiveContextStatus } from './useLiveContextStatus'
 import { contextBudgetForModel } from '@shared/contextWindow'
@@ -119,6 +121,7 @@ interface AgentWorkspaceProps {
 }
 
 export function AgentWorkspace(props: AgentWorkspaceProps) {
+  const resourceIcons = useMemo(() => resourceIconCatalog({ subagents: props.config?.subagents, experts: props.config?.experts }), [props.config?.subagents, props.config?.experts])
   const { t } = useTranslation()
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const panelToggleRef = useRef<HTMLButtonElement | null>(null)
@@ -183,7 +186,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
     <MarkdownWorkspaceProjectProvider
       projectId={selectedProject?.id}
     >
-      <ActivityPreferences value={{ runningProcessDisplay: props.config?.settings.runningProcessDisplay ?? 'expanded', showModelRounds: props.config?.settings.showModelRounds ?? true }}>
+      <ResourceIcons value={resourceIcons}><ActivityPreferences value={{ runningProcessDisplay: props.config?.settings.runningProcessDisplay ?? 'expanded', showModelRounds: props.config?.settings.showModelRounds ?? true }}>
       <DiffPreferences.Provider value={{
         diffViewMode: props.config?.settings.diffViewMode ?? 'inline',
         diffFoldUnchanged: props.config?.settings.diffFoldUnchanged ?? true,
@@ -350,7 +353,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
       </div>
       </main>
       </DiffPreferences.Provider>
-      </ActivityPreferences>
+      </ActivityPreferences></ResourceIcons>
     </MarkdownWorkspaceProjectProvider>
   )
 }

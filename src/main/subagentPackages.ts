@@ -16,7 +16,7 @@ import { assertUserResourceDirectory } from './bundledDirectories'
 import { runtimeLog } from './runtimeLogger'
 import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
 import { samePath } from './pathContainment'
-import { readPackageFile, savePackageFile } from './packageFiles'
+import { readPackageFile, savePackageFile, packageFileByteLimit, validatePackageJsonSize } from './packageFiles'
 import { registerNativePackage, discoverNativePackageSources, portablePackageCapabilities } from './nativeResourceRegistration'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 
@@ -38,7 +38,7 @@ export async function readSubagentPackage(directory: string, followSourceLinks =
   const text = async (file: string) => {
     const path = followSourceLinks ? await realpath(join(directory, file)) : join(directory, file)
     const info = await lstat(path)
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) throw new Error(`Invalid Agent package file: ${path}`)
+    if (!info.isFile() || info.isSymbolicLink() || info.size > packageFileByteLimit(file)) throw new Error(`Invalid Agent package file: ${path}`)
     return readFile(path, 'utf8')
   }
   const raw = JSON.parse(await text('AGENT.json'))
@@ -57,6 +57,7 @@ export async function writeSubagentDefinition(directory: string, agent: RawSubag
   requireSubagentPackageId(definition.id)
   normalizeSubagent({ ...agent, enabled: agent.enabled ?? true }, 0)
   if (agent.key !== undefined) definition.capabilities = serializeCapabilities(portablePackageCapabilities(parseCapabilities(agent.capabilities)))
+  validatePackageJsonSize('AGENT.json', { ...definition, version: 0 })
   await mkdir(directory, { recursive: true })
   await writeJsonFileAtomic(join(directory, 'AGENT.json'), { ...definition, version: 0 })
   await writeFile(join(directory, 'PROMPT.md'), `${system_prompt?.trim() ?? ''}\n`)
@@ -401,7 +402,7 @@ async function initializeExclusive(): Promise<void> {
 }
 
 function validateSystemAgent(agent: RawSubagentConfig, name: string): void {
-  if (!subagentPresetIds.some(id => id === name) || agent.id !== name || agent.name !== name || agent.preset !== name) {
+  if (!subagentPresetIds.some(id => id === name) || agent.id !== name || agent.preset !== name) {
     throw new Error(`Invalid built-in Agent identity: ${name}`)
   }
 }

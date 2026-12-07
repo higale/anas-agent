@@ -1,4 +1,4 @@
-import { Bot, Code2, Earth, GitFork, Plug, Puzzle, Settings, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { Bot, Code2, Earth, Plug, Puzzle, Settings, SlidersHorizontal, Wand2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { MemoryIcon } from '../MemoryIcon'
 import { ToolsIcon } from '../ToolsIcon'
@@ -16,7 +16,7 @@ export const settingsTabs: Array<{
   { id: 'model', labelKey: 'settings.tabs.model', descriptionKey: 'settings.tab_descriptions.model', Icon: Bot },
   { id: 'chatMode', labelKey: 'settings.tabs.chat_mode', descriptionKey: 'settings.tab_descriptions.chat_mode', Icon: SlidersHorizontal },
   { id: 'environment', labelKey: 'settings.tabs.environment', descriptionKey: 'settings.tab_descriptions.environment', Icon: Earth },
-  { id: 'subagents', labelKey: 'settings.tabs.subagents', descriptionKey: 'settings.tab_descriptions.subagents', Icon: GitFork },
+  { id: 'subagents', labelKey: 'settings.tabs.subagents', descriptionKey: 'settings.tab_descriptions.subagents', Icon: Bot },
   { id: 'expert', labelKey: 'expert.title', descriptionKey: 'expert.subtitle', Icon: ExpertIcon },
   { id: 'skills', labelKey: 'settings.tabs.skills', descriptionKey: 'settings.tab_descriptions.skills', Icon: Wand2 },
   { id: 'mcp', labelKey: 'settings.tabs.mcp', descriptionKey: 'settings.tab_descriptions.mcp', Icon: Plug },

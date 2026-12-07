@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 
-export function ProjectIconGrid<T extends string>({ label, options, value, disabled, onChange }: {
+export function IconGrid<T extends string>({ label, options, value, disabled, onChange }: {
   label: string
   options: Array<{ value: T; label: string; content: ReactNode }>
   value?: T
@@ -21,8 +21,8 @@ export function ProjectIconGrid<T extends string>({ label, options, value, disab
     event.preventDefault()
     buttons[next]?.focus()
   }
-  return <div className="project-icon-options" role="group" aria-label={label}>
-    {options.map(option => <button key={option.value} className="project-icon-option" type="button"
+  return <div className="icon-picker-options" role="group" aria-label={label}>
+    {options.map(option => <button key={option.value} className="icon-picker-option" type="button"
       disabled={disabled} aria-label={option.label} title={option.label} aria-pressed={option.value === value}
       tabIndex={option.value === active ? 0 : -1} onFocus={() => setFocused(option.value)} onKeyDown={moveFocus}
       onClick={() => onChange(option.value)}>{option.content}</button>)}

@@ -26,6 +26,7 @@ export function requirePanelSize(input: unknown): PanelSize {
     ...(placement ? { restorePlacement: { displayId: placement.displayId, x: placement.x, y: placement.y } } : {}) }
 }
 export interface PanelPageContext extends PanelContentState {
+  resourceIcons?: import('./iconChoice').ResourceIconCatalog
   /** Stable panel identity and unique identity of this particular presentation. */
   panelId: string
   pageId: string

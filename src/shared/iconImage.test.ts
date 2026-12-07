@@ -13,7 +13,7 @@ describe('provider icon data', () => {
 
   it.each([null, 42, 'https://example.test/icon.svg', 'data:text/html;base64,PHN2Zz4=',
     'data:image/png;base64,!', 'data:image/png;base64,YQ', 'data:image/png;base64,'])('rejects unsupported or malformed values: %s', (value) => {
-    expect(() => normalizeIconData(value)).toThrow('icon_data')
+    expect(() => normalizeIconData(value)).toThrow('icon_choice.data')
   })
 
   it('enforces the SVG byte limit including padded Base64', () => {

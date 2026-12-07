@@ -1,3 +1,5 @@
+import { iconChoiceFromRaw, iconChoiceToRaw } from '@shared/iconChoice'
+import { iconChoiceFromFields, iconFieldsFromChoice } from '@shared/iconAppearance'
 import { changeUsageEndpoint, normalizeUsageSettings, type UsageSettings } from '@shared/usageMeter'
 import { requireModelImageLimits, type ModelImageLimits } from '@shared/modelImageLimits'
 import type {
@@ -20,7 +22,6 @@ import {
   resolveModelParameterPresets,
   resolveProviderModelConfig
 } from '@shared/modelConfig'
-import { normalizeIconData } from '@shared/iconImage'
 import type { RawModelProviderConfig, RawProviderModelConfig } from './rawAppConfig'
 
 const imageLimitKeys = {
@@ -160,10 +161,13 @@ export function rawModelProviderFromSave(
       ? { ...model, default_parameter_preset_id: undefined }
       : model
   ))
+  const appearanceChanged = provider.iconData !== undefined || provider.iconEmoji !== undefined
+    || provider.icon !== undefined || provider.iconColor !== undefined || provider.iconImageEdit !== undefined || provider.iconSvgTransform !== undefined
+  const appearance = appearanceChanged ? iconChoiceFromFields(provider) : iconChoiceFromRaw(existing?.icon_choice)
   return {
     id,
     name: requireString(provider.name, 'provider.name'),
-    icon_data: normalizeIconData(provider.iconData === undefined ? existing?.icon_data : provider.iconData, 'provider.iconData'),
+    icon_choice: iconChoiceToRaw(appearance),
     protocol,
     base_url: requireString(provider.baseUrl, 'provider.baseUrl'),
     model_list_url: provider.modelListUrl === undefined
@@ -318,7 +322,7 @@ export function normalizeModelProvider(raw: RawModelProviderConfig, index: numbe
   return {
     id: normalizeConfigId(raw.id, `${path}.id`),
     name: requireString(raw.name, `${path}.name`),
-    iconData: normalizeIconData(raw.icon_data, `${path}.icon_data`),
+    ...iconFieldsFromChoice(iconChoiceFromRaw(raw.icon_choice)),
     protocol,
     baseUrl: requireString(raw.base_url, `${path}.base_url`),
     modelListUrl: raw.model_list_url === undefined ? '' : requireString(raw.model_list_url, `${path}.model_list_url`),

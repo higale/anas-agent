@@ -1,4 +1,5 @@
-import { normalizeIconData } from './iconImage'
+import { iconChoiceFromRaw } from './iconChoice'
+import { iconChoiceFromFields, iconFieldsFromChoice, type IconChoice } from './iconAppearance'
 import { requireDataVersion } from './dataVersion'
 import rawModelTemplates from '../../data/config/model-templates.json'
 import {
@@ -34,7 +35,7 @@ export type ModelTemplateTreeNode = ModelTemplateGroupNode | ModelTemplateLeafNo
 
 const modelTemplateConfigKeys = new Set([
   'name',
-  'icon_data',
+  'icon_choice',
   'protocol',
   'base_url',
   'model_list_url',
@@ -88,7 +89,7 @@ function parseTemplateConfig(
     templateId,
     label,
     name: requireString(config.name, `${path}.name`),
-    iconData: normalizeIconData(config.icon_data, `${path}.icon_data`),
+    ...iconFieldsFromChoice(iconChoiceFromRaw(config.icon_choice)),
     protocol: requireModelProtocol(config.protocol, `${path}.protocol`),
     baseUrl: requireString(config.base_url, `${path}.base_url`),
     modelListUrl: requireString(config.model_list_url, `${path}.model_list_url`),
@@ -160,12 +161,13 @@ function normalizeTemplateBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
 }
 
-export function findModelTemplateIcon(baseUrl: string): string | undefined {
+export function findModelTemplateIcon(baseUrl: string): IconChoice | undefined {
   const normalizedBaseUrl = normalizeTemplateBaseUrl(baseUrl)
   if (!normalizedBaseUrl) return undefined
-  return modelTemplates.find((template) => (
+  const template = modelTemplates.find((template) => (
     normalizeTemplateBaseUrl(template.baseUrl) === normalizedBaseUrl
-  ))?.iconData || undefined
+  ))
+  return template && iconChoiceFromFields(template)
 }
 
 export function findModelTemplate(protocol: ModelProtocol, baseUrl: string): ModelProviderTemplate | undefined {

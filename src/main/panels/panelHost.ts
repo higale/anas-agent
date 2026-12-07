@@ -5,7 +5,8 @@ import { z } from 'zod/v3'
 import { helpDocuments, isHelpDocumentId } from '@shared/helpDocuments'
 import type { AppConfigSnapshot, Project } from '@shared/types'
 import type { BuiltinPanel, PanelLocation } from '@shared/panels'
-import { getAppSettings, onAppConfigChanged, updateSettings } from '../config/appConfig'
+import { getAppSettings, getAppResourceAppearance, onAppConfigChanged, updateSettings } from '../config/appConfig'
+import { resourceIconCatalog } from '@shared/iconChoice'
 import { runApplicationDataOperation } from '../applicationDataLifecycle'
 import { getLanguageResources, resolveConfiguredLanguage } from '../languageStore'
 import { handleMainIpc } from '../ipcSecurity'
@@ -42,13 +43,14 @@ export async function updatePanelProject(project: Project): Promise<void> {
 }
 let appearanceRevision = 0
 let appearanceRefresh: Promise<void>
-export function refreshPanelAppearance(snapshot?: Pick<AppConfigSnapshot, 'settings'>): Promise<void> {
+export function refreshPanelAppearance(snapshot?: Pick<AppConfigSnapshot, 'settings'> & Partial<Pick<AppConfigSnapshot, 'subagents' | 'experts'>>): Promise<void> {
   const revision = ++appearanceRevision
   const prepare = async (): Promise<void> => {
     const settings = snapshot?.settings ?? await getAppSettings()
     // An opening page must consume the latest preparation, including its
     // languages, rather than install settings from a superseded read.
     if (revision !== appearanceRevision) return appearanceRefresh
+    if (snapshot?.subagents) panelPages.setResourceIcons(resourceIconCatalog(snapshot))
     if (snapshot) {
       const ids = new Set(panelPages.list().flatMap(view => 'projectId' in view.content ? [view.content.projectId] : []))
       const projects = await Promise.all([...ids].map(async id => {
@@ -78,7 +80,7 @@ export async function openBuiltinPanel(value: unknown, location: PanelLocation =
     const project = content.kind !== 'document' && content.kind !== 'memory' ? await getProject(content.projectId) : undefined
     if (content.kind === 'projectMemory' && !project) throw new Error('Project memory requires a workspace project.')
     validatePanelContext(content)
-    await refreshPanelAppearance()
+    await refreshPanelAppearance(content.kind === 'subagent' ? await getAppResourceAppearance() : undefined)
     return { ready: panelPages.open({ content, location, locations: ['sidebar', 'window'], ownerId: 'builtin', ...await presentation(content, project) }) }
   })
   const prepared = await (parsed.kind === 'files' ? prepareFiles(prepare) : prepare())

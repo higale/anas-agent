@@ -5,7 +5,7 @@ import type { AgentThread } from '@shared/agentTypes'
 import type { Project } from '@shared/types'
 import { NoFocusButton } from '../NoFocusButton'
 import { ProjectDetailsMenu } from '../projects/ProjectDetailsMenu'
-import { ProjectIcon } from '../projects/ProjectIcon'
+import { IconPreview } from '../icons/IconPreview'
 import { ThreadActionsMenu } from './ThreadActionsMenu'
 
 interface ThreadTopbarProps {
@@ -81,7 +81,7 @@ export function ThreadTopbar({
             type="button"
             aria-label={t('project.show_details', { name: project.name })}
           >
-            <ProjectIcon iconData={project.iconData} emoji={project.iconEmoji} color={project.iconColor} icon={project.icon} size={15} />
+            <IconPreview iconData={project.iconData} iconSvgTransform={project.iconSvgTransform} iconEmoji={project.iconEmoji} iconColor={project.iconColor} icon={project.icon} size={15} />
           </NoFocusButton>
         </ProjectDetailsMenu>
       )}

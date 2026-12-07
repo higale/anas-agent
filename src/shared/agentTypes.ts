@@ -150,6 +150,8 @@ export interface AgentSkillInvocation {
 }
 
 export interface AgentToolActivity {
+  /** Display-only reference to a single loaded expert in the frozen catalog. */
+  expertKey?: string
   detail?: AgentActivityDetailReference
   freeform?: boolean
   call: AgentToolCall
@@ -203,6 +205,8 @@ export type AgentSubagentActivityStatus =
   | 'cancelled'
 
 export interface AgentSubagentActivity {
+  /** Stable package reference; artwork is resolved from current UI configuration. */
+  resourceKey?: string
   delegation?: AgentToolActivity
   activityCounts?: { modelCount: number; toolCount: number; subagentCount: number; lastSequence?: number }
   detail?: AgentActivityDetailReference

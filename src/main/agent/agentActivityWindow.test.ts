@@ -313,22 +313,25 @@ describe('run activity windows', () => {
     } finally { h.close() }
   })
 
-  it.each([false, true])('keeps frozen expert captions in live, committed and reopened directories (catalog=%s)', async catalog => {
+  it.each([{ catalog: false, single: true }, { catalog: true, single: true }, { catalog: true, single: false }])('keeps expert captions and icon references in live, committed and reopened directories ($catalog, $single)', async ({ catalog, single }) => {
     const h = fixture(), { database } = h
     try {
       const thread = database.createThread(), run = await createRun(database, thread.id, 'expert-caption')
       const configuration = expertConfiguration([['read-files', '资料阅读'], ['plan-work', '任务规划']])
       if (catalog) database.runs.resolveRunConfiguration({ threadId: thread.id, runId: run.id }, configuration)
       configuration.expert[0].name = 'Changed after freezing'
-      const call = { id: 'load-call', name: 'load_expert', args: { ids: ['read-files', 'plan-work', 'read-files', 'missing'] } }
-      const caption = catalog ? '资料阅读, 任务规划, missing' : 'read-files, plan-work, missing'
+      const call = { id: 'load-call', name: 'load_expert', args: { ids: single ? ['read-files'] : ['read-files', 'plan-work', 'read-files', 'missing'] } }
+      const caption = single ? catalog ? '资料阅读' : 'read-files' : '资料阅读, 任务规划, missing'
+      const expertKey = catalog && single ? configuration.expert[0].key : undefined
       database.messages.observations.recordTool(run.id, call, 'running')
       const input = { threadId: thread.id, runId: run.id, requestId: 'expert-caption' }, signal = new AbortController().signal
       const readTools = async (owner: NativeConversationDatabase) => {
         const page = await owner.activityDirectory.read(input, signal)
         const groups = page.items.filter(item => item.type === 'process')
         const members = await Promise.all(groups.map(group => owner.activityDirectory.read({ ...input, parentId: group.key }, signal)))
-        return members.flatMap(group => group.items).flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : [])
+        const tools = members.flatMap(group => group.items).flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : [])
+        expect(tools.map(tool => tool.expertKey)).toEqual([expertKey])
+        return tools
       }
       expect(await readTools(database)).toMatchObject([{ status: 'running', call: { name: 'load_expert', args: { summary: caption } } }])
       await putMessages(database, thread.id, [

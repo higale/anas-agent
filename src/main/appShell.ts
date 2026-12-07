@@ -6,7 +6,6 @@ import { isMainRendererWindow, registerMainRendererWindow, resolveRendererLocati
 import { runtimeLog } from './runtimeLogger'
 import { registerWindowZoomShortcuts, resetAppZoom, stepAppZoom } from './zoomService'
 import { buildNativeContextMenuTemplate, type NativeMenuLabel } from './nativeContextMenu'
-import { applyProfileWindowIcon } from './profileIconService'
 import { applyWindowTheme, titleBarColors, titleBarOptions } from './windowAppearance'
 import { applicationName, applicationRepositoryUrl } from '@shared/appMetadata'
 
@@ -294,13 +293,10 @@ export function createMainWindow(options: { recovery?: boolean } = {}): BrowserW
     }
   })
   win.webContents.session.setSpellCheckerEnabled(false)
-  const profileWindowIconReady = options.recovery ? Promise.resolve() : applyProfileWindowIcon(win)
 
   registerMainRendererWindow(win, rendererLocation)
   win.once('ready-to-show', () => {
-    void profileWindowIconReady.finally(() => {
-      if (!win.isDestroyed()) win.show()
-    })
+    if (!win.isDestroyed()) win.show()
   })
   win.on('close', (event) => {
     if (process.platform !== 'darwin' || appQuitting || event.defaultPrevented) return

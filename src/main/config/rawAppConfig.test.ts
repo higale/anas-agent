@@ -153,7 +153,7 @@ describe('domain config storage', () => {
           name: 'Ananas',
           role: 'Default role',
           instructions: 'Default instructions',
-          new_avatar_path: ''
+          new_avatar: null
         },
         user: {
           preferred_name: '',
@@ -212,7 +212,7 @@ describe('domain config storage', () => {
         name: 'Local',
         role: 'Default role',
         instructions: 'Default instructions',
-        new_avatar_path: ''
+        new_avatar: null
       },
       user: {
         preferred_name: '',
@@ -249,7 +249,7 @@ describe('domain config storage', () => {
     await Promise.all([
       writeJson(join(bundledDir, fileNames.settings), {
         profile: {
-          assistant: { name: 'Ananas', role: 'Default role', instructions: 'Default instructions', new_avatar_path: '' },
+          assistant: { name: 'Ananas', role: 'Default role', instructions: 'Default instructions', new_avatar: null },
           user: { preferred_name: '', personal_info: '' }
         },
         default_model_id: null,
@@ -262,7 +262,7 @@ describe('domain config storage', () => {
     ])
     await writeJson(join(configDir, fileNames.settings), {
       profile: {
-        assistant: { name: 'Ananas', role: 'Default role', instructions: 'Default instructions', new_avatar_path: '' },
+        assistant: { name: 'Ananas', role: 'Default role', instructions: 'Default instructions', new_avatar: null },
         user: { preferred_name: '', personal_info: '' }
       },
       default_model_id: null,
@@ -289,7 +289,7 @@ describe('domain config storage', () => {
             name: 'Local assistant',
             role: 'Local role',
             instructions: 'Local instructions',
-            new_avatar_path: ''
+            new_avatar: null
           },
           user: {
             preferred_name: 'Gale',
@@ -308,7 +308,7 @@ describe('domain config storage', () => {
           name: 'Local assistant',
           role: 'Local role',
           instructions: 'Local instructions',
-          new_avatar_path: ''
+          new_avatar: null
         },
         user: {
           preferred_name: 'Gale',
@@ -325,7 +325,7 @@ describe('domain config storage', () => {
     await Promise.all([
       writeJson(join(bundledDir, fileNames.settings), {
         profile: {
-          assistant: { name: 'Ananas', role: 'English role', instructions: 'English instructions', new_avatar_path: '' },
+          assistant: { name: 'Ananas', role: 'English role', instructions: 'English instructions', new_avatar: null },
           user: { preferred_name: '', personal_info: '' }
         },
         default_model_id: null,

@@ -2,7 +2,7 @@
   "version": 0,
   "id": "general-purpose",
   "preset": "general-purpose",
-  "name": "general-purpose",
+  "name": "General Assistant",
   "description": "A general-purpose agent for complex independent tasks that need broad reasoning, tools, or project work.",
   "capabilities": {
     "application_environment": true,

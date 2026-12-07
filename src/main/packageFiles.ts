@@ -13,6 +13,15 @@ const systemEntriesByPlatform: Partial<Record<NodeJS.Platform, ReadonlySet<strin
 }
 const binaryExtensions = new Set(['.7z', '.avi', '.bin', '.bmp', '.db', '.dmg', '.doc', '.docx', '.gif', '.gz', '.ico', '.jpeg', '.jpg', '.mov', '.mp3', '.mp4', '.pdf', '.png', '.ppt', '.pptx', '.sqlite', '.tar', '.tgz', '.wav', '.webp', '.xls', '.xlsx', '.zip'])
 const maxPreviewBytes = 1024 * 1024
+/** Agent manifests embed an SVG of up to 1 MB as Base64 alongside their definition. */
+export function packageFileByteLimit(path: string): number {
+  return ['AGENT.json', 'EXPERT.json'].includes(basename(path)) ? 4 * 1024 * 1024 : maxPreviewBytes
+}
+export function validatePackageJsonSize(path: string, value: unknown): void {
+  if (Buffer.byteLength(`${JSON.stringify(value, null, 2)}\n`, 'utf8') > packageFileByteLimit(path)) {
+    throw new Error(`Package file exceeds ${packageFileByteLimit(path)} bytes.`)
+  }
+}
 const maxTreeDepth = 24
 const maxTreeEntriesPerDirectory = 4096
 
@@ -82,6 +91,7 @@ export async function listPackageFiles(packageDirectory: string, relativePath?: 
 
 export async function readPackageFile(packageDirectory: string, relativePath: string): Promise<PackageFilePreview> {
   const lexicalPath = lexicalPackagePath(packageDirectory, relativePath)
+  const maxBytes = packageFileByteLimit(relativePath)
   const [linkInfo, resolvedPath] = await Promise.all([lstat(lexicalPath), realpath(lexicalPath)])
   const handle = await open(resolvedPath, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   let info
@@ -89,15 +99,15 @@ export async function readPackageFile(packageDirectory: string, relativePath: st
   try {
     info = await handle.stat()
     if (!info.isFile()) throw new Error('Package tree node is not a file.')
-    if (info.size > maxPreviewBytes) throw new Error(`Package file exceeds ${maxPreviewBytes} bytes.`)
-    const buffer = Buffer.allocUnsafe(maxPreviewBytes + 1)
+    if (info.size > maxBytes) throw new Error(`Package file exceeds ${maxBytes} bytes.`)
+    const buffer = Buffer.allocUnsafe(maxBytes + 1)
     let length = 0
     while (length < buffer.length) {
       const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null)
       if (!bytesRead) break
       length += bytesRead
     }
-    if (length > maxPreviewBytes) throw new Error(`Package file exceeds ${maxPreviewBytes} bytes.`)
+    if (length > maxBytes) throw new Error(`Package file exceeds ${maxBytes} bytes.`)
     data = buffer.subarray(0, length)
   } finally {
     await handle.close()
@@ -173,7 +183,7 @@ export async function createPackageFile(directory: string, relativePath: string)
 export function validatePackageFileUpdate(update: PackageFileUpdate): void {
   if (!update || typeof update.content !== 'string' || typeof update.revision !== 'string'
     || typeof update.resolvedPath !== 'string' || update.content.includes('\0')
-    || Buffer.byteLength(update.content, 'utf8') > maxPreviewBytes) throw new Error('Invalid package file update.')
+    || Buffer.byteLength(update.content, 'utf8') > packageFileByteLimit(update.resolvedPath)) throw new Error('Invalid package file update.')
 }
 
 export function savePackageFile(directory: string, relativePath: string, update: PackageFileUpdate): Promise<PackageFilePreview> {

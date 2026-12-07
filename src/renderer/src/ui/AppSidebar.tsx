@@ -9,7 +9,7 @@ interface AppSidebarProps {
   ariaLabel: string
   assistantName: string
   assistantRole?: string
-  avatarDataUri?: string
+  avatarIcon?: import('@shared/iconAppearance').IconChoice
   children: ReactNode
   footer: ReactNode
   sidebarVisible: boolean
@@ -23,7 +23,7 @@ export function AppSidebar({
   ariaLabel,
   assistantName,
   assistantRole,
-  avatarDataUri,
+  avatarIcon,
   children,
   footer,
   sidebarVisible,
@@ -42,7 +42,7 @@ export function AppSidebar({
     >
       <div className="sidebar-profile-row">
         <SidebarProfileHeader
-          avatarDataUri={avatarDataUri}
+          avatarIcon={avatarIcon}
           assistantName={assistantName}
           assistantRole={assistantRole}
           onAvatarClick={onAvatarClick}

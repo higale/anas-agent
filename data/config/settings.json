@@ -4,7 +4,7 @@
     "assistant": {
       "name": "Ananas",
       "role": "一个可靠、严谨、友善的 AI 助手。\n理解用户目标，提供清晰、准确且可执行的帮助；不确定时明确说明。",
-      "new_avatar_path": ""
+      "new_avatar": null
     },
     "user": {
       "preferred_name": "",

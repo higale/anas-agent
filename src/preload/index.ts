@@ -5,7 +5,7 @@ import type { HelpDocumentId } from '@shared/helpDocuments'
 import type { ProjectOperationResult } from '@shared/projectOperation'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentRuntimeEvent, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
-import type { AppAvatarImage, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSaveRequest, AvatarCropSource, AvatarCropSourceReadResult, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
+import type { AppAvatar, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
 import { subscribeAgentRuntimeEvents } from './agentEventSubscription'
 import type { FilesPanelContext, PanelRequest, PanelState } from '@shared/panels'
 
@@ -298,17 +298,13 @@ const api: GaleApi = {
     readFileIcon: (path: string, size?: FileIconSize): Promise<FileIconImage | null> => ipcRenderer.invoke('files:readFileIcon', path, size),
     openDirectory: (path: string): Promise<string> => ipcRenderer.invoke('files:openDirectory', path),
     showItemInFolder: (path: string): Promise<string> => ipcRenderer.invoke('files:showItemInFolder', path),
-    getAvatar: (): Promise<AppAvatarImage | null> => ipcRenderer.invoke('files:getAvatar'),
-    getAvatarSource: (): Promise<AvatarCropSource | null> => ipcRenderer.invoke('files:getAvatarSource'),
-    chooseAvatarSource: (): Promise<AvatarCropSource | null> => ipcRenderer.invoke('files:chooseAvatarSource'),
-    readAvatarSourceFromDroppedFiles: (files: File[]): Promise<AvatarCropSourceReadResult> => {
-      const paths = files.map((file) => webUtils.getPathForFile(file)).filter((path) => path.trim().length > 0)
-      return ipcRenderer.invoke('files:readAvatarSourceFromDroppedPaths', paths)
-    },
-    saveAvatarCrop: (request: AvatarCropSaveRequest): Promise<AppAvatarImage | null> => ipcRenderer.invoke('files:saveAvatarCrop', request),
-    clearAvatar: (): Promise<AppAvatarImage | null> => ipcRenderer.invoke('files:clearAvatar'),
-    onAvatarChanged: (listener: (avatar: AppAvatarImage | null) => void): (() => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, avatar: AppAvatarImage | null): void => listener(avatar)
+    getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+    readIconImageSource: (path: string) => ipcRenderer.invoke('files:readIconImageSource', path),
+    getAvatar: (): Promise<AppAvatar> => ipcRenderer.invoke('files:getAvatar'),
+    setAvatar: (icon: import('@shared/iconAppearance').IconChoice): Promise<AppAvatar> => ipcRenderer.invoke('files:setAvatar', icon),
+    clearAvatar: (): Promise<AppAvatar> => ipcRenderer.invoke('files:clearAvatar'),
+    onAvatarChanged: (listener: (avatar: AppAvatar) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, avatar: AppAvatar): void => listener(avatar)
       ipcRenderer.on('files:avatarChanged', handler)
       return () => ipcRenderer.removeListener('files:avatarChanged', handler)
     }

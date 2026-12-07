@@ -4,7 +4,6 @@ import { access, lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { validateNativeConversationSchema } from './agent/nativeDatabaseSchema'
 import { validateCatalogSchema } from './agent/catalogSchema'
-import { avatarTransformPath, readAvatarTransform } from './avatarAssets'
 import { normalizeAppConfigSnapshot } from './config/appConfig'
 import {
   configDirName, getAgentCatalogFile, getAgentConversationDatabaseFile,
@@ -48,7 +47,6 @@ export async function validateRestoredDataDirectory(root: string): Promise<void>
   }
   const inputHistory = getInputHistoryFile(root)
   if (await exists(inputHistory)) await readInputHistoryStoreFile(inputHistory)
-  if (await exists(avatarTransformPath(root))) await readAvatarTransform(root)
   await validateRestoredSkillsDirectory(join(root, 'skills'), true)
   await validateRestoredTools(root)
   const memory = join(root, 'db', 'memory.sqlite')

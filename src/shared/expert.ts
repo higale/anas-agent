@@ -2,19 +2,21 @@ import { defaultCapabilities, parseCapabilities, serializeCapabilities, validate
 import { builtinToolCatalog } from './toolRegistry'
 import { isResourceId, requireResourceName, normalizeResourceDirectories, readResourceDirectories } from './resourceIdentity'
 import { requireResourceKey } from './resourceTree'
+import { iconChoiceFromRaw, iconChoiceToRaw, requireIconChoice } from './iconChoice'
+import type { IconChoice } from './iconAppearance'
 
-export interface Expert { key?: string; directory?: string; id: string; name: string; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory; packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory; capabilities: AgentCapabilities }
+export interface Expert { key?: string; directory?: string; id: string; name: string; iconChoice?: IconChoice; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory; packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory; capabilities: AgentCapabilities }
 export type ExpertSave = Omit<Expert, 'directory'>
 export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
 export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
 export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
-export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories'> { additionalPrompt?: string; configuration: RunConfiguration }
+export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories' | 'iconChoice'> { additionalPrompt?: string; configuration: RunConfiguration }
 
 /** Discovery may add child registrations while an editor is open; only editable values form its conflict baseline. */
 export function expertEditDefinition(expert: Expert | undefined): string | undefined {
   if (!expert) return undefined
   const directories = (items: Expert['skillDirectories']) => (items ?? []).map(({ id, name, path }) => ({ id, name, path }))
-  return JSON.stringify([expert.key, expert.id, expert.directory, expert.name, expert.description, expert.enabled,
+  return JSON.stringify([expert.key, expert.id, expert.directory, expert.name, expert.iconChoice, expert.description, expert.enabled,
     directories(expert.skillDirectories), directories(expert.toolDirectories), expert.capabilities])
 }
 
@@ -34,11 +36,13 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
   const result = value.map((item): Expert => {
     const skillDirectories = item && (stored ? item.skill_directories : item.skillDirectories)
     const toolDirectories = item && (stored ? item.tool_directories : item.toolDirectories)
+    const icon = item && (stored ? item.icon_choice : item.iconChoice)
     if (!item || !isResourceId(item.id)
       || typeof item.name !== 'string'
       || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 2000
       || typeof item.enabled !== 'boolean') throw new Error('Invalid expert definition.')
     return { id: item.id, ...(item.key === undefined ? {} : { key: requireResourceKey(item.key) }),
+      ...(icon === undefined ? {} : { iconChoice: stored ? iconChoiceFromRaw(icon) : requireIconChoice(icon) }),
       ...(item.packageSkillSource ? { packageSkillSource: item.packageSkillSource } : {}), ...(item.packageToolSource ? { packageToolSource: item.packageToolSource } : {}),
       ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: requireResourceName(item.name), description: item.description.trim(), enabled: item.enabled,
       ...(skillDirectories === undefined ? {} : { skillDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(skillDirectories) }),
@@ -49,7 +53,8 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
   return result
 }
 export function serializeExpert(value: unknown) {
-  return validateExpert(value).map(({ skillDirectories, toolDirectories, ...item }) => ({ ...item,
+  return validateExpert(value).map(({ skillDirectories, toolDirectories, iconChoice, ...item }) => ({ ...item,
+    ...(iconChoice === undefined ? {} : { icon_choice: iconChoiceToRaw(iconChoice) }),
     ...(skillDirectories === undefined ? {} : { skill_directories: skillDirectories }),
     ...(toolDirectories === undefined ? {} : { tool_directories: toolDirectories }), capabilities: serializeCapabilities(item.capabilities) }))
 }

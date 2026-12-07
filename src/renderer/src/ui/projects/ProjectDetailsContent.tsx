@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { isDefaultWorkspaceProject, type Project } from '@shared/types'
 import { MenuItemPrimitive, type MenuItemKind } from '../MenuItemPrimitive'
 import { notice } from '../notice'
-import { ProjectIcon } from './ProjectIcon'
+import { IconPreview } from '../icons/IconPreview'
 
 interface ProjectDetailsContentProps {
   itemKind: MenuItemKind
@@ -46,7 +46,7 @@ export function ProjectDetailsContent({
   return (
     <>
       <header className="project-details-header">
-        <ProjectIcon iconData={project.iconData} emoji={project.iconEmoji} color={project.iconColor} icon={project.icon} size={16} />
+        <IconPreview iconData={project.iconData} iconSvgTransform={project.iconSvgTransform} iconEmoji={project.iconEmoji} iconColor={project.iconColor} icon={project.icon} size={16} />
         <strong className={defaultWorkspace ? 'project-default-workspace-name' : undefined}>{project.name}</strong>
         {project.codingMode && (
           <span className="ui-status-icon" data-active="true" role="img" aria-label={statusLabel} data-tooltip={statusLabel}>

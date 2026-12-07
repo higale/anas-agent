@@ -14,7 +14,7 @@ import { localFilePathFromHref } from '../chat/localFileLinks'
 export function packageNodeKey(id: string, path = ''): string { return `${id}\0${path}` }
 
 export function PackageList({ items, label, emptyLabel, onSelect, disabled, pending }: {
-  items: readonly { id: string; name: string; description?: string; detail?: string; status?: ReactNode }[]
+  items: readonly { id: string; name: string; description?: string; detail?: string; status?: ReactNode; icon?: ReactNode }[]
   label: string; emptyLabel: string; onSelect(id: string): void; disabled?: boolean; pending?: boolean
 }) {
   if (!items.length) return <div className="ui-empty-state ui-empty-state-compact">{emptyLabel}</div>
@@ -22,7 +22,7 @@ export function PackageList({ items, label, emptyLabel, onSelect, disabled, pend
     {items.map(item => <div role="listitem" key={item.id}>
       <button className="ui-list-item ui-list-item-split" type="button" disabled={disabled} onClick={() => { if (!pending) onSelect(item.id) }}>
         <span>
-          <strong><ResourceLabel name={item.name} /></strong>
+          <strong className={item.icon ? 'ui-row' : undefined}>{item.icon}<ResourceLabel name={item.name} /></strong>
           {item.description && <small>{item.description}</small>}
           {item.detail && <small>{item.detail}</small>}
         </span>

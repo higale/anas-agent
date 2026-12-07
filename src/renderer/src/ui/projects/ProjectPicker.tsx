@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { isDefaultWorkspaceProject, type Project } from '@shared/types'
 import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuTrigger } from '../DropdownMenuShell'
 import { NoFocusButton } from '../NoFocusButton'
-import { ProjectIcon } from './ProjectIcon'
+import { IconPreview } from '../icons/IconPreview'
 
 interface ProjectPickerProps {
   disabled: boolean
@@ -41,10 +41,11 @@ export function ProjectPicker({
           aria-label={selectedProject ? `${t('project.select')}: ${selectedProject.name}` : t('project.select')}
         >
           {selectedProject
-            ? <ProjectIcon
+            ? <IconPreview
                 iconData={selectedProject.iconData}
-                emoji={selectedProject.iconEmoji}
-                color={selectedProject.iconColor}
+                iconSvgTransform={selectedProject.iconSvgTransform}
+                iconEmoji={selectedProject.iconEmoji}
+                iconColor={selectedProject.iconColor}
                 icon={selectedProject.icon}
                 size={14}
               />
@@ -72,7 +73,7 @@ export function ProjectPicker({
                 key={project.id}
                 onSelect={() => onSelectProject(project.id)}
               >
-                <ProjectIcon iconData={project.iconData} emoji={project.iconEmoji} color={project.iconColor} icon={project.icon} size={15} />
+                <IconPreview iconData={project.iconData} iconSvgTransform={project.iconSvgTransform} iconEmoji={project.iconEmoji} iconColor={project.iconColor} icon={project.icon} size={15} />
                 <span className={`ui-truncate${isDefaultWorkspaceProject(project) ? ' project-default-workspace-name' : ''}`}>
                   {project.name}
                 </span>

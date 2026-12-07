@@ -67,14 +67,12 @@ describe('RecoveryApp', () => {
   it('repairs auxiliary data in the unified recovery page without offering a config reset', async () => {
     const user = userEvent.setup()
     api.inspect.mockResolvedValue({ ...snapshot, files: [
-      { name: 'input_history.json', path: '/test/data/db/input_history.json', repairableFields: ['input_history.json: version'] },
-      { name: 'config/assets/avatar-transform.json', path: '/test/data/config/assets/avatar-transform.json', repairableFields: ['config/assets/avatar-transform.json: version'] }
+      { name: 'input_history.json', path: '/test/data/db/input_history.json', repairableFields: ['input_history.json: version'] }
     ] })
     api.repair.mockResolvedValue({ repaired: ['input_history.json: version'], unresolved: [] })
     render(<RecoveryApp />)
     const row = within(await screen.findByRole('group', { name: 'input_history.json' }))
     expect(row.queryByRole('button', { name: 'recovery.reset' })).not.toBeInTheDocument()
-    expect(within(screen.getByRole('group', { name: 'config/assets/avatar-transform.json' })).getByRole('button', { name: 'recovery.repair' })).toBeEnabled()
     await user.click(row.getByRole('button', { name: 'recovery.repair' }))
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'recovery.repair' }))
     await waitFor(() => expect(api.repair).toHaveBeenCalledExactlyOnceWith('input_history.json'))

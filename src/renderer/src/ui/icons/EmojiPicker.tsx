@@ -5,8 +5,8 @@ import chineseMessages from 'emojibase-data/zh/messages.json'
 import { Car, Flag, Hand, Heart, Lightbulb, PawPrint, Smile, Utensils, Volleyball } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ProjectIconGrid } from './ProjectIconGrid'
-import { ProjectIcon } from './ProjectIcon'
+import { IconGrid } from './IconGrid'
+import { IconPreview } from './IconPreview'
 
 const localized = new Map(chinese.flatMap(emoji => [emoji, ...emoji.skins ?? []]).map(emoji => [emoji.hexcode, emoji]))
 const entries = english.filter(emoji => emoji.group !== undefined && emoji.group !== 2).flatMap(emoji =>
@@ -18,10 +18,9 @@ const entries = english.filter(emoji => emoji.group !== undefined && emoji.group
       search: [item.unicode, item.label, translation?.label, ...emoji.tags ?? [], ...translation?.tags ?? []].join(' ').toLowerCase()
     }
   }))
-const recommended = ['😄', '👍', '❤️', '🎉', '🚀', '👀', '🙏', '🔥']
 const categoryIcons = [Smile, Hand, undefined, PawPrint, Utensils, Car, Volleyball, Lightbulb, Heart, Flag]
 
-export default function ProjectEmojiPicker({ query, value, disabled, onChange }: {
+export default function EmojiPicker({ query, value, disabled, onChange }: {
   query: string
   value?: string
   disabled: boolean
@@ -33,11 +32,11 @@ export default function ProjectEmojiPicker({ query, value, disabled, onChange }:
   const [category, setCategory] = useState(() => entries.find(item => item.value === value)?.group ?? 0)
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   const options = (items: typeof entries) => items.map(item => ({ value: item.value,
-    label: `${item.value} ${zh ? item.zh : item.en}`, content: <ProjectIcon emoji={item.value} size={23} /> }))
+    label: `${item.value} ${zh ? item.zh : item.en}`, content: <IconPreview iconEmoji={item.value} size={23} /> }))
   const results = entries.filter(item => terms.length ? terms.every(term => item.search.includes(term))
     : (!item.variant || item.value === value) && item.group === category)
   return <>
-    {!terms.length && <div className="project-emoji-categories" role="group" aria-label={t('project.emoji_categories')}>
+    {!terms.length && <div className="icon-emoji-categories" role="group" aria-label={t('icon_picker.emoji_categories')}>
       {groups.map(group => {
         const Icon = categoryIcons[group.order]!
         return <button key={group.key} type="button" className="ui-tool-button" aria-label={group.message}
@@ -45,16 +44,11 @@ export default function ProjectEmojiPicker({ query, value, disabled, onChange }:
           onClick={() => setCategory(group.order)}><Icon size={16} /></button>
       })}
     </div>}
-    <div className="project-appearance-results" key={`${category}:${query}`}>
-      {!terms.length && category === 0 && <section className="project-emoji-section">
-        <h3>{t('project.emoji_recommended')}</h3>
-        <ProjectIconGrid label={t('project.emoji_recommended')} value={value} disabled={disabled} onChange={onChange}
-          options={options(recommended.flatMap(value => entries.find(item => item.value === value) ?? []))} />
-      </section>}
-      <section className="project-emoji-section">
-        <h3>{terms.length ? t('project.emoji_search_results') : groups.find(group => group.order === category)?.message}</h3>
-        <ProjectIconGrid label={t('project.emoji')} value={value} disabled={disabled} onChange={onChange} options={options(results)} />
-        {!results.length && <p className="project-appearance-empty" role="status">{t('project.emoji_no_results')}</p>}
+    <div className="icon-picker-results" key={`${category}:${query}`}>
+      <section className="icon-emoji-section">
+        <h3>{terms.length ? t('icon_picker.emoji_search_results') : groups.find(group => group.order === category)?.message}</h3>
+        <IconGrid label={t('icon_picker.emoji')} value={value} disabled={disabled} onChange={onChange} options={options(results)} />
+        {!results.length && <p className="icon-picker-empty" role="status">{t('icon_picker.emoji_no_results')}</p>}
       </section>
     </div>
   </>

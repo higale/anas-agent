@@ -12,6 +12,8 @@ import { registerMacWindowMoveSizeGuard } from '../macWindowMoveSize'
 import { registerNativeContextMenu } from '../appShell'
 import { builtinPanelCanInvoke } from './builtinPanelAccess'
 import { runtimeLog } from '../runtimeLogger'
+import { resourceIconCatalog, type ResourceIconCatalog } from '@shared/iconChoice'
+import type { IconChoice } from '@shared/iconAppearance'
 
 export interface PanelDefinition {
   ownerId: string
@@ -85,6 +87,20 @@ export class PanelPages {
   onChanged(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   private watched = new WeakSet<BrowserWindow>()
   private appearance = { language: 'en', theme: 'light' as 'light' | 'dark', fontSize: 14 }
+  private resourceIcons?: ResourceIconCatalog
+  setResourceIcons(icons: ResourceIconCatalog): void {
+    if (JSON.stringify(this.resourceIcons) === JSON.stringify(icons)) return
+    this.resourceIcons = icons
+    this.changed()
+  }
+  setResourceIcon(kind: keyof ResourceIconCatalog, resource: { key?: string; iconChoice?: IconChoice }): void {
+    if (!resource.key) return
+    const icons = this.resourceIcons ?? resourceIconCatalog({})
+    const choices = { ...icons[kind] }
+    delete choices[resource.key]
+    Object.assign(choices, resourceIconCatalog({ [kind]: [resource] })[kind])
+    this.setResourceIcons({ ...icons, [kind]: choices })
+  }
   private preferences: PanelPreferencesSnapshot = { revision: 0, diffViewMode: 'inline', diffFoldUnchanged: true, diffWordWrap: true, showMemoryActivityInTitlebar: true, runningProcessDisplay: 'expanded', showModelRounds: true }
 
   constructor(private readonly loadLanguages: () => Promise<LanguageResourcesSnapshot>) {}
@@ -164,6 +180,7 @@ export class PanelPages {
       windowResizeRevision: page.location === 'window' ? this.shells.get(page.owner.webContents)?.resizeRevision : undefined,
       windowPlacement: bounds && display ? { displayId: display.id, x: bounds.x - display.workArea.x, y: bounds.y - display.workArea.y } : undefined,
       pluginUrl: page.entry.definition.pluginUrl, project: page.entry.definition.project,
+      ...(page.entry.state.content.kind === 'subagent' ? { resourceIcons: this.resourceIcons } : {}),
       preferences: this.preferences, ...this.appearance }
   }
   pageContext(event: IpcMainInvokeEvent, pageId: unknown): PanelPageContext { return this.context(this.page(event, pageId)) }

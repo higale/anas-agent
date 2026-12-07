@@ -292,9 +292,10 @@ async function verifyCurrentData(launch) {
     const history = { maxHistory: 100, items: Array.from({ length: 59 }, (_, index) => ({
       text: `Keep input ${index}`, pinned: index % 2 === 0, createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-28T00:00:00.000Z'
     })) }
-    for (const file of ['input_history.json', 'config/assets/avatar-transform.json']) {
-      const relative = file === 'input_history.json' ? 'db/input_history.json' : file
+    for (const file of ['input_history.json', 'settings.json']) {
+      const relative = file === 'input_history.json' ? 'db/input_history.json' : 'config/settings.json'
       const current = file === 'input_history.json' ? history : JSON.parse(await readFile(join(root, relative), 'utf8'))
+      if (file === 'settings.json') current.profile.assistant.icon_choice = { type: 'emoji', emoji: '🍍' }
       const invalid = JSON.stringify({ ...current, version: 1 })
       await writeFile(join(root, relative), invalid)
       application = await launchApplication(root)
@@ -321,18 +322,17 @@ async function verifyCurrentData(launch) {
     }
     const mixedHistory = JSON.stringify({ version: 0, ...history, items: [...history.items, { text: 7 }] })
     await writeFile(join(root, 'db/input_history.json'), mixedHistory)
-    const sourceName = (await readdir(join(root, 'config', 'assets'))).find(name => /^avatar-source\./.test(name))
-    assert.ok(sourceName)
-    const cropBefore = await readFile(join(root, 'config/assets/avatar-crop.png'))
-    await writeFile(join(root, 'config', 'assets', sourceName), 'damaged avatar source')
-    await rm(join(root, 'config/assets/avatar.png'))
-    await rm(join(root, 'config/assets/avatar-dock.png'))
+    const finalImage = await readFile(join(process.cwd(), 'data/config/assets/avatar.png'))
+    const damagedSettings = JSON.parse(await readFile(join(root, 'config/settings.json'), 'utf8'))
+    damagedSettings.profile.assistant.icon_choice = { type: 'image', data: `data:image/png;base64,${finalImage.toString('base64')}`, edit: { source_path: '/missing.png', crop: {}, rotation: 0 } }
+    const damagedSettingsText = JSON.stringify(damagedSettings)
+    await writeFile(join(root, 'config/settings.json'), damagedSettingsText)
     application = await launchApplication(root)
     const rescue = await application.firstWindow()
     await expect(rescue.getByRole('group', { name: 'input_history.json', exact: true })).toBeVisible({ timeout: 20000 })
-    await expect(rescue.getByRole('group', { name: 'config/assets/avatar-transform.json', exact: true })).toBeVisible()
+    await expect(rescue.getByRole('group', { name: 'settings.json', exact: true })).toBeVisible()
     await expect(rescue.locator('[data-agent-composer-input]')).toHaveCount(0)
-    for (const file of ['input_history.json', 'config/assets/avatar-transform.json']) {
+    for (const file of ['input_history.json', 'settings.json']) {
       await rescue.getByRole('group', { name: file, exact: true }).getByRole('button', { name: /^(修复|Repair)$/ }).click()
       await rescue.getByRole('alertdialog').getByRole('button', { name: /^(修复|Repair)$/ }).click()
       await expect(rescue.locator('.initial-app-status-error')).toHaveAttribute('aria-busy', 'false')
@@ -342,8 +342,8 @@ async function verifyCurrentData(launch) {
         assert.equal(await readFile(join(status.lastPreservationPath, 'data/db/input_history.json'), 'utf8'), mixedHistory)
         await expect(rescue.getByText(/已部分修复|Partially repaired/)).toBeVisible()
       } else {
-        assert.equal(await readFile(join(status.lastPreservationPath, 'data/config/assets', sourceName), 'utf8'), 'damaged avatar source')
-        assert.deepEqual(await readFile(join(root, 'config/assets/avatar-crop.png')), cropBefore)
+        assert.equal(await readFile(join(status.lastPreservationPath, 'data/config/settings.json'), 'utf8'), damagedSettingsText)
+        assert.deepEqual(JSON.parse(await readFile(join(root, 'config/settings.json'), 'utf8')).profile.assistant.icon_choice, { type: 'image', data: `data:image/png;base64,${finalImage.toString('base64')}` })
       }
     }
     await closeElectronTestApplication(application)
@@ -353,7 +353,8 @@ async function verifyCurrentData(launch) {
     assert.equal((await usable.evaluate(() => globalThis.gale.inputHistory.get())).items.length, 59)
     const avatar = await usable.evaluate(() => globalThis.gale.files.getAvatar())
     assert.ok(avatar)
-    assert.equal(await application.evaluate(({ nativeImage }, path) => !nativeImage.createFromPath(path).isEmpty(), avatar.path), true)
+    assert.equal(avatar.icon.type, 'image')
+    assert.equal(await application.evaluate(({ nativeImage }, data) => !nativeImage.createFromDataURL(data).isEmpty(), avatar.icon.data), true)
     await closeElectronTestApplication(application)
     application = undefined
     await writeFile(join(root, 'db/projects/state.json'), 'broken current state')

@@ -19,6 +19,7 @@ import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
 import { registerNativePackage, discoverNativePackageSources, saveNativePackageSources } from './nativeResourceRegistration'
 import { parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { mergeResourceRegistrations } from './resourceSourceDiscovery'
+import { packageFileByteLimit, validatePackageJsonSize } from './packageFiles'
 
 const configPath = (root: string) => join(root, 'config', 'experts.json')
 const maxSourceEntries = 2048
@@ -41,11 +42,12 @@ export async function readExpertPackage(directory: string, followSourceLinks = f
 
 async function readExpertManifest(path: string): Promise<Expert> {
   const info = await lstat(path)
-  if (!info.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) throw new Error(`Invalid Expert package file: ${path}`)
+  // Retained transaction files and resolved import links can have another filename.
+  if (!info.isFile() || info.isSymbolicLink() || info.size > packageFileByteLimit('EXPERT.json')) throw new Error(`Invalid Expert package file: ${path}`)
   return parseExpertManifest(await readFile(path, 'utf8'), path)
 }
 
-function parseExpertManifest(content: string, path: string): Expert {
+export function parseExpertManifest(content: string, path: string): Expert {
   const raw = JSON.parse(content)
   if (!raw || raw.version !== 0) throw new Error(`Unsupported Expert manifest: ${path}`)
   requireExpertPackageId(raw.id)
@@ -63,7 +65,9 @@ function expertDocument(expert: Expert) {
   const { enabled: _enabled, directory: _directory, key: _key, packageSkillSource: _skills, packageToolSource: _tools,
     skill_directories: _skillDirectories, tool_directories: _toolDirectories, capabilities: _capabilities, ...definition } = serializeExpert([normalizeExpertDefinition(expert)])[0]
   requireExpertPackageId(expert.id)
-  return { ...definition, version: 0, ...(expert.key === undefined ? { capabilities: _capabilities } : {}) }
+  const document = { ...definition, version: 0, ...(expert.key === undefined ? { capabilities: _capabilities } : {}) }
+  validatePackageJsonSize('EXPERT.json', document)
+  return document
 }
 
 export function initializeExpertPackages(): Promise<void> { return serializeExpertPackages(initializeExclusive) }
@@ -578,6 +582,7 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     const defaults = JSON.parse(manifestBefore).capabilities
     if (defaults !== undefined) manifest.capabilities = defaults
   }
+  validatePackageJsonSize('EXPERT.json', manifest)
   if (!old && await packageExists(target)) throw new Error('Expert directory already exists.')
   if (!old && (await sourceEntries(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Expert directory cannot exceed ${maxSourceEntries} entries.`)
   if (renamedDirectory) await assertPackageDirectoryAvailable(target, renamedDirectory)

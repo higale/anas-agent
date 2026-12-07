@@ -10,6 +10,8 @@ import { HelpDocumentPanel } from '../agent/HelpDocumentPanel'
 import { FileChangesPanel } from '../agent/FileChangesPanel'
 import { AgentSubagentPanel } from '../agent/AgentMessageList'
 import { ActivityPreferences } from '../agent/ActivityPreferences'
+import { ResourceIcons } from '../agent/ResourceActivityIcon'
+import { resourceIconCatalog } from '@shared/iconChoice'
 import { DiffPreferences } from '../diff/DiffView'
 import { MarkdownWorkspaceProjectProvider } from '../chat/MarkdownText'
 import { usePanelActivity } from './usePanelActivity'
@@ -36,7 +38,7 @@ export function BuiltinPanelContent({ state }: { state: PanelPageContext }) {
   const content = state.view.content
   const project = state.project ? state.project : undefined
   return <MarkdownWorkspaceProjectProvider projectId={project?.id}>
-    <ActivityPreferences value={state.preferences}>
+    <ResourceIcons value={state.resourceIcons ?? resourceIconCatalog({})}><ActivityPreferences value={state.preferences}>
     <DiffPreferences.Provider value={{ ...state.preferences, onChange: async update => { await api.updatePreferences(update) } }}>
       {content.kind === 'memory' ? <MemoryActivityPanel preferences={state.preferences} />
         : content.kind === 'projectMemory' ? <section className="project-memory-panel" aria-label={state.view.name}><PreferenceMemoryDocument key={content.projectId} projectId={content.projectId} /></section>
@@ -46,6 +48,6 @@ export function BuiltinPanelContent({ state }: { state: PanelPageContext }) {
             onReview={request => api.review(state.pageId, request, content.navigationId!)} />
           : content.kind === 'subagent' ? <SubagentContent content={content} open={open} /> : null}
     </DiffPreferences.Provider>
-    </ActivityPreferences>
+    </ActivityPreferences></ResourceIcons>
   </MarkdownWorkspaceProjectProvider>
 }

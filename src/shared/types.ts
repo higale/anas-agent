@@ -1,26 +1,27 @@
+import type { IconFields } from './iconAppearance'
 import type { PackageFilePreview } from './packageFiles'
 import type { HelpDocumentId } from './helpDocuments'
 import type { ProjectOperationResult } from './projectOperation'
 import type { AgentAccessMode, AgentApi, AgentThreadCleanupResult } from './agentTypes'
 import type { AgentCapabilities } from './agentCapabilities'
 import type { ExpertSelection, ExpertSkillSource } from './expert'
-import type { ProjectIconColor, ProjectIconName } from './projectAppearance'
+import type { IconColor, IconName } from './iconAppearance'
 
-export type { ProjectIconColor, ProjectIconName } from './projectAppearance'
+export type { IconColor, IconName } from './iconAppearance'
 
 export interface ProjectModelSelection {
   modelConfigId?: string
   modelParameterPresetId?: string | null
 }
 
-export interface Project extends ProjectModelSelection {
+export interface Project extends ProjectModelSelection, IconFields {
   expert?: import('./expert').ExpertSelection
   id: string
   name: string
-  icon?: ProjectIconName
+  icon?: IconName
   iconData?: string
   iconEmoji?: string
-  iconColor?: ProjectIconColor
+  iconColor?: IconColor
   pinned: boolean
   collapsed: boolean
   /** Undefined keeps automatic ordering until the group is reordered. */
@@ -55,17 +56,17 @@ export function compareProjects(left: Project, right: Project): number {
     || Date.parse(right.updatedAt) - Date.parse(left.updatedAt)
 }
 
-export interface ProjectCreateRequest extends ProjectModelSelection {
+export interface ProjectCreateRequest extends ProjectModelSelection, IconFields {
   expert?: import('./expert').ExpertSelection
   accessMode?: AgentAccessMode
   codingMode: boolean
   compressionPrompt?: string
   prompt: string
   name: string
-  icon?: ProjectIconName
+  icon?: IconName
   iconData?: string
   iconEmoji?: string
-  iconColor?: ProjectIconColor
+  iconColor?: IconColor
   sourceFolders: string[]
   skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
   toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]
@@ -157,7 +158,7 @@ export interface ProviderModelConfigSave {
   contextCompressionEnabled: boolean
 }
 
-export interface ModelProviderConfig {
+export interface ModelProviderConfig extends IconFields {
   usage?: import('./usageMeter').UsageSettings
   id: string
   name: string
@@ -174,7 +175,7 @@ export interface ModelProviderConfigDetail extends ModelProviderConfig {
   index: number
 }
 
-export interface ModelProviderConfigSave {
+export interface ModelProviderConfigSave extends IconFields {
   usage?: import('./usageMeter').UsageSettings
   id?: string
   name: string
@@ -216,6 +217,7 @@ export interface SubagentDefaults {
 }
 
 export interface SubagentConfig extends ProjectModelSelection {
+  iconChoice?: import('./iconAppearance').IconChoice
   key?: string
   packageSkillSource?: import('./resourceIdentity').ResourceDirectory
   packageToolSource?: import('./resourceIdentity').ResourceDirectory
@@ -235,6 +237,7 @@ export interface SubagentConfig extends ProjectModelSelection {
 }
 
 export interface SubagentConfigSave extends ProjectModelSelection {
+  iconChoice?: import('./iconAppearance').IconChoice
   key?: string
   expert?: ExpertSelection
   id: string
@@ -400,44 +403,9 @@ export interface AppDataStorageUsageSnapshot {
   unknownFiles: string[]
 }
 
-export interface AppAvatarImage {
-  path: string
-  mimeType: string
-  dataUri: string
+export interface AppAvatar {
+  icon: import('./iconAppearance').IconChoice
   source: 'custom' | 'default'
-}
-
-export interface AvatarCropArea {
-  height: number
-  width: number
-  x: number
-  y: number
-}
-
-export type AvatarRotation = 0 | 90 | 180 | 270
-
-export interface AvatarTransform {
-  crop: AvatarCropArea
-  rotation: AvatarRotation
-}
-
-export interface AvatarCropSource {
-  dataUri: string
-  height: number
-  mimeType: string
-  path: string
-  transform?: AvatarTransform
-  width: number
-}
-
-export type AvatarCropSourceReadResult =
-  | { ok: true; source: AvatarCropSource }
-  | { ok: false; errorCode: 'load_failed' | 'unsupported_type' }
-
-export interface AvatarCropSaveRequest {
-  pngBytes: Uint8Array
-  sourcePath: string
-  transform: AvatarTransform
 }
 
 export interface AttachmentPreview {
@@ -613,7 +581,8 @@ export type AppSettingsUpdate = Partial<Omit<AppSettings, 'profile' | 'speechRep
 export interface AssistantProfile {
   name: string
   role: string
-  newAvatarPath: string
+  newAvatar: import('./iconChoice').AvatarRequest | null
+  iconChoice?: import('./iconAppearance').IconChoice
 }
 
 export interface UserProfile {
@@ -627,7 +596,7 @@ export interface AppProfile {
 }
 
 export interface AppProfileUpdate {
-  assistant?: Partial<Omit<AssistantProfile, 'newAvatarPath'>>
+  assistant?: Partial<Omit<AssistantProfile, 'newAvatar' | 'iconChoice'>>
 }
 
 export interface AppConfigSnapshot {
@@ -887,13 +856,12 @@ export interface GaleApi {
     readFileIcon(path: string, size?: FileIconSize): Promise<FileIconImage | null>
     openDirectory(path: string): Promise<string>
     showItemInFolder(path: string): Promise<string>
-    getAvatar(): Promise<AppAvatarImage | null>
-    getAvatarSource(): Promise<AvatarCropSource | null>
-    chooseAvatarSource(): Promise<AvatarCropSource | null>
-    readAvatarSourceFromDroppedFiles(files: File[]): Promise<AvatarCropSourceReadResult>
-    saveAvatarCrop(request: AvatarCropSaveRequest): Promise<AppAvatarImage | null>
-    clearAvatar(): Promise<AppAvatarImage | null>
-    onAvatarChanged(listener: (avatar: AppAvatarImage | null) => void): () => void
+    getPathForFile(file: File): string
+    readIconImageSource(path: string): Promise<import('./iconImageEdit').IconImageSourceFile>
+    getAvatar(): Promise<AppAvatar>
+    setAvatar(icon: import('./iconAppearance').IconChoice): Promise<AppAvatar>
+    clearAvatar(): Promise<AppAvatar>
+    onAvatarChanged(listener: (avatar: AppAvatar) => void): () => void
   }
   inputHistory: {
     get(): Promise<InputHistorySnapshot>

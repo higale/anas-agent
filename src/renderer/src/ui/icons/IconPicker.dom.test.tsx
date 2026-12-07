@@ -1,0 +1,160 @@
+import type { ReactNode } from 'react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { IconPicker } from './IconPicker'
+import { ICON_NAMES } from '@shared/iconAppearance'
+const mocks = vi.hoisted(() => ({ read: vi.fn(), restore: vi.fn(), decode: vi.fn(), export: vi.fn() }))
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }) }))
+vi.mock('./iconImageEditing', () => ({ iconImageAccept: '.png,.svg', readIconImage: mocks.read, restoreIconImage: mocks.restore, decodeIconImage: mocks.decode, exportIconImage: mocks.export }))
+vi.mock('./ImageCropEditor', () => ({ ImageCropEditor: ({ source, preview, imageInfoControl, onChange, onEdit }: { source?: unknown; preview?: string; imageInfoControl: ReactNode; onChange(value: unknown): void; onEdit(): void }) =>
+  <div>{imageInfoControl}{!source && preview && <img src={preview} alt="icon_picker.image_preview" />}
+    <button type="button" disabled={!source} onClick={() => { onEdit(); onChange({ crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 90 }) }}>Set crop</button>
+  </div> }))
+const png = 'data:image/png;base64,YQ=='
+beforeEach(() => { vi.resetAllMocks(); mocks.read.mockResolvedValue({ data: png, width: 100, height: 100, vector: false }); mocks.export.mockResolvedValue(png) })
+
+describe('shared three-page picker', () => {
+  it('supports emoji search and commits only on confirmation', async () => {
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('radio', { name: 'icon_picker.emoji' }))
+    await screen.findByRole('button', { name: '旅行与地点' })
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'rocket' } })
+    fireEvent.click(screen.getByRole('button', { name: '🚀 火箭' }))
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'emoji', emoji: '🚀' }))
+  })
+  it('discards icon changes on cancel', () => {
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} value={{ type: 'icon', name: 'folder' }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'icon_picker.icon_option' })[ICON_NAMES.indexOf('heart')])
+    fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }))
+    expect(onChange).not.toHaveBeenCalled()
+  })
+  it('keeps the editor visible but disabled when no source information was saved', () => {
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={vi.fn()} value={{ type: 'image', data: png }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    expect(screen.getByRole('img', { name: 'icon_picker.image_preview' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Set crop' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })).toBeDisabled()
+  })
+  it.each([128, 512, 1024])('edits only newly imported images and exports at caller limit %i', async size => {
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={size} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'icon_picker.image_tab' }))
+    fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), { target: { files: [new File(['x'], 'image.svg')] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Set crop' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Set crop' }))
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'image', data: png }))
+    expect(mocks.export.mock.calls[0][3]).toBe(size)
+  })
+  it('removes existing editing information when unchecked, without regenerating the final image', async () => {
+    const edit = { sourcePath: '/images/source.png', crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 90 }
+    mocks.restore.mockRejectedValue(new Error('missing source'))
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} value={{ type: 'image', data: png, edit }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'common.done' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Set crop' })).toBeDisabled()
+    const keepInfo = screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })
+    expect(keepInfo).toBeChecked()
+    expect(keepInfo).toBeEnabled()
+    expect(keepInfo).toHaveAccessibleDescription('icon_picker.image_source_unavailable')
+    fireEvent.click(keepInfo)
+    expect(keepInfo).not.toBeChecked()
+    expect(keepInfo).not.toHaveAccessibleDescription()
+    expect(keepInfo).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'image', data: png }))
+    expect(mocks.export).not.toHaveBeenCalled()
+  })
+  it('enables source information again after replacing a missing original image', async () => {
+    const edit = { sourcePath: '/images/missing.png', crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 0 }
+    mocks.restore.mockRejectedValue(new Error('missing source'))
+    mocks.read.mockResolvedValue({ data: png, width: 100, height: 100, vector: false, path: '/images/replacement.png' })
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} value={{ type: 'image', data: png, edit }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    const keepInfo = screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })
+    await waitFor(() => expect(keepInfo).toBeEnabled())
+    fireEvent.click(keepInfo)
+    expect(keepInfo).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), { target: { files: [new File(['x'], 'replacement.png')] } })
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })).toBeEnabled())
+    const replacementInfo = screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })
+    expect(replacementInfo).not.toBeChecked()
+    expect(replacementInfo).not.toHaveAccessibleDescription()
+    fireEvent.click(replacementInfo)
+    fireEvent.click(screen.getByRole('button', { name: 'Set crop' }))
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'image', data: png,
+      edit: { sourcePath: '/images/replacement.png', crop: edit.crop, rotation: 90 } }))
+  })
+  it('restores source information and preserves the final image when editing is untouched', async () => {
+    const edit = { sourcePath: '/images/source.png', crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 }
+    mocks.restore.mockResolvedValue({ data: png, width: 100, height: 200, vector: false, path: edit.sourcePath })
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} value={{ type: 'image', data: png, edit }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'common.done' })).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Set crop' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'common.done' })).not.toBeInTheDocument())
+    expect(onChange).not.toHaveBeenCalled()
+    expect(mocks.export).not.toHaveBeenCalled()
+  })
+  it('defaults source information off and lets the user explicitly retain it', async () => {
+    mocks.read.mockResolvedValue({ data: png, width: 100, height: 100, vector: false, path: '/images/source.png' })
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'icon_picker.image_tab' }))
+    fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), { target: { files: [new File(['x'], 'image.png')] } })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Set crop' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'Set crop' }))
+    expect(screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'icon_picker.keep_image_info' }))
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'image', data: png, edit: { sourcePath: '/images/source.png', crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 90 } }))
+  })
+  it('ignores an upload that finishes after selecting another type', async () => {
+    let finish!: (value: unknown) => void
+    mocks.read.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const onChange = vi.fn()
+    render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'icon_picker.image_tab' }))
+    fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), { target: { files: [new File(['x'], 'image.svg')] } })
+    fireEvent.click(screen.getByRole('radio', { name: 'icon_picker.icon_tab' }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'icon_picker.icon_option' })[ICON_NAMES.indexOf('heart')])
+    await act(async () => finish({ data: png, width: 10, height: 10, vector: false }))
+    fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'icon', name: 'heart', color: undefined }))
+    expect(mocks.export).not.toHaveBeenCalled()
+  })
+})
+
+it('reopens stored SVG without a source path and saves vector edits without rasterizing', async () => {
+  const data = 'data:image/svg+xml;base64,PHN2Zy8+'
+  const svgTransform = { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 0 }
+  mocks.decode.mockResolvedValue({ data, width: 100, height: 200, vector: true })
+  const onChange = vi.fn()
+  render(<IconPicker label="Choose icon" maxImageSize={128} onChange={onChange} value={{ type: 'image', data, svgTransform }} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Choose icon' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Set crop' })).toBeEnabled())
+  expect(mocks.restore).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Set crop' }))
+  fireEvent.click(screen.getByRole('button', { name: 'common.done' }))
+  await waitFor(() => expect(onChange).toHaveBeenCalledWith({ type: 'image', data, svgTransform: {
+    crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 90
+  } }))
+  expect(mocks.export).not.toHaveBeenCalled()
+})

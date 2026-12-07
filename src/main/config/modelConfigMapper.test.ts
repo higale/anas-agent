@@ -80,17 +80,39 @@ describe('model provider configuration mapper', () => {
     expect(() => rawModelProviderFromSave(providerSave({ apiKey: '${A=B}' }), 'provider-id')).toThrow('environment reference')
   })
 
+  it('round trips image editing information and clears it on an explicit final-image-only save', () => {
+    const iconData = 'data:image/png;base64,YQ=='
+    const iconImageEdit = { sourcePath: '/images/provider.svg', rotation: 90, crop: { x: -50, y: 0, width: 200, height: 100 } }
+    const saved = rawModelProviderFromSave(providerSave({ iconData, iconImageEdit }), 'provider-id')
+    expect(normalizeModelProvider(saved, 0).iconImageEdit).toEqual(iconImageEdit)
+    expect((saved.icon_choice as { edit: { source_path: string } }).edit.source_path).toBe(iconImageEdit.sourcePath)
+    expect(rawModelProviderFromSave(providerSave(), 'provider-id', saved).icon_choice).toEqual(saved.icon_choice)
+    const cleared = rawModelProviderFromSave(providerSave({ iconData }), 'provider-id', saved)
+    expect(cleared.icon_choice).toEqual({ type: 'image', data: iconData })
+  })
+
   it('round-trips icons, preserves an omitted update, and supports explicit removal', () => {
     const iconData = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString('base64')}`
     const saved = rawModelProviderFromSave(providerSave({ iconData }), 'provider-id')
-    expect(saved.icon_data).toBe(iconData)
+    expect(saved.icon_choice).toEqual({ type: 'image', data: iconData })
     expect(normalizeModelProvider(saved, 0).iconData).toBe(iconData)
-    expect(rawModelProviderFromSave(providerSave(), 'provider-id', saved).icon_data).toBe(iconData)
-    expect(rawModelProviderFromSave(providerSave({ iconData: '' }), 'provider-id', saved).icon_data).toBe('')
-    delete saved.icon_data
+    expect(rawModelProviderFromSave(providerSave(), 'provider-id', saved).icon_choice).toEqual(saved.icon_choice)
+    expect(rawModelProviderFromSave(providerSave({ iconData: '' }), 'provider-id', saved).icon_choice).toBeUndefined()
+    delete saved.icon_choice
     expect(normalizeModelProvider(saved, 0).iconData).toBe('')
     expect(() => rawModelProviderFromSave(providerSave({ iconData: 'https://example.test/icon.svg' }), 'provider-id'))
-      .toThrow('provider.iconData')
+      .toThrow('image')
+  })
+
+  it('replaces the entire provider appearance when selecting an emoji or vector icon', () => {
+    const image = rawModelProviderFromSave(providerSave({ iconData: 'data:image/png;base64,YQ==' }), 'provider-id')
+    const emoji = rawModelProviderFromSave(providerSave({ iconEmoji: '🍍' }), 'provider-id', image)
+    expect(normalizeModelProvider(emoji, 0)).toMatchObject({ iconData: '', iconEmoji: '🍍' })
+    const icon = rawModelProviderFromSave(providerSave({ icon: 'heart', iconColor: 'red' }), 'provider-id', emoji)
+    expect(normalizeModelProvider(icon, 0)).toMatchObject({ iconData: '', iconEmoji: undefined, icon: 'heart', iconColor: 'red' })
+    expect(rawModelProviderFromSave(providerSave(), 'provider-id', icon)).toMatchObject({ icon_choice: { type: 'icon', name: 'heart', color: 'red' } })
+    const cleared = rawModelProviderFromSave(providerSave({ iconData: '' }), 'provider-id', icon)
+    expect(normalizeModelProvider(cleared, 0)).toMatchObject({ iconData: '', iconEmoji: undefined, icon: undefined, iconColor: undefined })
   })
 
   it('maps provider connection fields independently from concrete models', () => {
@@ -326,4 +348,14 @@ describe('optional model image rules', () => {
       expect(() => normalizeModelProvider(raw, 0)).toThrow()
     }
   })
+})
+
+it('round trips SVG transforms and removes them with a new appearance', () => {
+  const iconData = 'data:image/svg+xml;base64,PHN2Zy8+'
+  const iconSvgTransform = { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 }
+  const saved = rawModelProviderFromSave(providerSave({ iconData, iconSvgTransform }), 'provider-id')
+  expect(saved.icon_choice).toEqual({ type: 'image', data: iconData, svg_transform: iconSvgTransform })
+  expect(normalizeModelProvider(saved, 0).iconSvgTransform).toEqual(iconSvgTransform)
+  expect(rawModelProviderFromSave(providerSave(), 'provider-id', saved).icon_choice).toEqual(saved.icon_choice)
+  expect(rawModelProviderFromSave(providerSave({ iconEmoji: '🍍' }), 'provider-id', saved).icon_choice).toEqual({ type: 'emoji', emoji: '🍍' })
 })

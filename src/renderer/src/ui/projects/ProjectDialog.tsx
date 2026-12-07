@@ -12,8 +12,8 @@ import {
   type AppConfigSnapshot,
   type Project,
   type ProjectCreateRequest,
-  type ProjectIconColor,
-  type ProjectIconName,
+  type IconColor,
+  type IconName,
   type ProjectModelSelection
 } from '@shared/types'
 import { findProviderModelConfig } from '@shared/modelConfig'
@@ -31,7 +31,8 @@ import { ModelPicker } from '../model/ModelPicker'
 import { ModelParameterPresetPicker } from '../model/ModelParameterPresetPicker'
 import { projectDraftModelSelection } from '@shared/draftModelSelection'
 import { dataTransferHasFiles } from '../dragDrop'
-import { ProjectAppearancePicker } from './ProjectAppearancePicker'
+import { IconPicker } from '../icons/IconPicker'
+import { DEFAULT_ICON_NAME, iconChoiceFromFields, iconFieldsFromChoice } from '@shared/iconAppearance'
 import { ProjectPromptPreviews } from './ProjectPromptPreviews'
 import { compressionPromptError, COMPRESSION_PROMPT_MAX_LENGTH, summaryPromptForLanguage } from '@shared/summaryPrompt'
 import { getLanguageOptions, resolveLanguagePreference } from '../../i18n'
@@ -54,10 +55,12 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const nameInputId = useId()
   const [name, setName] = useState('')
   const [expert, setExpert] = useState(() => expertSelection(undefined))
-  const [icon, setIcon] = useState<ProjectIconName>()
+  const [icon, setIcon] = useState<IconName>()
   const [iconData, setIconData] = useState<string>()
+  const [iconSvgTransform, setIconSvgTransform] = useState<import('@shared/iconImageEdit').IconImageTransform>()
+  const [iconImageEdit, setIconImageEdit] = useState<import('@shared/iconImageEdit').IconImageEdit>()
   const [iconEmoji, setIconEmoji] = useState<string>()
-  const [iconColor, setIconColor] = useState<ProjectIconColor>()
+  const [iconColor, setIconColor] = useState<IconColor>()
   const [sourceFolders, setSourceFolders] = useState<string[]>([])
   const [defaultDirectory, setDefaultDirectory] = useState('')
   const [skillDirectories, setSkillDirectories] = useState<ResourceDirectory[]>([])
@@ -89,7 +92,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     const preferences = {
       name: name.trim(),
       ...(icon ? { icon } : {}),
-      ...(iconData ? { iconData } : {}),
+      ...(iconData ? { iconData, iconSvgTransform, iconImageEdit } : {}),
       ...(iconEmoji ? { iconEmoji } : {}),
       ...(iconColor ? { iconColor } : {}),
       ...(modelConfigId ? { modelConfigId, modelParameterPresetId } : {})
@@ -97,7 +100,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     return { ...preferences, expert, sourceFolders, skillDirectories, toolDirectories,
         capabilities: config ? removeEmptyMissingMcpSelections(capabilities, new Set(config.mcpServers.map((server) => server.key!))) : capabilities,
         prompt, codingMode, ...(accessMode !== 'smart_approval' ? { accessMode } : {}), ...(compressionPrompt.trim() ? { compressionPrompt } : {}) }
-  }, [expert, accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconEmoji, modelConfigId,
+  }, [expert, accessMode, capabilities, codingMode, compressionPrompt, config, icon, iconColor, iconData, iconSvgTransform, iconImageEdit, iconEmoji, modelConfigId,
     modelParameterPresetId, name, prompt, sourceFolders, skillDirectories, toolDirectories])
 
   useLayoutEffect(() => {
@@ -117,6 +120,8 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
     setName(project?.name ?? '')
     setIcon(project?.icon)
     setIconData(project?.iconData)
+    setIconSvgTransform(project?.iconSvgTransform)
+    setIconImageEdit(project?.iconImageEdit)
     setIconEmoji(project?.iconEmoji)
     setIconColor(project?.iconColor)
     setSourceFolders(project ? project.sourceFolders : [])
@@ -313,19 +318,10 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
               <div className="ui-dialog-pane ui-dialog-pane-fill">
                 <div className="ui-form-section ui-form-section-fill">
                   <header className="ui-dialog-header project-dialog-header">
-                    <ProjectAppearancePicker
-                      key={project?.id ?? 'new'}
-                      disabled={busy}
-                      onPendingChange={setIconPending}
-                      iconData={iconData}
-                      onChangeImage={setIconData}
-                      emoji={iconEmoji}
-                      onChangeEmoji={setIconEmoji}
-                      color={iconColor}
-                      icon={icon}
-                      onChangeColor={setIconColor}
-                      onChangeIcon={setIcon}
-                    />
+                    <IconPicker key={project?.id ?? 'new'} disabled={busy} onPendingChange={setIconPending}
+                      label={t('icon_picker.choose_icon')} maxImageSize={128}
+                      value={iconChoiceFromFields({ iconData, iconSvgTransform, iconImageEdit, iconEmoji, iconColor, icon }, DEFAULT_ICON_NAME)}
+                      onChange={choice => { const fields = iconFieldsFromChoice(choice); setIconData(fields.iconData); setIconImageEdit(fields.iconImageEdit); setIconSvgTransform(fields.iconSvgTransform); setIconEmoji(fields.iconEmoji); setIconColor(fields.iconColor); setIcon(fields.icon ?? DEFAULT_ICON_NAME) }} />
                     <div>
                       <div className="project-dialog-title-row">
                         <Dialog.Title asChild>

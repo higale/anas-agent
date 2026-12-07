@@ -22,6 +22,7 @@ type ActivityRow = {
   approval_interrupt_id: string | null
   approval_action_index: number | null
   subagent_name: string | null
+  subagent_key: string | null
   subagent_parent_id: string | null
   subagent_status: AgentSubagentActivity['status'] | null
   subagent_result_text: string | null
@@ -246,7 +247,7 @@ export class RunActivityReader {
   getSubagentActivity(runId: string, subagentId: string): AgentSubagentActivity | undefined {
     const row = this.database.prepare(`
       SELECT activity.activity_id, activity.name, activity.sequence, activity.parent_subagent_id, activity.output_json,
-        timing.started_at, timing.completed_at, call.agent_name AS subagent_name, call.status AS subagent_status,
+        timing.started_at, timing.completed_at, call.agent_name AS subagent_name, json_extract(call.config_json,'$.key') AS subagent_key, call.status AS subagent_status,
         call.parent_subagent_id AS subagent_parent_id, call.result_text AS subagent_result_text,
         call.error AS subagent_error, call.updated_at AS subagent_updated_at
       FROM agent_activities activity LEFT JOIN agent_activity_timing timing
@@ -276,7 +277,7 @@ export class RunActivityReader {
       .get({ runId, subagentId }) as NonNullable<AgentSubagentActivity['activityCounts']>
     return {
       delegation, activityCounts,
-      id: subagentId, name: row.subagent_name ?? row.name, sequence: row.sequence, status,
+      id: subagentId, name: row.subagent_name ?? row.name, resourceKey: row.subagent_key ?? undefined, sequence: row.sequence, status,
       parentSubagentId: (row.subagent_status ? row.subagent_parent_id : row.parent_subagent_id) ?? undefined,
       ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }),
       startedAt: row.started_at ?? undefined,
@@ -418,6 +419,7 @@ export class RunActivityReader {
         approval.interrupt_id AS approval_interrupt_id,
         approval.action_index AS approval_action_index,
         subagent.agent_name AS subagent_name,
+        json_extract(subagent.config_json,'$.key') AS subagent_key,
         subagent.parent_subagent_id AS subagent_parent_id,
         subagent.status AS subagent_status,
         subagent.result_text AS subagent_result_text,
@@ -477,6 +479,7 @@ export class RunActivityReader {
         run.subagents.push({
           id: row.activity_id,
           name: row.subagent_name ?? row.name,
+          resourceKey: row.subagent_key ?? undefined,
           sequence: row.sequence,
           status,
           parentSubagentId: row.subagent_status
@@ -622,7 +625,7 @@ export class RunActivityReader {
           WHERE activity.run_id=@runId AND activity.kind='subagent'
             AND COALESCE(call.parent_subagent_id,activity.parent_subagent_id) IS NOT NULL
         )
-        SELECT activity.activity_id AS id,COALESCE(call.agent_name,activity.name) AS name,activity.sequence,
+        SELECT activity.activity_id AS id,COALESCE(call.agent_name,activity.name) AS name,activity.sequence,json_extract(call.config_json,'$.key') AS resourceKey,
           COALESCE(call.status,json_extract(activity.output_json,'$.status')) AS status,
           COALESCE(call.parent_subagent_id,activity.parent_subagent_id) AS parentId,
           timing.started_at AS startedAt,COALESCE(timing.completed_at,call.updated_at) AS completedAt
@@ -632,12 +635,12 @@ export class RunActivityReader {
         WHERE activity.run_id=@runId AND activity.kind='subagent'
         ORDER BY activity.sequence
       `).all({ runId: run.runId, seeds: JSON.stringify(seeds) }) as Array<{
-        id: string; name: string; sequence: number; status: AgentSubagentActivity['status'];
+        id: string; name: string; sequence: number; status: AgentSubagentActivity['status']; resourceKey: string | null;
         parentId: string | null; startedAt: string; completedAt: string | null
       }>
       const selected = new Set(run.subagents.map((subagent) => subagent.id))
       for (const header of headers) if (!selected.has(header.id)) run.subagents.push({
-        id: header.id, name: header.name, sequence: header.sequence, status: header.status,
+        id: header.id, name: header.name, resourceKey: header.resourceKey ?? undefined, sequence: header.sequence, status: header.status,
         parentSubagentId: header.parentId ?? undefined, startedAt: header.startedAt,
         completedAt: header.status === 'running' || header.status === 'interrupted' ? undefined : header.completedAt ?? undefined,
         detailsDeferred: true

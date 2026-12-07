@@ -5,7 +5,7 @@ import { isDefaultWorkspaceProject, type Project } from '@shared/types'
 import { projectSidebarGroup } from '@shared/sidebarOrder'
 import { NoFocusButton } from '../NoFocusButton'
 import { ProjectDetailsContextMenu, ProjectDetailsMenu } from './ProjectDetailsMenu'
-import { ProjectIcon } from './ProjectIcon'
+import { IconPreview } from '../icons/IconPreview'
 
 interface ProjectGroupProps {
   children: ReactNode
@@ -68,7 +68,7 @@ export function ProjectGroup({
             aria-label={t(project.collapsed ? 'project.expand' : 'project.collapse', { name: project.name })}
             onClick={() => void onToggleCollapsed(project)}
           >
-            {!defaultWorkspace && <ProjectIcon iconData={project.iconData} emoji={project.iconEmoji} color={project.iconColor} icon={project.icon} size={15} />}
+            {!defaultWorkspace && <IconPreview iconData={project.iconData} iconSvgTransform={project.iconSvgTransform} iconEmoji={project.iconEmoji} iconColor={project.iconColor} icon={project.icon} size={15} />}
             <span className="ui-truncate">
               {defaultWorkspace ? t('common.default') : project.name}
             </span>

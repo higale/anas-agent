@@ -8,7 +8,7 @@ const configMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../config/appConfig', () => ({
-  assistantNewAvatarPathKey: 'profile.assistant.new_avatar_path',
+  assistantNewAvatarKey: 'profile.assistant.new_avatar',
   updateConfigValue: configMocks.updateConfigValue
 }))
 
@@ -141,83 +141,26 @@ describe('update_config tool', () => {
     expect(configMocks.updateConfigValue).not.toHaveBeenCalled()
   })
 
-  it('resolves and consumes a one-time avatar path before reporting success', async () => {
-    configMocks.updateConfigValue.mockResolvedValue({
-      changed: true,
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      snapshot: {},
-      value: '/workspace/images/avatar.png'
-    })
-    configMocks.consumePendingAvatarUpdate.mockResolvedValue({ applied: true })
-    const avatarPath = resolve('/workspace/images/avatar.png')
-
-    const result = await invokeConfig({
-      summary: 'Replace the assistant avatar',
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      value: 'images/avatar.png'
-    })
-
-    expect(configMocks.updateConfigValue).toHaveBeenCalledWith(
-      'settings',
-      'profile.assistant.new_avatar_path',
-      avatarPath
-    )
-    expect(configMocks.consumePendingAvatarUpdate).toHaveBeenCalledWith('/workspace/images/avatar.png')
-    expect(JSON.parse(result)).toEqual({
-      ok: true,
-      changed: true,
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      value: '',
-      avatar_updated: true
-    })
+  it.each(['images/avatar.svg', resolve('/workspace/absolute-avatar.png')])('resolves image path %s and consumes the request', async path => {
+    const absolute = resolve('/workspace',path), request = { type:'image',path:absolute }
+    configMocks.updateConfigValue.mockResolvedValue({changed:true,config:'settings',key:'profile.assistant.new_avatar',value:request})
+    configMocks.consumePendingAvatarUpdate.mockResolvedValue({applied:true})
+    const result = JSON.parse(await invokeConfig({ summary:'Change avatar',config:'settings',key:'profile.assistant.new_avatar',value:{type:'image',path} }))
+    expect(configMocks.updateConfigValue).toHaveBeenCalledWith('settings','profile.assistant.new_avatar',request)
+    expect(configMocks.consumePendingAvatarUpdate).toHaveBeenCalledWith(request)
+    expect(result).toMatchObject({ok:true,avatar_updated:true,value:null})
   })
-
-  it('reports an avatar import failure after the one-time request is consumed', async () => {
-    configMocks.updateConfigValue.mockResolvedValue({
-      changed: true,
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      snapshot: {},
-      value: '/workspace/missing.png'
-    })
-    configMocks.consumePendingAvatarUpdate.mockRejectedValue(new Error('Avatar image could not be loaded.'))
-
-    const result = await invokeConfig({
-      summary: 'Replace the assistant avatar',
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      value: '/workspace/missing.png'
-    })
-
-    expect(JSON.parse(result)).toEqual({ ok: false, error: 'Avatar image could not be loaded.' })
+  it.each([{type:'emoji',emoji:'🍍'},{type:'icon',name:'pineapple',color:'green'},{type:'default'}])('accepts $type without expanding the tool schema',async request => {
+    configMocks.updateConfigValue.mockResolvedValue({changed:true,config:'settings',key:'profile.assistant.new_avatar',value:request})
+    configMocks.consumePendingAvatarUpdate.mockResolvedValue({applied:true})
+    const result = JSON.parse(await invokeConfig({summary:'Change avatar',config:'settings',key:'profile.assistant.new_avatar',value:request}))
+    expect(configMocks.consumePendingAvatarUpdate).toHaveBeenCalledWith(request)
+    expect(result).toMatchObject({ok:true,avatar_updated:true})
   })
-
-  it('preserves the default avatar sentinel instead of resolving it as a path', async () => {
-    configMocks.updateConfigValue.mockResolvedValue({
-      changed: true,
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      snapshot: {},
-      value: 'default'
-    })
-    configMocks.consumePendingAvatarUpdate.mockResolvedValue({ applied: true })
-
-    const result = await invokeConfig({
-      summary: 'Restore the default assistant avatar',
-      config: 'settings',
-      key: 'profile.assistant.new_avatar_path',
-      value: 'default'
-    })
-
-    expect(configMocks.updateConfigValue).toHaveBeenCalledWith(
-      'settings',
-      'profile.assistant.new_avatar_path',
-      'default'
-    )
-    expect(configMocks.consumePendingAvatarUpdate).toHaveBeenCalledWith('default')
-    expect(JSON.parse(result)).toMatchObject({ ok: true, avatar_updated: true, value: '' })
+  it('reports a failed image request without claiming success',async () => {
+    const request = {type:'image',path:'/missing.png'}
+    configMocks.updateConfigValue.mockResolvedValue({key:'profile.assistant.new_avatar',value:request})
+    configMocks.consumePendingAvatarUpdate.mockRejectedValue(new Error('Image failed'))
+    expect(JSON.parse(await invokeConfig({summary:'Change avatar',config:'settings',key:'profile.assistant.new_avatar',value:request}))).toEqual({ok:false,error:'Image failed'})
   })
 })

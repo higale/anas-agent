@@ -52,7 +52,7 @@ import { PluginWidgets } from './plugins/PluginWidgets'
 import { panelScope } from '@shared/panels'
 import { type PluginSummary } from '@shared/plugins'
 import { sidebarWidthCssValue } from './SidebarResizeHandle'
-import { AboutDialog, AvatarCropDialog, ConfirmDialog, DataCleanupDialog } from './dialogs/AppDialogs'
+import { AboutDialog, ConfirmDialog, DataCleanupDialog } from './dialogs/AppDialogs'
 import type { ConfirmDialogRequest } from './dialogs/AppDialogs'
 import { useModelSettingsState } from './model/useModelSettingsState'
 import { useMcpSettingsState } from './mcp/useMcpSettingsState'
@@ -320,20 +320,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     setInputHistory,
     toggleInputHistoryPinned
   } = useInputHistoryState({ setError: agent.setActiveError, t })
-  const {
-    avatar,
-    avatarCropSource,
-    avatarDragActive,
-    cancelPersonaAvatarCrop,
-    choosePersonaAvatar,
-    clearPersonaAvatar,
-    editPersonaAvatar,
-    handleAvatarDragEnter,
-    handleAvatarDragLeave,
-    handleAvatarDragOver,
-    handleAvatarDrop,
-    savePersonaAvatarCrop
-  } = usePersonaAvatarState({ t })
+  const { avatar } = usePersonaAvatarState({ t })
   const {
     backupDataDirectory,
     closeDataCleanupDialog,
@@ -1170,7 +1157,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
       >
       <AppSidebar
         ariaLabel={settingsOpen ? t('settings.title') : t('chat.threads')}
-        avatarDataUri={avatar?.dataUri}
+        avatarIcon={avatar?.icon}
         assistantName={assistantName}
         assistantRole={assistantRole}
         sidebarVisible={sidebarVisible}
@@ -1242,7 +1229,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           expertState={expertState}
           activeTab={settingsTab}
           avatar={avatar}
-          avatarDragActive={avatarDragActive}
           backupDir={config?.settings.backupDir}
           config={config}
           dataDirectoryUsage={dataDirectoryUsage}
@@ -1285,13 +1271,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           onAddSubagent={addSubagent}
           onRefreshSubagents={refreshSubagents}
           onAutosizeInput={handleAutosizeInput}
-          onAvatarDragEnter={handleAvatarDragEnter}
-          onAvatarDragLeave={handleAvatarDragLeave}
-          onAvatarDragOver={handleAvatarDragOver}
-          onAvatarDrop={handleAvatarDrop}
           onBackupDataDirectory={backupDataDirectory}
-          onEditAvatar={editPersonaAvatar}
-          onClearAvatar={clearPersonaAvatar}
           onCreateModel={createModelDraft}
           onAddProviderModels={addProviderModels}
           onDeleteMcpServer={deleteEditingMcpServer}
@@ -1457,12 +1437,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
 
       <ConfirmDialog request={confirmDialog} onClose={() => setConfirmDialog(undefined)} />
       <UserInputDialog />
-      <AvatarCropDialog
-        source={avatarCropSource}
-        onCancel={cancelPersonaAvatarCrop}
-        onChooseSource={choosePersonaAvatar}
-        onSave={savePersonaAvatarCrop}
-      />
       <ProjectDialog
         config={config}
         projects={projects}

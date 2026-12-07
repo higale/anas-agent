@@ -37,6 +37,65 @@ function withRecoveredLocation(content: string, directory: string, renamed: stri
   return value
 }
 const definition = (id: string): Expert => ({ id, name: id, description: 'Private resources', enabled: true, capabilities: structuredClone(defaultCapabilities) })
+const largeSvgIcon = () => ({ type: 'image' as const,
+  data: `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><desc>${'x'.repeat(800_000)}</desc></svg>`).toString('base64')}` })
+
+it.each([false, true])('recovers a failed Expert edit with a large SVG and allows retry, external=%s', async external => {
+  let source = userSource()
+  if (external) {
+    const library = join(root, 'library')
+    await mkdir(library)
+    await packages.addExternalExpertDirectory(library)
+    source = (await packages.listExpertRoots()).find(item => item.path === library)!
+  }
+  const original = await packages.saveExpertPackage({ ...definition('large-icon'), iconChoice: largeSvgIcon() }, null, source)
+  const manifest = join(original.directory!, 'EXPERT.json'), config = join(root, 'config/experts.json')
+  const before = await readFile(manifest, 'utf8'), settingsBefore = await readFile(config, 'utf8')
+  expect(Buffer.byteLength(before)).toBeGreaterThan(1024 * 1024)
+  let fail = true
+  await interceptWrites(async (path, commit) => {
+    if (fail && path === config) { fail = false; throw new Error('Commit failed') }
+    await commit()
+  })
+  await expect(packages.saveExpertPackage({ ...original, name: 'Changed' }, original)).rejects.toThrow('Commit failed')
+  vi.doUnmock('./atomicJson'); vi.resetModules(); packages = await import('./expertPackages')
+  await packages.initializeExpertPackages()
+  expect(await readFile(manifest, 'utf8')).toBe(before)
+  expect(await readFile(config, 'utf8')).toBe(settingsBefore)
+  expect(await packages.packageExists(join(root, 'experts/.transaction'))).toBe(false)
+  const saved = await packages.saveExpertPackage({ ...original, name: 'Changed' }, original)
+  expect(saved).toMatchObject({ name: 'Changed', iconChoice: original.iconChoice })
+})
+
+it('imports a large SVG through a linked Expert manifest with another filename', async () => {
+  const source = join(root, 'source'), target = join(root, 'definition.json'), iconChoice = largeSvgIcon()
+  await mkdir(source)
+  await writeFile(target, JSON.stringify({ version: 0, id: 'linked', name: 'Linked', description: 'Linked icon', icon_choice: iconChoice }))
+  await symlink(target, join(source, 'EXPERT.json'))
+  await packages.importExpertPackages([source], userSource())
+  await rm(source, { recursive: true }); await rm(target)
+  expect(await packages.findExpertPackage('linked')).toMatchObject({ iconChoice })
+})
+
+it('saves shared icons in the package, detects concurrent edits and retains a large SVG through file editing and rename', async () => {
+  const original = await packages.saveExpertPackage({ ...definition('icon-expert'), iconChoice: { type: 'icon', name: 'heart' } }, null, userSource())
+  expect(original.iconChoice).toStrictEqual({ type: 'icon', name: 'heart' })
+  const changed = await packages.saveExpertPackage({ ...original, iconChoice: { type: 'emoji', emoji: '🍍' } }, original)
+  await expect(packages.saveExpertPackage({ ...original, description: 'Stale edit' }, original)).rejects.toThrow(expertSaveConflict)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><desc>${'x'.repeat(800_000)}</desc></svg>`
+  const choice = { type: 'image' as const, data: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+    svgTransform: { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 } }
+  const saved = await packages.saveExpertPackage({ ...changed, iconChoice: choice }, changed)
+  const file = await files.readExpertFile(saved.id, 'EXPERT.json')
+  expect(file.size).toBeGreaterThan(1024 * 1024)
+  expect(JSON.parse(file.content!).icon_choice).toEqual({ type: 'image', data: choice.data, svg_transform: choice.svgTransform })
+  await files.saveExpertFile(saved.id, 'EXPERT.json', { content: file.content!.replace('Private resources', 'Edited description'), revision: file.revision!, resolvedPath: file.resolvedPath })
+  const current = await packages.findExpertPackage(saved.id)
+  const renamed = await packages.saveExpertPackage({ ...current, id: 'renamed-icon' }, current)
+  expect(renamed).toMatchObject({ key: original.key, iconChoice: choice, description: 'Edited description' })
+  const reset = await packages.saveExpertPackage({ ...renamed, iconChoice: undefined }, renamed)
+  expect(JSON.parse(await readFile(join(reset.directory!, 'EXPERT.json'), 'utf8'))).not.toHaveProperty('icon_choice')
+})
 
 it('keeps host and child registration keys when the public Expert ID changes', async () => {
   let expert = await packages.saveExpertPackage(definition('registered'), null, userSource())

@@ -93,7 +93,7 @@ describe('project store', () => {
     const initial = await store.getProject(DEFAULT_WORKSPACE_PROJECT_ID)
     expect(initial.icon).toBe('house')
     const raw = JSON.parse(await readSnapshot())
-    delete raw.projects.find((project: Project) => project.id === DEFAULT_WORKSPACE_PROJECT_ID).icon
+    delete raw.projects.find((project: Project) => project.id === DEFAULT_WORKSPACE_PROJECT_ID).icon_choice
     await writeSnapshot(JSON.stringify(raw))
     const before = await readSnapshot()
     expect((await store.getProject(DEFAULT_WORKSPACE_PROJECT_ID)).icon).toBe('house')
@@ -157,7 +157,7 @@ describe('project store', () => {
     const snapshot = JSON.parse(await readSnapshot())
     const original = {
       id: 'retained-project', name: 'Retained project', ...(kind === undefined ? {} : { kind }),
-      prompt: 'Keep my instructions', icon: 'message-circle', iconColor: 'blue',
+      prompt: 'Keep my instructions', icon_choice: { type: 'icon', name: 'message-circle', color: 'blue' },
       pinned: true, collapsed: true, sort_order: 0, thread_order: ['retained-thread'],
       model_config_id: 'unavailable-model', model_parameter_preset_id: null,
       createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z'
@@ -174,7 +174,7 @@ describe('project store', () => {
 
     const loaded = await store.getProject(original.id)
     expect(loaded).toMatchObject({
-      id: original.id, name: original.name, prompt: original.prompt, icon: original.icon, iconColor: original.iconColor,
+      id: original.id, name: original.name, prompt: original.prompt, icon: original.icon_choice.name, iconColor: original.icon_choice.color,
       pinned: true, collapsed: true, sortOrder: 0, threadOrder: ['retained-thread'],
       modelConfigId: 'unavailable-model', modelParameterPresetId: null,
       createdAt: original.createdAt, updatedAt: original.updatedAt,
@@ -707,7 +707,7 @@ describe('project store', () => {
     expect(await getProject(project.id)).toMatchObject({ iconEmoji: '👩‍💻' })
     const document = JSON.parse(await readFile(join(tempDir, 'db/projects', project.id, 'project.json'), 'utf8'))
     expect(document.version).toBe(0)
-    expect(document.project.icon_emoji).toBe('👩‍💻')
+    expect(document.project.icon_choice).toEqual({ type: 'emoji', emoji: '👩‍💻' })
     expect(document.project).not.toHaveProperty('iconEmoji')
     await expect(updateProject(project.id, { ...project, iconEmoji: 'plain text' })).rejects.toThrow('Project icon emoji is invalid.')
     expect(await getProject(project.id)).toMatchObject({ iconEmoji: '👩‍💻' })
@@ -730,7 +730,7 @@ describe('project store', () => {
       prompt: ''
     })
 
-    expect((await listProjects()).find(item => item.id === project.id)).toMatchObject({ icon: 'heart', iconColor: 'pink', iconData })
+    expect((await listProjects()).find(item => item.id === project.id)).toMatchObject({ iconData })
 
     const updated = await updateProject(project.id, {
       ...projectSettings(),
@@ -1079,7 +1079,7 @@ describe('project store', () => {
       prompt: 'Old custom prompt', advanced_settings: true, coding_mode: true, restrict_subagents: true,
       compression_prompt: 'Saved summary: {conversation}',
       capabilities: serializeCapabilities({ ...defaultCapabilities, skills: { ...defaultCapabilities.skills, mode: 'off' } }),
-      icon: 'braces', iconColor: 'blue', model_config_id: 'custom-model', model_parameter_preset_id: null,
+      icon_choice: { type: 'icon', name: 'braces', color: 'blue' }, model_config_id: 'custom-model', model_parameter_preset_id: null,
       collapsed: true
     })
     const before = JSON.stringify(original)
@@ -1107,4 +1107,31 @@ describe('project store', () => {
     expect(JSON.parse(await readSnapshot()).projects[0]).not.toHaveProperty('restrict_subagents')
   })
 
+})
+
+it('persists SVG transforms, checks editor conflicts and removes transforms when changing artwork', async () => {
+  const store = await import('./projectStore')
+  const iconData = 'data:image/svg+xml;base64,PHN2Zy8+'
+  const iconSvgTransform = { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 }
+  const created = await store.createProject({ ...projectSettings(), name: 'Vector icon', prompt: '', iconData, iconSvgTransform, icon: 'folder', iconColor: 'blue' })
+  expect(created).not.toHaveProperty('icon')
+  expect(created).not.toHaveProperty('iconColor')
+  expect(await store.getProject(created.id)).toEqual(created)
+  expect((await store.getProject(created.id)).iconSvgTransform).toEqual(iconSvgTransform)
+  const raw = JSON.parse(await readFile(join(tempDir, 'db/projects', created.id, 'project.json'), 'utf8'))
+  expect(raw.project.icon_choice.svg_transform).toEqual(iconSvgTransform)
+  const changed = await store.updateProject(created.id, { ...created, iconSvgTransform: { ...iconSvgTransform, rotation: 180 }, expected: created })
+  expect(await store.getProject(created.id)).toEqual(changed)
+  await expect(store.updateProject(created.id, { ...created, expected: created })).rejects.toThrow()
+  const cleared = await store.updateProject(created.id, { ...changed, iconData: '', iconSvgTransform: undefined, iconEmoji: '🍍' })
+  expect(cleared.iconSvgTransform).toBeUndefined()
+})
+
+it('returns the same custom appearance for the default workspace before and after reload', async () => {
+  const store = await import('./projectStore')
+  const current = await store.getProject(DEFAULT_WORKSPACE_PROJECT_ID)
+  const changed = await store.updateProject(current.id, { ...current, iconEmoji: '🍍', expected: current })
+  expect(changed).not.toHaveProperty('icon')
+  expect(await store.getProject(current.id)).toEqual(changed)
+  await expect(store.updateProject(current.id, { ...changed, iconEmoji: '🚀', expected: changed })).resolves.toMatchObject({ iconEmoji: '🚀' })
 })

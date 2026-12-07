@@ -31,6 +31,8 @@ import {
   type RawMcpServer
 } from './rawAppConfig'
 import { normalizeSubagent, rawSubagentFromSave } from './subagentConfigMapper'
+import { validateAvatarChoice } from '../avatarImage'
+import type { IconChoice } from '@shared/iconAppearance'
 import { normalizeAppProfile, rawAppProfile } from './profileConfig'
 import { runtimeLog } from '../runtimeLogger'
 import { resolveDefaultProfile } from '../languageStore'
@@ -54,7 +56,7 @@ export interface ConfigValueUpdateResult {
   value: unknown
 }
 
-export const assistantNewAvatarPathKey = 'profile.assistant.new_avatar_path'
+export const assistantNewAvatarKey = 'profile.assistant.new_avatar'
 
 export function onAppConfigChanged(listener: (change: AppConfigChange) => void): () => void {
   appConfigChangeListeners.add(listener)
@@ -294,6 +296,12 @@ export async function getAppConfigSnapshot(): Promise<AppConfigSnapshot> {
 /** Read display settings without waiting for tool-directory discovery. */
 export async function getAppSettings(): Promise<AppSettings> {
   return normalizeSettings(await readRawConfig())
+}
+
+/** Panel artwork uses resource definitions without waiting for tool discovery. */
+export async function getAppResourceAppearance(): Promise<Pick<AppConfigSnapshot, 'settings' | 'subagents' | 'experts'>> {
+  const raw = await readRawConfig()
+  return { settings: normalizeSettings(raw), subagents: (raw.subagents ?? []).map(normalizeSubagent), experts: raw.experts ?? [] }
 }
 
 export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot {
@@ -767,7 +775,7 @@ export async function updateConfigValue(
   if (config !== 'settings') throw new Error(`Config document "${config}" is not supported.`)
   const segments = settingsKeySegments(key)
   const normalizedKey = segments.join('.')
-  if (segments[0] === 'profile' && !['profile.assistant.name', 'profile.assistant.role', assistantNewAvatarPathKey].includes(normalizedKey)) {
+  if (segments[0] === 'profile' && !['profile.assistant.name', 'profile.assistant.role', assistantNewAvatarKey].includes(normalizedKey)) {
     throw new Error('Only assistant name, role and avatar can be changed with update_config.')
   }
   const desiredValue = cloneConfigValue(value)
@@ -778,6 +786,9 @@ export async function updateConfigValue(
       throw new Error(`Config key settings.${normalizedKey} does not exist.`)
     }
     const currentSettings = cloneConfigValue(raw.settings) as Record<string, unknown>
+    if (normalizedKey === assistantNewAvatarKey && !readSettingsPath(currentSettings, segments).found) {
+      writeSettingsPath(currentSettings, segments, null)
+    }
     const currentValue = readSettingsPath(currentSettings, segments)
     if (!currentValue.found) throw new Error(`Config key settings.${normalizedKey} is unavailable.`)
     writeSettingsPath(currentSettings, segments, desiredValue)
@@ -820,19 +831,32 @@ export async function updateConfigValue(
   })
 }
 
-export async function clearNewAvatarPath(expectedPath: string): Promise<boolean> {
+export async function writeAvatarChoice(choice: IconChoice | undefined): Promise<void> {
+  const normalized = choice === undefined ? undefined : validateAvatarChoice(choice)
   return serializeConfigMutation(async () => {
     const raw = await readRawConfig()
     const profile = normalizeAppProfile(raw.settings?.profile)
-    if (profile.assistant.newAvatarPath !== expectedPath) return false
-    profile.assistant.newAvatarPath = ''
+    profile.assistant.iconChoice = normalized
+    raw.settings = { ...raw.settings, profile: rawAppProfile(profile, raw.settings?.profile) }
+    const snapshot = { ...normalizeAppConfigSnapshot(raw), customTools: (await listToolSnapshot()).tools }
+    await writeRawSettingsConfig(raw)
+    emitAppConfigChanged({ config: 'settings', key: 'profile.assistant.icon_choice', snapshot })
+  })
+}
+
+export async function clearNewAvatarRequest(expected: import('@shared/iconChoice').AvatarRequest): Promise<boolean> {
+  return serializeConfigMutation(async () => {
+    const raw = await readRawConfig()
+    const profile = normalizeAppProfile(raw.settings?.profile)
+    if (JSON.stringify(profile.assistant.newAvatar) !== JSON.stringify(expected)) return false
+    profile.assistant.newAvatar = null
     raw.settings = {
       ...raw.settings,
       profile: rawAppProfile(profile, raw.settings?.profile)
     }
     await writeRawSettingsConfig(raw)
     const snapshot = await getAppConfigSnapshot()
-    emitAppConfigChanged({ config: 'settings', key: assistantNewAvatarPathKey, snapshot })
+    emitAppConfigChanged({ config: 'settings', key: assistantNewAvatarKey, snapshot })
     return true
   })
 }

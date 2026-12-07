@@ -34,7 +34,7 @@ export function config(settings: Partial<AppConfigSnapshot['settings']> = {}): A
         assistant: {
           name: 'Ananas',
           role: 'AI assistant',
-          newAvatarPath: ''
+          newAvatar: null
         },
         user: {
           preferredName: '',

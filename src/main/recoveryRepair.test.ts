@@ -1,5 +1,5 @@
 import { writeProjectFixture, readProjectFixture } from '../test/projectDirectories'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,7 +14,6 @@ import { inspectRecoveryRepair, repairDocument, repairRecoveryData } from './rec
 import { preserveRecoveryData } from './recoveryData'
 import { AgentStorage } from './agent/agentStorage'
 import { readInputHistoryStoreFile } from './inputHistoryStore'
-import * as avatarRepair from './recoveryAvatar'
 import { parseProjectStore } from './projectStore'
 
 const roots: string[] = []
@@ -31,7 +30,122 @@ async function fixture() {
   return { root, data }
 }
 
+function providerFixture() {
+  return {
+    id: 'provider-1', name: 'Keep provider', protocol: 'openai_chat_completions',
+    base_url: 'https://example.test/v1', model_list_url: '', api_key: 'keep-key', parameters: { temperature: 0.3 },
+    models: [{ ...structuredClone(models.model_defaults), id: 'model-1', display_name: 'Keep model', model: 'example' }]
+  }
+}
+
 describe('field-level recovery', () => {
+  it('repairs only damaged inline avatar metadata, retaining vector bytes and unrelated settings', () => {
+    const data = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
+    const raw = { ...structuredClone(settings), profile: { ...settings.profile, assistant: {
+      ...settings.profile.assistant, icon_choice: { type: 'image', data, svg_transform: { crop: {}, rotation: 45 } }
+    } } }
+    const original = structuredClone(raw)
+    const result = repairDocument('settings.json', raw)
+    expect(result.value).toEqual({ ...raw, profile: { ...raw.profile, assistant: { ...raw.profile.assistant, icon_choice: { type: 'image', data } } } })
+    expect(result.fields).toEqual(['settings.json: profile.assistant.icon_choice'])
+    expect(repairDocument('settings.json', result.value).fields).toEqual([])
+    expect(raw).toEqual(original)
+  })
+  it.each(['models.json', 'projects.json'])('repairs only damaged SVG transforms in %s and retains vector content', file => {
+    const data = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
+    const svg_transform = { crop: { x: 0, y: -50, width: 100, height: 200 }, rotation: 0 }
+    const icon_choice = { type: 'image', data, svg_transform }
+    const item = file === 'models.json' ? { ...providerFixture(), icon_choice }
+      : { id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Keep', pinned: false, collapsed: false,
+        createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z', sourceFolders: [],
+        prompt: '', coding_mode: false, capabilities: structuredClone(capabilities), icon_choice }
+    const key = file === 'models.json' ? 'providers' : 'projects'
+    const valid = { version: 0, [key]: [item] }
+    expect(repairDocument(file, valid).fields).toEqual([])
+    const damaged = { version: 0, [key]: [{ ...item, icon_choice: { ...icon_choice, svg_transform: { ...svg_transform, rotation: 45 } } }] }
+    const before = structuredClone(damaged)
+    const restored = { ...item, icon_choice: { type: 'image', data } }
+    const result = repairDocument(file, damaged)
+    expect(result.value).toEqual({ version: 0, [key]: [restored] })
+    expect(result.fields).toEqual([`${file}: ${key}[0].icon_choice`])
+    expect(damaged).toEqual(before)
+  })
+
+  it.each([null, undefined, { type: 'image', path: '/pictures/avatar.svg' }, { type: 'emoji', emoji: '🍍' },
+    { type: 'icon', name: 'heart', color: 'red' }, { type: 'icon', name: 'pineapple' }, { type: 'default' }
+  ])('keeps a valid or absent avatar request while repairing another setting: %j', request => {
+    const assistant: Record<string, unknown> = { ...settings.profile.assistant }
+    if (request === undefined) delete assistant.new_avatar
+    else assistant.new_avatar = request
+    const raw = { ...structuredClone(settings), font_size: -1, profile: { ...settings.profile, assistant } }
+    const before = structuredClone(raw)
+    const result = repairDocument('settings.json', raw)
+    expect(result.value).toEqual({ ...raw, font_size: settings.font_size })
+    expect(result.fields).toEqual(['settings.json: settings.font_size'])
+    expect(repairDocument('settings.json', result.value).fields).toEqual([])
+    expect(raw).toEqual(before)
+  })
+
+  it.each(['bad request', [], 1, { type: 'image', path: '' }, { type: 'emoji', emoji: 'bad' },
+    { type: 'icon', name: 'missing' }, { type: 'icon', name: 'heart', color: 'missing' }
+  ])('clears only a malformed current avatar request: %j', request => {
+    const raw = { ...structuredClone(settings), profile: { ...settings.profile,
+      assistant: { ...settings.profile.assistant, new_avatar: request } } }
+    const before = structuredClone(raw)
+    const result = repairDocument('settings.json', raw)
+    expect(result.value).toEqual(settings)
+    expect(result.fields).toEqual(['settings.json: profile.assistant.new_avatar'])
+    expect(repairDocument('settings.json', result.value).fields).toEqual([])
+    expect(raw).toEqual(before)
+  })
+
+  it.each([
+    [{ type: 'icon', name: 'bad' }, undefined],
+    [{ type: 'emoji', emoji: 'bad value' }, undefined],
+    [{ type: 'icon', name: 'heart', color: 'bad' }, { type: 'icon', name: 'heart' }]
+  ])('repairs invalid provider appearance %j while keeping credentials and models', (choice, expectedChoice) => {
+    const provider = { ...providerFixture(), icon_choice: { type: 'icon', name: 'heart', color: 'red' } }
+    const raw = { version: 0, providers: [{ ...provider, icon_choice: choice }, { ...provider, id: 'provider-2', models: [] }] }
+    const before = structuredClone(raw)
+    const expected = { ...providerFixture(), icon_choice: expectedChoice }
+    const result = repairDocument('models.json', raw)
+    expect(result.value).toEqual({ ...raw, providers: [expected, raw.providers[1]] })
+    expect(result.fields).toEqual(['models.json: providers[0].icon_choice'])
+    expect(repairDocument('models.json', result.value).fields).toEqual([])
+    expect(raw).toEqual(before)
+  })
+
+  it('leaves absent provider appearance fields absent', () => {
+    const raw = { version: 0, providers: [providerFixture()] }
+    expect(repairDocument('models.json', raw)).toEqual({ value: raw, fields: [] })
+  })
+
+  it('preserves the originals before committing both icon-related configuration repairs', async () => {
+    const { root, data } = await fixture()
+    const documents = {
+      'settings.json': { ...structuredClone(settings), profile: { ...settings.profile,
+        assistant: { ...settings.profile.assistant, new_avatar: 'bad request' } } },
+      'models.json': { version: 0, providers: [{ ...providerFixture(), icon_choice: { type: 'icon', name: 'bad', color: 'green' } }] }
+    }
+    for (const [file, raw] of Object.entries(documents)) await writeFile(join(data, 'config', file), JSON.stringify(raw))
+    for (const file of ['settings.json', 'models.json'] as const) {
+      const path = join(data, 'config', file)
+      const before = await readFile(path, 'utf8')
+      const status = (await inspectRecoveryRepair(data)).files.find(item => item.name === file)!
+      expect(status.error).toBeUndefined()
+      expect(status.repairableFields).toHaveLength(1)
+      await expect(repairRecoveryData(data, file, async () => { throw new Error('Preservation failed') })).rejects.toThrow('Preservation failed')
+      expect(await readFile(path, 'utf8')).toBe(before)
+      const result = await repairRecoveryData(data, file, () => preserveRecoveryData(data, join(root, `preserved-${file}`)))
+      expect(result.unresolved).toEqual([])
+      expect(await readFile(join(result.preservationPath!, 'data/config', file), 'utf8')).toBe(before)
+      expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(repairDocument(file, documents[file]).value)
+      const verified = (await inspectRecoveryRepair(data)).files.find(item => item.name === file)!
+      expect(verified.repairableFields).toEqual([])
+      expect(verified.error).toBeUndefined()
+    }
+  })
+
   it('preserves valid tree siblings and the owning key when isolating a damaged child', () => {
     const raw = { version: 1, availability: {}, sources: [{ key: '111111111111', kind: 'user', name: 'User', path: 'skills', entries: [
       { key: '222222222222', relative_path: 'guide' }, { key: '222222222222', relative_path: 'copy' }, { key: '333333333333', relative_path: '../outside' }
@@ -108,12 +222,12 @@ describe('field-level recovery', () => {
   it('repairs an invalid project emoji without losing valid emoji or project settings', () => {
     const project = { id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Keep project', pinned: false, collapsed: true,
       createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z', sourceFolders: ['/keep/path'],
-      prompt: 'Keep prompt', coding_mode: true, restrict_subagents: true, capabilities: structuredClone(capabilities), icon_emoji: '🚀' }
-    const raw = { version: 0, projects: [{ ...project, icon_emoji: 'invalid text' }, { ...project, id: 'valid-project' }] }
+      prompt: 'Keep prompt', coding_mode: true, restrict_subagents: true, capabilities: structuredClone(capabilities), icon_choice: { type: 'emoji', emoji: '🚀' } }
+    const raw = { version: 0, projects: [{ ...project, icon_choice: { type: 'emoji', emoji: 'invalid text' } }, { ...project, id: 'valid-project' }] }
     const repaired = repairDocument('projects.json', raw)
-    expect(repaired.value).toEqual({ ...raw, projects: [{ ...raw.projects[0], icon_emoji: '' }, raw.projects[1]] })
-    expect(repaired.fields).toEqual(['projects.json: projects[0].icon_emoji'])
-    expect(raw.projects[0].icon_emoji).toBe('invalid text')
+    expect(repaired.value).toEqual({ ...raw, projects: [{ ...raw.projects[0], icon_choice: undefined }, raw.projects[1]] })
+    expect(repaired.fields).toEqual(['projects.json: projects[0].icon_choice'])
+    expect(raw.projects[0].icon_choice.emoji).toBe('invalid text')
     expect(repairDocument('projects.json', repaired.value).fields).toEqual([])
   })
 
@@ -208,22 +322,6 @@ describe('field-level recovery', () => {
     expect((await inspectRecoveryRepair(data)).files.find(file => file.name === 'input_history.json')?.repairableFields).toEqual([])
   })
 
-  it('exposes asset failures even with valid metadata and delegates repair to the asset transaction', async () => {
-    const { data } = await fixture()
-    await mkdir(join(data, 'config', 'assets'), { recursive: true })
-    await writeFile(join(data, 'config/assets/avatar-transform.json'), JSON.stringify({ version: 0, crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 0 }))
-    vi.spyOn(avatarRepair, 'inspectAvatarRepair').mockResolvedValue({ fields: ['Recover source from crop'], issues: ['Source image cannot be decoded'] })
-    const expected = { preservationPath: '/saved', repaired: ['Recover source from crop'], unresolved: [] }
-    const repair = vi.spyOn(avatarRepair, 'repairAvatarData').mockResolvedValue(expected)
-    const plan = await inspectRecoveryRepair(data)
-    const canonical = await realpath(data)
-    expect(plan.files.find(file => file.name === 'config/assets/avatar-transform.json')).toMatchObject({
-      path: join(canonical, 'config', 'assets'), repairableFields: ['Recover source from crop'], error: 'Source image cannot be decoded'
-    })
-    const preserve = vi.fn(async () => '/saved')
-    expect(await repairRecoveryData(data, 'config/assets/avatar-transform.json', preserve)).toEqual(expected)
-    expect(repair).toHaveBeenCalledExactlyOnceWith(canonical, preserve)
-  })
 
   it('does not create optional stores during inspection or discard history with unreadable items', async () => {
     const { root, data } = await fixture()

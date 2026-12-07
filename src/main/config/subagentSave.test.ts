@@ -12,7 +12,7 @@ vi.mock('electron', () => ({ shell: { trashItem: vi.fn() } }))
 vi.mock('../toolsStore', () => ({ assertToolDirectoryTreeIdle: vi.fn(), validateToolManifestFileEdit: vi.fn(), listToolSnapshot: vi.fn(async () => ({ roots: [], tools: [] })) }))
 vi.mock('../projectStore', () => ({ getProject: vi.fn() }))
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
-vi.mock('../languageStore', () => ({ resolveDefaultProfile: vi.fn(async () => ({ assistant: { name: 'Test', role: '', newAvatarPath: '' }, user: { preferredName: '', personalInfo: '' } })) }))
+vi.mock('../languageStore', () => ({ resolveDefaultProfile: vi.fn(async () => ({ assistant: { name: 'Test', role: '', newAvatar: null }, user: { preferredName: '', personalInfo: '' } })) }))
 
 let root: string
 let packages: typeof import('../subagentPackages')

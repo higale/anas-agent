@@ -15,8 +15,6 @@ import { applyWindowTheme } from './windowAppearance'
 import { registerAppIpcHandlers } from './appIpcHandlers'
 import { registerWorkspaceIpcHandlers } from './workspaceIpcHandlers'
 import { closeAgentRuntime, initializeAgentRuntime, recoverPendingProjectDeletion, registerAgentIpcHandlers } from './agent/agentIpcHandlers'
-import { applyProfileIcon } from './profileIconService'
-import { initializeAvatarAssets } from './avatarAssets'
 import { consumePendingAvatarUpdate } from './avatarConfigService'
 import { initializeUserShellEnvironment } from './shellEnvironment'
 import { initializeCustomEnvironmentInformation } from './environmentContextService'
@@ -112,13 +110,11 @@ function startApplication(): void {
     await getInputHistory()
     await initializeUserShellEnvironment()
     await configureApplicationMenu()
-    await initializeAvatarAssets()
     try {
       await consumePendingAvatarUpdate()
     } catch (reason) {
       runtimeLog('warn', 'profile', 'Failed to apply a pending avatar update on startup.', { error: reason })
     }
-    await applyProfileIcon()
     await cleanupTempFiles()
     createMainWindow()
     windowReady = true

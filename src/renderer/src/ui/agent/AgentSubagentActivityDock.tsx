@@ -1,6 +1,7 @@
 import { PopoverContent } from '../PopoverContent'
 import * as Popover from '@radix-ui/react-popover'
-import { Ban, Bot, CircleCheck, CircleX, LoaderCircle, ShieldAlert } from 'lucide-react'
+import { Ban, CircleCheck, CircleX, LoaderCircle, ShieldAlert } from 'lucide-react'
+import { ResourceActivityIcon } from './ResourceActivityIcon'
 import { ToolsIcon } from '../ToolsIcon'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentRunActivity, AgentSubagentActivityStatus } from '@shared/agentTypes'
@@ -170,7 +171,7 @@ export function AgentSubagentActivityTrigger({
   const triggerContent = (
     <>
       <span className="agent-subagent-activity-trigger-icon">
-        <Bot size={15} />
+        <ResourceActivityIcon kind="subagents" resourceKey={subagent.resourceKey} size={15} />
         {active && (
           <span
             className="agent-subagent-activity-dot"
@@ -243,7 +244,7 @@ export function AgentSubagentActivityTrigger({
         >
           <header className="agent-subagent-activity-popover-header">
             <span className="agent-subagent-activity-popover-icon">
-              <Bot size={15} />
+              <ResourceActivityIcon kind="subagents" resourceKey={subagent.resourceKey} size={15} />
             </span>
             <strong>{subagent.name}</strong>
             <span

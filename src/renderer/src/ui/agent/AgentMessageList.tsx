@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import { McpStartupLabel } from '../mcp/McpStartupLabel'
 import { ToolsIcon } from '../ToolsIcon'
-import { ExpertIcon } from '../ExpertIcon'
+import { ResourceActivityIcon } from './ResourceActivityIcon'
 import { ReasoningIcon } from '../ReasoningIcon'
 import { memo, type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -532,10 +532,10 @@ function BackgroundCleanupDisclosure({ entry }: { entry: TurnTimelineCleanupItem
   )
 }
 
-function toolActivityIcon(name: string) {
+function toolActivityIcon(name: string, expertKey?: string) {
   if (isCommandShellToolName(name)) return <Terminal size={13} />
   switch (name.toLowerCase()) {
-    case 'load_expert': return <ExpertIcon size={13} />
+    case 'load_expert': return <ResourceActivityIcon kind="experts" resourceKey={expertKey} size={13} />
     case 'sleep': return <Clock size={13} />
     case 'http_request': return <Globe size={13} />
     default: return <ToolsIcon size={13} />
@@ -681,7 +681,7 @@ function ToolActivityDisclosure({ tool, progress, active, standalone = false, pr
       className={`agent-activity-tool${shimmer ? ' agent-activity-running' : ''}`}
       bodyClassName="agent-activity-tool-body"
       disabled={Boolean(progress)}
-      icon={standalone && tool.call.name !== 'load_expert' && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name)}
+      icon={standalone && tool.call.name !== 'load_expert' && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name, tool.expertKey)}
       statusIndicator={waitingForApproval
         ? <ShieldAlert size={13} />
         : deadline !== undefined ? <WaitCountdown key={`${tool.call.id}:${deadline}`} deadline={deadline} /> : undefined}
@@ -787,7 +787,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   const deadline = active?.type === 'tool' && !active.progress ? waitDeadline(active.tool) : undefined
   let icon: ReactNode = <Activity size={13} />
   if (recovery) icon = <RotateCcw size={13} />
-  else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name)
+  else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name, active.tool.expertKey)
   else if (active?.type === 'model') icon = thinking ? <ReasoningIcon size={13} /> : <Clock size={13} />
   return <details className="agent-activity-disclosure agent-activity-process" open={expanded}
     onToggle={event => { if (event.target === event.currentTarget && event.currentTarget.open !== expanded) onExpanded(event.currentTarget.open) }}>
@@ -968,6 +968,7 @@ export function AgentSubagentPanel({
                 status={recoveryError ? 'failed' : subagent.status}
                 size={14}
               />
+              <ResourceActivityIcon kind="subagents" resourceKey={subagent.resourceKey} size={16} />
               <h2 className="ui-dialog-title">{subagent.name}</h2>
               <small>· {displayedStatus} · {summary}</small>
             </div>

@@ -21,6 +21,27 @@ let skills: typeof import('./skillsStore')
 async function text(path: string, value: string) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, value) }
 const agentDefinition = (name: string): RawSubagentConfig => ({ id: name, name, description: 'Own resources.', enabled: true,
   system_prompt: 'Complete work.', capabilities: serializeCapabilities(defaultCapabilities) })
+
+it('retains a large SVG choice through manifest editing and rename, then removes it on reset', async () => {
+  await addAgent('icon-agent')
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><desc>${'x'.repeat(800_000)}</desc></svg>`
+  const icon = { type: 'image' as const, data: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+    svg_transform: { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 } }
+  const opening = await packages.readSubagentPackages(root)
+  await packages.writeSubagentPackages(opening.map(item => item.id === 'icon-agent' ? { ...item, icon_choice: icon } : item), opening)
+  const { readSubagentFile, saveSubagentFile } = await import('./subagentPackageFiles')
+  const file = await readSubagentFile('icon-agent', 'AGENT.json')
+  expect(file.size).toBeGreaterThan(1024 * 1024)
+  expect(JSON.parse(file.content!).icon_choice).toEqual(icon)
+  await saveSubagentFile('icon-agent', 'AGENT.json', { content: file.content!.replace('Own resources.', 'Edited description.'), revision: file.revision!, resolvedPath: file.resolvedPath })
+  const current = await packages.readSubagentPackages(root), original = current.find(item => item.id === 'icon-agent')!
+  await packages.writeSubagentPackages(current.map(item => item.id === original.id ? { ...item, id: 'renamed-icon' } : item), current)
+  expect(await packages.findSubagentPackage('renamed-icon')).toMatchObject({ key: original.key, icon_choice: icon, description: 'Edited description.' })
+  const renamed = await packages.readSubagentPackages(root)
+  await packages.writeSubagentPackages(renamed.map(item => item.id === 'renamed-icon' ? { ...item, icon_choice: undefined } : item), renamed)
+  const saved = await packages.findSubagentPackage('renamed-icon')
+  expect(JSON.parse(await readFile(join(saved.directory!, 'AGENT.json'), 'utf8'))).not.toHaveProperty('icon_choice')
+})
 const registrationCache = new Map<string, { key: string; skill_sources: { key: string; entries: { key: string }[] }[]; tool_sources: { key: string; entries: { key: string }[] }[] }>()
 function agentRegistration(id: string) {
   const entry = JSON.parse(readFileSync(join(root, 'config/subagents.json'), 'utf8')).packages?.find((item: { relative_path: string }) => item.relative_path === id)
@@ -904,6 +925,7 @@ describe('Agent directory packages', () => {
     const config = await readFile(join(root, 'config/subagents.json'), 'utf8')
     const changes: Partial<RawSubagentConfig>[] = [
       { name: 'renamed' }, { description: 'Changed' }, { system_prompt: 'Changed' },
+      { icon_choice: { type: 'emoji', emoji: '🍍' } },
       { model_config_id: 'chosen-model' }, { model_parameter_preset_id: null }, { preset: undefined },
       { capabilities: serializeCapabilities({ ...defaultCapabilities, memory: false }) }
     ]

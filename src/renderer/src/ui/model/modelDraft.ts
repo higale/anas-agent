@@ -1,3 +1,4 @@
+import { iconChoiceFromFields, iconFieldsFromChoice, type IconFields } from '@shared/iconAppearance'
 import { requireModelImageLimits, type ModelImageLimits } from '@shared/modelImageLimits'
 import { normalizeUsageSettings, type UsageSettings } from '@shared/usageMeter'
 import type { TFunction } from 'i18next'
@@ -26,7 +27,7 @@ export const maxModelMaxContextTokens = 1000000
 export const minModelMaxOutputTokens = 0
 export const maxModelMaxOutputTokens = 1000000
 
-export interface ModelDraft {
+export interface ModelDraft extends IconFields {
   providerId?: string
   providerIndex?: number
   modelConfigId?: string
@@ -102,6 +103,9 @@ export function modelConfigToDraft(
     modelIndex: model.index,
     name: provider.name,
     iconData: provider.iconData ?? '',
+    iconSvgTransform: provider.iconSvgTransform,
+    iconImageEdit: provider.iconImageEdit,
+    iconEmoji: provider.iconEmoji, icon: provider.icon, iconColor: provider.iconColor,
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
     modelListUrl: provider.modelListUrl,
@@ -141,6 +145,9 @@ export function providerConfigToDraft(
     providerIndex: provider.index,
     name: provider.name,
     iconData: provider.iconData ?? '',
+    iconSvgTransform: provider.iconSvgTransform,
+    iconImageEdit: provider.iconImageEdit,
+    iconEmoji: provider.iconEmoji, icon: provider.icon, iconColor: provider.iconColor,
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
     modelListUrl: provider.modelListUrl,
@@ -156,6 +163,7 @@ export function modelTemplateToDraft(template: ModelProviderTemplate): ModelDraf
   return {
     ...emptyModelDraft(),
     name: template.name,
+    ...iconFieldsFromChoice(iconChoiceFromFields(template)),
     iconData: template.iconData ?? '',
     protocol: template.protocol,
     baseUrl: template.baseUrl,
@@ -221,6 +229,9 @@ export function buildProviderPayload(draft: ModelDraft): ModelProviderConfigSave
     id: draft.providerId,
     name: draft.name,
     iconData: draft.iconData,
+    iconSvgTransform: draft.iconSvgTransform,
+    iconImageEdit: draft.iconImageEdit,
+    iconEmoji: draft.iconEmoji, icon: draft.icon, iconColor: draft.iconColor,
     protocol: draft.protocol,
     baseUrl: draft.baseUrl,
     modelListUrl: draft.modelListUrl,

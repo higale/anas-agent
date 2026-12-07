@@ -6,11 +6,11 @@ describe('bundled model templates', () => {
   it('finds default artwork by API URL independent of the selected protocol', () => {
     const template = getModelTemplate('china/deepseek/anthropic')!
     expect(template).toBeDefined()
-    expect(findModelTemplateIcon(` ${template.baseUrl}/// `)).toBe(template.iconData)
+    expect(findModelTemplateIcon(` ${template.baseUrl}/// `)).toEqual({ type: 'image', data: template.iconData })
     expect(findModelTemplateIcon('https://unknown-provider.example/v1')).toBeUndefined()
     expect(findModelTemplateIcon('')).toBeUndefined()
-    expect(findModelTemplateIcon('http://localhost:8080/v1')).toBe(getModelTemplate('local/llama-cpp/openai')?.iconData)
-    expect(findModelTemplateIcon('http://localhost:8080')).toBe(getModelTemplate('local/llama-cpp/anthropic')?.iconData)
+    expect(findModelTemplateIcon('http://localhost:8080/v1')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/openai')?.iconData })
+    expect(findModelTemplateIcon('http://localhost:8080')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/anthropic')?.iconData })
   })
 
   it('uses one brand icon across protocols and distinct artwork for each supported brand', () => {

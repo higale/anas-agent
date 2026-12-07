@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { PersonaAvatar } from './PersonaAvatar'
 
 interface SidebarProfileHeaderProps {
-  avatarDataUri?: string
+  avatarIcon?: import('@shared/iconAppearance').IconChoice
   assistantName: string
   assistantRole?: string
   onAvatarClick: () => void | Promise<void>
@@ -11,7 +11,7 @@ interface SidebarProfileHeaderProps {
 export function SidebarProfileHeader({
   assistantName,
   assistantRole,
-  avatarDataUri,
+  avatarIcon,
   onAvatarClick
 }: SidebarProfileHeaderProps) {
   const { t } = useTranslation()
@@ -20,7 +20,7 @@ export function SidebarProfileHeader({
     <div className="sidebar-profile-header ui-row">
       <PersonaAvatar
         ariaLabel={t('settings.assistant_profile')}
-        dataUri={avatarDataUri}
+        value={avatarIcon}
         size="lg"
         onClick={onAvatarClick}
       />

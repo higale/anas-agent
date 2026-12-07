@@ -44,7 +44,7 @@ export function displayTransaction<T>(database: Database.Database, mutation: () 
 export class ActivityDisplayProjection {
   private readonly index: ActivityGroupIndex
   private readonly models = new Map<string, LightModel>()
-  private readonly tools = new Map<string, Pick<AgentToolActivity, 'call' | 'freeform'>>()
+  private readonly tools = new Map<string, Pick<AgentToolActivity, 'call' | 'freeform' | 'expertKey'>>()
   private readonly calls = new Map<string, { modelId: string; index: number }>()
   private undo?: (() => void)[]
   constructor(private readonly database: Database.Database) { this.index = new ActivityGroupIndex(database) }
@@ -93,15 +93,17 @@ export class ActivityDisplayProjection {
   observeTool(runId: string, call: AgentToolCall, subagentId?: string) {
     const key = `tool:${subagentId ?? 'root'}:${call.id}`
     const sourceId = call.name === 'load_expert' && subagentId ? this.source(this.run(runId)!, subagentId).id : runId
-    const { call: header, freeform } = this.toolHeader(sourceId, call)
-    this.set(this.tools, this.identity(runId, key), { call: header, freeform }); this.mark(runId, `activity:${key}`)
+    const { call: header, freeform, expertKey } = this.toolHeader(sourceId, call)
+    this.set(this.tools, this.identity(runId, key), { call: header, freeform, expertKey }); this.mark(runId, `activity:${key}`)
   }
   private toolHeader(runId: string, call: AgentToolCall) {
     const header = displayTool('', runId, { call, status: 'running', sequence: 0 })
     if (call.name === 'load_expert') {
       // Names belong to the frozen run, including when the package is later renamed or removed.
-      const experts = this.database.prepare(`SELECT json_extract(expert.value,'$.id') AS id,json_extract(expert.value,'$.name') AS name
-        FROM agent_runs run,json_each(run.configuration_json,'$.expert') expert WHERE run.id=?`).all(runId) as { id: string; name: string }[]
+      const experts = this.database.prepare(`SELECT json_extract(expert.value,'$.id') AS id,json_extract(expert.value,'$.name') AS name,json_extract(expert.value,'$.key') AS key
+        FROM agent_runs run,json_each(run.configuration_json,'$.expert') expert WHERE run.id=?`).all(runId) as { id: string; name: string; key: string }[]
+      const ids = (call.args as { ids?: unknown } | null)?.ids
+      if (Array.isArray(ids) && ids.length === 1) header.expertKey = experts.find(expert => expert.id === ids[0])?.key
       header.call.args = { summary: toolCallSummary(call, 240, new Map(experts.map(expert => [expert.id, expert.name]))) || undefined }
     }
     return header
@@ -176,7 +178,7 @@ export class ActivityDisplayProjection {
     if (!row) { if (!delegationOnly) this.delegation(run.id, key); return [] }
     const scope = { runId: run.id, agentId: row.agent_id ?? '' }
     if (row.kind === 'subagent') {
-      const child = this.database.prepare(`SELECT id,agent_name AS name,status,parent_subagent_id AS parentSubagentId,
+      const child = this.database.prepare(`SELECT id,agent_name AS name,status,parent_subagent_id AS parentSubagentId,json_extract(config_json,'$.key') AS resourceKey,
         updated_at AS completedAt,substr(error,1,240) AS error FROM agent_subagent_calls WHERE id=?`).get(row.id) as AgentSubagentActivity | undefined
       if (!child) return []
       const link = this.database.prepare('SELECT activity_key FROM agent_display_delegations WHERE run_id=? AND child_id=?').get(run.id, row.id) as { activity_key: string } | undefined
@@ -201,7 +203,7 @@ export class ActivityDisplayProjection {
     const pending = this.calls.get(this.identity(source.id, row.id)) ?? this.calls.get(this.identity(run.id, row.id))
     if (!model && pending) itemKey = `model-tool:${scope.agentId || 'root'}:${pending.modelId}:${pending.index}`
     const observed = this.tools.get(this.identity(source.id, `tool:root:${row.id}`)) ?? this.tools.get(this.identity(run.id, key))
-    const tool: AgentToolActivity = { call: call?.call ?? observed?.call ?? { id: row.id, name: row.name, args: {} },
+    const tool: AgentToolActivity = { call: call?.call ?? observed?.call ?? { id: row.id, name: row.name, args: {} }, expertKey: observed?.expertKey,
       freeform: call ? call.freeform : observed?.freeform, status: link?.tool_message_id ? 'completed' : 'running', sequence: row.sequence,
       subagentId: scope.agentId || undefined, startedAt: row.started_at ?? undefined, completedAt: link?.tool_message_id ? row.completed_at ?? undefined : undefined,
       ...(!link?.tool_message_id && row.interrupt_id && row.action_index !== null ? { approval: { status: 'pending_approval', interruptId: row.interrupt_id, actionIndex: row.action_index } } : {}),
@@ -213,7 +215,9 @@ export class ActivityDisplayProjection {
         .get(source.thread_id, link!.model_message_id) as { record_id: string }
       const record = new NativeExecutionStore(this.database).readMessageRecord(source.thread_id, payload.record_id)
       const original = presentConversationMessage(record.value, record.id).toolCalls![callIndex]
-      tool.call = this.toolHeader(source.id, { ...original, id: row.id }).call
+      const header = this.toolHeader(source.id, { ...original, id: row.id })
+      tool.call = header.call
+      tool.expertKey = header.expertKey
     }
     if (delegationOnly) return [this.entry(scope, { type: 'tool', key: itemKey, tool }, row.sequence)]
     const effect = row.name === 'start_subagent' ? this.database.prepare('SELECT resources_value FROM execution_effects WHERE thread_id=? AND run_id=? AND call_id=?')

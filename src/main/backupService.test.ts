@@ -15,7 +15,10 @@ import capabilities from '../../data/config/capabilities.json'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '../shared/types'
 
 const documents = vi.hoisted(() => ({ path: '' }))
-vi.mock('electron', () => ({ app: {
+vi.mock('electron', () => ({ nativeImage: { createFromBuffer: (bytes: Buffer) => ({
+  isEmpty: () => bytes.length < 24,
+  getSize: () => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) })
+}) }, app: {
   getPath: (name: string) => {
     if (name !== 'documents') throw new Error(`Unexpected Electron path: ${name}`)
     return documents.path
@@ -419,10 +422,11 @@ describe('data backup restore', () => {
       await writeText(recovery, 'retained recovery evidence')
       await writeText(join(join(dataRoot, 'tmp', thread.id), 'message_edit', 'draft.txt'), 'not in backup')
       const sharedDocuments = { 'db/projects/state.json': 'saved project metadata', 'db/input_history.json': 'saved input history',
+        'config/settings.json': JSON.stringify({ version: 0, profile: { assistant: { icon_choice: { type: 'image', data: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=', svg_transform: { crop: { x: 0, y: -50, width: 100, height: 200 }, rotation: 0 } } } } }),
         'config/assets/avatar-source.png': 'saved avatar source', 'config/assets/avatar-transform.json': '{"version":0}',
         'db/plugins/test-plugin/state.json': '{"version":0,"values":{"draft":"saved plugin data"}}' }
       for (const [name, content] of Object.entries(sharedDocuments)) await writeText(join(dataRoot, name), content)
-      for (const name of configFileNames) await writeText(join(dataRoot, 'config', name), name === 'tools.json'
+      for (const name of configFileNames.filter(name => name !== 'settings.json')) await writeText(join(dataRoot, 'config', name), name === 'tools.json'
         ? '{"version":0,"order":[],"external_directories":[]}' : '{}')
       storage.close()
       const backup = await service.createDataBackupZip(join(root, 'closed.zip'))

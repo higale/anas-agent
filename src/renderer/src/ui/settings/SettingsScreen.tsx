@@ -1,10 +1,10 @@
 import type { ExpertSettingsState } from './useExpertSettingsState'
 import { ExpertSettings } from './ExpertSettings'
-import { useState, type Dispatch, type SetStateAction, type DragEvent, type FormEvent, type RefObject } from 'react'
+import { useState, type Dispatch, type SetStateAction, type FormEvent, type RefObject } from 'react'
 import { PanelLeftOpen } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type {
-  AppAvatarImage,
+  AppAvatar,
   AppConfigSnapshot,
   AppProfileUpdate,
   AppSettings,
@@ -50,8 +50,7 @@ interface SettingsScreenProps {
   expertState: ExpertSettingsState
   activeTab: SettingsTab
   onSelectTab(tab: SettingsTab): void
-  avatar: AppAvatarImage | null
-  avatarDragActive: boolean
+  avatar: AppAvatar | null
   backupDir?: string
   config: AppConfigSnapshot | undefined
   dataDirectoryUsage?: StorageUsageValue
@@ -94,13 +93,7 @@ interface SettingsScreenProps {
   onRefreshSubagents: (importSource?: { id: string; path: string }) => Promise<void>
   onAddSubagent: (source: { id: string; path: string }) => void | Promise<void>
   onAutosizeInput: (event: FormEvent<HTMLTextAreaElement>) => void
-  onAvatarDragEnter: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDragLeave: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDragOver: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDrop: (event: DragEvent<HTMLButtonElement>) => void | Promise<void>
   onBackupDataDirectory: () => void | Promise<void>
-  onEditAvatar: () => void | Promise<void>
-  onClearAvatar: () => void | Promise<void>
   onCreateModel: (templateId?: string) => void | Promise<void>
   onAddProviderModels: (models: string[]) => boolean | void | Promise<boolean | void>
   onDeleteMcpServer: () => void | Promise<void>
@@ -158,7 +151,6 @@ export function SettingsScreen({
   expertState,
   activeTab,
   avatar,
-  avatarDragActive,
   backupDir,
   config,
   dataDirectoryUsage,
@@ -201,13 +193,7 @@ export function SettingsScreen({
   onAddSubagent,
   onRefreshSubagents,
   onAutosizeInput,
-  onAvatarDragEnter,
-  onAvatarDragLeave,
-  onAvatarDragOver,
-  onAvatarDrop,
   onBackupDataDirectory,
-  onEditAvatar,
-  onClearAvatar,
   onCreateModel,
   onAddProviderModels,
   onDeleteMcpServer,
@@ -299,12 +285,9 @@ export function SettingsScreen({
             <GeneralSettingsSections
               className={sectionClass('general')}
               profile={{
-                avatarDataUri: avatar?.dataUri,
-                avatarDragActive,
-                customAvatar: avatar?.source === 'custom',
+                avatar,
                 profile: config?.settings.profile,
-                onAvatarDragEnter, onAvatarDragLeave, onAvatarDragOver, onAvatarDrop,
-                onEditAvatar, onClearAvatar, onProfileChange: onSaveProfile
+                onProfileChange: onSaveProfile,
               }}
               appearance={{
                 languageOptions,

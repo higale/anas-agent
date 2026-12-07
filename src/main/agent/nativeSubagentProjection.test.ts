@@ -32,6 +32,20 @@ async function fixture() {
     close() { sql.close(); db.close(); global.close(); rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) } }
 }
 
+it('exposes the stable package reference in live and reopened subagent views', async () => {
+  const h = await fixture()
+  try {
+    for (const reopen of [false, true]) {
+      if (reopen) h.reopen()
+      expect(h.db.messages.activities.getSubagentActivity('root-run', 'child')).toMatchObject({ resourceKey: '111111111111' })
+      const page = await h.db.activityDirectory.read({ threadId: 'root', runId: 'root-run', requestId: 'icons' }, new AbortController().signal)
+      expect(page.items).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'entry', item: expect.objectContaining({
+        type: 'subagent', subagent: expect.objectContaining({ id: 'child', resourceKey: '111111111111' })
+      }) })]))
+    }
+  } finally { h.close() }
+})
+
 it('rolls a descendant tool projection back across every ancestor before publishing its model and result', async () => {
   const h = await fixture(), call = { id: 'tool', name: 'read_file', args: { path: 'README.md' } }
   try {

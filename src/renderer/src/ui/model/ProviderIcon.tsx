@@ -1,13 +1,6 @@
-import { IconImage } from '../IconImage'
 import { ServerCog } from 'lucide-react'
-
-interface ProviderIconProps {
-  iconData?: string
-  size?: number
-}
-
-export function ProviderIcon({ iconData, size = 18 }: ProviderIconProps) {
-  return iconData
-    ? <IconImage data={iconData} size={size} />
-    : <ServerCog aria-hidden="true" className="provider-icon" size={size} />
+import { iconChoiceFromFields, type IconFields } from '@shared/iconAppearance'
+import { IconPreview } from '../icons/IconPreview'
+export function ProviderIcon({ size = 18, ...value }: IconFields & { size?: number }) {
+  return iconChoiceFromFields(value) ? <IconPreview {...value} size={size} /> : <ServerCog className="provider-icon" size={size} />
 }

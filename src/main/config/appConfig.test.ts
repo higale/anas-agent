@@ -33,7 +33,7 @@ function rawConfig(): Omit<RawAppConfig, 'mcp_servers'> & { mcp_servers: RawMcpS
           name: 'Ananas',
           role: 'AI assistant',
           instructions: 'Be clear.',
-          new_avatar_path: ''
+          new_avatar: null
         },
         user: {
           preferred_name: '',
@@ -159,7 +159,7 @@ async function loadAppConfig(raw: RawAppConfig, bundled: RawAppConfig = raw) {
     assistant: {
       name: 'Ananas',
       role: 'Localized role',
-      newAvatarPath: ''
+      newAvatar: null
     },
     user: {
       preferredName: '',
@@ -239,6 +239,72 @@ describe('background memory model selection', () => {
 })
 
 describe('profile initialization', () => {
+  it('reads panel resource appearance without waiting for tool discovery', async () => {
+    const { appConfig } = await loadAppConfig(rawConfig())
+    const { listToolSnapshot } = await import('../toolsStore')
+    await vi.mocked(listToolSnapshot).withImplementation(async () => { throw new Error('Tool discovery unavailable') }, async () => {
+      expect(await appConfig.getAppResourceAppearance()).toMatchObject({ subagents: [], experts: [] })
+    })
+  })
+  it('applies an automatic-color icon through update_config and clears the one-time request', async () => {
+    const raw = rawConfig(), { appConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
+    writeRawSettingsConfig.mockImplementation(async (next: RawAppConfig) => { raw.settings = JSON.parse(JSON.stringify(next.settings)) })
+    const { configToolDefinitions } = await import('../llm/configTools')
+    const { invokeCapability } = await import('../../runtime/toolInvocation')
+    const { onAvatarChanged, readAvatarImage } = await import('../attachments')
+    await appConfig.writeAvatarChoice({ type: 'icon', name: 'heart', color: 'red' })
+    const choice = { type: 'icon', name: 'heart' }
+    const listener = vi.fn(), dispose = onAvatarChanged(listener)
+    try {
+      const result = await invokeCapability(configToolDefinitions('/workspace')[0], {
+        summary: 'Use automatic theme color for the avatar',
+        config: 'settings', key: 'profile.assistant.new_avatar', value: choice
+      }, {})
+      expect(JSON.parse(String(result.content))).toEqual({
+        ok: true, changed: true, config: 'settings', key: 'profile.assistant.new_avatar', value: null, avatar_updated: true
+      })
+      expect(raw.settings?.profile?.assistant?.icon_choice).toStrictEqual(choice)
+      expect(raw.settings?.profile?.assistant?.new_avatar).toBeNull()
+      expect((await appConfig.getAppSettings()).profile.assistant.iconChoice).toStrictEqual(choice)
+      expect(listener).toHaveBeenCalledExactlyOnceWith(await readAvatarImage())
+    } finally { dispose() }
+  })
+  it('retains the tool catalog in avatar-change notifications and emits nothing when saving fails', async () => {
+    const { appConfig, writeRawSettingsConfig } = await loadAppConfig(rawConfig())
+    const { listToolSnapshot } = await import('../toolsStore')
+    const listener = vi.fn()
+    appConfig.onAppConfigChanged(listener)
+    const tools = [{ name: 'retained-tool' }] as unknown as Awaited<ReturnType<typeof listToolSnapshot>>['tools']
+    await vi.mocked(listToolSnapshot).withImplementation(async () => ({ roots: [], tools }), async () => {
+      await appConfig.writeAvatarChoice({ type: 'emoji', emoji: '🍍' })
+      expect(listener).toHaveBeenCalledWith(expect.objectContaining({ snapshot: expect.objectContaining({ customTools: tools }) }))
+      listener.mockClear()
+      writeRawSettingsConfig.mockRejectedValueOnce(new Error('disk full'))
+      await expect(appConfig.writeAvatarChoice({ type: 'icon', name: 'heart' })).rejects.toThrow('disk full')
+      expect(listener).not.toHaveBeenCalled()
+    })
+  })
+  it('stores avatar choices in settings and preserves them through unrelated updates and pending tool requests', async () => {
+    const raw = rawConfig(), { appConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
+    writeRawSettingsConfig.mockImplementation(async (next: RawAppConfig) => { raw.settings = JSON.parse(JSON.stringify(next.settings)) })
+    expect((await appConfig.getAppSettings()).profile.assistant.iconChoice).toBeUndefined()
+    expect(writeRawSettingsConfig).not.toHaveBeenCalled()
+    const svg = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
+    const svgTransform = { crop: { x: -50, y: 0, width: 200, height: 100 }, rotation: 90 }
+    await appConfig.writeAvatarChoice({ type: 'image', data: svg, svgTransform })
+    const saved = { type: 'image', data: svg, svg_transform: svgTransform }
+    expect(raw.settings?.profile?.assistant?.icon_choice).toEqual(saved)
+    await appConfig.updateSettings({ fontSize: 16 })
+    await appConfig.updateProfile({ assistant: { name: 'Changed name' } })
+    await appConfig.updateConfigValue('settings', 'profile.assistant.new_avatar', { type: 'emoji', emoji: '🍍' })
+    await appConfig.clearNewAvatarRequest({ type: 'emoji', emoji: '🍍' })
+    expect(raw.settings?.profile?.assistant?.icon_choice).toEqual(saved)
+    await appConfig.writeAvatarChoice({ type: 'emoji', emoji: '🍍' })
+    expect(raw.settings?.profile?.assistant?.icon_choice).toEqual({ type: 'emoji', emoji: '🍍' })
+    await appConfig.writeAvatarChoice(undefined)
+    expect(JSON.parse(JSON.stringify(raw.settings)).profile.assistant).not.toHaveProperty('icon_choice')
+    expect((await appConfig.getAppSettings()).profile.assistant.iconChoice).toBeUndefined()
+  })
   it('materializes localized defaults exactly once when the user settings config does not exist', async () => {
     const raw = rawConfig()
     const {
@@ -271,7 +337,7 @@ describe('profile initialization', () => {
           assistant: {
             name: 'Ananas',
             role: 'Localized role',
-            new_avatar_path: ''
+            new_avatar: null
           },
           user: {
             preferred_name: '',
@@ -1149,25 +1215,26 @@ describe('generic settings configuration', () => {
     expect(writeRawSettingsConfig).not.toHaveBeenCalled()
   })
 
-  it('persists a mapped one-time avatar path for the refresh consumer', async () => {
+  it.each([true, false])('persists a one-time avatar request with the optional field present: %s', async present => {
     const raw = rawConfig()
-    const { appConfig, toolEffectScope } = await loadAppConfig(raw)
+    if (!present) delete raw.settings!.profile!.assistant!.new_avatar
+    const { appConfig, toolEffectScope } = await loadAppConfig(raw, rawConfig())
     const effects: import('../agent/toolEffectScope').AgentToolEffectArm[] = []
 
     const result = await toolEffectScope.runWithCurrentAgentToolEffect({
       arm: (effect) => effects.push(effect)
     }, () => appConfig.updateConfigValue(
       'settings',
-      'profile.assistant.new_avatar_path',
-      '/images/avatar.png'
+      'profile.assistant.new_avatar',
+      { type: 'image', path: '/images/avatar.png' }
     ))
 
     expect(result).toMatchObject({
       changed: true,
-      key: 'profile.assistant.new_avatar_path',
-      value: '/images/avatar.png'
+      key: 'profile.assistant.new_avatar',
+      value: { type: 'image', path: '/images/avatar.png' }
     })
-    expect(raw.settings?.profile?.assistant?.new_avatar_path).toBe('/images/avatar.png')
+    expect(raw.settings?.profile?.assistant?.new_avatar).toEqual({ type: 'image', path: '/images/avatar.png' })
     expect(effects).toEqual([expect.objectContaining({
       kind: 'config_update',
       recoveryMode: 'idempotent'
@@ -1176,19 +1243,19 @@ describe('generic settings configuration', () => {
 
   it('clears only the avatar path consumed by the current refresh', async () => {
     const raw = rawConfig()
-    raw.settings!.profile!.assistant!.new_avatar_path = '/images/current.png'
+    raw.settings!.profile!.assistant!.new_avatar = { type: 'image', path: '/images/current.png' }
     const { appConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
     const listener = vi.fn()
     const unsubscribe = appConfig.onAppConfigChanged(listener)
 
-    await expect(appConfig.clearNewAvatarPath('/images/older.png')).resolves.toBe(false)
-    await expect(appConfig.clearNewAvatarPath('/images/current.png')).resolves.toBe(true)
+    await expect(appConfig.clearNewAvatarRequest({ type: 'image', path: '/images/older.png' })).resolves.toBe(false)
+    await expect(appConfig.clearNewAvatarRequest({ type: 'image', path: '/images/current.png' })).resolves.toBe(true)
 
-    expect(raw.settings?.profile?.assistant?.new_avatar_path).toBe('')
+    expect(raw.settings?.profile?.assistant?.new_avatar).toBeNull()
     expect(writeRawSettingsConfig).toHaveBeenCalledOnce()
     expect(listener).toHaveBeenCalledWith(expect.objectContaining({
       config: 'settings',
-      key: 'profile.assistant.new_avatar_path'
+      key: 'profile.assistant.new_avatar'
     }))
     unsubscribe()
   })
@@ -1225,7 +1292,7 @@ describe('profile configuration', () => {
         name: 'Ananas',
         role: '',
         instructions: 'Be clear.',
-        new_avatar_path: ''
+        new_avatar: null
       },
       user: {
         preferred_name: '',
@@ -1237,7 +1304,7 @@ describe('profile configuration', () => {
       assistant: {
         name: 'Ananas',
         role: '',
-        newAvatarPath: ''
+        newAvatar: null
       },
       user: {
         preferredName: '',

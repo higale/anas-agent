@@ -1,4 +1,7 @@
 import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { Bot } from 'lucide-react'
+import { IconField } from '../icons/IconField'
+import { IconPreview } from '../icons/IconPreview'
 import { type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -53,7 +56,7 @@ export function SubagentEditor({
   if (draft.builtIn) return <div className="ui-form-section settings-subagent-editor">
     <div className="ui-field-stack">
       <span className="ui-field-label">{t('settings.subagent_identifier')}</span>
-      <div>{draft.name} <small>{draft.id}</small></div>
+      <div className="ui-row"><IconPreview value={draft.iconChoice} fallback={<Bot size={32} />} size={32} />{draft.name} <small>{draft.id}</small></div>
       <small>{t('settings.subagent_inherit_model')}</small>
     </div>
     <div className="ui-field-stack">
@@ -79,7 +82,8 @@ export function SubagentEditor({
                 selectedId={selectedPreset ?? undefined} onSelect={(modelParameterPresetId) => onUpdate({ modelParameterPresetId })} />}
             </div>
           </div>
-          <ResourceIdentityFields value={draft} onCommit={onUpdate} />
+          <ResourceIdentityFields value={draft} onCommit={onUpdate}
+            icon={<IconField value={draft.iconChoice} fallback={<Bot size={32} />} onChange={iconChoice => onUpdate({ iconChoice })} />} />
         </div>
         <label className="ui-field-stack">
           <span>{t('settings.subagent_selection_description')}</span>

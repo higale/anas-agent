@@ -4,6 +4,8 @@ import { acceptDirectoryDiscovery, mergeResourceDirectories, updateResourceDirec
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { ListTree } from 'lucide-react'
 import { ExpertIcon } from '../ExpertIcon'
+import { IconField } from '../icons/IconField'
+import { IconPreview } from '../icons/IconPreview'
 import { isExpertSaveConflict, type ExpertRootSummary } from '@shared/expertPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
 import { PackageActions } from './PackageActions'
@@ -279,7 +281,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
   function renderExpert(item: Expert, showSource = false) {
     const source = roots.find(root => root.expertIds.includes(item.id))
     const isExpanded = expanded.has(`files:${packageNodeKey(item.id)}`)
-    return <PackageTreeItem key={item.id} name={item.name} identifier={item.id} depth={1} icon={<ExpertIcon size={14} />} selected={selected?.id === item.id}
+    return <PackageTreeItem key={item.id} name={item.name} identifier={item.id} depth={1} icon={<IconPreview value={item.iconChoice} fallback={<ExpertIcon size={14} />} size={14} />} selected={selected?.id === item.id}
       status={<SettingsAvailabilityBadge disabled={!item.enabled} />} tooltip={item.description} badge={showSource && source ? rootLabel(source) : undefined}
       expanded={isExpanded} expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: item.name })}
       onSelect={() => selectExpert(item.id)} onExpand={() => void expandFiles(item.id)}>
@@ -342,13 +344,15 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
         {currentRoot?.errors.map((error, index) => <div key={index} role="alert" className="ui-note ui-note-danger">{error.path}: {error.message}</div>)}
         <PackageList label={t('expert.title')} emptyLabel={t('expert.group_empty')} onSelect={selectExpert} disabled={working} pending={savingDirectory}
           items={groupEntries.map(item => ({ id: item.id, name: item.name, description: item.description,
+            icon: <IconPreview value={item.iconChoice} fallback={<ExpertIcon size={16} />} size={16} />,
             detail: selection.kind === 'all' ? item.directory : undefined, status: <SettingsAvailabilityBadge disabled={!item.enabled} /> }))} />
       </> : !selected ? <div className="ui-empty-state">{t('expert.empty')}</div> : <fieldset key={`${selected.id}:${editorRevision}`} className="ui-form-section" disabled={busy}>
         <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
           <strong className="ui-truncate" title={selected.name}>{selected.name}</strong>
           <CheckboxButton label={t('settings.enabled')} checked={selected.enabled} onChange={enabled => update(selected.id, { enabled })} />
         </div>
-        <ResourceIdentityFields key={selected.id} value={selected} disabled={busy} onCommit={value => updateIdentity(selected.id, value)} />
+        <ResourceIdentityFields key={selected.id} value={selected} disabled={busy} onCommit={value => updateIdentity(selected.id, value)}
+          icon={<IconField value={selected.iconChoice} fallback={<ExpertIcon size={32} />} disabled={busy} onChange={iconChoice => update(selected.id, { iconChoice })} />} />
         <label className="ui-field-stack"><span className="ui-field-label">{t('expert.description')}</span>
           <CommitTextarea className="ui-autosize-textarea" data-max-height="none" rows={UI_TEXTAREA_ROWS_COMPACT} maxLength={2000} preserveDirtyDraft
             value={selected.description} onCommit={description => update(selected.id, { description: description.trim() })} /></label>

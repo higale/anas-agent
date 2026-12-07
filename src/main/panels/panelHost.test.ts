@@ -4,7 +4,7 @@ import type { PanelState } from '@shared/panels'
 import type { PanelDefinition } from './panelPages'
 
 const mocks = vi.hoisted(() => ({
-  settings: vi.fn(), languages: vi.fn(), configure: vi.fn(), setPreferences: vi.fn(), open: vi.fn(),
+  settings: vi.fn(), snapshot: vi.fn(), setResourceIcons: vi.fn(), languages: vi.fn(), configure: vi.fn(), setPreferences: vi.fn(), open: vi.fn(),
   project: vi.fn(), list: vi.fn(), updateContent: vi.fn(), updateProject: vi.fn(),
   setLanguages: vi.fn(), handlers: new Map<string, (...args: unknown[]) => unknown>()
 }))
@@ -12,13 +12,13 @@ vi.mock('electron', () => ({ app: { isPackaged: true }, BrowserWindow: {}, nativ
   ipcMain: { handle: (name: string, handler: (...args: unknown[]) => unknown) => mocks.handlers.set(name, handler) } }))
 vi.mock('../agent/agentIpcHandlers', () => ({ validatePanelContext: vi.fn() }))
 vi.mock('../applicationDataLifecycle', () => ({ runApplicationDataOperation: (action: () => unknown) => action() }))
-vi.mock('../config/appConfig', () => ({ getAppSettings: mocks.settings, onAppConfigChanged: vi.fn(), updateSettings: vi.fn() }))
+vi.mock('../config/appConfig', () => ({ getAppSettings: mocks.settings, getAppResourceAppearance: mocks.snapshot, onAppConfigChanged: vi.fn(), updateSettings: vi.fn() }))
 vi.mock('../languageStore', () => ({ getLanguageResources: mocks.languages, resolveConfiguredLanguage: async (code: string) => ({ code }) }))
 vi.mock('../projectStore', () => ({ getProject: mocks.project }))
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 vi.mock('../ipcSecurity', () => ({ handleMainIpc: vi.fn() }))
 vi.mock('./panelRegistry', () => ({ panelLabel: () => 'Files', setPanelLanguages: mocks.setLanguages,
-  panelPages: { open: mocks.open, configure: mocks.configure, setPreferences: mocks.setPreferences, list: mocks.list, updateContent: mocks.updateContent, updateProject: mocks.updateProject } }))
+  panelPages: { open: mocks.open, configure: mocks.configure, setResourceIcons: mocks.setResourceIcons, setPreferences: mocks.setPreferences, list: mocks.list, updateContent: mocks.updateContent, updateProject: mocks.updateProject } }))
 
 function pending<T>() {
   let resolve!: (value: T) => void
@@ -36,6 +36,15 @@ beforeEach(() => {
 })
 
 describe('file panel follows the active workspace', () => {
+  it('prepares current resource icons when opening a subagent panel and refreshes later choices', async () => {
+    const snapshot = { settings, subagents: [{ key: 'agent', iconChoice: { type: 'icon', name: 'brain' } }], experts: [] } as unknown as import('@shared/types').AppConfigSnapshot
+    mocks.snapshot.mockResolvedValue(snapshot)
+    const { openBuiltinPanel, refreshPanelAppearance } = await import('./panelHost')
+    await openBuiltinPanel({ kind: 'subagent', projectId: 'project', threadId: 'thread', runId: 'run', subagentId: 'child', name: 'Child' })
+    expect(mocks.setResourceIcons).toHaveBeenLastCalledWith({ subagents: { agent: { type: 'icon', name: 'brain' } }, experts: {} })
+    await refreshPanelAppearance({ ...snapshot, subagents: [] })
+    expect(mocks.setResourceIcons).toHaveBeenLastCalledWith({ subagents: {}, experts: {} })
+  })
   it('updates the existing page in order without opening or focusing it, and clears the old run', async () => {
     const { followFilesPanel } = await import('./panelHost')
     let view: PanelState = { viewId: 'files', content: { kind: 'files', projectId: 'one', threadId: 'thread-one', runId: 'run-one' },

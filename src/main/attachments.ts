@@ -6,16 +6,16 @@ import { copyFile, mkdir, open, readFile, rm, rmdir, stat } from 'node:fs/promis
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { imageDimensionsFromStream } from 'image-dimensions'
+import { imageDimensionsFromData, imageDimensionsFromStream } from 'image-dimensions'
 import { maxImageSourceBytes, maxImagePixels, maxImageDimension } from '@shared/imageLimits'
-import { getAppConfigSnapshot } from './config/appConfig'
-import { getAgentAttachmentsDir, getDataDir, getTempDir } from './config/dataDir'
+import { getAppConfigSnapshot, getAppSettings, writeAvatarChoice } from './config/appConfig'
+import { getAgentAttachmentsDir, getBundledDataDir, getDataDir, getTempDir } from './config/dataDir'
 import { runtimeLog } from './runtimeLogger'
-import { findAvatarSourceImage, isAvatarImageExtension, readAvatarImage as readCurrentAvatarImage, readAvatarTransform, resetAvatarAssetsToDefault, setAvatarCrop, setAvatarSourceCrop } from './avatarAssets'
-import { applyProfileIcon } from './profileIconService'
-import { defaultAvatarTransform, requireAvatarTransform } from '@shared/avatar'
+import { validateAvatarPng, validateAvatarSvg } from './avatarImage'
+import { requireIconChoice } from '@shared/iconChoice'
+import type { IconChoice } from '@shared/iconAppearance'
 import { armCurrentAgentToolEffect } from './agent/toolEffectScope'
-import type { AppAvatarImage, AttachmentPreview, AttachmentPreviewOptions, AttachmentTextOverflowMode, AvatarCropSource, AvatarCropSourceReadResult, AvatarTransform, FileIconImage, FileIconSize, SelectedAttachment, SelectedAttachmentKind } from '@shared/types'
+import type { AppAvatar, AttachmentPreview, AttachmentPreviewOptions, AttachmentTextOverflowMode, FileIconImage, FileIconSize, SelectedAttachment, SelectedAttachmentKind } from '@shared/types'
 
 const textAttachmentProbeBytes = 8192
 const imagePreviewSize = 240
@@ -24,9 +24,6 @@ const imagePreviewTimeoutMs = 5_000
 const maxConcurrentImagePreviews = 3
 const maxQueuedImagePreviews = 64
 const maxAvatarImageBytes = 50 * 1024 * 1024
-const maxAvatarCropBytes = 8 * 1024 * 1024
-const avatarCropMaxSize = 1024
-const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const fileIconSizes = new Set<FileIconSize>(['small', 'normal', 'large'])
 
 export const attachmentExtensions = ['txt', 'md', 'markdown', 'json', 'jsonl', 'csv', 'tsv', 'log', 'xml', 'yaml', 'yml', 'toml', 'ini', 'js', 'ts', 'tsx', 'jsx', 'py', 'ps1', 'css', 'html', 'pdf', 'docx', 'pptx', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']
@@ -61,17 +58,9 @@ const previewQueue: PreviewQueueItem<AttachmentPreview | null>[] = []
 const previewRequests = new Map<string, Promise<AttachmentPreview | null>>()
 let activePreviewCount = 0
 let avatarMutationQueue = Promise.resolve()
-const avatarChangeListeners = new Set<(avatar: AppAvatarImage | null) => void>()
+const avatarChangeListeners = new Set<(avatar: AppAvatar) => void>()
 
-class AvatarCropSourceError extends Error {
-  constructor(
-    readonly code: Exclude<AvatarCropSourceReadResult, { ok: true }>['errorCode'],
-    message: string
-  ) {
-    super(message)
-    this.name = 'AvatarCropSourceError'
-  }
-}
+
 
 function withTimeout<T>(promise: Promise<T>, milliseconds: number, label: string): Promise<T> {
   return new Promise<T>((resolvePromise, rejectPromise) => {
@@ -540,96 +529,11 @@ export async function readFileIcon(filePath: string, size: FileIconSize = 'norma
   }
 }
 
-export async function readAvatarImage(): Promise<AppAvatarImage | null> {
-  return readCurrentAvatarImage()
-}
-
-async function validatedAvatarSource(sourcePath: unknown): Promise<{ image: ValidatedImage; path: string }> {
-  if (typeof sourcePath !== 'string' || sourcePath.trim().length === 0) {
-    throw new AvatarCropSourceError('load_failed', 'Avatar source path is required.')
-  }
-  const normalizedPath = resolve(sourcePath)
-  const ext = extname(normalizedPath).toLowerCase()
-  if (!isAvatarImageExtension(ext)) {
-    throw new AvatarCropSourceError('unsupported_type', 'Avatar must be a PNG, JPG, WebP, GIF, or BMP image.')
-  }
-  return {
-    image: await validateImage(normalizedPath, maxAvatarImageBytes),
-    path: normalizedPath
-  }
-}
-
-async function avatarCropSourceFromPath(
-  sourcePath: unknown,
-  transform?: AvatarCropSource['transform']
-): Promise<AvatarCropSource> {
-  const { image, path } = await validatedAvatarSource(sourcePath)
-  const buffer = await readFile(path)
-  if (buffer.length !== image.bytes || buffer.length > maxAvatarImageBytes) {
-    throw new Error('Avatar image changed while it was being read.')
-  }
-  return {
-    dataUri: `data:${image.mimeType};base64,${buffer.toString('base64')}`,
-    height: image.height,
-    mimeType: image.mimeType,
-    path,
-    transform,
-    width: image.width
-  }
-}
-
-export function readAvatarCropSource(sourcePath: string): Promise<AvatarCropSource> {
-  return avatarCropSourceFromPath(sourcePath)
-}
-
-export async function readAvatarCropSourceResult(sourcePath: unknown): Promise<AvatarCropSourceReadResult> {
-  try {
-    return { ok: true, source: await avatarCropSourceFromPath(sourcePath) }
-  } catch (reason) {
-    if (reason instanceof AvatarCropSourceError) {
-      return { ok: false, errorCode: reason.code }
-    }
-    runtimeLog('warn', 'avatar', 'Failed to read an avatar crop source.', { error: reason })
-    return { ok: false, errorCode: 'load_failed' }
-  }
-}
-
-export async function readCurrentAvatarCropSource(): Promise<AvatarCropSource | null> {
-  const sourcePath = await findAvatarSourceImage()
-  if (!sourcePath) return null
-  return avatarCropSourceFromPath(sourcePath, await readAvatarTransform())
-}
-
-function validatedAvatarCropPng(value: unknown): Buffer {
-  if (!(value instanceof Uint8Array)) throw new Error('Avatar crop must be PNG bytes.')
-  if (value.byteLength <= 0 || value.byteLength > maxAvatarCropBytes) {
-    throw new Error(`Avatar crop must be ${Math.round(maxAvatarCropBytes / 1024 / 1024)} MB or smaller.`)
-  }
-
-  const png = Buffer.from(value)
-  if (png.length < 24 || !png.subarray(0, pngSignature.length).equals(pngSignature)) {
-    throw new Error('Avatar crop must be a PNG image.')
-  }
-  if (png.readUInt32BE(8) !== 13 || png.subarray(12, 16).toString('ascii') !== 'IHDR') {
-    throw new Error('Avatar crop has an invalid PNG header.')
-  }
-  const declaredWidth = png.readUInt32BE(16)
-  const declaredHeight = png.readUInt32BE(20)
-  if (declaredWidth <= 0 || declaredWidth !== declaredHeight || declaredWidth > avatarCropMaxSize) {
-    throw new Error(`Avatar crop must be square and no larger than ${avatarCropMaxSize} by ${avatarCropMaxSize} pixels.`)
-  }
-
-  const image = nativeImage.createFromBuffer(png)
-  if (image.isEmpty()) throw new Error('Avatar crop could not be decoded.')
-  const size = image.getSize()
-  if (size.width !== declaredWidth || size.height !== declaredHeight) {
-    throw new Error('Decoded avatar crop dimensions do not match its PNG header.')
-  }
-  const normalized = image.toPNG()
-  if (normalized.length <= 0 || normalized.length > maxAvatarCropBytes) {
-    throw new Error('Normalized avatar crop exceeds the allowed size.')
-  }
-  return normalized
+export async function readAvatarImage(): Promise<AppAvatar> {
+  const custom = (await getAppSettings()).profile.assistant.iconChoice
+  if (custom) return { icon: custom, source: 'custom' }
+  const png = await readFile(join(getBundledDataDir(), 'config', 'assets', 'avatar.png'))
+  return { icon: { type: 'image', data: `data:image/png;base64,${png.toString('base64')}` }, source: 'default' }
 }
 
 function runAvatarMutation<T>(action: () => Promise<T>): Promise<T> {
@@ -638,93 +542,75 @@ function runAvatarMutation<T>(action: () => Promise<T>): Promise<T> {
   return result
 }
 
-export function onAvatarChanged(listener: (avatar: AppAvatarImage | null) => void): () => void {
+export function onAvatarChanged(listener: (avatar: AppAvatar) => void): () => void {
   avatarChangeListeners.add(listener)
-  return () => avatarChangeListeners.delete(listener)
+  return () => { avatarChangeListeners.delete(listener) }
 }
 
-function emitAvatarChanged(avatar: AppAvatarImage | null): void {
-  for (const listener of avatarChangeListeners) {
-    try {
-      listener(avatar)
-    } catch (reason) {
-      try {
-        runtimeLog('warn', 'avatar', 'An avatar change listener failed after the avatar was saved.', { error: reason })
-      } catch {
-        // Avatar assets have already committed; observer failures must not change the result.
-      }
-    }
-  }
-}
-
-function replaceAvatarImage(action: () => Promise<unknown>): Promise<AppAvatarImage | null> {
+async function commitAvatar(icon: IconChoice | undefined): Promise<AppAvatar> {
   return runAvatarMutation(async () => {
-    await action()
+    await writeAvatarChoice(icon)
     const avatar = await readAvatarImage()
-    await applyProfileIcon()
-    emitAvatarChanged(avatar)
+    for (const listener of avatarChangeListeners) {
+      try { listener(avatar) } catch (error) { runtimeLog('warn', 'avatar', 'Avatar observer failed after commit.', { error }) }
+    }
     return avatar
   })
 }
 
-function centeredAvatarCrop(source: Electron.NativeImage): { png: Buffer; transform: AvatarTransform } {
-  if (source.isEmpty()) throw new Error('Avatar image could not be decoded.')
-  const { width, height } = source.getSize()
-  if (width <= 0 || height <= 0) throw new Error('Avatar image dimensions are invalid.')
-  const side = Math.min(width, height)
-  const x = Math.floor((width - side) / 2)
-  const y = Math.floor((height - side) / 2)
-  const square = width === height ? source : source.crop({ x, y, width: side, height: side })
-  const bounded = side > avatarCropMaxSize
-    ? square.resize({ width: avatarCropMaxSize, height: avatarCropMaxSize, quality: 'best' })
-    : square
-  const transform = width === height
-    ? defaultAvatarTransform
-    : requireAvatarTransform({
-        crop: {
-          height: side / height * 100,
-          width: side / width * 100,
-          x: x / width * 100,
-          y: y / height * 100
-        },
-        rotation: 0
-      })
-  return { png: validatedAvatarCropPng(bounded.toPNG()), transform }
+export async function setAvatarSelection(value: unknown): Promise<AppAvatar> {
+  const icon = requireIconChoice(value)
+  return commitAvatar(icon)
 }
 
-export async function setAvatarImageFromSource(sourcePath: unknown): Promise<AppAvatarImage | null> {
-  const { image, path } = await validatedAvatarSource(sourcePath)
-  const sourceBytes = await readFile(path)
-  if (sourceBytes.length !== image.bytes || sourceBytes.length > maxAvatarImageBytes) {
-    throw new Error('Avatar image changed while it was being read.')
+async function loadIconImageSource(sourcePath: unknown) {
+  if (typeof sourcePath !== 'string' || !sourcePath.trim() || !isAbsolute(sourcePath)) throw new Error('Image source path must be absolute.')
+  const path = resolve(sourcePath)
+  const info = await stat(path)
+  if (!info.isFile() || !info.size || info.size > maxAvatarImageBytes) throw new Error('Image source is invalid or too large.')
+  const extension = extname(path).toLowerCase()
+  if (!['.svg','.png','.jpg','.jpeg','.webp','.gif','.bmp'].includes(extension)) throw new Error('Unsupported image format.')
+  const bytes = await readFile(path)
+  if (!bytes.length || bytes.length > maxAvatarImageBytes) throw new Error('Image source is invalid or too large.')
+  if (extension === '.svg') {
+    if (bytes.length > 1024 * 1024) throw new Error('SVG exceeds 1 MB.')
+    return { path, bytes, vector: true, mimeType: 'image/svg+xml' }
   }
-  const crop = centeredAvatarCrop(nativeImage.createFromBuffer(sourceBytes))
-  const sourceFingerprint = createHash('sha256').update(sourceBytes).digest('hex')
-  armCurrentAgentToolEffect({
-    kind: 'avatar_update',
-    target: { path, sourceFingerprint },
-    recoveryMode: 'idempotent',
-    idempotencyFingerprint: sourceFingerprint
-  })
-  return replaceAvatarImage(() => setAvatarSourceCrop(
-    path,
-    sourceBytes,
-    crop.png,
-    crop.transform
-  ))
-}
-
-export async function saveAvatarCrop(request: unknown): Promise<AppAvatarImage | null> {
-  if (!request || typeof request !== 'object' || Array.isArray(request)) {
-    throw new Error('Avatar crop request must be an object.')
+  const dimensions = bmpImageDimensions(bytes) ?? imageDimensionsFromData(bytes)
+  if (!dimensions || !imageMimeTypes.has(dimensions.type)) throw new Error('Unsupported image format.')
+  if (dimensions.width <= 0 || dimensions.height <= 0 || dimensions.width > maxImageDimension || dimensions.height > maxImageDimension || dimensions.width * dimensions.height > maxImagePixels) {
+    throw new Error(`Image exceeds the ${maxImagePixels.toLocaleString('en-US')} pixel budget.`)
   }
-  const value = request as Record<string, unknown>
-  const { path } = await validatedAvatarSource(value.sourcePath)
-  const png = validatedAvatarCropPng(value.pngBytes)
-  const transform = requireAvatarTransform(value.transform)
-  return replaceAvatarImage(() => setAvatarCrop(path, png, transform))
+  return { path, bytes, vector: false, mimeType: imageMimeTypes.get(dimensions.type)! }
 }
 
-export async function clearAvatarImage(): Promise<AppAvatarImage | null> {
-  return replaceAvatarImage(() => resetAvatarAssetsToDefault())
+export async function readIconImageSource(sourcePath: unknown): Promise<import('@shared/iconImageEdit').IconImageSourceFile> {
+  const { path, bytes, vector, mimeType } = await loadIconImageSource(sourcePath)
+  return { path, data: `data:${mimeType};base64,${bytes.toString('base64')}`, vector }
 }
+
+export async function setAvatarImageFromSource(sourcePath: unknown): Promise<AppAvatar> {
+  const { path, bytes, vector } = await loadIconImageSource(sourcePath)
+  let data: string
+  if (vector) {
+    data = `data:image/svg+xml;base64,${validateAvatarSvg(bytes).toString('base64')}`
+  } else {
+    const image = nativeImage.createFromBuffer(bytes)
+    if (image.isEmpty()) throw new Error('Avatar image could not be decoded.')
+    const { width, height } = image.getSize()
+    if (!width || !height) throw new Error('Avatar image dimensions are invalid.')
+    const side = Math.min(1024, Math.max(width, height))
+    const scale = side / Math.max(width, height)
+    const decodedBytes = (scale < 1 ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'best' }) : image).toPNG()
+    const { createCanvas, loadImage } = await import('@napi-rs/canvas')
+    const decoded = await loadImage(decodedBytes)
+    const canvas = createCanvas(side, side)
+    canvas.getContext('2d').drawImage(decoded, (side-decoded.width)/2, (side-decoded.height)/2, decoded.width, decoded.height)
+    data = `data:image/png;base64,${validateAvatarPng(canvas.toBuffer('image/png')).toString('base64')}`
+  }
+  const fingerprint = createHash('sha256').update(data).digest('hex')
+  armCurrentAgentToolEffect({ kind: 'avatar_update', target: { path, fingerprint }, recoveryMode: 'idempotent', idempotencyFingerprint: fingerprint })
+  return commitAvatar({ type: 'image', data })
+}
+
+export function clearAvatarImage(): Promise<AppAvatar> { return commitAvatar(undefined) }

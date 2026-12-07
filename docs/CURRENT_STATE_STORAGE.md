@@ -12,7 +12,7 @@
 
 4.0 是经用户批准的会话存储兼容边界：旧 `sqlite/` 中的对话目录与全部记忆，以及根目录的 `projects.json`、`input_history.json` 弃用，不迁移、不回退读取、不自动删除旧文件；旧备份不能导入。当前资源配置版本与登记规则见[资源登记与配置保存](RESOURCE_CONFIGURATION.md)。
 
-6.0.0 从空数据目录开始，不复制旧配置或数据库；步骤见[6.0.0 数据说明](../data/help/UPGRADE_TO_6.zh-CN.md)。当前项目定义和输入历史使用 v0 格式，头像资源使用 `config/assets/`。
+6.0.0 从空数据目录开始，不复制旧配置或数据库；步骤见[6.0.0 数据说明](../data/help/UPGRADE_TO_6.zh-CN.md)。当前项目定义和输入历史使用 v0 格式。头像使用 `config/settings.json` 的 `profile.assistant.icon_choice`，与项目、供应商和模板共用图标格式；旧 `config/assets/` 忽略并保留。
 
 资源身份、来源树、宿主设置及提交边界统一见[资源登记与配置保存](RESOURCE_CONFIGURATION.md)。
 
@@ -24,7 +24,6 @@
 <dataDir>/
   config/
     *.json
-    assets/                       # 头像原图、裁剪参数及生成图标
   subagents/<用户包>/
     AGENT.json                    # 公开调用 ID、名称、描述及可分发默认能力
     PROMPT.md                     # 系统提示词

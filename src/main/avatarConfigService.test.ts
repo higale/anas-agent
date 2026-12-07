@@ -1,123 +1,44 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const mocks = vi.hoisted(() => ({
-  clearAvatarImage: vi.fn(),
-  clearNewAvatarPath: vi.fn(),
-  getAppConfigSnapshot: vi.fn(),
-  setAvatarImageFromSource: vi.fn()
-}))
-
-vi.mock('./config/appConfig', () => ({
-  assistantNewAvatarPathKey: 'profile.assistant.new_avatar_path',
-  clearNewAvatarPath: mocks.clearNewAvatarPath,
-  getAppConfigSnapshot: mocks.getAppConfigSnapshot
-}))
-
-vi.mock('./attachments', () => ({
-  clearAvatarImage: mocks.clearAvatarImage,
-  setAvatarImageFromSource: mocks.setAvatarImageFromSource
-}))
-
+import type { AvatarRequest } from '@shared/iconChoice'
+const mocks = vi.hoisted(() => ({ clearAvatarImage: vi.fn(), clearNewAvatarRequest: vi.fn(), getAppConfigSnapshot: vi.fn(), setAvatarImageFromSource: vi.fn(), setAvatarSelection: vi.fn() }))
+vi.mock('./config/appConfig', () => ({ assistantNewAvatarKey: 'profile.assistant.new_avatar', clearNewAvatarRequest: mocks.clearNewAvatarRequest, getAppConfigSnapshot: mocks.getAppConfigSnapshot }))
+vi.mock('./attachments', () => ({ clearAvatarImage: mocks.clearAvatarImage, setAvatarImageFromSource: mocks.setAvatarImageFromSource, setAvatarSelection: mocks.setAvatarSelection }))
 import { consumePendingAvatarUpdate } from './avatarConfigService'
-
-function configWithAvatarPath(path: string) {
-  return {
-    settings: {
-      profile: {
-        assistant: { newAvatarPath: path }
-      }
-    }
-  }
-}
-
-beforeEach(() => {
-  mocks.clearAvatarImage.mockReset().mockResolvedValue(null)
-  mocks.clearNewAvatarPath.mockReset().mockResolvedValue(true)
-  mocks.getAppConfigSnapshot.mockReset().mockResolvedValue(configWithAvatarPath(''))
-  mocks.setAvatarImageFromSource.mockReset().mockResolvedValue(null)
-})
-
-describe('pending avatar configuration', () => {
-  it('imports the requested avatar and clears the exact consumed path', async () => {
-    mocks.getAppConfigSnapshot.mockResolvedValue(configWithAvatarPath('/images/avatar.png'))
-
-    await expect(consumePendingAvatarUpdate('/images/avatar.png')).resolves.toEqual({
-      applied: true,
-      key: 'profile.assistant.new_avatar_path',
-      path: '/images/avatar.png'
-    })
-
-    expect(mocks.setAvatarImageFromSource).toHaveBeenCalledWith('/images/avatar.png')
-    expect(mocks.clearNewAvatarPath).toHaveBeenCalledWith('/images/avatar.png')
+const snapshot = (request: AvatarRequest | null) => ({ settings: { profile: { assistant: { newAvatar: request } } } })
+beforeEach(() => { vi.resetAllMocks(); mocks.getAppConfigSnapshot.mockResolvedValue(snapshot(null)); mocks.clearNewAvatarRequest.mockResolvedValue(true) })
+describe('one-time avatar requests', () => {
+  it.each([{ type: 'image', path: '/pictures/avatar.svg' }, { type: 'emoji', emoji: '🍍' }, { type: 'icon', name: 'pineapple', color: 'green' }, { type: 'default' }] as AvatarRequest[])('applies and clears $type', async request => {
+    mocks.getAppConfigSnapshot.mockResolvedValue(snapshot(request))
+    await expect(consumePendingAvatarUpdate(request)).resolves.toMatchObject({ applied: true })
+    expect(mocks.clearNewAvatarRequest).toHaveBeenCalledWith(request)
+    if (request.type === 'image') expect(mocks.setAvatarImageFromSource).toHaveBeenCalledWith(request.path)
+    else if (request.type === 'default') expect(mocks.clearAvatarImage).toHaveBeenCalledOnce()
+    else expect(mocks.setAvatarSelection).toHaveBeenCalledWith(request)
   })
-
-  it('clears a handled failure before returning the avatar error', async () => {
-    const failure = new Error('Avatar image could not be decoded.')
-    mocks.getAppConfigSnapshot.mockResolvedValue(configWithAvatarPath('/images/broken.png'))
-    mocks.setAvatarImageFromSource.mockRejectedValue(failure)
-
-    await expect(consumePendingAvatarUpdate('/images/broken.png')).rejects.toBe(failure)
-
-    expect(mocks.clearNewAvatarPath).toHaveBeenCalledWith('/images/broken.png')
-  })
-
-  it('restores the default avatar when the one-time value is default', async () => {
-    mocks.getAppConfigSnapshot.mockResolvedValue(configWithAvatarPath('default'))
-
-    await expect(consumePendingAvatarUpdate('default')).resolves.toMatchObject({
-      applied: true,
-      path: 'default'
-    })
-
-    expect(mocks.clearAvatarImage).toHaveBeenCalledOnce()
-    expect(mocks.setAvatarImageFromSource).not.toHaveBeenCalled()
-    expect(mocks.clearNewAvatarPath).toHaveBeenCalledWith('default')
-  })
-
-  it('does nothing when no avatar request is pending', async () => {
-    await expect(consumePendingAvatarUpdate()).resolves.toEqual({
-      applied: false,
-      key: 'profile.assistant.new_avatar_path'
-    })
-
-    expect(mocks.setAvatarImageFromSource).not.toHaveBeenCalled()
-    expect(mocks.clearNewAvatarPath).not.toHaveBeenCalled()
-  })
-
-  it('does not consume a newer request on behalf of an older tool call', async () => {
-    mocks.getAppConfigSnapshot.mockResolvedValue(configWithAvatarPath('/images/newer.png'))
-
-    await expect(consumePendingAvatarUpdate('/images/older.png'))
-      .rejects.toThrow('superseded by a newer avatar path')
-
-    expect(mocks.setAvatarImageFromSource).not.toHaveBeenCalled()
-    expect(mocks.clearNewAvatarPath).not.toHaveBeenCalled()
-  })
-
-  it('returns the completed result when a config refresh consumed the same request first', async () => {
-    mocks.getAppConfigSnapshot
-      .mockResolvedValueOnce(configWithAvatarPath('/images/raced.png'))
-      .mockResolvedValueOnce(configWithAvatarPath(''))
-
-    await expect(consumePendingAvatarUpdate()).resolves.toMatchObject({ applied: true })
-    await expect(consumePendingAvatarUpdate('/images/raced.png')).resolves.toMatchObject({
-      applied: true,
-      path: '/images/raced.png'
-    })
-
+  it('clears failures and reports the same failure if a refresh consumed the request first', async () => {
+    const request = { type: 'image', path: '/broken.png' } as const, error = new Error('Bad image')
+    mocks.getAppConfigSnapshot.mockResolvedValueOnce(snapshot(request)).mockResolvedValue(snapshot(null))
+    mocks.setAvatarImageFromSource.mockRejectedValue(error)
+    await expect(consumePendingAvatarUpdate()).rejects.toBe(error)
+    await expect(consumePendingAvatarUpdate(request)).rejects.toBe(error)
     expect(mocks.setAvatarImageFromSource).toHaveBeenCalledOnce()
+    expect(mocks.clearNewAvatarRequest).toHaveBeenCalledWith(request)
   })
-
-  it('returns the completed error when a config refresh rejected the same request first', async () => {
-    const failure = new Error('Raced avatar image is invalid.')
-    mocks.getAppConfigSnapshot
-      .mockResolvedValueOnce(configWithAvatarPath('/images/raced-broken.png'))
-      .mockResolvedValueOnce(configWithAvatarPath(''))
-    mocks.setAvatarImageFromSource.mockRejectedValue(failure)
-
-    await expect(consumePendingAvatarUpdate()).rejects.toBe(failure)
-    await expect(consumePendingAvatarUpdate('/images/raced-broken.png')).rejects.toBe(failure)
-
-    expect(mocks.setAvatarImageFromSource).toHaveBeenCalledOnce()
+  it('does not consume a newer request for an older caller', async () => {
+    mocks.getAppConfigSnapshot.mockResolvedValue(snapshot({ type: 'emoji', emoji: '🍍' }))
+    await expect(consumePendingAvatarUpdate({ type: 'default' })).rejects.toThrow('superseded')
+    expect(mocks.clearNewAvatarRequest).not.toHaveBeenCalled()
+  })
+  it('returns the completed result without repeating a successful update', async () => {
+    const request = { type: 'icon', name: 'house' } as const
+    mocks.getAppConfigSnapshot.mockResolvedValueOnce(snapshot(request)).mockResolvedValue(snapshot(null))
+    await consumePendingAvatarUpdate()
+    await expect(consumePendingAvatarUpdate(request)).resolves.toMatchObject({ applied: true })
+    expect(mocks.setAvatarSelection).toHaveBeenCalledOnce()
+  })
+  it('does not report success when clearing the request fails', async () => {
+    mocks.getAppConfigSnapshot.mockResolvedValue(snapshot({ type: 'default' }))
+    mocks.clearNewAvatarRequest.mockRejectedValue(new Error('Write failed'))
+    await expect(consumePendingAvatarUpdate()).rejects.toThrow('Write failed')
   })
 })

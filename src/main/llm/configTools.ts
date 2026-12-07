@@ -1,7 +1,8 @@
+import { normalizeAvatarRequest } from '@shared/iconChoice'
 import { defineTool, jsonToolResult, type ToolDefinition, type ToolResult } from '../../runtime/toolDefinition'
 import { resolve } from 'node:path'
 import { z } from 'zod/v3'
-import { assistantNewAvatarPathKey, updateConfigValue } from '../config/appConfig'
+import { assistantNewAvatarKey, updateConfigValue } from '../config/appConfig'
 import { consumePendingAvatarUpdate } from '../avatarConfigService'
 import { toolSummarySchema } from './toolSummary'
 
@@ -36,12 +37,13 @@ async function applyConfigValue(input: {
   key: string
   value: unknown
 }, primaryFolder: string): Promise<ToolResult> {
-  const value = input.key === assistantNewAvatarPathKey
-    && typeof input.value === 'string'
-    && input.value !== 'default'
-    && input.value.trim().length > 0
-    ? resolve(primaryFolder, input.value)
-    : input.value
+  let value = input.value
+  if (input.key === assistantNewAvatarKey) {
+    try {
+      const request = normalizeAvatarRequest(value)
+      value = request?.type === 'image' ? { ...request, path: resolve(primaryFolder, request.path) } : request
+    } catch (error) { return jsonToolResult({ ok: false, error: configToolError(error) }) }
+  }
   let result
   try {
     result = await updateConfigValue(input.config, input.key, value)
@@ -57,9 +59,9 @@ async function applyConfigValue(input: {
     }
   }
   let avatarUpdated: boolean | undefined
-  if (result.key === assistantNewAvatarPathKey && typeof result.value === 'string') {
+  if (result.key === assistantNewAvatarKey && result.value !== null) {
     try {
-      avatarUpdated = (await consumePendingAvatarUpdate(result.value)).applied
+      avatarUpdated = (await consumePendingAvatarUpdate(normalizeAvatarRequest(result.value) ?? undefined)).applied
     } catch (error) {
       return jsonToolResult({ ok: false, error: configToolError(error) })
     }
@@ -69,7 +71,7 @@ async function applyConfigValue(input: {
     changed: result.changed,
     config: result.config,
     key: result.key,
-    value: result.key === assistantNewAvatarPathKey ? '' : result.value,
+    value: result.key === assistantNewAvatarKey ? null : result.value,
     ...(avatarUpdated === undefined ? {} : { avatar_updated: avatarUpdated })
   })
 }
@@ -78,11 +80,11 @@ export function configToolDefinitions(primaryFolder: string): ToolDefinition[] {
   return [
     defineTool({
       name: 'update_config',
-      description: 'Update one supported application configuration value only when the user explicitly asks to change it. Never use this tool to remember something. Of the profile settings, only assistant name, role and avatar are writable. Most values persist; profile.assistant.new_avatar_path submits a one-time avatar request and is cleared after the attempt. Set it to an image path to replace the avatar or to "default" to restore the default avatar. The only supported config document is settings. Use a dot-separated snake_case key from settings.json. Pass the new value itself in value; never serialize it into JSON text. Arrays and objects replace the complete value atomically.',
+      description: 'Update one supported application setting when the user explicitly asks. Never use this tool to remember something. Assistant name, role, and avatar are writable. Consult the config Skill for supported keys and avatar values. Pass the actual JSON value; arrays and objects replace the whole value atomically.',
       inputSchema: z.object({
         summary: toolSummarySchema,
         config: z.enum(['settings']).describe('Configuration document to update. Currently only settings is supported.'),
-        key: z.string().trim().min(1).describe('Existing dot-separated snake_case path inside settings.json. profile.assistant.new_avatar_path is a one-time avatar request: use an image path to replace the avatar or "default" to restore it, and Anas clears the value after the attempt. Other examples include theme, profile.assistant.name, speech_reply.enabled, and environment_context.custom_information.'),
+        key: z.string().trim().min(1).describe('Supported dot-separated snake_case key from the config Skill, such as theme or profile.assistant.name.'),
         value: jsonValueSchema.describe(
           'New value as an actual JSON-typed tool argument, not serialized JSON text. '
           + 'Correct examples: a string uses value: "text"; a switch uses value: true; '

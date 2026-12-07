@@ -1,8 +1,8 @@
 import { ProjectOperationFailure } from '@shared/projectOperation'
-import { PROJECT_ICON_NAMES } from '@shared/projectAppearance'
+import { ICON_NAMES } from '@shared/iconAppearance'
 import { defaultCapabilities, } from '@shared/agentCapabilities'
 import axe from 'axe-core'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useRef, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,6 +30,7 @@ function projectSettings() {
 }
 
 const capabilityApis = {
+  files: { getPathForFile: vi.fn(() => 'D:/icon.svg') },
   projects: { getDefaultDirectory: vi.fn(async () => 'D:/Documents'), chooseSourceFolders: vi.fn(async () => ({ status: 'ok', value: ['D:/project'] })) },
   plugins: { list: vi.fn(async () => []), onChanged: vi.fn(() => () => {}) },
   tools: { get: vi.fn(async () => ({ roots: [], tools: [] })) },
@@ -1329,7 +1330,7 @@ describe('renderer interaction accessibility', () => {
     })
   })
 
-  it('saves the selected project image only after decoding finishes', async () => {
+  it('discards an unfinished image import when the icon picker is cancelled', async () => {
     const user = userEvent.setup(), onSave = vi.fn().mockResolvedValue(preferredProject)
     let decoded!: () => void
     const decode = vi.fn(() => new Promise<void>(resolve => { decoded = resolve }))
@@ -1337,20 +1338,18 @@ describe('renderer interaction accessibility', () => {
     try {
       render(<ProjectDialog open onClose={vi.fn()} onSave={onSave} />)
       await user.click(screen.getByRole('button', { name: 'project.add_folders' }))
-      const submit = screen.getByRole('button', { name: 'project.create' })
-      await user.click(screen.getByRole('button', { name: 'project.choose_icon' }))
-      fireEvent.change(screen.getByLabelText('project.upload_icon', { selector: 'input' }), {
+      await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
+      await user.click(screen.getByRole('radio', { name: 'icon_picker.image_tab' }))
+      fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), {
         target: { files: [new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })] }
       })
       await waitFor(() => expect(decode).toHaveBeenCalled())
-      await user.click(screen.getByRole('button', { name: 'common.done' }))
-      expect(submit).toBeDisabled()
-      fireEvent.submit(submit.closest('form')!)
-      expect(onSave).not.toHaveBeenCalled()
-      decoded()
-      await waitFor(() => expect(submit).toBeEnabled())
-      await user.click(submit)
-      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ iconData: 'data:image/svg+xml;base64,PHN2Zy8+' }))
+      expect(screen.getByRole('button', { name: 'common.done' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'common.cancel' }))
+      await act(async () => decoded())
+      await user.click(screen.getByRole('button', { name: 'project.create' }))
+      expect(onSave).toHaveBeenCalledOnce()
+      expect(onSave.mock.calls[0][0].iconData).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }
@@ -1445,8 +1444,8 @@ describe('renderer interaction accessibility', () => {
     await user.click(screen.getByRole('tab', { name: 'project.project_prompt' }))
     expect(screen.getByRole('textbox', { name: 'project.project_prompt' })).toHaveValue('Edited project instructions')
     expect(screen.getByRole('checkbox', { name: 'settings.capability_profile' })).not.toBeChecked()
-    await user.click(screen.getByRole('button', { name: 'project.choose_icon' }))
-    await user.click(screen.getAllByRole('button', { name: 'project.icon_option' })[PROJECT_ICON_NAMES.indexOf('braces')])
+    await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
+    await user.click(screen.getAllByRole('button', { name: 'icon_picker.icon_option' })[ICON_NAMES.indexOf('braces')])
     await user.click(screen.getByRole('button', { name: 'common.done' }))
     await user.click(screen.getByRole('button', { name: 'chat.select_model' }))
     await user.click(screen.getByRole('menuitemradio', { name: /Friendly model/ }))
@@ -1541,11 +1540,11 @@ describe('renderer interaction accessibility', () => {
       />
     )
 
-    await user.click(screen.getByRole('button', { name: 'project.choose_icon' }))
-    const automatic = screen.getByRole('button', { name: 'project.icon_color_auto' })
+    await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
+    const automatic = screen.getByRole('button', { name: 'icon_picker.icon_color_auto' })
     expect(automatic).toHaveAttribute('aria-pressed', 'true')
 
-    const colorOptions = screen.getAllByRole('button', { name: 'project.icon_color_option' })
+    const colorOptions = screen.getAllByRole('button', { name: 'icon_picker.icon_color_option' })
     await user.click(colorOptions[0])
     expect(colorOptions[0]).toHaveAttribute('aria-pressed', 'true')
     expect(automatic).toHaveAttribute('aria-pressed', 'false')
@@ -1592,14 +1591,14 @@ describe('renderer interaction accessibility', () => {
     render(<ProjectDialog open project={project} onClose={vi.fn()} onSave={onSave} />)
     const mode = screen.getByRole('checkbox', { name: 'project.coding_mode' })
     await user.click(mode)
-    await user.click(screen.getByRole('button', { name: 'project.choose_icon' }))
-    const icons = screen.getAllByRole('button', { name: 'project.icon_option' })
-    expect(icons[PROJECT_ICON_NAMES.indexOf('brain')]).toHaveAttribute('aria-pressed', 'true')
-    await user.click(icons[PROJECT_ICON_NAMES.indexOf('braces')])
+    await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
+    const icons = screen.getAllByRole('button', { name: 'icon_picker.icon_option' })
+    expect(icons[ICON_NAMES.indexOf('brain')]).toHaveAttribute('aria-pressed', 'true')
+    await user.click(icons[ICON_NAMES.indexOf('braces')])
     await user.click(screen.getByRole('button', { name: 'common.done' }))
     await user.click(mode)
-    await user.click(screen.getByRole('button', { name: 'project.choose_icon' }))
-    expect(screen.getAllByRole('button', { name: 'project.icon_option' })[PROJECT_ICON_NAMES.indexOf('braces')])
+    await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
+    expect(screen.getAllByRole('button', { name: 'icon_picker.icon_option' })[ICON_NAMES.indexOf('braces')])
       .toHaveAttribute('aria-pressed', 'true')
     await user.click(screen.getByRole('button', { name: 'common.done' }))
     await user.click(mode)

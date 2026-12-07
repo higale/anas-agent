@@ -15,5 +15,5 @@ Only persist a change when the user explicitly asks for it. Modify only the requ
 For assistant settings:
 
 - Update `profile.assistant.role` only when the user explicitly asks to change the global assistant role setting. Apply task-specific directions and preferences in their own context.
-- To replace the assistant avatar, set `profile.assistant.new_avatar_path` to an absolute image path or a path relative to the active workspace. To restore the default avatar, set the same key to the exact string `"default"`. This is a one-time request: Anas applies it and clears the value before the tool returns. Do not retry a failed avatar update unless the user asks or supplies another value.
+- To change the assistant avatar, set `profile.assistant.new_avatar` to a typed object. Read [avatar choices and the complete icon catalog](references/avatar.md) for image paths, emoji, icon names, colors, and default restoration. This is a one-time request, cleared after the attempt. Do not retry a failed request unless the user asks or supplies another value.
 - For requests such as “remember this” or “from now on, answer briefly”, follow the preference in this conversation and use the memory mechanism specified in the request context. Do not write preferences to settings or use general file tools.

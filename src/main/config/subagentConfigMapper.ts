@@ -8,6 +8,7 @@ import { normalizeCapabilityChoices, parseCapabilities, serializeCapabilities } 
 import { subagentExpertSelection, validateSubagentModelSelection } from '@shared/subagentConfig'
 import { subagentPresetIds } from '@shared/subagentPackages'
 import { requireResourceId, requireResourceName } from '@shared/resourceIdentity'
+import { iconChoiceFromRaw, iconChoiceToRaw } from '@shared/iconChoice'
 
 const presets = new Set<SubagentPreset>(subagentPresetIds)
 
@@ -44,6 +45,7 @@ export function normalizeSubagent(raw: RawSubagentConfig, index: number): Subage
     id: requireResourceId(raw.id),
     ...(raw.directory ? { directory: raw.directory } : {}),
     name: requireResourceName(raw.name),
+    iconChoice: iconChoiceFromRaw(raw.icon_choice),
     enabled: boolean(raw.enabled, `${path}.enabled`),
     preset: normalizedPreset,
     builtIn: normalizedPreset !== undefined,
@@ -80,6 +82,7 @@ export function rawSubagentFromSave(
     ...(existing?.directory ? { directory: existing.directory } : {}),
     ...(existingPreset ? { preset: existingPreset } : {}),
     name,
+    icon_choice: iconChoiceToRaw(subagent.iconChoice),
     enabled,
     description,
     system_prompt: systemPrompt,

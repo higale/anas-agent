@@ -291,8 +291,10 @@ export class SubagentTaskStore {
         status: terminal ? 'completed' : 'running',
         outputJson: JSON.stringify({status})
       })
+      const resource = this.database.prepare("SELECT json_extract(config_json,'$.key') AS key FROM agent_subagent_calls WHERE id=?").get(id) as { key: string } | undefined
       return {
         id,
+        resourceKey: resource?.key,
         name,
         status,
         parentSubagentId,

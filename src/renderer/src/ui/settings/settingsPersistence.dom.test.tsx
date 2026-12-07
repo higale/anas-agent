@@ -20,7 +20,7 @@ function initialConfig(): AppConfigSnapshot {
     settings: {
       fontSize: 14, theme: 'dark', environmentContext: environmentContextFixture(),
       speechReply: { enabled: true, voice: 'voice', speed: 1 },
-      profile: { assistant: { name: 'Anas', role: '', newAvatarPath: '' }, user: { preferredName: '', personalInfo: '' } }
+      profile: { assistant: { name: 'Anas', role: '', newAvatar: null }, user: { preferredName: '', personalInfo: '' } }
     } as AppSettings
   }
 }

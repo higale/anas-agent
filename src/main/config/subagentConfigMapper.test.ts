@@ -3,6 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { normalizeSubagent, rawSubagentFromSave } from './subagentConfigMapper'
 
 describe('subagent configuration mapping', () => {
+  it('round trips shared image metadata and clears the choice without retaining old fields', () => {
+    const iconChoice = { type: 'image' as const, data: 'data:image/png;base64,YQ==', edit: { sourcePath: '/source.png', crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 0 } }
+    const input = { id: 'delegate', name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities), iconChoice }
+    const raw = rawSubagentFromSave(input)
+    expect(raw.icon_choice).toMatchObject({ edit: { source_path: '/source.png' } })
+    expect(normalizeSubagent(raw, 0).iconChoice).toStrictEqual(iconChoice)
+    expect(rawSubagentFromSave({ ...input, iconChoice: undefined }, raw).icon_choice).toBeUndefined()
+    expect(() => normalizeSubagent({ ...raw, icon_choice: null as never }, 0)).toThrow()
+  })
   it.each([undefined, { mode: 'off' as const, ids: ['reader'] }, { mode: 'all' as const, ids: [] }, { mode: 'custom' as const, ids: ['reader', 'missing'] }])('round trips independent expert choices %j and defaults missing fields to off', expert => {
     const input = { id: 'delegate', name: 'delegate', enabled: true, description: 'Delegate.', systemPrompt: 'Complete work.', capabilities: structuredClone(defaultCapabilities), expert }
     const raw = rawSubagentFromSave(input)

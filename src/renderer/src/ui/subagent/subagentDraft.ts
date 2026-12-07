@@ -39,6 +39,7 @@ export function subagentSavePayload(draft: SubagentDraft): SubagentConfigSave {
     id: draft.id,
     originalId: draft.originalId,
     name: draft.name.trim(),
+    iconChoice: draft.iconChoice,
     enabled: draft.enabled,
     expert: subagentExpertSelection(draft.expert),
     description: draft.description.trim(),

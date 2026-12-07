@@ -13,6 +13,7 @@ import type { AgentRunActivity } from '@shared/agentTypes'
 import { WORKSPACE_PANEL_WIDTH_DEFAULT } from '@shared/uiPreferences'
 import { ResizeHandle } from '../ResizeHandle'
 import { AgentSubagentStatusIcon, subagentStatusLabel } from './AgentSubagentActivityDock'
+import { ResourceActivityIcon } from './ResourceActivityIcon'
 import { workspacePanelGroup, type WorkspacePanelsController } from './useWorkspacePanels'
 import { notice } from '../notice'
 import { panelError } from '../panels/panelError'
@@ -133,9 +134,9 @@ export function WorkspacePanels({ controller, scope, activities, narrow, width, 
 
                 }}>
                 {panel.kind === 'subagent'
-                  ? <span role="img" aria-label={subagent ? subagentStatusLabel(subagent.status) : t('agent.panel_unavailable')}>
+                  ? <><ResourceActivityIcon kind="subagents" resourceKey={subagent?.resourceKey} size={14} /><span role="img" aria-label={subagent ? subagentStatusLabel(subagent.status) : t('agent.panel_unavailable')}>
                       <AgentSubagentStatusIcon status={subagent?.status ?? 'failed'} size={14} />
-                    </span>
+                    </span></>
                   : panel.kind === 'plugin' ? <PluginIcon icon={tab.icon} size={14} /> : <BuiltinPanelIcon kind={panel.kind} size={14} />}
                 <span className="ui-tab-title ui-truncate">{label}</span>
               </Tabs.Trigger>

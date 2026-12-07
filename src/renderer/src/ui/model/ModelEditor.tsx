@@ -104,9 +104,9 @@ export function ModelEditor({
           <div className="provider-name-field">
             <ProviderIconField
               key={modelDraft.providerId}
-              iconData={modelDraft.iconData}
+              value={modelDraft}
               baseUrl={modelDraft.baseUrl}
-              onChange={(iconData) => onUpdateDraft({ iconData })}
+              onChange={fields => onUpdateDraft({ ...fields, iconData: fields.iconData ?? '' })}
             />
             <label className="ui-field-stack">
               <span>{t('settings.name')}</span>

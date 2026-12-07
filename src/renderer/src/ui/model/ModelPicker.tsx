@@ -241,7 +241,7 @@ export function ModelPicker({
                     >
                       <span className="model-list-item-main">
                         <span className="provider-icon-badge">
-                          <ProviderIcon iconData={provider.iconData} />
+                          <ProviderIcon {...provider} />
                         </span>
                         <span className="ui-copy-stack">
                           <strong>{provider.name}</strong>

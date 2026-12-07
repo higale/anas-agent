@@ -8,6 +8,8 @@ const move = vi.hoisted(() => vi.fn())
 const importPackages = vi.hoisted(() => vi.fn())
 const choose = vi.hoisted(() => vi.fn())
 const snapshot = vi.hoisted(() => vi.fn())
+const setResourceIcon = vi.hoisted(() => vi.fn())
+vi.mock('./panels/panelRegistry', () => ({ panelPages: { setResourceIcon } }))
 vi.mock('./ipcSecurity', () => ({ handleMainIpc: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) }))
 vi.mock('./config/appConfig', () => ({ getAppConfigSnapshot: snapshot }))
 vi.mock('./expertPackages', () => ({ saveExpertPackage: save, deleteExpertPackage: remove, moveExpertPackage: move, importExpertPackages: importPackages }))
@@ -17,7 +19,7 @@ vi.mock('./skillsStore', () => ({}))
 vi.mock('./toolsStore', () => ({}))
 
 beforeEach(() => {
-  handlers.clear(); save.mockReset(); snapshot.mockReset(); choose.mockReset()
+  handlers.clear(); save.mockReset(); snapshot.mockReset(); choose.mockReset(); setResourceIcon.mockReset()
   remove.mockReset().mockResolvedValue(undefined); move.mockReset().mockResolvedValue(undefined); importPackages.mockReset().mockResolvedValue(undefined)
 })
 
@@ -31,6 +33,7 @@ it('acknowledges an Expert commit without depending on a subsequent full configu
   const source = { id: 'user', path: '/experts' }
   await expect(handlers.get('experts:save')!({}, committed, null, source)).resolves.toEqual(committed)
   expect(save).toHaveBeenCalledExactlyOnceWith(committed, null, source)
+  expect(setResourceIcon).toHaveBeenCalledExactlyOnceWith('experts', committed)
   expect(snapshot).not.toHaveBeenCalled()
 })
 

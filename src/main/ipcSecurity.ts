@@ -49,14 +49,14 @@ const applicationDataIpcChannels = new Set([
   'app:showItemInFolder',
   'files:clearAvatar',
   'files:getAvatar',
-  'files:getAvatarSource',
   'files:openText',
   'files:readAttachmentPreview',
+  'files:readIconImageSource',
   'files:readAttachments',
   'files:readDroppedAttachments',
   'files:releaseTemporaryAttachments',
   'files:retainTemporaryAttachment',
-  'files:saveAvatarCrop',
+  'files:setAvatar',
   'speech:listVoices'
 ])
 

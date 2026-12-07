@@ -1,7 +1,7 @@
 import { parseResourceDirectories } from './resourceDirectories'
 import { join, relative } from 'node:path'
 import { listPackageFiles, packageFileExists, readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
-import { withExpertPackage, normalizeExpertDefinition } from './expertPackages'
+import { withExpertPackage, parseExpertManifest } from './expertPackages'
 import { validateExpert } from '@shared/expert'
 import type { PackageFileUpdate } from '@shared/packageFiles'
 import { validateSkillManifestFileEdit } from './skillsStore'
@@ -27,7 +27,7 @@ export async function saveExpertFile(id: string, path: string, update: PackageFi
       if (raw.version !== 0 || raw.id !== expert.id) throw new Error('Edit the Expert ID in its settings to rename the package directory.')
       parseResourceDirectories(raw.skill_directories)
       parseResourceDirectories(raw.tool_directories)
-      const next = normalizeExpertDefinition({ ...raw, enabled: expert.enabled }, true)
+      const next = { ...parseExpertManifest(update.content, current.path), enabled: expert.enabled }
       validateExpert(catalog.map(item => item.id === id ? next : item))
     }
     await validateSkillManifestFileEdit(join(expert.directory!, 'skills'), current.resolvedPath, update.content)

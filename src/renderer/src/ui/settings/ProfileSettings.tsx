@@ -1,38 +1,17 @@
-import type { DragEvent } from 'react'
-import { Image as ImageIcon, Trash2 } from 'lucide-react'
+import { AvatarIconField } from './AvatarIconField'
 import { useTranslation } from 'react-i18next'
-import type { AppProfile, AppProfileUpdate } from '@shared/types'
+import type { AppAvatar, AppProfile, AppProfileUpdate } from '@shared/types'
 import { CommitTextInput, CommitTextarea } from '../CommitTextField'
-import { UI_ICON_SIZE_TINY, UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
+import { UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
 import { SettingsGroup } from './SettingsGroup'
 
 interface ProfileSettingsProps {
-  avatarDataUri?: string
-  avatarDragActive: boolean
-  customAvatar: boolean
+  avatar: AppAvatar | null
   profile: AppProfile | undefined
-  onAvatarDragEnter: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDragLeave: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDragOver: (event: DragEvent<HTMLButtonElement>) => void
-  onAvatarDrop: (event: DragEvent<HTMLButtonElement>) => void | Promise<void>
-  onEditAvatar: () => void | Promise<void>
-  onClearAvatar: () => void | Promise<void>
   onProfileChange: (profile: AppProfileUpdate) => void | Promise<void>
 }
 
-export function ProfileSettings({
-  avatarDataUri,
-  avatarDragActive,
-  customAvatar,
-  profile,
-  onAvatarDragEnter,
-  onAvatarDragLeave,
-  onAvatarDragOver,
-  onAvatarDrop,
-  onEditAvatar,
-  onClearAvatar,
-  onProfileChange
-}: ProfileSettingsProps) {
+export function ProfileSettings({ avatar, profile, onProfileChange }: ProfileSettingsProps) {
   const { t } = useTranslation()
   const assistant = profile?.assistant ?? { name: '', role: '' }
   const textareaClass = 'ui-autosize-textarea ui-code-textarea ui-textarea-wrap'
@@ -44,32 +23,7 @@ export function ProfileSettings({
       >
         <div className="ui-form-row ui-form-row-wide settings-profile-name-row">
           <div className="settings-profile-name-label">
-            <div className="ui-corner-host ui-hover-reveal settings-profile-avatar">
-              <button
-                aria-label={t('settings.edit_avatar')}
-                className={avatarDragActive ? 'ui-avatar ui-avatar-lg ui-avatar-active' : 'ui-avatar ui-avatar-lg'}
-                data-tooltip={t('settings.edit_avatar')}
-                type="button"
-                onClick={() => void onEditAvatar()}
-                onDragEnter={onAvatarDragEnter}
-                onDragLeave={onAvatarDragLeave}
-                onDragOver={onAvatarDragOver}
-                onDrop={(event) => void onAvatarDrop(event)}
-              >
-                {avatarDataUri ? <img src={avatarDataUri} alt="" draggable={false} /> : <ImageIcon />}
-              </button>
-              {customAvatar && (
-                <button
-                  aria-label={t('common.delete')}
-                  className="ui-corner-action ui-hover-reveal-target ui-icon-button ui-icon-button-xs ui-button-danger"
-                  data-tooltip={t('common.delete')}
-                  type="button"
-                  onClick={() => void onClearAvatar()}
-                >
-                  <Trash2 size={UI_ICON_SIZE_TINY} />
-                </button>
-              )}
-            </div>
+            <AvatarIconField avatar={avatar} />
             <div className="ui-copy-stack">
               <label htmlFor="assistant-name-input">
                 <strong>{t('settings.assistant_name')}</strong>

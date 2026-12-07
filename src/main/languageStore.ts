@@ -75,7 +75,7 @@ export function profileDefaultsFromResources(
     assistant: {
       name: 'Ananas',
       role: defaultValue(['profile_defaults', 'assistant', 'role']),
-      newAvatarPath: ''
+      newAvatar: null
     },
     user: {
       preferredName: '',

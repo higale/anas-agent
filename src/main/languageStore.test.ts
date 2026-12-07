@@ -88,7 +88,7 @@ describe('languageStore', () => {
       assistant: {
         name: 'Ananas',
         role: '中文角色',
-        newAvatarPath: ''
+        newAvatar: null
       },
       user: {
         preferredName: '',
@@ -116,7 +116,7 @@ describe('languageStore', () => {
     expect(profile.assistant).toEqual({
       name: 'Ananas',
       role: 'Custom role',
-      newAvatarPath: ''
+      newAvatar: null
     })
   })
 })

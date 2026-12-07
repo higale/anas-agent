@@ -102,6 +102,22 @@ beforeEach(() => {
 afterEach(() => { manager.closeAll(); vi.useRealTimers(); Object.defineProperty(process, 'platform', nativePlatform) })
 
 describe('page handoff', () => {
+  it('refreshes resource icons in an open subagent page without exposing them to plugin pages', async () => {
+    await manager.open({ ownerId: 'builtin', name: () => 'Agent', content: { kind: 'subagent', projectId: 'project', threadId: 'thread', runId: 'run', subagentId: 'child', name: 'Agent' }, location: 'window', locations: ['sidebar', 'window'] })
+    const window = windows[1], page = manager.ownedPages(event(window))[0]
+    const context = () => manager.pageContext(event(window), page.pageId)
+    manager.setResourceIcon('subagents', { key: 'agent', iconChoice: { type: 'emoji', emoji: '🧠' } })
+    manager.setResourceIcon('experts', { key: 'expert', iconChoice: { type: 'icon', name: 'book-open' } })
+    expect(context().resourceIcons).toEqual({ subagents: { agent: { type: 'emoji', emoji: '🧠' } }, experts: { expert: { type: 'icon', name: 'book-open' } } })
+    manager.setResourceIcon('subagents', { key: 'agent', iconChoice: { type: 'emoji', emoji: '🌟' } })
+    expect(context().resourceIcons?.subagents.agent).toEqual({ type: 'emoji', emoji: '🌟' })
+    manager.setResourceIcon('subagents', { key: 'agent' })
+    expect(context().resourceIcons?.subagents).toEqual({})
+    expect(context().resourceIcons?.experts.expert).toEqual({ type: 'icon', name: 'book-open' })
+    await open()
+    const pluginPage = manager.ownedPages(event(main))[0]
+    expect(manager.pageContext(event(main), pluginPage.pageId).resourceIcons).toBeUndefined()
+  })
   it.each(['ready', 'activate'])('reports an initial page load failure during %s and permits a clean retry', async phase => {
     if (phase === 'ready') ready = (owner, id) => manager.pageFailed(event(owner), id)
     else respond = async command => {

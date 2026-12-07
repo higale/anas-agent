@@ -1,7 +1,8 @@
 {
   "version": 0,
   "id": "web-researcher",
-  "name": "web-researcher",
+  "name": "Web Researcher",
+  "icon_choice": { "type": "icon", "name": "globe", "color": "blue" },
   "description": "Research current or external information, verify claims, compare sources, and return findings with source links.",
   "capabilities": {
     "application_environment": true,

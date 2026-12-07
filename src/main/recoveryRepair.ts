@@ -22,13 +22,13 @@ import projectDefaultsDocument from '../../data/config/projects.json'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import { errorDetail, recoverableAuxiliaryFiles, resettableConfigFiles, type RecoveryFile, type RecoveryFileStatus, type RecoveryRepairResult } from '@shared/recovery'
 import { parseInputHistoryStore } from './inputHistoryStore'
-import { inspectAvatarRepair, repairAvatarData } from './recoveryAvatar'
+import { validateAvatarChoice } from './avatarImage'
 import { PreferenceMemoryStore } from './agent/preferenceMemoryStore'
 import { samePath } from './pathContainment'
 import { normalizeAppConfigSnapshot } from './config/appConfig'
 import type { RawAppConfig } from './config/rawAppConfig'
 import { parseProjectStore } from './projectStore'
-import { normalizeIconEmoji } from '@shared/iconEmoji'
+import { iconChoiceFromRaw, repairIconChoice, normalizeAvatarRequest } from '@shared/iconChoice'
 import { expertSelection } from '@shared/expert'
 import { normalizeSkillsConfig } from './skillsStore'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
@@ -70,15 +70,21 @@ class Repair {
   }
   // Walk only schema fields; never rewrite arbitrary provider parameters or
   // match user list entries by position. Valid false, zero and empty lists stay.
-  fill(object: RecordValue, defaults: RecordValue, path = ''): void {
+  fill(object: RecordValue, defaults: RecordValue, path = '', validators: Record<string, (value: unknown) => unknown> = {}): void {
     for (const [key, fallback] of Object.entries(defaults)) {
       const field = path ? `${path}.${key}` : key
       const value = object[key]
+      // A default such as null does not describe every accepted current value.
+      const validate = validators[field]
+      if (validate) {
+        try { validate(value) } catch { this.replace(object, key, fallback, field) }
+        continue
+      }
       const valid = fallback === null ? value === null || typeof value === 'string'
         : Array.isArray(fallback) ? Array.isArray(value)
           : isObject(fallback) ? isObject(value) : typeof value === typeof fallback
       if (!valid) this.replace(object, key, fallback, field)
-      else if (isObject(fallback)) this.fill(value as RecordValue, fallback, field)
+      else if (isObject(fallback)) this.fill(value as RecordValue, fallback, field, validators)
     }
   }
   choice(object: RecordValue, key: string, values: readonly string[], fallback: string, path: string): void {
@@ -216,14 +222,24 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       if (compressionPromptError(project.compression_prompt)) repair.replace(project, 'compression_prompt', '', `${path}.compression_prompt`)
       if (project.access_mode !== undefined) repair.choice(project, 'access_mode', ['strict_approval', 'smart_approval', 'full_access'], 'smart_approval', path)
       repair.capabilities(project, projectCapabilityDefaults, path)
-      try { normalizeIconEmoji(project.icon_emoji) } catch { repair.replace(project, 'icon_emoji', '', `${path}.icon_emoji`) }
+      try { iconChoiceFromRaw(project.icon_choice) } catch { repair.replace(project, 'icon_choice', repairIconChoice(project.icon_choice), `${path}.icon_choice`) }
       try { expertSelection(project.expert) } catch { repair.replace(project, 'expert', expertSelection(undefined), `${path}.expert`) }
     }
     parseProjectStore(value)
   } else {
     if (!templates[file]) throw new Error('Unsupported repair file.')
-    if (file !== 'subagents.json') repair.fill(value, templates[file] as RecordValue)
+    if (file !== 'subagents.json') repair.fill(value, templates[file] as RecordValue, '',
+      file === 'settings.json' ? { 'profile.assistant.new_avatar': normalizeAvatarRequest } : {})
     if (file === 'settings.json') {
+      const assistant = (value.profile as RecordValue).assistant as RecordValue
+      try {
+        const choice = iconChoiceFromRaw(assistant.icon_choice)
+        if (choice) validateAvatarChoice(choice)
+      } catch {
+        let restored = repairIconChoice(assistant.icon_choice)
+        try { if (restored) validateAvatarChoice(iconChoiceFromRaw(restored)) } catch { restored = undefined }
+        repair.replace(assistant, 'icon_choice', restored, 'profile.assistant.icon_choice')
+      }
       for (const [key, choices] of Object.entries({ theme: ['system', 'light', 'dark'], chat_content_width: ['narrow', 'wide', 'adaptive'],
         diff_view_mode: ['inline', 'side_by_side'], attachment_text_overflow: ['truncate', 'error'], log_level: ['trace', 'debug', 'info', 'warn', 'error', 'off'] })) {
         repair.choice(value, key, choices, (settingsDefaults as RecordValue)[key] as string, 'settings')
@@ -244,6 +260,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
         const path = `providers[${index}]`
         repair.fill(provider, { ...modelDefaults.provider_defaults, models: [], api_key: '', model_list_url: '' }, path)
+        try { iconChoiceFromRaw(provider.icon_choice) } catch { repair.replace(provider, 'icon_choice', repairIconChoice(provider.icon_choice), `${path}.icon_choice`) }
         if (provider.usage !== undefined) {
           const defaults = usageToRaw(normalizeUsageSettings(undefined, provider.base_url as string))!
           if (!isObject(provider.usage)) repair.replace(provider, 'usage', defaults, `${path}.usage`)
@@ -387,7 +404,6 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
   for (const file of [...resettableConfigFiles, 'projects.json', ...recoverableAuxiliaryFiles] as const) {
     const auxiliary = recoverableAuxiliaryFiles.includes(file as typeof recoverableAuxiliaryFiles[number])
     const path = file === 'experts/.transaction' || file === 'subagents/.transaction' ? join(root, file)
-      : file === 'config/assets/avatar-transform.json' ? join(root, 'config', 'assets')
       : file === 'projects.json' ? getProjectStoreFile(root)
         : file === 'input_history.json' ? getInputHistoryFile(root) : join(root, 'config', file)
     const status: RecoveryFileStatus = { name: file, path, repairableFields: [] }
@@ -395,12 +411,6 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
     try {
       if (file === 'experts/.transaction' || file === 'subagents/.transaction' || file === 'skills.json.edit' || file === 'tools.json.edit') {
         if (await packageExists(path)) status.repairableFields = [file]
-        continue
-      }
-      if (file === 'config/assets/avatar-transform.json') {
-        const avatar = await inspectAvatarRepair(root)
-        status.repairableFields = avatar.fields
-        if (avatar.issues.length) status.error = avatar.issues.join('\n')
         continue
       }
       // Do not repair through source directory links.
@@ -452,7 +462,6 @@ export async function repairRecoveryData(dataDir: string, file: RecoveryFile, pr
   if (file === 'experts/.transaction') return repairExpertTransaction(await realpath(dataDir), preserve)
   if (file === 'subagents/.transaction') return repairSubagentTransaction(await realpath(dataDir), preserve)
   if (file === 'skills.json.edit' || file === 'tools.json.edit') return repairResourcePackageEdit(join(await realpath(dataDir), 'config', file.slice(0, -5)), preserve)
-  if (file === 'config/assets/avatar-transform.json') return repairAvatarData(await realpath(dataDir), preserve)
   const plan = await inspectRecoveryRepair(dataDir)
   const candidates = plan.candidates.filter((candidate) => candidate.file === file)
   const result: RecoveryRepairResult = { repaired: [], unresolved: [] }

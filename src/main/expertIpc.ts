@@ -7,12 +7,20 @@ import { listToolSnapshot } from './toolsStore'
 import type { Expert, ExpertSave } from '@shared/expert'
 import type { ExpertDirectoryUpdate, ExpertPackageSource } from '@shared/expertPackages'
 import type { PackageFileUpdate } from '@shared/packageFiles'
+import { panelPages } from './panels/panelRegistry'
 
 export function registerExpertIpc() {
   handleMainIpc('experts:roots', () => listExpertRoots())
   handleMainIpc('experts:nextName', (_event, rootId: string) => nextExpertPackageName(rootId))
-  handleMainIpc('experts:save', (_event, expert: ExpertSave, expected: Expert | null, createSource?: ExpertPackageSource) => saveExpertPackage(expert, expected, createSource))
-  handleMainIpc('experts:delete', (_event, id: string, expected: Expert) => deleteExpertPackage(id, expected))
+  handleMainIpc('experts:save', async (_event, expert: ExpertSave, expected: Expert | null, createSource?: ExpertPackageSource) => {
+    const saved = await saveExpertPackage(expert, expected, createSource)
+    panelPages.setResourceIcon('experts', saved)
+    return saved
+  })
+  handleMainIpc('experts:delete', async (_event, id: string, expected: Expert) => {
+    await deleteExpertPackage(id, expected)
+    panelPages.setResourceIcon('experts', { key: expected.key })
+  })
   handleMainIpc('experts:move', (_event, id: string, direction: -1 | 1) => moveExpertPackage(id, direction))
   handleMainIpc('experts:addDirectory', async event => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), { properties: ['openDirectory'] })

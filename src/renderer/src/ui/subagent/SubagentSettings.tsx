@@ -1,6 +1,7 @@
 import { SettingsSelectionActions } from '../settings/SettingsListActions'
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { Bot, ListTree } from 'lucide-react'
+import { IconPreview } from '../icons/IconPreview'
 import { useTranslation } from 'react-i18next'
 import { useScrollReset } from '../useScrollReset'
 import type { AppConfigSnapshot, McpToolStatus, RuntimeToolStatus, SkillSnapshot, SubagentConfig } from '@shared/types'
@@ -189,7 +190,7 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
   function renderAgent(agent: SubagentConfig, showSource = false) {
     const id = agent.id!
     const isExpanded = expanded.has(`files:${packageNodeKey(id)}`)
-    return <PackageTreeItem key={id} name={agent.name} identifier={agent.id} depth={1} icon={<Bot size={14} />} expanded={isExpanded}
+    return <PackageTreeItem key={id} name={agent.name} identifier={agent.id} depth={1} icon={<IconPreview value={agent.iconChoice} fallback={<Bot size={14} />} size={14} />} expanded={isExpanded}
       selected={selected?.id === id} badge={showSource ? (() => { const source = roots.find(root => root.agentIds.includes(id)); return source ? label(source) : undefined })() : undefined}
       status={<SettingsAvailabilityBadge disabled={!agent.enabled} />}
       expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: agent.name })}
@@ -250,6 +251,7 @@ export function SubagentSettings({ actionsTarget, config, draft, draftSession, e
         <PackageList label={t('settings.subagents')} emptyLabel={t('settings.subagent_empty')} disabled={working || identityPending} pending={savingDirectory}
           onSelect={id => { const agent = agents.find(agent => agent.id === id); if (agent) void selectAgent(agent) }}
           items={groupAgents.map(agent => ({ id: agent.id!, name: agent.name, description: agent.description,
+            icon: <IconPreview value={agent.iconChoice} fallback={<Bot size={16} />} size={16} />,
             detail: selection?.kind === 'all' ? agent.directory : undefined, status: <SettingsAvailabilityBadge disabled={!agent.enabled} /> }))} />
       </>}
       {selection?.kind === 'agent' && selected && <>

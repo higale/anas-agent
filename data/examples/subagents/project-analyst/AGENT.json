@@ -1,7 +1,8 @@
 {
   "version": 0,
   "id": "project-analyst",
-  "name": "project-analyst",
+  "name": "Project Analyst",
+  "icon_choice": { "type": "icon", "name": "braces", "color": "green" },
   "description": "Inspect and analyze project files, code, configuration, or documents without modifying them.",
   "capabilities": {
     "application_environment": true,

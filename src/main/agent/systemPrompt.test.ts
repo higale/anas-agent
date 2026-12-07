@@ -15,7 +15,7 @@ function config(): AppConfigSnapshot {
         assistant: {
           name: 'Anas',
           role: 'A careful assistant.',
-          newAvatarPath: ''
+          newAvatar: null
         },
         user: {
           preferredName: 'Gale',

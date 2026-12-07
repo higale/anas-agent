@@ -12,6 +12,6 @@ describe('project emoji values', () => {
   })
 
   it.each([null, 1, {}, 'hello', '<img src=x>', '🚀🚀', ' 🚀'])('rejects invalid emoji %s', value => {
-    expect(() => normalizeIconEmoji(value)).toThrow('Project icon emoji is invalid.')
+    expect(() => normalizeIconEmoji(value)).toThrow('Config value icon emoji is invalid.')
   })
 })

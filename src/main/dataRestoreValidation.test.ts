@@ -2,7 +2,7 @@ import { writeProjectFixture } from '../test/projectDirectories'
 import Database from 'better-sqlite3'
 import type { AgentThreadCreate } from '../shared/agentTypes'
 import { defaultCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -60,41 +60,28 @@ describe('restored native data validation', () => {
     await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Invalid skill personal')
   })
 
-  it.each([
-    ['unsupported version', '{"version":99,"crop":{"x":0,"y":0,"width":100,"height":100},"rotation":0}'],
-    ['missing version', '{"crop":{"x":0,"y":0,"width":100,"height":100},"rotation":0}'],
-    ['malformed JSON', '{not json'],
-    ['invalid crop', '{"version":0,"crop":{"x":50,"y":0,"width":100,"height":100},"rotation":0}'],
-    ['invalid rotation', '{"version":0,"crop":{"x":0,"y":0,"width":100,"height":100},"rotation":45}']
-  ])('rejects avatar metadata with %s without modifying staged assets', async (_description, raw) => {
-    const root = await fixture()
-    const path = join(root, 'config/assets/avatar-transform.json')
-    await writeText(path, raw)
-
+  it.each([{ type: 'icon', name: 'missing' }, { type: 'icon', name: 'heart', color: 'missing' }, null])('rejects invalid saved avatar %j without changing settings', async choice => {
+    const root = await fixture(), path = join(root, 'config/settings.json')
+    const document = JSON.parse(await readFile(path, 'utf8'))
+    document.profile.assistant.icon_choice = choice
+    const before = JSON.stringify(document)
+    await writeFile(path, before)
     await expect(validateRestoredDataDirectory(root)).rejects.toThrow()
-
-    expect(await readFile(path, 'utf8')).toBe(raw)
-    expect(await readdir(join(root, 'config', 'assets'))).toEqual(['avatar-transform.json'])
+    expect(await readFile(path, 'utf8')).toBe(before)
   })
 
-  it('accepts current avatar metadata without generating derived images', async () => {
-    const root = await fixture()
-    const path = join(root, 'config/assets/avatar-transform.json')
-    const raw = '{"version":0,"crop":{"x":20,"y":10,"width":60,"height":80},"rotation":90}\n'
-    await writeText(path, raw)
-
+  it('accepts a saved avatar without creating an asset directory and ignores retired files', async () => {
+    const root = await fixture(), path = join(root, 'config/settings.json')
+    const document = JSON.parse(await readFile(path, 'utf8'))
+    document.profile.assistant.icon_choice = { type: 'icon', name: 'heart', color: 'red' }
+    const before = JSON.stringify(document)
+    await writeFile(path, before)
     await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
-
-    expect(await readFile(path, 'utf8')).toBe(raw)
-    expect(await readdir(join(root, 'config', 'assets'))).toEqual(['avatar-transform.json'])
-  })
-
-  it('leaves absent optional avatar assets for initialization after restore', async () => {
-    const root = await fixture()
-
+    await expect(lstat(join(root, 'config/assets'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeText(join(root, 'config/assets/avatar.json'), '{retired invalid metadata')
     await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
-
-    await expect(lstat(join(root, 'config', 'assets'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(path, 'utf8')).toBe(before)
+    expect(await readFile(join(root, 'config/assets/avatar.json'), 'utf8')).toBe('{retired invalid metadata')
   })
 
   it.each(['settings', 'models', 'subagents', 'mcp_servers', 'skills', 'tools'])('requires the current explicit version in %s and never rewrites rejected data', async name => {

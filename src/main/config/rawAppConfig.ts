@@ -52,7 +52,7 @@ export interface RawProviderModelConfig {
 
 export interface RawModelProviderConfig {
   usage?: { enabled?: boolean; display_mode?: 'compact' | 'detailed'; tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean; bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean }
-  icon_data?: string
+  icon_choice?: import('@shared/iconChoice').RawIconChoice
   id?: string
   name?: string
   protocol?: string
@@ -64,6 +64,7 @@ export interface RawModelProviderConfig {
 }
 
 export interface RawSubagentConfig {
+  icon_choice?: import('@shared/iconChoice').RawIconChoice
   key?: string
   packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory
   packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory
@@ -85,7 +86,8 @@ export interface RawAppProfile {
     name: string
     role: string
     instructions?: string // Retained in older settings files for manual recovery.
-    new_avatar_path: string
+    new_avatar: import('@shared/iconChoice').AvatarRequest | null
+    icon_choice?: import('@shared/iconChoice').RawIconChoice
   }>
   user?: Partial<{
     preferred_name: string

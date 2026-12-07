@@ -19,6 +19,13 @@ const t = vi.fn((key: string, options?: Record<string, unknown>) => (
 )) as unknown as TFunction
 
 describe('model draft configuration', () => {
+  it.each([
+    { iconEmoji: '🍍' }, { icon: 'heart' as const, iconColor: 'red' as const },
+    { iconData: 'data:image/svg+xml;base64,PHN2Zy8+', iconSvgTransform: { crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 90 } }
+  ])('retains the complete template appearance through drafts and save payloads: %j', fields => {
+    const draft = modelTemplateToDraft({ ...modelTemplates[0], iconData: '', ...fields })
+    expect(buildProviderPayload(draft)).toMatchObject(fields)
+  })
   it('accepts direct keys and manual variable references independently of suggestions, but rejects malformed references', () => {
     for (const apiKey of ['', 'sk-secret', '${MyCredential}', '${_VALUE_2}', '${ TEST_API_KEY }', '${9NAME}', '${provider-key}', '${中文密钥}']) {
       const draft = { ...emptyModelDraft(), apiKey }

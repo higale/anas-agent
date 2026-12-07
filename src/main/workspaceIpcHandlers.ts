@@ -13,7 +13,7 @@ import { ProjectOperationFailure } from '@shared/projectOperation'
 import { BrowserWindow, shell } from 'electron'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import type { AppAvatarImage, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, AvatarCropSource, AvatarCropSourceReadResult, FileIconImage, FileIconSize, InputHistorySnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
+import type { AppAvatar, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, FileIconImage, FileIconSize, InputHistorySnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { setMcpToolEnabled, saveCustomTool, deleteCustomTool, moveCustomTool, addProviderModels, deleteMcpServer, deleteModelProvider, deleteProviderModel, deleteSubagent, getAppConfigSnapshot, moveMcpServer, moveModelProvider, moveProviderModel, moveSubagent, onAppConfigChanged, saveMcpServer, saveModelProvider, saveProviderModel, saveSubagent, selectDefaultModel, updateMcpServer, updateProfile, updateSettings, updateSpeechReply } from './config/appConfig'
 import { validateCustomToolSchema } from '@shared/customTools'
 import { createSkillPackage, deleteSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
@@ -21,8 +21,7 @@ import { getSkillExamplesDir, getSubagentExamplesDir, getToolExamplesDir } from 
 import { addInputHistory, getInputHistory, removeInputHistory, setInputHistoryPinned } from './inputHistoryStore'
 import { setMcpServerRunning, getCachedMcpStatus, loadMcpRuntimeForCurrentConfig } from './mcpRuntimeService'
 import { fetchAvailableModels, getCachedAvailableModels } from './modelListService'
-import { attachmentExtensions, clearAvatarImage, onAvatarChanged, readAttachmentPreview, readAvatarCropSource, readAvatarCropSourceResult, readAvatarImage, readCurrentAvatarCropSource, readFileIcon, readSelectedAttachments, releaseTemporaryAttachments, retainTemporaryAttachment, saveAvatarCrop } from './attachments'
-import { avatarImageExtensions } from './avatarAssets'
+import { attachmentExtensions, clearAvatarImage, onAvatarChanged, readAttachmentPreview, readAvatarImage, readIconImageSource, readFileIcon, readSelectedAttachments, releaseTemporaryAttachments, retainTemporaryAttachment, setAvatarSelection } from './attachments'
 import { configureRuntimeLogger } from './runtimeLogger'
 import { applyNativeTheme, configureApplicationMenu } from './appShell'
 import { dialogParentFromEvent, showModalOpenDialog } from './modalDialog'
@@ -34,6 +33,8 @@ import { resolveWorkspaceImagePath } from './workspaceImagePath'
 import { consumePendingAvatarUpdate } from './avatarConfigService'
 import { runApplicationDataOperation } from './applicationDataLifecycle'
 import { refreshPanelAppearance, updatePanelProject } from './panels/panelHost'
+import { panelPages } from './panels/panelRegistry'
+import { resourceIconCatalog } from '@shared/iconChoice'
 
 function runMcpUpdateInBackground(operation: Promise<unknown>, action: string): void {
   void operation.catch((reason) => {
@@ -148,7 +149,9 @@ export function registerWorkspaceIpcHandlers(): void {
     } catch (reason) {
       runtimeLog('warn', 'profile', 'Failed to apply a pending avatar update during config refresh.', { error: reason })
     }
-    return getAppConfigSnapshot()
+    const snapshot = await getAppConfigSnapshot()
+    panelPages.setResourceIcons(resourceIconCatalog(snapshot))
+    return snapshot
   })
   handleMainIpc('config:selectDefaultModel', async (_event, modelConfigId: string | null): Promise<AppConfigSnapshot> => selectDefaultModel(modelConfigId))
   handleMainIpc('config:saveModelProvider', async (_event, provider: ModelProviderConfigSave): Promise<AppConfigSnapshot> => saveModelProvider(provider))
@@ -219,8 +222,15 @@ export function registerWorkspaceIpcHandlers(): void {
     if (result.canceled || !result.filePaths.length) return null
     return importSubagentPackages(result.filePaths, source)
   })
-  handleMainIpc('config:saveSubagent', async (_event, subagent: SubagentConfigSave, expected: import('@shared/types').SubagentConfig | null, createSource?: { id: string; path: string }): Promise<import('@shared/types').SubagentConfig> => saveSubagent(subagent, expected, createSource))
-  handleMainIpc('config:deleteSubagent', async (_event, id: string, expected: import('@shared/types').SubagentConfig): Promise<void> => deleteSubagent(id, expected))
+  handleMainIpc('config:saveSubagent', async (_event, subagent: SubagentConfigSave, expected: import('@shared/types').SubagentConfig | null, createSource?: { id: string; path: string }): Promise<import('@shared/types').SubagentConfig> => {
+    const saved = await saveSubagent(subagent, expected, createSource)
+    panelPages.setResourceIcon('subagents', saved)
+    return saved
+  })
+  handleMainIpc('config:deleteSubagent', async (_event, id: string, expected: import('@shared/types').SubagentConfig): Promise<void> => {
+    await deleteSubagent(id, expected)
+    panelPages.setResourceIcon('subagents', { key: expected.key })
+  })
   handleMainIpc('config:moveSubagent', async (_event, index: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> => moveSubagent(index, direction))
   handleMainIpc('config:getCachedModels', async (_event, request: ModelListRequest): Promise<ModelListResponse | null> => getCachedAvailableModels(request))
   handleMainIpc('config:fetchModels', async (_event, request: ModelListRequest): Promise<ModelListResponse> => fetchAvailableModels(request))
@@ -316,32 +326,12 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('inputHistory:add', async (_event, text: string): Promise<InputHistorySnapshot> => addInputHistory(text))
   handleMainIpc('inputHistory:remove', async (_event, text: string): Promise<InputHistorySnapshot> => removeInputHistory(text))
   handleMainIpc('inputHistory:setPinned', async (_event, text: string, pinned: boolean): Promise<InputHistorySnapshot> => setInputHistoryPinned(text, pinned))
-  handleMainIpc('files:getAvatar', async (): Promise<AppAvatarImage | null> => {
+  handleMainIpc('files:getAvatar', async (): Promise<AppAvatar> => {
     return readAvatarImage()
   })
-  handleMainIpc('files:getAvatarSource', async (): Promise<AvatarCropSource | null> => {
-    return readCurrentAvatarCropSource()
-  })
-  handleMainIpc('files:chooseAvatarSource', async (event): Promise<AvatarCropSource | null> => {
-    const result = await showModalOpenDialog(dialogParentFromEvent(event), {
-      properties: ['openFile'],
-      filters: [
-        { name: 'Images', extensions: avatarImageExtensions.map((ext) => ext.slice(1)) }
-      ]
-    })
-    if (result.canceled || result.filePaths.length === 0) return null
-    return readAvatarCropSource(result.filePaths[0])
-  })
-  handleMainIpc('files:readAvatarSourceFromDroppedPaths', async (_event, paths: unknown): Promise<AvatarCropSourceReadResult> => {
-    const sourcePath = Array.isArray(paths)
-      ? paths.find((path): path is string => typeof path === 'string' && path.trim().length > 0)
-      : undefined
-    return readAvatarCropSourceResult(sourcePath)
-  })
-  handleMainIpc('files:saveAvatarCrop', async (_event, request: unknown): Promise<AppAvatarImage | null> => {
-    return saveAvatarCrop(request)
-  })
-  handleMainIpc('files:clearAvatar', async (): Promise<AppAvatarImage | null> => {
+  handleMainIpc('files:readIconImageSource', async (_event, path: unknown) => readIconImageSource(path))
+  handleMainIpc('files:setAvatar', async (_event, icon: unknown): Promise<AppAvatar> => setAvatarSelection(icon))
+  handleMainIpc('files:clearAvatar', async (): Promise<AppAvatar> => {
     return clearAvatarImage()
   })
   handleMainIpc('files:openText', async (event): Promise<SelectedAttachment[]> => {

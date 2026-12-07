@@ -1,67 +1,38 @@
-import { assistantNewAvatarPathKey, clearNewAvatarPath, getAppConfigSnapshot } from './config/appConfig'
-import { clearAvatarImage, setAvatarImageFromSource } from './attachments'
+import { assistantNewAvatarKey, clearNewAvatarRequest, getAppConfigSnapshot } from './config/appConfig'
+import { clearAvatarImage, setAvatarImageFromSource, setAvatarSelection } from './attachments'
+import type { AvatarRequest } from '@shared/iconChoice'
 
-let avatarConfigRefreshTail: Promise<void> = Promise.resolve()
-let lastCompletedAvatarUpdate:
-  | { error: unknown; path: string }
-  | { path: string; result: PendingAvatarUpdateResult }
-  | undefined
+let tail: Promise<void> = Promise.resolve()
+let last: { fingerprint: string; result?: PendingAvatarUpdateResult; error?: unknown; failed: boolean } | undefined
+export interface PendingAvatarUpdateResult { applied: boolean; key: typeof assistantNewAvatarKey }
 
-export interface PendingAvatarUpdateResult {
-  applied: boolean
-  key: typeof assistantNewAvatarPathKey
-  path?: string
-}
-
-function serializeAvatarConfigRefresh<T>(refresh: () => Promise<T>): Promise<T> {
-  const result = avatarConfigRefreshTail.then(refresh, refresh)
-  avatarConfigRefreshTail = result.then(() => undefined, () => undefined)
-  return result
-}
-
-export function consumePendingAvatarUpdate(expectedPath?: string): Promise<PendingAvatarUpdateResult> {
-  return serializeAvatarConfigRefresh(async () => {
-    const snapshot = await getAppConfigSnapshot()
-    const path = snapshot.settings.profile.assistant.newAvatarPath
-    if (!path) {
-      if (expectedPath !== undefined && lastCompletedAvatarUpdate?.path === expectedPath) {
-        if ('error' in lastCompletedAvatarUpdate) throw lastCompletedAvatarUpdate.error
-        return lastCompletedAvatarUpdate.result
+export function consumePendingAvatarUpdate(expected?: AvatarRequest): Promise<PendingAvatarUpdateResult> {
+  const action = async (): Promise<PendingAvatarUpdateResult> => {
+    const request = (await getAppConfigSnapshot()).settings.profile.assistant.newAvatar
+    const fingerprint = JSON.stringify(request)
+    if (!request) {
+      if (expected && last?.fingerprint === JSON.stringify(expected)) {
+        if (last.failed) throw last.error
+        return last.result!
       }
-      return { applied: false, key: assistantNewAvatarPathKey }
+      return { applied: false, key: assistantNewAvatarKey }
     }
-    if (expectedPath !== undefined && path !== expectedPath) {
-      throw new Error('Avatar update was superseded by a newer avatar path.')
-    }
-
-    let updateError: unknown
-    let updateFailed = false
+    if (expected && fingerprint !== JSON.stringify(expected)) throw new Error('Avatar update was superseded by a newer request.')
+    let failure: unknown, failed = false
     try {
-      if (path === 'default') await clearAvatarImage()
-      else await setAvatarImageFromSource(path)
-    } catch (reason) {
-      updateError = reason
-      updateFailed = true
+      if (request.type === 'default') await clearAvatarImage()
+      else if (request.type === 'image') await setAvatarImageFromSource(request.path)
+      else await setAvatarSelection(request)
+    } catch (error) { failure = error; failed = true }
+    try { await clearNewAvatarRequest(request) } catch (error) {
+      throw failed ? new AggregateError([failure,error], 'Avatar update failed and its request could not be cleared.') : error
     }
-
-    try {
-      await clearNewAvatarPath(path)
-    } catch (clearError) {
-      if (updateFailed) {
-        throw new AggregateError(
-          [updateError, clearError],
-          'Avatar update failed and its pending path could not be cleared.'
-        )
-      }
-      throw clearError
-    }
-
-    if (updateFailed) {
-      lastCompletedAvatarUpdate = { error: updateError, path }
-      throw updateError
-    }
-    const result = { applied: true, key: assistantNewAvatarPathKey, path } as const
-    lastCompletedAvatarUpdate = { path, result }
+    if (failed) { last = { fingerprint, failed, error: failure }; throw failure }
+    const result: PendingAvatarUpdateResult = { applied: true, key: assistantNewAvatarKey }
+    last = { fingerprint, failed: false, result }
     return result
-  })
+  }
+  const result = tail.then(action, action)
+  tail = result.then(() => undefined, () => undefined)
+  return result
 }

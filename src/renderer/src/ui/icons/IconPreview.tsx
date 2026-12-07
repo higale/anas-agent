@@ -33,9 +33,11 @@ import {
   createLucideIcon
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import type { ProjectIconColor, ProjectIconName } from '@shared/types'
+import type { ReactNode } from 'react'
+import type { IconColor, IconName } from '@shared/types'
+import type { IconImageTransform } from '@shared/iconImageEdit'
 import { IconImage } from '../IconImage'
-import { DEFAULT_PROJECT_ICON } from '@shared/projectAppearance'
+import { DEFAULT_ICON_NAME, iconFieldsFromChoice, type IconChoice } from '@shared/iconAppearance'
 
 const Pineapple = createLucideIcon('Pineapple', [
   ['path', { d: 'm9 9-3-5 4 2 2-4 2 4 4-2-3 5', key: 'crown' }],
@@ -43,7 +45,7 @@ const Pineapple = createLucideIcon('Pineapple', [
   ['path', { d: 'm8 11 8 8m-9-3 5 5m4-10-8 8m9-3-5 5', key: 'texture' }]
 ])
 
-const projectIcons: Record<ProjectIconName, LucideIcon> = {
+const icons: Record<IconName, LucideIcon> = {
   folder: FolderKanban,
   'message-circle': MessageCircle,
   'circle-dollar-sign': CircleDollarSign,
@@ -78,27 +80,33 @@ const projectIcons: Record<ProjectIconName, LucideIcon> = {
   house: House
 }
 
-interface ProjectIconProps {
+interface IconPreviewProps {
+  value?: IconChoice
+  fallback?: ReactNode
   iconData?: string
-  emoji?: string
+  iconSvgTransform?: IconImageTransform
+  iconEmoji?: string
   className?: string
-  color?: ProjectIconColor
-  icon?: ProjectIconName
+  iconColor?: IconColor
+  icon?: IconName
   size: number
 }
 
-export function ProjectIcon({ className, color, icon, iconData, emoji, size }: ProjectIconProps) {
-  if (iconData) return <IconImage data={iconData} size={size} className={className} />
-  if (emoji) return <span className={`project-emoji${className ? ` ${className}` : ''}`} aria-hidden="true"
+export function IconPreview(props: IconPreviewProps) {
+  const { className, size, fallback } = props
+  const { iconColor: color, icon, iconData, iconSvgTransform, iconEmoji: emoji } = props.value ? iconFieldsFromChoice(props.value) : props
+  if (iconData) return <IconImage data={iconData} svgTransform={iconSvgTransform} size={size} className={className} />
+  if (emoji) return <span className={`icon-emoji${className ? ` ${className}` : ''}`} aria-hidden="true"
     style={{ width: size, height: size, fontSize: size }}>{emoji}</span>
-  const Icon = projectIcons[icon ?? DEFAULT_PROJECT_ICON]
+  if (!icon && fallback !== undefined) return fallback
+  const Icon = icons[icon ?? DEFAULT_ICON_NAME]
 
   return (
     <Icon
       className={className}
-      data-project-icon-color={color}
+      data-icon-color={color}
       size={size}
-      style={color ? { color: `var(--project-icon-${color})` } : undefined}
+      style={color ? { color: `var(--icon-${color})` } : undefined}
     />
   )
 }
