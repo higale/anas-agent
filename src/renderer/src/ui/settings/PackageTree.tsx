@@ -50,25 +50,25 @@ export function PackageTreeRoot({ name, count, expanded, selected, onSelect, onE
   </div>
 }
 
-export function PackageTreeItem({ name, identifier, icon, depth, selected, expanded, badge, status, linked, expandLabel, tooltip, onExpand, onSelect, onDoubleClick, buttonRef, children }: {
+export function PackageTreeItem({ name, identifier, icon, depth, selected, expanded, badge, status, linked, expandLabel, onExpand, onSelect, onDoubleClick, buttonRef, children }: {
   name: string; identifier?: string; icon: ReactNode; depth: number; selected: boolean; expanded: boolean; badge?: string; status?: ReactNode; linked?: boolean
-  expandLabel: string; tooltip?: string; onExpand(): void; onSelect(): void; onDoubleClick?(): void; children?: ReactNode
+  expandLabel: string; onExpand(): void; onSelect(): void; onDoubleClick?(): void; children?: ReactNode
   buttonRef?: Ref<HTMLButtonElement>
 }) {
-  const tooltipId = useId()
+  const identifierId = useId()
   return <div>
     <div className={`settings-skill-tree-row settings-skill-tree-split${selected ? ' active' : ''}`} style={{ paddingLeft: 10 + depth * 16 }}>
       <button aria-expanded={expanded} aria-label={expandLabel} className="settings-skill-tree-toggle" type="button" onClick={onExpand}>
         {expanded ? <SquareChevronDown size={14} /> : <SquareChevronRight size={14} />}
       </button>
-      <button className="settings-skill-tree-select" type="button" aria-pressed={selected} aria-label={identifier ? name : undefined} data-tooltip={tooltip} ref={buttonRef}
-        aria-describedby={tooltip || identifier ? tooltipId : undefined} onClick={onSelect} onDoubleClick={onDoubleClick}>
+      <button className="settings-skill-tree-select" type="button" aria-pressed={selected} aria-label={identifier ? name : undefined} ref={buttonRef}
+        aria-describedby={identifier ? identifierId : undefined} onClick={onSelect} onDoubleClick={onDoubleClick}>
         {linked ? <Link2 size={14} /> : icon}<span className="settings-skill-tree-label">{name}</span>
         {badge && <em>{badge}</em>}
         {status}
       </button>
     </div>
-    {(tooltip || identifier) && <span id={tooltipId} hidden>{[identifier, tooltip].filter(Boolean).join(' — ')}</span>}
+    {identifier && <span id={identifierId} hidden>{identifier}</span>}
     {expanded && children}
   </div>
 }

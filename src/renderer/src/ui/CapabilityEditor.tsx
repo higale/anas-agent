@@ -170,7 +170,7 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
   const bulkSkills = [...visibleSkills.filter(skill => skillRootIds.has(skill.rootId)), ...missingSkills]
     .filter(skill => !skillSourceLocked(skill.id) && !('source' in skill && skill.source === skillDirectorySource && skillDirectories?.disabled))
   const hasProjectSkillToggle = subagent && Boolean(skills?.roots.some(root => root.kind === 'project'))
-  function renderSkill(skill: { id: string; name: string; description: string; unavailable: boolean; missing?: boolean; modelAvailable?: boolean; userAvailable?: boolean; source?: string; dirPath?: string; loadError?: SkillSummary['loadError'] }) {
+  function renderSkill(skill: { id: string; name: string; description: string; unavailable: boolean; missing?: boolean; modelAvailable?: boolean; userAvailable?: boolean; source?: string; loadError?: SkillSummary['loadError'] }) {
     const selected = isSkillSelected(skill.id)
     const available = skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable !== false || (!subagent && skill.source !== 'subagent' && skill.userAvailable !== false)
     const directoryControls = skill.source === skillDirectorySource ? skillDirectories : undefined
@@ -182,7 +182,7 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
       <div className="ui-capability-resource">
         <CheckboxField className="ui-checkbox-field-inline" checked={selected} aria-label={skill.name}
           disabled={skillSelectionDisabled || skillSourceLocked(skill.id) || directoryControls?.disabled || (skill.unavailable && !skill.missing && !selected)}
-          onChange={checked => setSkill(skill.id, checked)} inactiveReason={inactiveReason} tooltip={[skill.description, skill.dirPath].filter(Boolean).join('\n')}
+          onChange={checked => setSkill(skill.id, checked)} inactiveReason={inactiveReason}
           label={<>{skill.name}<SkillDescriptionWarning description={skill.description} /></>} />
         {skill.missing && <button type="button" className="ui-icon-button" disabled={skillSelectionDisabled}
           aria-label={`${t('capabilities.remove_missing_skill')}: ${skill.name}`} data-tooltip={t('capabilities.remove_missing_skill')}

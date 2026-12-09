@@ -27,6 +27,8 @@ it('edits global references, clears missing entries, without per-item modes', as
   expect(toggle('capabilities.deleted')).toHaveAccessibleDescription('capabilities.deleted')
   expect(screen.getAllByText('capabilities.deleted').some(item => item.closest('[hidden]') === null)).toBe(true)
   expect(toggle('disabled')).toHaveAccessibleDescription('capabilities.globally_disabled')
+  expect(toggle('disabled').closest('label')).toHaveAttribute('data-tooltip', 'capabilities.globally_disabled')
+  expect(toggle('researcher').closest('label')).not.toHaveAttribute('data-tooltip')
   expect(screen.queryByText('capabilities.inactive')).toBeNull()
   expect(screen.getByText('2/3')).toBeInTheDocument()
   expect(changed).not.toHaveBeenCalled()

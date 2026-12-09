@@ -17,7 +17,7 @@ export function SubagentSelectionEditor({ value, definitions, onChange, disabled
   const items = [
     ...definitions.map((definition) => ({ ...definition, id: definition.key!, missing: false, status: !definition.enabled ? 'capabilities.globally_disabled' : isSubagentConfigured(definition) ? undefined : 'capabilities.subagent_incomplete' })),
     ...value.ids.filter((name) => !definitions.some((definition) => definition.key === name))
-      .map((name) => ({ id: name, name: t('capabilities.deleted'), description: '', directory: undefined, missing: true, status: 'capabilities.deleted' }))
+      .map((name) => ({ id: name, name: t('capabilities.deleted'), missing: true, status: 'capabilities.deleted' }))
   ]
   const selected = new Set(value.mode === 'default' ? items.map(item => item.id) : value.mode === 'off' ? [] : value.ids)
   return <div className="ui-form-section ui-form-section-divided">
@@ -26,7 +26,7 @@ export function SubagentSelectionEditor({ value, definitions, onChange, disabled
       onSelectionChange={checked => onChange({ ...value, ids: checked ? items.filter(item => !item.missing || selected.has(item.id)).map(item => item.id) : [] })}
       onChange={mode => onChange({ ...value, mode: mode === 'all' ? 'default' : mode })}>
       <div className="ui-capability-list ui-grid-auto">
-        {items.map((item) => <CapabilityResourceRow key={item.id} name={item.name} description={item.description} directory={item.directory}
+        {items.map((item) => <CapabilityResourceRow key={item.id} name={item.name}
           inactiveReason={item.status ? t(item.status) : undefined}
           label={item.name} enabled={selected.has(item.id)}
             disabled={disabled || (item.missing && !selected.has(item.id))}

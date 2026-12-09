@@ -35,7 +35,7 @@
     MEMORY.md                      # 全局偏好正文
     project-write.json             # 仅项目定义／界面状态发布事务期间存在
     input_history.json
-    plugins/<插件ID>/             # 插件独立数据、通用设置及安装状态
+    plugins/<插件ID>/             # 插件独立数据及业务设置（宿主配置在 config/plugins.json）
     project-deletion.json          # 仅项目删除事务期间存在
     project-deletion.stage.json
     projects/
@@ -54,7 +54,7 @@
     direction/
 ```
 
-`db/projects/<项目ID>/project.json` 保存项目定义与设置，其中可选 `skill_sources`、`tool_sources` 保存项目独立的来源树、绝对路径和条目 key，缺省按空列表读取。格式仍为 v0；旧 `advanced_settings` 和 `script_auto_approve_skills` 不再参与计算，读取时不改写文件，能力选择与提示词直接生效。目录文件原地引用，不纳入应用备份。`db/projects/state.json` 只保存按项目 ID 引用的界面状态，`db/input_history.json` 保存全局输入历史和置顶输入，`db/plugins/<id>/` 保存所有插件的独立数据、通用设置和安装状态；`anas-installation.json` 记录启用状态和标题栏图标设置。用户插件代码直接位于 `plugins/<id>/`，内置资源直接读取程序包 `data/`，目前无内置插件；用户插件无额外的 `package/` 层级。项目重置只删除项目元数据、catalog 及对话资源，保留输入历史和插件数据。项目修复保留同目录其他文件，并在切换前核对源数据未变化。
+`db/projects/<项目ID>/project.json` 保存项目定义与设置，其中可选 `skill_sources`、`tool_sources` 保存项目独立的来源树、绝对路径和条目 key，缺省按空列表读取。格式仍为 v0；旧 `advanced_settings` 和 `script_auto_approve_skills` 不再参与计算，读取时不改写文件，能力选择与提示词直接生效。目录文件原地引用，不纳入应用备份。`db/projects/state.json` 只保存按项目 ID 引用的界面状态，`db/input_history.json` 保存全局输入历史和置顶输入，`db/plugins/<id>/` 保存插件的独立数据和业务设置；`config/plugins.json` 保存宿主登记、顺序、启停、标题栏图标、首页位置及工具／提示词选择，插件技能用途仍归 `config/skills.json`。用户插件代码直接位于 `plugins/<id>/`，内置资源直接读取程序包 `data/`，目前无内置插件；用户插件无额外的 `package/` 层级。项目重置只删除项目元数据、catalog 及对话资源，保留输入历史和插件数据。项目修复保留同目录其他文件，并在切换前核对源数据未变化。
 
 内置技能位于程序包 `data/skills/`，示例、帮助和内置语言分别位于包内 `data/examples/`、`data/help/`、`data/lang/`；开发时生成的示例位于 `out/examples/`。旧数据目录副本不再刷新或作为内置来源加载，原文件保留。配置和资源 ID 不变；备份恢复组合恢复目录中的用户内容与当前包内定义，无需携带内置副本。
 

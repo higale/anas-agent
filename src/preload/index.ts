@@ -54,6 +54,7 @@ const api: GaleApi = {
     install: file => ipcRenderer.invoke('plugins:install', file === undefined ? undefined : webUtils.getPathForFile(file)),
     confirmInstall: (token, deleteData) => ipcRenderer.invoke('plugins:confirmInstall', token, deleteData),
     cancelInstall: token => ipcRenderer.invoke('plugins:cancelInstall', token),
+    move: (id, direction) => ipcRenderer.invoke('plugins:move', id, direction),
     setEnabled: (id, enabled) => ipcRenderer.invoke('plugins:setEnabled', id, enabled),
     setCapabilityEnabled: (id, kind, ids, enabled) => ipcRenderer.invoke('plugins:setCapabilityEnabled', id, kind, ids, enabled),
     setShowInTitlebar: (id, show) => ipcRenderer.invoke('plugins:setShowInTitlebar', id, show),

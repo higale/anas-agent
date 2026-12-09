@@ -12,6 +12,7 @@ export const expertsConfigFileName = 'experts.json'
 export const subagentsConfigFileName = 'subagents.json'
 export const mcpServersConfigFileName = 'mcp_servers.json'
 export const customToolsConfigFileName = 'tools.json'
+export const pluginsConfigFileName = 'plugins.json'
 export const skillsConfigFileName = 'skills.json'
 export const inputHistoryFileName = 'input_history.json'
 export const configFileNames = [
@@ -21,7 +22,8 @@ export const configFileNames = [
   expertsConfigFileName,
   mcpServersConfigFileName,
   customToolsConfigFileName,
-  skillsConfigFileName
+  skillsConfigFileName,
+  pluginsConfigFileName
 ] as const
 
 function withoutExtension(fileName: string, extension: string): string {

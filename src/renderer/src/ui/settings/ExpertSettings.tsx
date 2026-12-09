@@ -282,7 +282,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, skills, mc
     const source = roots.find(root => root.expertIds.includes(item.id))
     const isExpanded = expanded.has(`files:${packageNodeKey(item.id)}`)
     return <PackageTreeItem key={item.id} name={item.name} identifier={item.id} depth={1} icon={<IconPreview value={item.iconChoice} fallback={<ExpertIcon size={14} />} size={14} />} selected={selected?.id === item.id}
-      status={<SettingsAvailabilityBadge disabled={!item.enabled} />} tooltip={item.description} badge={showSource && source ? rootLabel(source) : undefined}
+      status={<SettingsAvailabilityBadge disabled={!item.enabled} />} badge={showSource && source ? rootLabel(source) : undefined}
       expanded={isExpanded} expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: item.name })}
       onSelect={() => selectExpert(item.id)} onExpand={() => void expandFiles(item.id)}>
       <PackageFileTree packageId={item.id} childrenByKey={children} expanded={expanded} depth={2}

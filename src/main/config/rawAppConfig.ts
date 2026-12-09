@@ -1,3 +1,4 @@
+import { parsePluginConfiguration } from '../plugins/pluginRegistration'
 import { initializeExpertPackages, readExpertPackages } from '../expertPackages'
 import { initializeSubagentPackages, readSubagentPackages, writeSubagentPackages } from '../subagentPackages'
 import { requireDataVersion } from '@shared/dataVersion'
@@ -229,6 +230,9 @@ async function readJsonFile<T>(path: string): Promise<T> {
 }
 
 async function readConfigFilesFrom(path: (fileName: typeof configFileNames[number]) => string, managed = false): Promise<RawConfigFiles> {
+  await readFile(path('plugins.json'), 'utf8').then(text => parsePluginConfiguration(JSON.parse(text))).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
   const [settings, models, mcpServers] = await Promise.all([
     readJsonFile<RawSettingsConfigFile>(path(settingsConfigFileName)),
     readJsonFile<RawModelsConfigFile>(path(modelsConfigFileName)),

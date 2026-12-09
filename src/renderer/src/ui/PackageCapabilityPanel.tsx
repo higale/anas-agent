@@ -41,7 +41,7 @@ export function PackageCapabilityPanel({ resources, value, onChange,
           return <div className="ui-row" key={skill.id}>
             <CheckboxField className="ui-checkbox-field-inline" label={skill.name} checked={skillSelected(skill.id, skill.rootId)}
               disabled={skillMode(skill.rootId) !== 'custom' || Boolean(skill.loadError && !skillSelected(skill.id, skill.rootId))}
-              inactiveReason={issue || undefined} tooltip={[skill.description, skill.dirPath].filter(Boolean).join('\n')}
+              inactiveReason={issue || undefined}
               onChange={checked => setSkills([skill.id], checked)} />
             <SkillDescriptionWarning description={skill.description} />
           </div>
@@ -64,7 +64,7 @@ export function PackageCapabilityPanel({ resources, value, onChange,
           const issue = [tool.error && [t(`custom_tools.load_error_${tool.error.code}`), tool.error.detail].filter(Boolean).join('\n'), capabilityIssue && t(capabilityIssue)].filter(Boolean).join('\n')
           return <CheckboxField className="ui-checkbox-field-inline" key={tool.id} label={tool.name}
             checked={toolSelected(tool.id, tool.rootId)} disabled={toolMode(tool.rootId) !== 'custom' || Boolean(tool.error && !toolSelected(tool.id, tool.rootId))}
-            inactiveReason={issue || undefined} tooltip={[tool.description, tool.directory].filter(Boolean).join('\n')}
+            inactiveReason={issue || undefined}
             onChange={checked => setTools([tool.id], checked)} />
         })}
       </div>

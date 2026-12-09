@@ -17,7 +17,7 @@ import { pluginSettingValues, type PluginSettingsSnapshot } from '@shared/plugin
 import { newPluginTransaction, PluginTransactionError, PluginTransactions, writePluginTransaction } from './pluginTransactions'
 import { createResourceConfigWriter } from '../resourceConfigWriter'
 import { newResourceKey } from '../resourceRegistration'
-import { parsePluginInstallation, serializePluginInstallation, registerPluginContributions, pluginChoicesForDeclarations, type PluginInstallationState } from './pluginRegistration'
+import { parsePluginHostSettings, parsePluginConfiguration, serializePluginConfiguration, applyPluginConfigChange, registerPluginContributions, pluginChoicesForDeclarations, type PluginConfiguration, type PluginHostSettings } from './pluginRegistration'
 
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -67,8 +67,15 @@ export class PluginStore {
   private tail: Promise<unknown> = Promise.resolve()
   private pending?: { stage: string; preview: PluginInstallPreview; identity?: string }
   private transactionErrors = new Map<string, Error>()
-  private registrationTail: Promise<unknown> = Promise.resolve()
-  private installationWriters = new Map<string, ReturnType<typeof createResourceConfigWriter<PluginInstallationState>>>()
+  private configuration = createResourceConfigWriter<PluginConfiguration>({
+    file: async () => {
+      const path = join(await this.directory('config', undefined, true), 'plugins.json')
+      if (await optionalJson(path, 16 * 1024 * 1024) === undefined) await writeJsonFileAtomic(path, { version: 0, plugins: [], order: [] }, async () => {
+        if (await optionalJson(path, 16 * 1024 * 1024) !== undefined) throw new Error('Plugin configuration changed; refresh before saving.')
+      })
+      return path
+    }, parse: parsePluginConfiguration, serialize: serializePluginConfiguration, conflict: 'Plugin configuration changed; refresh before saving.'
+  })
   constructor(readonly dataDirectory: string, private bundled: Readonly<Record<string, string>> = {}) {}
 
   isBuiltin(id: string): boolean { return Object.hasOwn(this.bundled, id) }
@@ -109,7 +116,7 @@ export class PluginStore {
   }
 
   // Managed directories must retain their physical identity across reads and writes.
-  async directory(group: 'plugins' | 'db/plugins' | 'tmp', id?: string, create = false): Promise<string> {
+  async directory(group: 'plugins' | 'db/plugins' | 'tmp' | 'config', id?: string, create = false): Promise<string> {
     if (id) requirePluginId(id)
     let target = await realpath(this.dataDirectory)
     for (const part of [...group.split('/'), ...(id ? [group === 'tmp' ? `anas-plugin-${id}` : id] : [])]) {
@@ -157,66 +164,28 @@ export class PluginStore {
       const error = manifest.platforms && !manifest.platforms.includes(process.platform) ? 'Plugin does not support this platform.' : undefined
       const language = includeLanguages ? await loadPluginLanguages(await this.packageDirectory(id), manifest) : undefined
       return { id, key: state.key, resourceKeys, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries,
-        capabilityChoices: pluginChoicesForDeclarations(state, resourceKeys), enabled: state.enabled, showInTitlebar: state.show_in_titlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages, languageErrors: language?.errors }
+        capabilityChoices: pluginChoicesForDeclarations(state, resourceKeys), enabled: state.enabled, showInTitlebar: state.showInTitlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages, languageErrors: language?.errors }
     } catch (error) {
       return { id, ...(this.isBuiltin(id) ? { builtin: true } : {}), enabled: false, error: error instanceof Error ? error.message : String(error), backendStatus: 'stopped' }
     }
   }
 
-  private async installationPath(id: string, create = false): Promise<string> {
-    requirePluginId(id)
-    const root = await this.directory('db/plugins', id, create).catch(async error => {
-      if (create || error.code !== 'ENOENT') throw error
-      return join(await realpath(this.dataDirectory), 'db/plugins', id)
-    })
-    return join(root, 'anas-installation.json')
-  }
-
-  private async installationState(id: string, create = false) {
-    const path = await this.installationPath(id, create)
-    const saved = await optionalJson(path)
-    return { path, exists: saved !== undefined, state: parsePluginInstallation(saved ?? { version: 0 }) }
-  }
-
-  private installationWriter(id: string) {
-    let writer = this.installationWriters.get(id)
-    if (!writer) {
-      writer = createResourceConfigWriter({ file: async () => {
-        const { path, exists, state } = await this.installationState(id, true)
-        if (!exists) await writeJsonFileAtomic(path, serializePluginInstallation(state), async () => {
-          if (await optionalJson(path) !== undefined) throw new Error('Plugin installation changed; refresh before saving.')
-        })
-        return path
-      }, parse: parsePluginInstallation, serialize: serializePluginInstallation, conflict: 'Plugin installation changed; refresh before saving.' })
-      this.installationWriters.set(id, writer)
-    }
-    return writer
+  private hostSettings(config: PluginConfiguration, id: string): PluginHostSettings {
+    let state = config.plugins.find(item => item.id === id)
+    if (!state) { state = parsePluginHostSettings({ id }); config.plugins.push(state) }
+    return state
   }
 
   private registerContributions(manifest: PluginManifest) {
-    const result = this.registrationTail.then(() => {
-      const writer = this.installationWriter(manifest.id)
-      return writer.run(async state => {
-        const before = JSON.stringify(state)
-        {
-          const root = await this.directory('db/plugins', undefined, true)
-          const siblings: { key: string }[] = []
-          for (const entry of await readdir(root, { withFileTypes: true })) if (entry.isDirectory() && !entry.isSymbolicLink()) {
-            if (entry.name === manifest.id) continue
-            // The sibling's own read reports its damage; it must not disable independent plugins.
-            const value = await optionalJson(join(root, entry.name, 'anas-installation.json')).catch(() => undefined) as { key?: unknown } | undefined
-            if (typeof value?.key === 'string') siblings.push({ key: value.key })
-          }
-          if (state.key && siblings.some(item => item.key === state.key)) throw new Error('Duplicate plugin registration key.')
-          state.key ??= newResourceKey(siblings)
-        }
-        const resourceKeys = registerPluginContributions(state, manifest)
-        if (JSON.stringify(state) !== before) await writer.commit(state)
-        return { state, resourceKeys }
-      })
+    return this.configuration.run(async config => {
+      const before = JSON.stringify(config)
+      const state = this.hostSettings(config, manifest.id)
+      state.key ??= newResourceKey(config.plugins.flatMap(item => item.key ? [{ key: item.key }] : []))
+      const resourceKeys = registerPluginContributions(state, manifest)
+      if (!config.order.includes(state.key)) config.order.push(state.key)
+      if (JSON.stringify(config) !== before) await this.configuration.commit(config)
+      return { state, resourceKeys }
     })
-    this.registrationTail = result.catch(() => undefined)
-    return result
   }
 
   private async readManifest(id: string): Promise<PluginManifest> {
@@ -331,7 +300,28 @@ export class PluginStore {
     }
     const names = [...new Set([...Object.keys(this.bundled), ...this.transactionErrors.keys(), ...(root ? await readdir(root) : [])])]
       .filter(name => { try { requirePluginId(name); return true } catch { return false } })
-    return Promise.all(names.sort().map(name => this.read(name)))
+    // Register undiscovered packages in stable ID order, then apply the user's order.
+    const items: PluginSummary[] = []
+    for (const name of names.sort()) items.push(await this.read(name))
+    const { order } = await this.configuration.read()
+    return items.sort((a, b) => {
+      const left = a.key ? order.indexOf(a.key) : -1, right = b.key ? order.indexOf(b.key) : -1
+      return (left < 0 ? order.length : left) - (right < 0 ? order.length : right) || a.id.localeCompare(b.id)
+    })
+  }
+
+  async move(id: string, direction: -1 | 1): Promise<void> {
+    requirePluginId(id)
+    if (direction !== -1 && direction !== 1) throw new Error('Invalid plugin move direction.')
+    const items = await this.list()
+    const index = items.findIndex(item => item.id === id), neighbor = items[index + direction]
+    if (index < 0 || !items[index].key || !neighbor?.key) return
+    await this.configuration.run(async config => {
+      const from = config.order.indexOf(items[index].key!), to = config.order.indexOf(neighbor.key!)
+      if (from < 0 || to < 0) throw new Error('Plugin order changed; refresh before moving.')
+      ;[config.order[from], config.order[to]] = [config.order[to], config.order[from]]
+      await this.configuration.commit(config)
+    })
   }
 
   async install(sourcePath: string): Promise<PluginSummary> {
@@ -441,17 +431,21 @@ export class PluginStore {
   }
 
   private transactions(): PluginTransactions {
-    return new PluginTransactions(group => this.directory(group, undefined, group === 'plugins'))
+    return new PluginTransactions(group => this.directory(group, undefined, group === 'plugins'), (id, change, reverse) =>
+      this.configuration.run(async config => {
+        const next = structuredClone(config)
+        if (applyPluginConfigChange(next, id, change, reverse)) await this.configuration.commit(next)
+      }))
   }
 
   /** Startup/restore runs this before any plugin backend or page is opened. */
   async recoverTransactions(): Promise<void> {
-    await this.transactions().recoverAll()
+    await this.configuration.run(() => this.transactions().recoverAll())
     this.transactionErrors.clear()
   }
 
   private async executeTransaction(stage: string, id: string): Promise<void> {
-    try { await this.transactions().execute(stage) } catch (error) {
+    try { await this.configuration.run(() => this.transactions().execute(stage)) } catch (error) {
       if (error instanceof PluginTransactionError && !error.committed) this.transactionErrors.set(id, error)
       throw error
     }
@@ -487,18 +481,14 @@ export class PluginStore {
       await unchanged()
       // Shutdown can finish writing or create the plugin's data directory.
       const data = installed && deleteData ? await dataDirectory() : undefined
-      const current = await this.installationState(manifest.id)
-      const installation = serializePluginInstallation(installed ? current.state : parsePluginInstallation({ version: 0, enabled: true }))
-      const installationChange = data ? 'reset' : current.exists ? 'replace' : 'create'
-      if (data) {
-        await mkdir(join(stage, 'incoming-data'))
-        await writeJsonFileAtomic(join(stage, 'incoming-data', 'anas-installation.json'), installation)
-      } else {
-        await this.directory('db/plugins', manifest.id, true)
-        await writeJsonFileAtomic(join(stage, 'incoming-installation.json'), installation)
-      }
-      await writePluginTransaction(stage, newPluginTransaction(manifest.id, 'replace', Boolean(installed), Boolean(data), installationChange))
-      recoveryStage = join(await this.directory('plugins', undefined, true), '.replace-' + token)
+      const config = await this.configuration.read()
+      const before = config.plugins.find(item => item.id === manifest.id) ?? null
+      const after = installed && before ? structuredClone(before) : parsePluginHostSettings({ id: manifest.id, home_open_location: before?.homeOpenLocation })
+      if (deleteData) delete after.homeOpenLocation
+      after.key ??= newResourceKey(config.plugins.flatMap(item => item.key ? [{ key: item.key }] : []))
+      registerPluginContributions(after, manifest)
+      await writePluginTransaction(stage, newPluginTransaction(manifest.id, 'replace', Boolean(installed), Boolean(data), { before, after, order: config.order }))
+      recoveryStage = join(await this.directory('plugins', undefined, true), '.transaction-replace-' + token)
       await fs.retry.rename({ timeout: 2_000, interval: 25 })(stage, recoveryStage)
     } catch (error) {
       // No live files move until the complete journal and incoming package are
@@ -515,8 +505,7 @@ export class PluginStore {
     if (this.transactionErrors.has(id)) throw this.transactionErrors.get(id)
     const item = await this.read(id)
     if (enabled && item.error) throw new Error(item.error)
-    const writer = this.installationWriter(id)
-    await writer.run(state => writer.commit({ ...state, enabled }))
+    await this.configuration.run(async config => { this.hostSettings(config, id).enabled = enabled; await this.configuration.commit(config) })
   }
 
   async setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices> {
@@ -526,11 +515,11 @@ export class PluginStore {
     if (plugin.error || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin manifest is unavailable.')
     const declarations = kind === 'tool' ? plugin.manifest.tools : plugin.manifest.prompts
     if (ids.some(id => !declarations?.some(item => item.id === id))) throw new Error('Plugin capability is unavailable.')
-    const writer = this.installationWriter(id)
-    return writer.run(async state => {
-      const keys = registerPluginContributions(state, plugin.manifest!), choices = state.capability_choices ?? {}
-      state.capability_choices = { ...choices, [kind]: { ...choices[kind], ...Object.fromEntries(ids.map(id => [keys[kind][id], enabled])) } }
-      await writer.commit(state)
+    return this.configuration.run(async config => {
+      const state = this.hostSettings(config, id)
+      const keys = registerPluginContributions(state, plugin.manifest!), choices = state.capabilityChoices ?? {}
+      state.capabilityChoices = { ...choices, [kind]: { ...choices[kind], ...Object.fromEntries(ids.map(id => [keys[kind][id], enabled])) } }
+      await this.configuration.commit(config)
       return pluginChoicesForDeclarations(state, keys)
     })
   }
@@ -539,8 +528,7 @@ export class PluginStore {
     if (typeof show !== 'boolean') throw new Error('Invalid plugin titlebar preference.')
     const manifest = await this.readManifest(id)
     if (!manifest.ui) throw new Error('Plugin has no home page.')
-    const writer = this.installationWriter(id)
-    await writer.run(state => writer.commit({ ...state, show_in_titlebar: show }))
+    await this.configuration.run(async config => { this.hostSettings(config, id).showInTitlebar = show; await this.configuration.commit(config) })
   }
 
   async uninstall(id: string, deleteData = false): Promise<void> {
@@ -552,16 +540,15 @@ export class PluginStore {
       if (error.code === 'ENOENT') return undefined
       throw error
     }) : undefined
-    const installation = !deleteData && await lstat(await this.installationPath(id)).catch(error => {
-      if (error.code !== 'ENOENT') throw error
-      return undefined
-    })
+    const config = await this.configuration.read()
+    const before = config.plugins.find(item => item.id === id) ?? null
+    const after = !deleteData && before?.homeOpenLocation ? parsePluginHostSettings({ id, home_open_location: before.homeOpenLocation }) : null
     const stage = await mkdtemp(join(await this.directory('tmp', undefined, true), 'plugin-remove-'))
-    const recoveryStage = join(await this.directory('plugins'), '.remove-' + randomUUID())
+    const recoveryStage = join(await this.directory('plugins'), '.transaction-remove-' + randomUUID())
     try {
       // Publish a complete journal before moving any live files. An interrupted
       // initial write stays disposable and cannot block startup recovery.
-      await writePluginTransaction(stage, newPluginTransaction(id, 'remove', true, Boolean(data), installation ? 'remove' : undefined))
+      await writePluginTransaction(stage, newPluginTransaction(id, 'remove', true, Boolean(data), { before, after, order: config.order }))
       await fs.retry.rename({ timeout: 2_000, interval: 25 })(stage, recoveryStage)
     } catch (error) {
       await rm(stage, { recursive: true, force: true })
@@ -574,13 +561,22 @@ export class PluginStore {
     // The host-owned home preference remains configurable while the plugin is disabled.
     const manifest = key === 'home_open_location' ? await this.readManifest(id) : await this.requireEnabled(id)
     if (typeof key !== 'string' || !/^[a-zA-Z0-9_.-]{1,80}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key)) throw new Error('Invalid plugin data key.')
+    if (key === 'home_open_location') {
+      return this.configuration.run(async config => {
+        const state = this.hostSettings(config, id)
+        if (!write) return state.homeOpenLocation ?? null
+        if (value === null) delete state.homeOpenLocation
+        else state.homeOpenLocation = requirePluginHomeLocation(manifest, value)
+        await this.configuration.commit(config)
+        return null
+      })
+    }
     const root = await this.directory('db/plugins', id, true)
     const path = join(root, 'state.json')
     const raw = await optionalJson(path) as { version?: unknown; values?: unknown } | undefined
     if (raw !== undefined && (!raw || raw.version !== 0 || !raw.values || typeof raw.values !== 'object' || Array.isArray(raw.values))) throw new Error('Invalid plugin data file; original content was preserved.')
     const values = (raw?.values ?? {}) as Record<string, unknown>
     if (!write) return Object.hasOwn(values, key) ? values[key] : null
-    if (key === 'home_open_location' && value !== null) requirePluginHomeLocation(manifest, value)
     requirePluginJson(value)
     const next = { version: 0, values: { ...values, [key]: value } }
     requirePluginJson(next)

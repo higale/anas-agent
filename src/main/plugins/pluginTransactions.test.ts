@@ -5,7 +5,7 @@ import fs from 'stubborn-fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginStore } from './pluginStore'
 
-const faults = vi.hoisted(() => ({ failCleanup: false, initialWrite: undefined as undefined | (() => Promise<void>) }))
+const faults = vi.hoisted(() => ({ failCleanup: false, failConfiguration: false, configurationWrite: undefined as undefined | (() => Promise<void>), initialWrite: undefined as undefined | (() => Promise<void>) }))
 vi.mock('node:fs/promises', async original => {
   const native = await original<typeof import('node:fs/promises')>()
   return { ...native, writeFile: async (...args: Parameters<typeof native.writeFile>) => {
@@ -13,8 +13,14 @@ vi.mock('node:fs/promises', async original => {
     if (/[\\/]tmp[\\/]plugin-remove-[^\\/]+[\\/]\.transaction\.json\..+\.tmp$/.test(String(args[0]))) {
       await faults.initialWrite?.()
     }
+  }, rename: async (...args: Parameters<typeof native.rename>) => {
+    if (faults.failConfiguration && String(args[1]).endsWith('plugins.json')) throw new Error('Plugin configuration busy')
+    const config = String(args[1]).endsWith('plugins.json')
+    if (config) await faults.configurationWrite?.()
+    await native.rename(...args)
+    if (config) await faults.configurationWrite?.()
   }, rm: async (...args: Parameters<typeof native.rm>) => {
-    if (faults.failCleanup && /[\\/]\.replace-[^\\/]+[\\/]previous$/.test(String(args[0]))) throw new Error('Cleanup busy')
+    if (faults.failCleanup && /[\\/]\.transaction-replace-[^\\/]+[\\/]previous$/.test(String(args[0]))) throw new Error('Cleanup busy')
     return native.rm(...args)
   } }
 })
@@ -35,6 +41,8 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   faults.failCleanup = false
+  faults.failConfiguration = false
+  faults.configurationWrite = undefined
   faults.initialWrite = undefined
   vi.restoreAllMocks()
   await rm(root, { recursive: true, force: true })
@@ -51,7 +59,7 @@ it('keeps an interrupted first uninstall journal outside the recovery directory'
   }
   await expect(store.uninstall(id, true)).rejects.toThrow('Interrupted initial journal write')
   faults.initialWrite = undefined
-  expect((await readdir(join(restartedRoot, 'plugins'))).filter(name => name.startsWith('.remove-'))).toEqual([])
+  expect((await readdir(join(restartedRoot, 'plugins'))).filter(name => name.startsWith('.transaction-remove-'))).toEqual([])
   const restarted = new PluginStore(restartedRoot)
   await restarted.recoverTransactions()
   expect(await restarted.read(id)).toMatchObject({ enabled: false, error: undefined })
@@ -63,7 +71,7 @@ it('keeps an interrupted first uninstall journal outside the recovery directory'
 // These fixtures represent persisted v0 transactions at abrupt-exit boundaries,
 // including the window between an OS rename and its completion journal write.
 async function interrupted(operation: Operation, moved: number, phase = 'pending', pending = false, recorded = moved) {
-  const stage = join(plugins, `.${operation}-interrupted`)
+  const stage = join(plugins, `.transaction-${operation}-interrupted`)
   await mkdir(stage)
   const live = join(plugins, id), liveData = join(data, 'db/plugins', id)
   if (operation === 'replace') {
@@ -73,7 +81,10 @@ async function interrupted(operation: Operation, moved: number, phase = 'pending
   const steps = [[live, join(stage, 'previous')], [liveData, join(stage, 'data')],
     ...(operation === 'replace' ? [[join(stage, 'incoming'), live]] : [])]
   for (const [from, to] of steps.slice(0, moved)) await rename(from, to)
+  const config = JSON.parse(await readFile(join(data, 'config/plugins.json'), 'utf8'))
+  const state = config.plugins.find((item: { id: string }) => item.id === id)
   const record = { version: 0, plugin_id: id, operation, had_package: true, move_data: true,
+    configuration: { before: state, after: state, order: config.order }, configuration_pending: phase === 'committed',
     phase, completed_moves: recorded, move_pending: pending }
   await writeFile(join(stage, 'transaction.json'), JSON.stringify(record))
   return { stage, live, liveData, steps, record }
@@ -85,7 +96,7 @@ async function expectRestored() {
   expect(await readFile(join(plugins, id, 'index.html'), 'utf8')).toBe('old package')
   expect(await restarted.read(id)).toMatchObject({ enabled: false, error: undefined })
   expect(JSON.parse(await readFile(join(data, 'db/plugins', id, 'state.json'), 'utf8')).values.draft).toBe('saved data')
-  expect((await readdir(plugins)).filter(name => /^\.(replace|remove)-/.test(name))).toEqual([])
+  expect((await readdir(plugins)).filter(name => /^\.transaction-(replace|remove)-/.test(name))).toEqual([])
   await restarted.recoverTransactions()
 }
 
@@ -130,11 +141,11 @@ describe.each(['replace', 'remove'] as const)('%s transaction recovery', operati
 
 it('rolls back a new install interrupted before its commit marker', async () => {
   await rm(join(plugins, id), { recursive: true })
-  const stage = join(plugins, '.replace-new-install')
+  const stage = join(plugins, '.transaction-replace-new-install')
   await mkdir(stage)
   await cp(source, join(stage, 'incoming'), { recursive: true })
   await writeFile(join(stage, 'transaction.json'), JSON.stringify({ version: 0, plugin_id: id, operation: 'replace',
-    had_package: false, move_data: false, phase: 'pending', completed_moves: 0, move_pending: true }))
+    had_package: false, move_data: false, configuration: { before: null, after: null, order: [] }, configuration_pending: false, phase: 'pending', completed_moves: 0, move_pending: true }))
   await rename(join(stage, 'incoming'), join(plugins, id))
   await new PluginStore(data).recoverTransactions()
   expect(await store.list()).toEqual([])
@@ -142,7 +153,7 @@ it('rolls back a new install interrupted before its commit marker', async () => 
 })
 
 it('handles an empty directory left after the completion journal was removed', async () => {
-  const stage = join(plugins, '.remove-empty')
+  const stage = join(plugins, '.transaction-remove-empty')
   await mkdir(stage)
   await expectRestored()
 })
@@ -184,7 +195,7 @@ it('rejects linked recovery directories without following or cleaning the target
   const outside = join(root, 'outside')
   await mkdir(outside)
   await writeFile(join(outside, 'keep'), 'retained')
-  await symlink(outside, join(plugins, '.remove-linked'), process.platform === 'win32' ? 'junction' : 'dir')
+  await symlink(outside, join(plugins, '.transaction-remove-linked'), process.platform === 'win32' ? 'junction' : 'dir')
   await expect(new PluginStore(data).recoverTransactions()).rejects.toThrow('linked or invalid')
   expect(await readFile(join(outside, 'keep'), 'utf8')).toBe('retained')
 })
@@ -194,7 +205,7 @@ it('retains the commit journal on cleanup failure and only retries cleanup after
   const preview = await store.prepareInstall(source)
   faults.failCleanup = true
   await expect(store.finishInstall(preview.token, { replace: true, deleteData: true })).rejects.toThrow('operation completed')
-  const [name] = (await readdir(plugins)).filter(name => name.startsWith('.replace-'))
+  const [name] = (await readdir(plugins)).filter(name => name.startsWith('.transaction-replace-'))
   const record = JSON.parse(await readFile(join(plugins, name, 'transaction.json'), 'utf8'))
   expect(record.phase).toBe('committed')
   expect(await readFile(join(plugins, id, 'index.html'), 'utf8')).toBe('new package')
@@ -202,7 +213,7 @@ it('retains the commit journal on cleanup failure and only retries cleanup after
   faults.failCleanup = false
   await new PluginStore(data).recoverTransactions()
   expect(await readFile(join(plugins, id, 'index.html'), 'utf8')).toBe('new package')
-  expect(await readdir(join(data, 'db/plugins', id))).toEqual(['anas-installation.json'])
+  await expect(lstat(join(data, 'db/plugins', id))).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await store.read(id)).toMatchObject({ enabled: false, error: undefined })
 })
 
@@ -230,7 +241,7 @@ it.each(['install', 'replace', 'reset', 'remove'] as const)('recovers code and d
   }
   const nativeRename = fs.retry.rename({ timeout: 2_000, interval: 25 })
   const spy = vi.spyOn(fs.retry, 'rename').mockImplementation(() => async (from, to) => {
-    const liveMove = /[\\/]\.(?:replace|remove)-[^\\/]+[\\/]/.test(String(from) + '|' + String(to))
+    const liveMove = /[\\/]\.transaction-(?:replace|remove)-[^\\/]+[\\/]/.test(String(from) + '|' + String(to))
       && !String(to).endsWith('transaction.json')
     if (liveMove) await capture()
     await nativeRename(from, to)
@@ -251,21 +262,61 @@ it.each(['install', 'replace', 'reset', 'remove'] as const)('recovers code and d
       expect(await readFile(join(path, 'plugins', id, 'index.html'), 'utf8')).toBe('old package')
     }
     expect(JSON.parse(await readFile(join(path, 'db/plugins', id, 'state.json'), 'utf8')).values.draft).toBe('saved data')
-    expect((await readdir(join(path, 'plugins'))).filter(name => /^\.(replace|remove)-/.test(name))).toEqual([])
+    expect((await readdir(join(path, 'plugins'))).filter(name => /^\.transaction-(replace|remove)-/.test(name))).toEqual([])
     await restarted.recoverTransactions()
   }
 })
 
-it.each(['replace', 'remove'] as const)('rolls back %s when moving installation settings fails', async operation => {
+it.each(['replace', 'remove'] as const)('rolls back %s when writing host configuration fails', async operation => {
   await store.setShowInTitlebar(id, true)
-  const nativeRename = fs.retry.rename({ timeout: 2_000, interval: 25 })
-  vi.spyOn(fs.retry, 'rename').mockImplementation(() => async (from, to) => {
-    if (String(from).endsWith('anas-installation.json')) throw new Error('Installation settings busy')
-    await nativeRename(from, to)
-  })
+  await store.data(id, 'home_open_location', true, 'window')
+  faults.failConfiguration = true
   const attempt = operation === 'remove' ? store.uninstall(id)
-    : store.prepareInstall(source).then(preview => store.finishInstall(preview.token, { replace: true }))
-  await expect(attempt).rejects.toThrow('Installation settings busy')
+    : store.prepareInstall(source).then(preview => store.finishInstall(preview.token, { replace: true, deleteData: true }))
+  await expect(attempt).rejects.toThrow('Plugin configuration busy')
   await expectRestored()
   expect(await store.read(id)).toMatchObject({ enabled: false, showInTitlebar: true, error: undefined })
+})
+
+
+it.each(['replace', 'remove'] as const)('recovers %s around atomic configuration publication without losing unrelated edits', async operation => {
+  await store.data(id, 'home_open_location', true, 'window')
+  const otherSource = join(root, 'other')
+  await cp(source, otherSource, { recursive: true })
+  await writeFile(join(otherSource, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'other' }))
+  await store.install(otherSource)
+  const original = await store.read(id)
+  const snapshots: string[] = []
+  const preview = operation === 'replace' ? await store.prepareInstall(source) : undefined
+  faults.configurationWrite = async () => {
+    const snapshot = join(root, `configuration-${snapshots.length}`)
+    await cp(data, snapshot, { recursive: true })
+    snapshots.push(snapshot)
+  }
+  if (operation === 'replace') await store.finishInstall(preview!.token, { replace: true, deleteData: true })
+  else await store.uninstall(id)
+  faults.configurationWrite = undefined
+  expect(snapshots).toHaveLength(2)
+  for (const snapshot of snapshots) {
+    const path = join(snapshot, 'config/plugins.json'), config = JSON.parse(await readFile(path, 'utf8'))
+    config.plugins.find((item: { id: string }) => item.id === 'other').show_in_titlebar = true
+    await writeFile(path, JSON.stringify(config))
+    const restarted = new PluginStore(snapshot)
+    await restarted.recoverTransactions()
+    expect(await restarted.read(id)).toMatchObject({ key: original.key, enabled: false })
+    expect((await restarted.home(id)).location).toBe('window')
+    expect(await restarted.read('other')).toMatchObject({ showInTitlebar: true })
+    expect((await restarted.list()).map(item => item.id)).toEqual([id, 'other'])
+    await restarted.recoverTransactions()
+  }
+})
+
+it('ignores obsolete transaction directories without reading or modifying their contents', async () => {
+  for (const name of ['.replace-old', '.remove-old']) {
+    await mkdir(join(plugins, name))
+    await writeFile(join(plugins, name, 'transaction.json'), '{broken old transaction')
+  }
+  await store.recoverTransactions()
+  expect((await store.read(id)).error).toBeUndefined()
+  for (const name of ['.replace-old', '.remove-old']) expect(await readFile(join(plugins, name, 'transaction.json'), 'utf8')).toBe('{broken old transaction')
 })

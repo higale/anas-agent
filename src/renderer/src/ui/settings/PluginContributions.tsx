@@ -92,7 +92,7 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
     { kind: 'prompt', label: t('plugins.prompts'), items: (manifest.prompts ?? []).map(item => ({ ...item, name: item.id })) },
     { kind: 'skill', label: t('settings.skills'), items: (manifest.skills ?? []).map(item => {
       const summary = plugin.skillSummaries?.find(summary => summary.id === item.id)
-      return { id: item.id, name: summary?.name ?? item.id, description: summary?.description ?? '' }
+      return { id: item.id, name: summary?.name ?? item.id }
     }) },
     { kind: 'tool', label: t('plugins.tools'), items: manifest.tools.map(item => ({ ...item, name: item.id })) }
   ] as const
@@ -117,7 +117,7 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
             const reason = !plugin.enabled ? t('plugins.disabled') : undefined
             return <div key={item.id} className="ui-form-row ui-form-row-fit-control">
               <code className={`settings-tool-catalog-name ui-tool-name${reason ? ' ui-resource-unavailable' : ''}`}
-                data-tooltip={[reason, item.description].filter(Boolean).join('\n') || undefined}>{item.name}</code>
+                data-tooltip={reason}>{item.name}</code>
               <SegmentedMultiSelect<'userAvailable' | 'modelAvailable'> ariaLabel={item.name}
                 disabled={busy || Boolean(plugin.error) || !availability}
                 options={[
@@ -138,12 +138,12 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
       <div className="settings-tool-catalog">
         {group.items.map(item => {
           if (group.kind === 'tool') return <CheckboxField key={item.id} aria-label={item.name}
-            label={<code className="ui-tool-name">{item.name}</code>} tooltip={item.description}
+            label={<code className="ui-tool-name">{item.name}</code>}
             checked={enabled('tool', item.id)} disabled={busy || Boolean(plugin.error)}
             aria-disabled={saving || undefined} aria-busy={saving || undefined}
             onChange={checked => void save('tool', [item.id], checked)} />
           return <CapabilityPreviewItem key={item.id} name={item.name} checked={enabled(group.kind, item.id)}
-            disabled={busy || Boolean(plugin.error)} busy={saving} description={item.description}
+            disabled={busy || Boolean(plugin.error)} busy={saving}
             onChange={checked => void save(group.kind, [item.id], checked)}
             onPreview={() => setSelectedPrompt(item.id)} />
         })}

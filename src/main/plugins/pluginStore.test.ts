@@ -3,7 +3,7 @@ import fs from 'stubborn-fs'
 import { createWriteStream } from 'node:fs'
 import { chmod, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { ZipFile } from 'yazl'
 import { PluginStore } from './pluginStore'
 import { pluginDisplayText } from '@shared/plugins'
@@ -12,6 +12,8 @@ import { pluginResourceRef } from '@shared/pluginTools'
 let root: string
 let source: string
 let store: PluginStore
+async function hostConfig() { return JSON.parse(await readFile(join(root, 'data/config/plugins.json'), 'utf8')) }
+async function savedPlugin() { return (await hostConfig()).plugins.find((item: { id: string }) => item.id === manifest.id) }
 async function toolRef(id: string) { return pluginResourceRef(await store.read(manifest.id), 'tool', id) }
 const manifest = { version: 0, id: 'test-plugin', name: 'Test', plugin_version: '1.0.0', api_version: 2, ui: 'index.html' }
 beforeEach(async () => {
@@ -26,23 +28,22 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }) })
 
 describe('plugin installation and data', () => {
-  it('isolates a damaged sibling installation without losing healthy registrations or duplicate-key checks', async () => {
+  it('ignores obsolete host settings even when damaged and checks new registration keys', async () => {
+    const old = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
+    await mkdir(dirname(old), { recursive: true })
+    await writeFile(old, '{broken installation')
+    await writeFile(join(dirname(old), 'state.json'), '{broken old preference')
     const first = await store.install(source)
+    expect(first).toMatchObject({ enabled: true, showInTitlebar: false, error: undefined })
+    expect((await store.home(first.id)).location).toBe('sidebar')
     await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'healthy-plugin' }))
     const healthy = await store.install(source)
-    const damagedPath = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
-    const original = JSON.parse(await readFile(damagedPath, 'utf8'))
-    const broken = '{broken installation'
-    await writeFile(damagedPath, broken)
-    expect(await store.read(healthy.id)).toMatchObject({ key: healthy.key, enabled: true, error: undefined })
-    expect((await store.read(first.id)).error).toBeTruthy()
-    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'new-plugin' }))
-    const added = await store.install(source)
-    expect(added.error).toBeUndefined()
-    expect(added.key).toMatch(/^[a-f0-9]{12}$/)
-    expect(added.key).not.toBe(healthy.key)
-    expect(await readFile(damagedPath, 'utf8')).toBe(broken)
-    await writeFile(damagedPath, JSON.stringify({ ...original, key: healthy.key }))
+    expect(healthy.key).not.toBe(first.key)
+    expect(await readFile(old, 'utf8')).toBe('{broken installation')
+    expect(await readFile(join(dirname(old), 'state.json'), 'utf8')).toBe('{broken old preference')
+    const config = await hostConfig()
+    config.plugins[0].key = healthy.key
+    await writeFile(join(root, 'data/config/plugins.json'), JSON.stringify(config))
     expect((await store.read(healthy.id)).error).toContain('Duplicate plugin registration key')
   })
 
@@ -75,24 +76,15 @@ describe('plugin installation and data', () => {
     expect(await readFile(join(root, 'moved', 'index.html'), 'utf8')).toBe('<p>Hello</p>')
   })
 
-  it('writes installation settings only under db and leaves obsolete installation settings unread and unchanged', async () => {
+  it('writes host settings only in config and leaves obsolete installation files unchanged', async () => {
     await store.install(source)
-    const path = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
     const old = join(root, 'data/plugins/test-plugin/installation.json')
-    await expect(stat(old)).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeFile(old, '{broken old state')
     await store.setEnabled(manifest.id, false)
     await store.setShowInTitlebar(manifest.id, true)
-    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 0, enabled: false, show_in_titlebar: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
-    const previous = '{"version":0,"enabled":false,"show_in_titlebar":true}'
-    await writeFile(old, previous)
-    await rm(path)
-    store = new PluginStore(join(root, 'data'))
-    expect(await store.read(manifest.id)).toMatchObject({ enabled: true, showInTitlebar: false, error: undefined })
-    expect(JSON.parse(await readFile(path, 'utf8')).key).toMatch(/^[a-f0-9]{12}$/)
-    expect(await readFile(old, 'utf8')).toBe(previous)
-    await store.setShowInTitlebar(manifest.id, true)
-    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ enabled: true, show_in_titlebar: true })
-    expect(await readFile(old, 'utf8')).toBe(previous)
+    expect(await savedPlugin()).toMatchObject({ enabled: false, show_in_titlebar: true })
+    expect(await readFile(old, 'utf8')).toBe('{broken old state')
+    await expect(stat(join(root, 'data/db/plugins/test-plugin/anas-installation.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('removes only host installation settings when uninstalling with retained plugin data', async () => {
@@ -123,6 +115,7 @@ describe('plugin installation and data', () => {
 
   it('validates the db parent before creating or accessing a plugin data directory', async () => {
     await store.install(source)
+    await store.directory('db/plugins', manifest.id, true)
     const outside = join(root, 'outside')
     await mkdir(outside)
     await rm(join(root, 'data/db'), { recursive: true })
@@ -143,9 +136,9 @@ describe('plugin installation and data', () => {
     await expect(store.install(source)).rejects.toThrow('cannot be replaced')
     await store.setEnabled(manifest.id, true)
     expect(await store.data(manifest.id, 'choice')).toBe('kept')
-    await writeFile(join(root, 'data/db/plugins', manifest.id, 'anas-installation.json'), 'null')
+    await writeFile(join(root, 'data/config/plugins.json'), 'null')
     expect(await store.read(manifest.id)).toMatchObject({ enabled: false, error: expect.any(String) })
-    await writeFile(join(root, 'data/db/plugins', manifest.id, 'anas-installation.json'), '{broken')
+    await writeFile(join(root, 'data/config/plugins.json'), '{broken')
     expect(await store.read(manifest.id)).toMatchObject({ enabled: false, builtin: true, error: expect.any(String) })
   })
   it('reports a bundled ID collision without replacing the existing installed plugin or its data', async () => {
@@ -285,7 +278,7 @@ describe('plugin installation and data', () => {
 
   it('defaults a missing enabled field without migrating and rejects disabled calls', async () => {
     await store.install(join(source, 'PLUGIN.json'))
-    await writeFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), '{"version":0}')
+    await writeFile(join(root, 'data/config/plugins.json'), '{"version":0}')
     expect((await store.read(manifest.id)).enabled).toBe(true)
     expect((await store.read(manifest.id)).showInTitlebar).toBe(false)
     await store.setEnabled(manifest.id, false)
@@ -309,8 +302,8 @@ describe('plugin installation and data', () => {
     await store.finishInstall(next.token, { replace: true })
     await store.setEnabled(manifest.id, true)
     expect(await new PluginStore(join(root, 'data')).read(manifest.id)).toMatchObject({ enabled: true, showInTitlebar: true })
-    expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), 'utf8')))
-      .toMatchObject({ version: 0, enabled: true, show_in_titlebar: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
+    expect(await savedPlugin())
+      .toMatchObject({ enabled: true, show_in_titlebar: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
   })
 
   it('keeps built-in titlebar preferences separate from bundled code updates', async () => {
@@ -325,7 +318,7 @@ describe('plugin installation and data', () => {
 
   it('rejects invalid titlebar preferences and plugins without a home without changing installation state', async () => {
     await store.install(source)
-    const path = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
+    const path = join(root, 'data/config/plugins.json')
     const before = await readFile(path, 'utf8')
     await expect(store.setShowInTitlebar(manifest.id, 'true' as unknown as boolean)).rejects.toThrow('preference')
     expect(await readFile(path, 'utf8')).toBe(before)
@@ -334,8 +327,8 @@ describe('plugin installation and data', () => {
     await writeFile(join(root, 'data/plugins/test-plugin/guide.md'), 'Guide body')
     await expect(store.setShowInTitlebar(manifest.id, true)).rejects.toThrow('no home page')
     expect(await readFile(path, 'utf8')).toBe(before)
-    await writeFile(path, '{"version":0,"show_in_titlebar":"true"}')
-    expect(await store.read(manifest.id)).toMatchObject({ enabled: false, error: 'Invalid plugin installation state.' })
+    await writeFile(path, JSON.stringify({ version: 0, plugins: [{ id: manifest.id, show_in_titlebar: 'true' }] }))
+    expect(await store.read(manifest.id)).toMatchObject({ enabled: false, error: expect.stringContaining('Invalid plugin host settings') })
   })
 
   it('does not overwrite a duplicate or install an incomplete/incompatible package', async () => {
@@ -395,7 +388,7 @@ describe('optional data removal on uninstall', () => {
   it('deletes only the selected plugin data and permits a fresh installation', async () => {
     await store.install(join(source, 'PLUGIN.json'))
     await store.data(manifest.id, 'home_open_location', true, 'window')
-    const data = join(root, 'data/db/plugins/test-plugin')
+    const data = await store.directory('db/plugins', manifest.id, true)
     await writeFile(join(data, 'profiles.json'), '{broken credentials file')
     const other = join(root, 'data/db/plugins/other-plugin')
     await mkdir(other)
@@ -422,10 +415,10 @@ describe('optional data removal on uninstall', () => {
     const outside = join(root, 'outside-data')
     await mkdir(outside)
     await writeFile(join(outside, 'keep'), 'untouched')
-    await rm(join(group, manifest.id), { recursive: true })
+    await rm(join(group, manifest.id), { recursive: true, force: true })
     await symlink(outside, join(group, manifest.id), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(store.uninstall(manifest.id, true)).rejects.toThrow('managed directory')
-    expect((await store.read(manifest.id)).error).toContain('managed directory')
+    expect((await store.read(manifest.id)).error).toBeUndefined()
     expect(await readFile(join(outside, 'keep'), 'utf8')).toBe('untouched')
   })
 
@@ -456,7 +449,7 @@ describe('optional data removal on uninstall', () => {
     })
     await expect(store.uninstall(manifest.id, true)).rejects.toThrow('preserved files remain')
     await rm(join(root, 'data/tmp'), { recursive: true, force: true })
-    const [stage] = (await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.remove-'))
+    const [stage] = (await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.transaction-remove-'))
     expect(await readFile(join(root, 'data/plugins', stage, 'previous/index.html'), 'utf8')).toBe('<p>Hello</p>')
     expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/state.json'), 'utf8')).values.draft).toBe('keep')
     expect(await store.read(manifest.id)).toMatchObject({ enabled: false, error: expect.stringContaining('preserved files remain') })
@@ -469,14 +462,15 @@ describe('optional data removal on uninstall', () => {
 })
 
 describe('plugin home location', () => {
-  it('uses the legacy default, stores a preference in plugin data and retains it across reinstall', async () => {
+  it('uses the manifest default, stores a preference in host configuration and retains it across reinstall', async () => {
     await store.install(join(source, 'PLUGIN.json'))
     expect((await store.home(manifest.id)).location).toBe('sidebar')
     await store.data(manifest.id, 'draft', true, 'keep')
     await store.data(manifest.id, 'home_open_location', true, 'window')
     expect((await store.home(manifest.id)).location).toBe('window')
     const saved = JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/state.json'), 'utf8'))
-    expect(saved.values).toEqual({ draft: 'keep', home_open_location: 'window' })
+    expect(saved.values).toEqual({ draft: 'keep' })
+    expect(await savedPlugin()).toMatchObject({ home_open_location: 'window' })
     await store.uninstall(manifest.id)
     await store.install(join(source, 'PLUGIN.json'))
     expect((await store.home(manifest.id)).location).toBe('window')
@@ -513,13 +507,13 @@ describe('plugin home location', () => {
     expect(await store.data(manifest.id, 'draft')).toBe('keep')
   })
 
-  it('preserves corrupted stored preferences and rejects invalid home declarations', async () => {
+  it('ignores obsolete stored preferences and rejects invalid home declarations', async () => {
     await store.install(join(source, 'PLUGIN.json'))
     await store.data(manifest.id, 'draft', true, 'keep')
     const file = join(root, 'data/db/plugins/test-plugin/state.json')
     const broken = '{"version":0,"values":{"home_open_location":"invalid","draft":"keep"}}'
     await writeFile(file, broken)
-    await expect(store.home(manifest.id)).rejects.toThrow('home location')
+    expect((await store.home(manifest.id)).location).toBe('sidebar')
     expect(await readFile(file, 'utf8')).toBe(broken)
     await store.data(manifest.id, 'home_open_location', true, 'sidebar')
     expect(await store.data(manifest.id, 'draft')).toBe('keep')
@@ -585,7 +579,7 @@ describe('plugin language packs', () => {
     await expect(stat(join(lang, 'de.json'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(pluginDisplayText(await store.read(manifest.id), 'en')).toBe('New English')
     expect(pluginDisplayText(await store.read(manifest.id), 'zh-CN')).toBe('新版记事本')
-    expect(await readdir(join(root, 'data/db/plugins/test-plugin'))).toEqual(['anas-installation.json'])
+    await expect(stat(join(root, 'data/db/plugins/test-plugin'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('reports oversized language files without disabling the plugin or preventing uninstall', async () => {
@@ -836,7 +830,7 @@ describe('confirmed plugin replacement', () => {
   it('installs the approved snapshot and preserves enabled state and all data by default', async () => {
     await store.install(join(source, 'PLUGIN.json'))
     for (const [index, value] of [false, 0, '', [], null].entries()) await store.data(manifest.id, 'key' + index, true, value)
-    const data = join(root, 'data/db/plugins/test-plugin')
+    const data = await store.directory('db/plugins', manifest.id, true)
     await writeFile(join(data, 'profiles.json'), '{unreadable but retained')
     const preview = await replacement()
     await store.setEnabled(manifest.id, false)
@@ -862,10 +856,11 @@ describe('confirmed plugin replacement', () => {
     await writeFile(join(other, 'keep'), 'untouched')
     const preview = await replacement()
     await store.finishInstall(preview.token, { replace: true, deleteData: true }, async () => {
+      await mkdir(join(root, 'data/db/plugins/test-plugin'), { recursive: true })
       await writeFile(join(root, 'data/db/plugins/test-plugin/state.json'), '{"version":0,"values":{"draft":"last write"}}')
       await writeFile(join(root, 'data/db/plugins/test-plugin/profiles.json'), 'private data')
     })
-    expect(await readdir(join(root, 'data/db/plugins/test-plugin'))).toEqual(['anas-installation.json'])
+    await expect(stat(join(root, 'data/db/plugins/test-plugin'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await store.read(manifest.id)).toMatchObject({ enabled: false, showInTitlebar: true, error: undefined })
     expect(await readFile(join(other, 'keep'), 'utf8')).toBe('untouched')
     expect(await installedHtml()).toBe('<p>New</p>')
@@ -951,7 +946,7 @@ describe('confirmed plugin replacement', () => {
     })
     await expect(store.finishInstall(preview.token, { replace: true, deleteData: true })).rejects.toThrow('preserved files remain at')
     await rm(join(root, 'data/tmp'), { recursive: true, force: true })
-    const [stage] = (await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.replace-'))
+    const [stage] = (await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.transaction-replace-'))
     expect(await readFile(join(root, 'data/plugins', stage, 'previous/index.html'), 'utf8')).toBe('<p>Hello</p>')
     expect(JSON.parse(await readFile(join(root, 'data/plugins', stage, 'data/state.json'), 'utf8')).values.draft).toBe('keep')
     const restarted = new PluginStore(store.dataDirectory)
@@ -959,11 +954,12 @@ describe('confirmed plugin replacement', () => {
     await restarted.recoverTransactions()
     expect(await restarted.read(manifest.id)).toMatchObject({ enabled: true, manifest: { pluginVersion: '1.0.0' } })
     expect(await restarted.data(manifest.id, 'draft')).toBe('keep')
-    expect((await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.replace-'))).toEqual([])
+    expect((await readdir(join(root, 'data/plugins'))).filter(name => name.startsWith('.transaction-replace-'))).toEqual([])
   })
 
   it('rejects linked data before stopping the plugin when deletion was selected', async () => {
     await store.install(join(source, 'PLUGIN.json'))
+    await store.directory('db/plugins', manifest.id, true)
     await rm(join(root, 'data/db/plugins/test-plugin'), { recursive: true })
     const outside = join(root, 'outside-data')
     await mkdir(outside)
@@ -999,7 +995,7 @@ describe('plugin tool resolution', () => {
     await store.finishInstall(preview.token, { replace: true })
     await store.requireTool(tool)
     expect((await store.resolveTools([await toolRef('echo')]))[0]).toEqual(tool)
-    expect(JSON.parse(await readFile(join(root, 'data/db/plugins/test-plugin/anas-installation.json'), 'utf8'))).toMatchObject({ version: 0, enabled: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
+    expect(await savedPlugin()).toMatchObject({ enabled: true, key: expect.stringMatching(/^[a-f0-9]{12}$/) })
     expect(tool).not.toHaveProperty('binding')
     expect(tool).not.toHaveProperty('pluginVersion')
   })
@@ -1077,7 +1073,7 @@ it('persists host capability switches across toggles, restart and replacement wi
   await writeFile(join(source, 'backend.cjs'), 'module.exports = {}')
   await writeFile(join(source, 'PLUGIN.json'), JSON.stringify(definition))
   await store.install(join(source, 'PLUGIN.json'))
-  const path = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
+  const path = join(root, 'data/config/plugins.json')
   const before = await readFile(path, 'utf8')
   const pluginBefore = await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')
   expect((await store.read(manifest.id)).capabilityChoices).toEqual({ tool: {}, prompt: {} })
@@ -1090,7 +1086,7 @@ it('persists host capability switches across toggles, restart and replacement wi
   await store.setEnabled(manifest.id, true)
   expect((await new PluginStore(join(root, 'data')).read(manifest.id)).capabilityChoices).toEqual(choices)
   const registered = await store.read(manifest.id)
-  expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({ version: 0, enabled: true, show_in_titlebar: true, key: registered.key,
+  expect(await savedPlugin()).toMatchObject({ enabled: true, show_in_titlebar: true, key: registered.key,
     capability_choices: { tool: { [registered.resourceKeys!.tool.echo]: false, [registered.resourceKeys!.tool.second]: false }, prompt: { [registered.resourceKeys!.prompt.tone]: false } } })
   expect(await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')).toBe(pluginBefore)
   await expect(store.resolveTools([await toolRef('echo')])).rejects.toThrow('unavailable')
@@ -1102,4 +1098,48 @@ it('persists host capability switches across toggles, restart and replacement wi
   await store.setCapabilityEnabled(manifest.id, 'tool', ['echo'], true)
   expect((await store.resolveTools([await toolRef('echo')]))[0].name).toBe('plugin__test-plugin__echo')
   expect((await store.read(manifest.id)).capabilityChoices).toEqual({ ...choices, tool: { echo: true, second: false } })
+})
+
+
+describe('host plugin ordering', () => {
+  it('persists moves, includes built-ins, appends new installs and preserves replacement order', async () => {
+    const builtin = join(root, 'builtin')
+    await cp(source, builtin, { recursive: true })
+    await writeFile(join(builtin, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'builtin' }))
+    store = new PluginStore(join(root, 'data'), { builtin })
+    await store.list()
+    const first = await store.install(source)
+    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, id: 'another' }))
+    await store.install(source)
+    const ids = async () => (await store.list()).map(item => item.id)
+    expect(await ids()).toEqual(['builtin', 'test-plugin', 'another'])
+    await store.move('another', -1)
+    await store.move('builtin', 1)
+    expect(await ids()).toEqual(['another', 'builtin', 'test-plugin'])
+    await store.setEnabled('builtin', false)
+    const replacement = await store.prepareInstall(source)
+    await store.finishInstall(replacement.token, { replace: true })
+    store = new PluginStore(join(root, 'data'), { builtin })
+    expect(await ids()).toEqual(['another', 'builtin', 'test-plugin'])
+    expect((await store.read('test-plugin')).key).toBe(first.key)
+    await store.move('another', -1)
+    await store.move('test-plugin', 1)
+    expect(await ids()).toEqual(['another', 'builtin', 'test-plugin'])
+    await store.uninstall('another')
+    await store.install(source)
+    expect(await ids()).toEqual(['builtin', 'test-plugin', 'another'])
+    await expect(store.move('another', 0 as 1)).rejects.toThrow('direction')
+  })
+
+  it('registers existing packages in ID order without reading old preferences', async () => {
+    for (const id of ['zeta', 'alpha']) {
+      const target = join(root, 'data/plugins', id)
+      await cp(source, target, { recursive: true })
+      await writeFile(join(target, 'PLUGIN.json'), JSON.stringify({ ...manifest, id }))
+    }
+    expect((await store.list()).map(item => item.id)).toEqual(['alpha', 'zeta'])
+    const before = await readFile(join(root, 'data/config/plugins.json'), 'utf8')
+    await store.list()
+    expect(await readFile(join(root, 'data/config/plugins.json'), 'utf8')).toBe(before)
+  })
 })

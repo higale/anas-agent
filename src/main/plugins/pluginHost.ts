@@ -236,6 +236,11 @@ export function registerPluginIpc(): void {
     const { store } = runtime()
     await store.exclusive(() => store.cancelInstall(token))
   })
+  handleMainIpc('plugins:move', async (_event, id: string, direction: -1 | 1) => {
+    const { store } = runtime()
+    await store.exclusive(() => store.move(id, direction))
+    changed()
+  })
   handleMainIpc('plugins:setEnabled', async (_event, id: string, enabled: boolean) => {
     const { store, backends } = runtime()
     await store.exclusive(async () => {

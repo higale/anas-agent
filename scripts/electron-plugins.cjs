@@ -254,7 +254,7 @@ async function openPluginHome(page, name) {
 async function checkWorkspaceMenu(application, page, settings) {
   const toggle = page.getByRole('checkbox', { name: 'Title bar icon', exact: true })
   await expect(toggle).not.toBeChecked()
-  const heading = page.locator('.settings-detail-heading [data-selection="multiple"]')
+  const heading = page.locator('.plugin-settings .settings-detail-heading [data-selection="multiple"]')
   const verifyToggle = await observeStableControls(page, heading)
   await toggle.click()
   await expect(toggle).toBeChecked()
@@ -409,6 +409,19 @@ async function checkForms(application, page, directory, settings) {
 async function checkBackup(application, page, directory) {
   const backups = await mkdtemp(join(tmpdir(), 'anas-plugin-backups-'))
   const previousDocuments = await application.evaluate(({ app }) => app.getPath('documents'))
+  // Plugin/settings notifications may still be refreshing data. Retry only an
+  // operation refused by the idle check; failures after admission must surface.
+  async function whenDataIdle(operation) {
+    let result
+    await expect.poll(async () => {
+      try { result = await operation(); return true }
+      catch (error) {
+        if (String(error).includes('Application data is busy.')) return false
+        throw error
+      }
+    }, { timeout: 10000 }).toBe(true)
+    return result
+  }
   try {
     await application.evaluate(({ app }, directory) => app.setPath('documents', directory), backups)
     await application.evaluate(({ dialog }, filePath) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath }) }, join(backups, 'plugins.zip'))
@@ -416,7 +429,7 @@ async function checkBackup(application, page, directory) {
     await mkdir(join(directory, 'examples/plugins'), { recursive: true })
     await writeFile(join(directory, 'examples/plugins/README.md'), 'Stale example documentation')
     await writeFile(join(directory, 'examples/obsolete.txt'), 'Preserve the old example tree')
-    const backup = await page.evaluate(() => globalThis.gale.app.backupData())
+    const backup = await whenDataIdle(() => page.evaluate(() => globalThis.gale.app.backupData()))
     assert.ok(backup?.path)
     assert.equal(await page.evaluate(async () => (await globalThis.gale.plugins.list()).find(item => item.id === 'example-backend').backendStatus), 'running', 'Backup must resume the previously running backend after taking its snapshot.')
     await page.evaluate(() => globalThis.gale.plugins.invoke('example-notepad', 'data.set', { key: 'draft', value: 'Changed after backup' }))
@@ -426,7 +439,7 @@ async function checkBackup(application, page, directory) {
     await page.evaluate(() => globalThis.gale.plugins.openWindow('example-notepad'))
     await expect.poll(() => windowCount(application)).toBe(2)
     await page.evaluate(() => globalThis.gale.plugins.startBackend('example-backend'))
-    await page.evaluate(path => globalThis.gale.app.restoreData(path), backup.path)
+    await whenDataIdle(() => page.evaluate(path => globalThis.gale.app.restoreData(path), backup.path))
     assert.equal(await readFile(join(directory, 'examples/plugins/README.md'), 'utf8'), 'Stale example documentation')
     assert.equal(await readFile(join(directory, 'examples/obsolete.txt'), 'utf8'), 'Preserve the old example tree')
     await expect.poll(() => windowCount(application)).toBe(1)
@@ -501,7 +514,7 @@ async function checkReplacement(application, page, directory, repository, settin
     await expect(reinstall).toBeVisible()
     await expect(reinstall.getByRole('checkbox', { name: 'Delete plugin data', exact: true })).not.toBeChecked()
     await reinstall.getByRole('button', { name: 'Replace plugin', exact: true }).click()
-    await expect(page.locator('.settings-detail-heading')).toContainText('1.0.0')
+    await expect(page.locator('.plugin-settings .settings-detail-heading')).toContainText('1.0.0')
     await expect(page.getByRole('alertdialog')).toHaveCount(0)
     assert.equal(await page.evaluate(() => globalThis.gale.plugins.invoke('replacement-test', 'data.get', { key: 'draft' })), 'retained old draft')
     await assert.rejects(readFile(join(obsolete, 'package/PLUGIN.json')), { code: 'ENOENT' })
@@ -673,9 +686,9 @@ async function main() {
     }
     await settings()
     await page.getByRole('button', { name: 'Install plugin', exact: true }).click()
-    await expect(page.locator('.settings-detail-heading')).toContainText('Notepad')
+    await expect(page.locator('.plugin-settings .settings-detail-heading')).toContainText('Notepad')
     await expect(page.getByRole('button', { name: /^(Open in side panel|Open window)$/ })).toHaveCount(0)
-    const settingsIcon = page.locator('.settings-detail-heading .plugin-icon img:visible')
+    const settingsIcon = page.locator('.plugin-settings .settings-detail-heading .plugin-icon img:visible')
     await expect(settingsIcon).toHaveAttribute('src', /assets\/dark.svg$/)
     await expect.poll(() => settingsIcon.evaluate(image => image.naturalWidth)).toBeGreaterThan(0)
     await page.evaluate(() => globalThis.gale.config.updateSettings({ theme: 'light' }))

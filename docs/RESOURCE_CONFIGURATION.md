@@ -11,7 +11,7 @@ Anas 的配置引用使用宿主管理的 `key`。key 是 12 位随机十六进�
 - `config/experts.json` v0、`config/subagents.json` v1 的 `packages` 保存包 key、来源与相对位置，以及包内／外部 `skill_sources`、`tool_sources` 和宿主设置。模型选择、专家选择及具体能力引用属于宿主设置；包清单只保留可分发定义。包内资源独立展示，默认“全部”，切到“定制”后可逐项选择，不受外部分组关闭影响。
 - 项目 `project.json` v0 的 `skill_sources`、`tool_sources` 保存该项目独立的来源树。
 - MCP key 保存在 `config/mcp_servers.json` 的服务对象。公开服务 ID 继续参与实际工具调用名；`disabled_tools` 保存服务内工具名称，修改服务 ID 不丢失停用选择。
-- 插件 key 和贡献登记保存在宿主安装状态 `db/plugins/<公开ID>/anas-installation.json`，不进入 `PLUGIN.json`。声明方的 ID 用于解析贡献和生成调用名称，配置选择使用登记 key。
+- 插件 key 和贡献登记保存在宿主配置 `config/plugins.json` 的 `plugins` 条目，不进入 `PLUGIN.json`。声明方的 ID 用于解析贡献和生成调用名称，配置选择使用登记 key；`order` 保存包 key 顺序。启停、标题栏图标、首页位置及工具／提示词选择归该文件，技能用途仍归 `config/skills.json`。旧插件宿主数据忽略，不迁移、不回退、不因旧文件损坏报错。
 
 组合引用保留归属，子 key 不要求跨区域唯一：
 

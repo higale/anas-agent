@@ -149,6 +149,23 @@ describe('restored native data validation', () => {
     await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Restored tools must be a directory')
   })
 
+  it('accepts missing plugin configuration and ignores damaged old host files while validating the new file', async () => {
+    const root = await fixture(), path = join(root, 'config/plugins.json')
+    await rm(path)
+    const old = join(root, 'db/plugins/example/anas-installation.json')
+    await writeText(old, '{damaged old installation')
+    await writeText(join(root, 'db/plugins/example/state.json'), '{damaged old preference')
+    await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
+    await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(old, 'utf8')).toBe('{damaged old installation')
+    const invalid = JSON.stringify({ version: 0, plugins: [{ id: 'example', enabled: 'bad' }] })
+    await writeText(path, invalid)
+    await expect(validateRestoredDataDirectory(root)).rejects.toThrow('plugin host settings')
+    expect(await readFile(path, 'utf8')).toBe(invalid)
+    await writeText(path, JSON.stringify({ version: 0 }))
+    await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
+  })
+
   it('rejects malformed and semantically invalid configuration', async () => {
     const root = await fixture()
     await writeText(join(root, 'config', 'settings.json'), '{not json')

@@ -1,5 +1,5 @@
 import { writeProjectFixture, readProjectFixture } from '../test/projectDirectories'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -19,12 +19,12 @@ import { parseProjectStore } from './projectStore'
 const roots: string[] = []
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'anas-field-repair-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'anas-field-repair-')))
   roots.push(root)
   const data = join(root, 'data')
   await mkdir(join(data, 'config'), { recursive: true })
   await mkdir(join(data, 'db'))
-  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'experts.json', 'models.json', 'mcp_servers.json', 'tools.json', 'skills.json']) {
+  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'experts.json', 'models.json', 'mcp_servers.json', 'tools.json', 'skills.json', 'plugins.json']) {
     await writeFile(join(data, 'config', file), await readFile(join(process.cwd(), 'data/config', file)))
   }
   return { root, data }
@@ -759,4 +759,23 @@ describe('field-level recovery', () => {
     expect(await readFile(join(data, 'config/models.json'), 'utf8')).toBe('{broken')
     expect(JSON.parse(await readFile(join(data, 'config/settings.json'), 'utf8'))).toEqual(settings)
   })
+})
+
+
+it('accepts missing optional plugin groups and salvages independent host settings', () => {
+  expect(repairDocument('plugins.json', { version: 0 })).toEqual({ value: { version: 0 }, fields: [] })
+  const value = { version: 0, order: ['123456789abc', 'invalid'], plugins: [
+    { id: 'valid', key: '123456789abc', enabled: false, home_open_location: 'window' },
+    { id: 'repairable', enabled: 'bad', show_in_titlebar: true, home_open_location: 'invalid' },
+    { id: '../invalid', enabled: true }
+  ] }
+  const repaired = repairDocument('plugins.json', value)
+  expect(repaired.value).toMatchObject({ order: ['123456789abc'], plugins: [
+    { id: 'valid', key: '123456789abc', enabled: false, home_open_location: 'window' },
+    { id: 'repairable', enabled: true, show_in_titlebar: true }
+  ] })
+  expect((repaired.value.plugins as any[])[1].home_open_location).toBeUndefined()
+  expect(repaired.fields.length).toBeGreaterThan(0)
+  expect(repairDocument('plugins.json', repaired.value).fields).toEqual([])
+  expect(value.plugins).toHaveLength(3)
 })

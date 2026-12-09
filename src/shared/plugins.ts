@@ -184,6 +184,7 @@ export interface PluginsApi {
   install(file?: File): Promise<PluginInstallResult | null>
   confirmInstall(token: string, deleteData?: boolean): Promise<PluginSummary>
   cancelInstall(token: string): Promise<void>
+  move(id: string, direction: -1 | 1): Promise<void>
   setEnabled(id: string, enabled: boolean): Promise<void>
   setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices>
   setShowInTitlebar(id: string, show: boolean): Promise<void>

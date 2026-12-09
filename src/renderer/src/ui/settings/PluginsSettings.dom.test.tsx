@@ -10,7 +10,7 @@ import { notice } from '../notice'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 vi.mock('../notice', () => ({ notice: { error: vi.fn(), success: vi.fn() } }))
-const invoke = vi.fn(), uninstall = vi.fn(), install = vi.fn(), confirmInstall = vi.fn(), cancelInstall = vi.fn(), readPrompt = vi.fn(), setEnabled = vi.fn()
+const move = vi.fn(), invoke = vi.fn(), uninstall = vi.fn(), install = vi.fn(), confirmInstall = vi.fn(), cancelInstall = vi.fn(), readPrompt = vi.fn(), setEnabled = vi.fn()
 const startBackend = vi.fn(), stopBackend = vi.fn(), setShowInTitlebar = vi.fn(), setCapabilityEnabled = vi.fn()
 const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'stopped', manifest: { tools: [],
   id: 'example', name: 'Example', pluginVersion: '1.0.0', apiVersion: 2, description: '', ui: 'index.html',
@@ -25,6 +25,7 @@ const renderSettings = (plugins = [plugin]) => render(<PluginsSettings skills={s
 beforeEach(() => {
   vi.clearAllMocks()
   invoke.mockReset().mockImplementation(async (_id, method) => method === 'host.home' ? { location: 'window', locations: ['window', 'sidebar'] } : null)
+  move.mockReset().mockResolvedValue(undefined)
   uninstall.mockResolvedValue(undefined)
   install.mockReset()
   confirmInstall.mockReset().mockResolvedValue(plugin)
@@ -35,10 +36,27 @@ beforeEach(() => {
   startBackend.mockReset().mockResolvedValue(undefined)
   stopBackend.mockReset().mockResolvedValue(undefined)
   readPrompt.mockReset().mockResolvedValue({ content: '# Guide body', resolvedPath: 'C:/plugins/guide/SKILL.md' })
-  Object.defineProperty(window, 'gale', { configurable: true, value: { plugins: { invoke, uninstall, install, confirmInstall, cancelInstall, readPrompt, setEnabled, setShowInTitlebar, setCapabilityEnabled, startBackend, stopBackend } } })
+  Object.defineProperty(window, 'gale', { configurable: true, value: { plugins: { move, invoke, uninstall, install, confirmInstall, cancelInstall, readPrompt, setEnabled, setShowInTitlebar, setCapabilityEnabled, startBackend, stopBackend } } })
 })
 
 describe('plugin settings', () => {
+  it('uses shared add/move/delete actions, preserves selection and locks move boundaries', async () => {
+    const builtin = { ...plugin, id: 'builtin', key: fixtureKey('builtin'), builtin: true, manifest: { ...plugin.manifest!, id: 'builtin', name: 'Builtin' } }
+    const refresh = vi.fn(async () => {})
+    const view = render(<PluginsSettings plugins={[plugin, builtin]} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={refresh} />)
+    expect(screen.getByRole('button', { name: 'common.move_up' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'common.move_down' }))
+    expect(move).toHaveBeenCalledExactlyOnceWith('example', 1)
+    expect(refresh).toHaveBeenCalledOnce()
+    view.rerender(<PluginsSettings plugins={[builtin, plugin]} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={refresh} />)
+    expect(screen.getByRole('button', { name: 'Example' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'common.move_down' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Builtin' }))
+    expect(screen.getByRole('button', { name: 'plugins.uninstall' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'common.move_down' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'plugins.install' })).toBeEnabled()
+  })
+
   it('resets detail scrolling between plugins but preserves it after status updates', async () => {
     const second = { ...plugin, id: 'second', key: fixtureKey('second'), manifest: { ...plugin.manifest!, id: 'second', name: 'Second' } }
     const view = renderSettings([plugin, second])
@@ -247,18 +265,20 @@ describe('plugin settings', () => {
     renderSettings([previewPlugin])
     expect(screen.queryByRole('button', { name: 'actual-skill-name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'echo' })).not.toBeInTheDocument()
-    expect(screen.getByText('actual-skill-name', { selector: 'code' })).toHaveAttribute('data-tooltip', 'plugins.disabled\nSkill summary')
+    expect(screen.getByText('actual-skill-name', { selector: 'code' })).toHaveAttribute('data-tooltip', 'plugins.disabled')
+    expect(screen.getByRole('checkbox', { name: 'echo' }).closest('label')).not.toHaveAttribute('data-tooltip')
     await user.click(screen.getByText('actual-skill-name', { selector: 'code' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await user.click(screen.getByText('echo', { selector: 'code' }))
     expect(setCapabilityEnabled).toHaveBeenCalledExactlyOnceWith('example', 'tool', ['echo'], false)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(readPrompt).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'tone' })).toHaveAttribute('data-tooltip', 'Prompt summary')
+    expect(screen.getByRole('button', { name: 'tone' })).not.toHaveAttribute('data-tooltip')
     await user.click(screen.getByRole('button', { name: 'tone' }))
     expect(await screen.findByRole('heading', { name: 'Guide body' })).toBeVisible()
     expect(readPrompt).toHaveBeenCalledExactlyOnceWith('example', 'tone')
     const dialog = within(screen.getByRole('dialog'))
+    expect(dialog.getByText('Prompt summary')).toBeVisible()
     expect(dialog.getByText('plugins.scope_all')).toBeVisible()
     await user.click(dialog.getByRole('button', { name: 'common.copy' }))
     expect(await navigator.clipboard.readText()).toBe('# Guide body')

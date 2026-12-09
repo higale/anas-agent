@@ -106,7 +106,7 @@ it('toggles a tool by name without opening details or starting a disabled, stopp
   const choice = screen.getByRole('checkbox', { name: 'lookup' })
   expect(choice).toBeChecked()
   expect(choice).toHaveAccessibleDescription('capabilities.globally_disabled')
-  expect(choice.closest('label')).toHaveAttribute('data-tooltip', 'capabilities.globally_disabled\nLook up an item')
+  expect(choice.closest('label')).toHaveAttribute('data-tooltip', 'capabilities.globally_disabled')
   expect(screen.queryByRole('button', { name: 'lookup' })).not.toBeInTheDocument()
   await userEvent.click(screen.getByText('lookup', { selector: 'code' }))
   expect(setToolsEnabled).toHaveBeenCalledExactlyOnceWith('alpha', [names[0]], false)
@@ -114,6 +114,8 @@ it('toggles a tool by name without opening details or starting a disabled, stopp
   expect(flush).not.toHaveBeenCalled()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(screen.getByRole('checkbox', { name: 'lookup' })).toBe(choice)
+  rerender(<McpRuntimeControls id="alpha" enabled status={{ ...status, tools: [tool] }} onFlushDraft={flush} />)
+  expect(choice.closest('label')).not.toHaveAttribute('data-tooltip')
   rerender(<McpRuntimeControls id="alpha" enabled={false}
     status={{ ...status, loaded: [], tools: [] }} onFlushDraft={flush} />)
   expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()

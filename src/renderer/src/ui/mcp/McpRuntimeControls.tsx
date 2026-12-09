@@ -67,7 +67,6 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
           label={<code className="ui-tool-name">{name.replace(`mcp__${id}__`, '')}</code>}
           checked={!disabledTools.includes(name)} aria-disabled={Boolean(pendingDisabledTools) || undefined} aria-busy={Boolean(pendingDisabledTools) || undefined}
           inactiveReason={!enabled ? t('capabilities.globally_disabled') : undefined}
-          tooltip={status?.tools.find(tool => tool.name === name)?.description}
           onChange={value => void setTools([name], value)} />)}
       </div> : <div className="ui-muted">{t(catalog ? 'settings.mcp_empty_catalog' : 'settings.mcp_no_catalog')}</div>}
     </div>

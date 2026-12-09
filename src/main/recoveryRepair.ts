@@ -1,3 +1,5 @@
+import { parsePluginConfiguration, parsePluginHostSettings, serializePluginHostSettings } from './plugins/pluginRegistration'
+import pluginDefaults from '../../data/config/plugins.json'
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
@@ -50,6 +52,7 @@ const projectCapabilityDefaults = serializeCapabilities(defaultCapabilities)
 const templates: Record<string, unknown> = {
   'settings.json': settingsDefaults,
   'experts.json': expertDefaults,
+  'plugins.json': pluginDefaults,
   // Provider/model defaults belong to the bundled creation template, not the
   // user document written by writeRawModelsConfig.
   'models.json': { version: modelDefaults.version, providers: modelDefaults.providers },
@@ -169,6 +172,7 @@ class Repair {
 function validateConfig(file: string, value: RecordValue): void {
   requireDataVersion(value, ['subagents.json', 'skills.json', 'tools.json'].includes(file) ? 1 : 0, file)
   if (file === 'subagents.json') { normalizeSubagentPackageSettings(value, true); return }
+  if (file === 'plugins.json') { parsePluginConfiguration(value); return }
   if (file === 'experts.json') { normalizeExpertPackageSettings(value, true); return }
   if (file === 'skills.json') { normalizeSkillsConfig(value, true); return }
   if (file === 'tools.json') { normalizeToolSettings(value, true); return }
@@ -228,7 +232,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     parseProjectStore(value)
   } else {
     if (!templates[file]) throw new Error('Unsupported repair file.')
-    if (file !== 'subagents.json') repair.fill(value, templates[file] as RecordValue, '',
+    if (file !== 'subagents.json' && file !== 'plugins.json') repair.fill(value, templates[file] as RecordValue, '',
       file === 'settings.json' ? { 'profile.assistant.new_avatar': normalizeAvatarRequest } : {})
     if (file === 'settings.json') {
       const assistant = (value.profile as RecordValue).assistant as RecordValue
@@ -256,6 +260,29 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     } else if (file === 'experts.json') {
       repair.resourceTree(value, 'packages')
       repair.validated(value, expertDefaults, value => normalizeExpertPackageSettings(value, true))
+    } else if (file === 'plugins.json') {
+      for (const field of ['plugins', 'order']) if (value[field] !== undefined && !Array.isArray(value[field])) repair.replace(value, field, [], field)
+      const kept: RecordValue[] = []
+      for (const [index, entry] of ((value.plugins ?? []) as unknown[]).entries()) {
+        try {
+          if (!isObject(entry)) throw new Error('Invalid entry')
+          const defaults = serializePluginHostSettings(parsePluginHostSettings({ id: entry.id }))
+          if (isObject(entry.resources)) for (const kind of ['skill', 'tool', 'prompt']) {
+            if (entry.resources[kind] === undefined) continue
+            const tree = { entries: entry.resources[kind] }
+            repair.resourceTree(tree, 'entries', `plugins[${index}].resources.${kind}`)
+            entry.resources[kind] = tree.entries
+          }
+          repair.validated(entry, { ...defaults }, parsePluginHostSettings, `plugins[${index}]`)
+          parsePluginConfiguration({ version: 0, plugins: [...kept, entry] })
+          kept.push(entry)
+        } catch { repair.record(`plugins[${index}] (isolated unreadable registration)`) }
+      }
+      if (kept.length !== ((value.plugins ?? []) as unknown[]).length) value.plugins = kept
+      const order = ((value.order ?? []) as unknown[]).filter((key, index, list) => {
+        try { requireResourceKey(key); return list.indexOf(key) === index } catch { return false }
+      })
+      if (order.length !== ((value.order ?? []) as unknown[]).length) repair.replace(value, 'order', order, 'order')
     } else if (file === 'models.json') {
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
         const path = `providers[${index}]`
@@ -421,7 +448,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
       if (!samePath(parent, dirname(path))) throw new Error('Linked configuration directories must be handled manually.')
       const before = file === 'projects.json' ? await readRepairProjectDocument(root) : await readRepairFile(path)
       // These optional stores are created by their owners when first needed.
-      if (before === undefined && (auxiliary || file === 'experts.json')) continue
+      if (before === undefined && (auxiliary || file === 'experts.json' || file === 'plugins.json')) continue
       if (before === undefined && file === 'projects.json') {
         await validateExecutionStorageDirectory(root, { requireEmptyConversations: true })
         await inspectMemoryWithoutProjects(root)

@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type DragEvent } from 'react'
-import { Download, Play, RefreshCw, Square } from 'lucide-react'
+import { Download, Play, Square } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { pluginDisplayText, pluginHomePolicy, pluginIconSources, type PluginSummary, type PluginViewOptions, type PluginInstallPreview } from '@shared/plugins'
 import { errorDetail } from '@shared/recovery'
@@ -9,7 +9,7 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 import { notice } from '../notice'
 import { SegmentedControl } from '../SegmentedControl'
 import { UI_ICON_SIZE_LARGE, UI_ICON_SIZE_SMALL } from '../uiConstants'
-import { SettingsListActions } from './SettingsListActions'
+import { SettingsSelectionActions } from './SettingsListActions'
 import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
 import { PluginIcon } from '../plugins/PluginIcon'
 import { PluginPreferences } from './PluginPreferences'
@@ -182,6 +182,7 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
     if (!replacing) cancelPendingInstall()
   }, [replacing])
   const selected = plugins.find(item => item.id === selectedId) ?? plugins[0]
+  const selectedIndex = plugins.findIndex(item => item.id === selected?.id)
   const hasCapabilities = Boolean(selected?.manifest && (selected.manifest.tools.length || selected.manifest.skills?.length || selected.manifest.prompts?.length))
   const tabs = ['overview', ...(selected?.manifest?.settings?.length ? ['settings'] : [])]
   const tab = selected?.id === section.id && tabs.includes(section.tab) ? section.tab : 'overview'
@@ -190,6 +191,11 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
     setBusy(true)
     try { await operation(); await onRefresh() } catch (reason) { notice.error(t('plugins.operation_failed'), { description: errorDetail(reason) }) }
     finally { setBusy(false) }
+  }
+  function moveSelected(direction: -1 | 1) {
+    if (!selected) return
+    setSelectedId(selected.id)
+    void act(() => window.gale.plugins.move(selected.id, direction))
   }
   function canInstall() { return !busy && !removing && !replacing && !installing.current && !pendingInstall.current }
   async function installPlugin(file?: File) {
@@ -246,14 +252,13 @@ export function PluginsSettings({ plugins, error, skills, onUpdateSkillAvailabil
     onDrop={drop}>
     {dragActive && <div className="plugin-install-drop-hint" role="status"><span><Download size={UI_ICON_SIZE_LARGE} />{t('plugins.drop_hint')}</span></div>}
     <aside className="ui-list-pane">
-      <div className="ui-list-pane-header">
-        <SettingsListActions addLabel={t('plugins.install')} deleteLabel={t('plugins.uninstall')}
-          canDelete={Boolean(selected && !selected.builtin)} canMoveDown={false} canMoveUp={false} disabled={busy}
-          leading={<button type="button" className="ui-icon-button" aria-label={t('common.refresh')} data-tooltip={t('common.refresh')} disabled={busy}
-            onClick={() => void onRefresh()}><RefreshCw size={UI_ICON_SIZE_LARGE} /></button>}
-          onAdd={() => installPlugin()}
-          onDelete={() => { if (selected) { setDeleteData(false); setRemoving(selected) } }} />
-      </div>
+      <SettingsSelectionActions create={{ label: t('plugins.install'), onClick: () => void installPlugin() }}
+        moveUpLabel={t('common.move_up')} moveDownLabel={t('common.move_down')} deleteLabel={t('plugins.uninstall')}
+        targetName={selected && pluginDisplayText(selected, i18n.language)} disabled={busy}
+        refreshLabel={t('common.refresh')} onRefresh={() => void act(async () => {})}
+        onMoveUp={selected?.key && selectedIndex > 0 && plugins[selectedIndex - 1]?.key ? () => moveSelected(-1) : undefined}
+        onMoveDown={selected?.key && plugins[selectedIndex + 1]?.key ? () => moveSelected(1) : undefined}
+        onDelete={selected && !selected.builtin ? () => { setDeleteData(false); setRemoving(selected) } : undefined} />
       <div className="ui-scroll-list ui-list" aria-label={t('plugins.title')}>
         {plugins.map(item => {
           const name = pluginDisplayText(item, i18n.language)
