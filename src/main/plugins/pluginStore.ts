@@ -20,6 +20,7 @@ import { newResourceKey } from '../resourceRegistration'
 import { parsePluginHostSettings, parsePluginConfiguration, serializePluginConfiguration, applyPluginConfigChange, registerPluginContributions, pluginChoicesForDeclarations, type PluginConfiguration, type PluginHostSettings } from './pluginRegistration'
 
 const MAX_FILE_BYTES = 128 * 1024 * 1024
+const MAX_PLUGIN_MANIFEST_BYTES = 512 * 1024
 const MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 const MAX_PACKAGE_ENTRIES = 10_000
 const MAX_PLUGIN_PROMPT_BYTES = 16 * 1024
@@ -48,7 +49,7 @@ async function optionalJson(path: string, maxBytes = 1024 * 1024): Promise<unkno
 async function validateBundledPlugin(directory: string): Promise<void> {
   const info = await lstat(directory)
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Bundled plugin must be a regular directory.')
-  parsePluginManifest(await optionalJson(join(directory, 'PLUGIN.json'), 64 * 1024))
+  parsePluginManifest(await optionalJson(join(directory, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
 }
 
 export async function validateBundledPluginZip(path: string, temporaryRoot: string): Promise<void> {
@@ -189,7 +190,7 @@ export class PluginStore {
   }
 
   private async readManifest(id: string): Promise<PluginManifest> {
-    const manifest = parsePluginManifest(await optionalJson(await this.packageFile(id, 'PLUGIN.json'), 64 * 1024))
+    const manifest = parsePluginManifest(await optionalJson(await this.packageFile(id, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
     if (manifest.id !== id) throw new Error('Plugin ID does not match its installation directory.')
     return manifest
   }
@@ -371,7 +372,7 @@ export class PluginStore {
       throw new Error('Plugin directory must contain PLUGIN.json at its root.')
     })
     if (!isSameOrInsideDirectory(source, actualManifest)) throw new Error('Plugin package link leaves its directory.')
-    const definition = await optionalJson(actualManifest, 64 * 1024)
+    const definition = await optionalJson(actualManifest, MAX_PLUGIN_MANIFEST_BYTES)
     const manifest = parsePluginManifest(definition)
     if (this.isBuiltin(manifest.id)) throw new Error('Built-in plugins are updated with the application and cannot be replaced.')
     const root = await this.directory('plugins', undefined, true)
@@ -394,7 +395,7 @@ export class PluginStore {
           throw new Error('Plugin package exceeds its file size limit.')
         }
       })
-      const staged = parsePluginManifest(await optionalJson(join(incoming, 'PLUGIN.json'), 64 * 1024))
+      const staged = parsePluginManifest(await optionalJson(join(incoming, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
       if (JSON.stringify(staged) !== JSON.stringify(manifest)) throw new Error('Plugin manifest changed while installing.')
       for (const entry of [manifest.ui, manifest.backend]) {
         if (entry && !(await stat(join(incoming, entry))).isFile()) throw new Error('Missing plugin entry.')

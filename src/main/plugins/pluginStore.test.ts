@@ -5,7 +5,7 @@ import { chmod, cp, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rename, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ZipFile } from 'yazl'
-import { PluginStore } from './pluginStore'
+import { PluginStore, validateBundledPluginZip } from './pluginStore'
 import { pluginDisplayText } from '@shared/plugins'
 import { pluginResourceRef } from '@shared/pluginTools'
 
@@ -647,6 +647,46 @@ async function expectNoStagedInstallation(): Promise<void> {
 }
 
 describe('plugin package selection', () => {
+  it.each(['directory', 'manifest', 'zip'])('accepts a 512 KiB UTF-8 manifest from %s and reads it after restart', async kind => {
+    const large = { ...manifest, name: '大工具目录', backend: 'backend.cjs', tools: Array.from({ length: 24 }, (_, index) => ({
+      id: `tool_${index}`, handler: `tool_${index}`, description: '完整工具说明。'.repeat(500),
+      input_schema: { type: 'object' }, effect: 'read'
+    })) }
+    const text = JSON.stringify(large)
+    expect(Buffer.byteLength(text)).toBeGreaterThan(64 * 1024)
+    const padded = text + ' '.repeat(512 * 1024 - Buffer.byteLength(text))
+    await writeFile(join(source, 'PLUGIN.json'), padded)
+    await writeFile(join(source, 'backend.cjs'), 'module.exports = {}')
+    const archive = await pluginZip([
+      { name: 'PLUGIN.json', text: padded }, { name: 'index.html', text: '<p>Large manifest</p>' },
+      { name: 'backend.cjs', text: 'module.exports = {}' }
+    ])
+    await expect(validateBundledPluginZip(archive, join(root, 'bundled-check'))).resolves.toBeUndefined()
+    const selected = kind === 'directory' ? source : kind === 'manifest' ? join(source, 'PLUGIN.json') : archive
+    expect(await store.install(selected)).toMatchObject({ error: undefined, manifest: { name: large.name, apiVersion: 2 } })
+    const restarted = new PluginStore(join(root, 'data'))
+    const loaded = await restarted.read(manifest.id)
+    expect(loaded.error).toBeUndefined()
+    expect(loaded.manifest?.tools).toHaveLength(24)
+    expect(loaded.manifest?.tools[0].description).toBe(large.tools[0].description)
+    expect((await stat(await store.packageFile(manifest.id, 'PLUGIN.json'))).size).toBe(512 * 1024)
+  })
+
+  it('rejects manifests one byte over 512 KiB during installation, bundled validation and installed reads', async () => {
+    await store.install(source)
+    const text = JSON.stringify(manifest)
+    const oversized = text + ' '.repeat(512 * 1024 + 1 - Buffer.byteLength(text))
+    await writeFile(join(source, 'PLUGIN.json'), oversized)
+    const archive = await pluginZip([{ name: 'PLUGIN.json', text: oversized }, { name: 'index.html', text: '<p>Oversized manifest</p>' }])
+    for (const selected of [source, join(source, 'PLUGIN.json'), archive]) {
+      await expect(store.prepareInstall(selected)).rejects.toThrow('oversized plugin JSON')
+      expect((await store.read(manifest.id)).error).toBeUndefined()
+    }
+    await expect(validateBundledPluginZip(archive, join(root, 'bundled-check'))).rejects.toThrow('oversized plugin JSON')
+    await writeFile(await store.packageFile(manifest.id, 'PLUGIN.json'), oversized)
+    expect((await new PluginStore(join(root, 'data')).read(manifest.id)).error).toContain('oversized plugin JSON')
+  })
+
   it.each(['directory', 'manifest'])('copies the complete plugin from its %s without modifying the source', async kind => {
     const other = join(source, 'other.json')
     await writeFile(other, JSON.stringify(manifest))
