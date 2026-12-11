@@ -80,7 +80,7 @@ export function CustomToolEditor({ tool, initialSection = 'information', onClose
               options={[{ value: 'information', label: t('custom_tools.information') }, { value: 'parameters', label: t('custom_tools.parameter_form') }]}
               onChange={setSection} />
           </div>
-          <div className="ui-dialog-body">
+          <div className="ui-dialog-body custom-tool-editor-body">
             <div hidden={section !== 'information'}>
               <fieldset className="ui-form-section" disabled={pending} aria-label={t('custom_tools.information')}>
                 <label className="ui-field-stack"><span>{t('custom_tools.name')}</span><input className="ui-input" value={draft.name} maxLength={64} placeholder="submit_result" onChange={(event) => update({ name: event.target.value })} /></label>
@@ -103,7 +103,7 @@ export function CustomToolEditor({ tool, initialSection = 'information', onClose
                 </div>
               </fieldset>
             </div>
-            <div hidden={section !== 'parameters'} inert={busy}>
+            <div className="custom-tool-editor-parameters" hidden={section !== 'parameters'} inert={busy}>
               <ToolParameters value={schema} onChange={setSchema} onBusyChange={setParameterBusy}
                 onEditingChange={setParameterEditing} onDirtyChange={setParameterDirty} />
             </div>

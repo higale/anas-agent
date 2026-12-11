@@ -859,6 +859,19 @@
   resize: none;
 }
 .custom-tool-editor-header .ui-segmented-control { justify-self: start; }
+.custom-tool-editor-body { display: flex; flex-direction: column; }
+.custom-tool-editor-parameters:not([hidden]),
+.custom-tool-editor-parameters > .tool-parameters-view[data-mode="source"]:not([hidden]),
+.custom-tool-editor-parameters > .tool-parameters-view[data-mode="source"] > .tool-parameters {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+.custom-tool-editor-parameters .tool-parameter-source {
+  flex: 1 0 160px;
+  height: 0;
+  max-height: none;
+}
 .custom-tool-editor-pending { margin-right: auto; }
 .custom-tool-editor-error { margin-top: 14px; }
 .settings-tool-command-link,

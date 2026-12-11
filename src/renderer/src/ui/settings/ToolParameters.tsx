@@ -63,7 +63,7 @@ export function ToolParameters({ value, onChange, onBusyChange, onEditingChange,
     catch (reason) { report(reason) }
     finally { setPending(false) }
   }
-  return <><div hidden={Boolean(editing)}><fieldset className="ui-form-section tool-parameters" aria-label={t('custom_tools.parameter_form')} disabled={busy || disabled}>
+  return <><div className="tool-parameters-view" data-mode={mode} hidden={Boolean(editing)}><fieldset className="ui-form-section tool-parameters" aria-label={t('custom_tools.parameter_form')} disabled={busy || disabled}>
     <div className="ui-toolbar ui-toolbar-between">
       <strong>{t('custom_tools.schema')}</strong>
       <div className="ui-row">
