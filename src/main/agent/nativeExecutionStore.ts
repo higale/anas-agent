@@ -1,9 +1,11 @@
+import { expertResourceDiscoveries, serializeExpertResourceDiscoveries, mergeExpertResourceDiscoveries } from '@shared/expertDiscoveries'
 import { canRetryModelRequest, isCompleteModelInput, lastToolResultBatch, modelRetryTodos, withholdToolResult } from '../../runtime/modelRequestRecovery'
 import { requireObjectToolCall } from '../../runtime/toolInput'
 import { modelOutputWasTruncated } from '../../runtime/modelOutputRecovery'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { validateExpertMcpDiscoveries, serializeExpertMcpDiscoveries, mergeExpertMcpDiscoveries } from '@shared/expertMcp'
 import { encodeExecutionValue, decodeExecutionValue } from '../../runtime/executionValue'
 import { encodeConversationMessage, decodeConversationMessage, conversationMessageRecordId } from '../../runtime/conversationStorage'
 import { projectRulesSchema } from '../../runtime/projectRules'
@@ -112,6 +114,10 @@ function validContext(context: ExecutionContext): ExecutionContext {
       || Object.entries(observed).some(([id, value]) => !id || value !== true))) throw new Error('Invalid persisted background observation evidence.')
   }
   if (context.loadedExpert !== undefined && (!Array.isArray(context.loadedExpert) || context.loadedExpert.some(id => typeof id !== "string" || !id))) throw new Error("Invalid loaded expert.")
+  if (context.retainedExpert !== undefined && (!Array.isArray(context.retainedExpert) || context.retainedExpert.length > 100
+    || context.retainedExpert.some(key => typeof key !== 'string' || !/^[a-f0-9]{12}$/.test(key)))) throw new Error('Invalid retained expert.')
+  if (context.expertResourceDiscoveries !== undefined) expertResourceDiscoveries(context.expertResourceDiscoveries)
+  if (context.expertMcpDiscoveries !== undefined) validateExpertMcpDiscoveries(context.expertMcpDiscoveries)
   if (!Number.isSafeInteger(context.modelCalls) || context.modelCalls < 0 || !Array.isArray(context.todos)
     || context.threadModelCalls !== undefined && (!Number.isSafeInteger(context.threadModelCalls) || context.threadModelCalls < 0)
     || context.todos.some(todo => !todo || typeof todo.content !== 'string' || !['pending', 'in_progress', 'completed'].includes(todo.status))) {
@@ -218,6 +224,9 @@ function contextValue(context: ExecutionContext): unknown {
   validContext(context)
   return { model_calls: context.modelCalls, todos: context.todos,
     ...(context.loadedExpert ? { loaded_expert: context.loadedExpert } : {}),
+    ...(context.retainedExpert === undefined ? {} : { retained_expert: context.retainedExpert }),
+    ...(context.expertResourceDiscoveries === undefined ? {} : { expert_resource_discoveries: serializeExpertResourceDiscoveries(context.expertResourceDiscoveries) }),
+    ...(context.expertMcpDiscoveries === undefined ? {} : { expert_mcp_discoveries: serializeExpertMcpDiscoveries(context.expertMcpDiscoveries) }),
     ...(context.modelRecovery ? { model_recovery: { attempts: context.modelRecovery.attempts, reason: context.modelRecovery.reason,
       retry_at: context.modelRecovery.retryAt, ...(context.modelRecovery.inFlight === undefined ? {} : { in_flight: context.modelRecovery.inFlight }),
       ...(context.modelRecovery.feedback ? { feedback: context.modelRecovery.feedback } : {}) } } : {}),
@@ -260,6 +269,9 @@ function readContext(bytes: Uint8Array): ExecutionContext {
       [id, { messageId: value?.message_id, modelRequestFailed: value?.model_request_failed }])) }),
     ...(value.model_request_failed === undefined ? {} : { modelRequestFailed: value.model_request_failed as boolean }),
     ...(value.loaded_expert === undefined ? {} : { loadedExpert: value.loaded_expert as string[] }),
+    ...(value.retained_expert === undefined ? {} : { retainedExpert: value.retained_expert as string[] }),
+    ...(value.expert_resource_discoveries === undefined ? {} : { expertResourceDiscoveries: expertResourceDiscoveries(value.expert_resource_discoveries, true) }),
+    ...(value.expert_mcp_discoveries === undefined ? {} : { expertMcpDiscoveries: validateExpertMcpDiscoveries(value.expert_mcp_discoveries, true) }),
     modelCalls: value.model_calls as number, todos: value.todos as ExecutionContext['todos'],
     ...(value.observed_managed_calls === undefined ? {} : { observedManagedCalls: value.observed_managed_calls as Record<string, true> }),
     ...(value.observed_subagents === undefined ? {} : { observedSubagents: value.observed_subagents as Record<string, true> }),
@@ -536,7 +548,8 @@ export class NativeExecutionStore {
       const retainedIds = new Set(saved.modelFailureBoundaries ? (this.database.prepare('SELECT message_id FROM execution_messages WHERE thread_id=? AND position<?')
         .all(input.threadId, input.retainedCount) as { message_id: string }[]).map(row => row.message_id) : [])
       const boundaries = Object.fromEntries(Object.entries(saved.modelFailureBoundaries ?? {}).filter(([, value]) => retainedIds.has(value.messageId)))
-      const context: ExecutionContext = { modelCalls: 0, todos: [], ...(Object.keys(boundaries).length ? { modelFailureBoundaries: boundaries } : {}), ...(input.summary ? { summary: input.summary } : {}) }
+      const context: ExecutionContext = { modelCalls: 0, todos: [], ...(saved.retainedExpert === undefined ? {} : { retainedExpert: saved.retainedExpert }),
+        ...(Object.keys(boundaries).length ? { modelFailureBoundaries: boundaries } : {}), ...(input.summary ? { summary: input.summary } : {}) }
       if (input.summary) {
         const body = this.requireBody(input.threadId, input.summary.messageRecordId)
         if (input.summary.cutoffIndex > input.retainedCount || body.value.kind !== 'user' || !body.value.context?.summary
@@ -707,10 +720,13 @@ export class NativeExecutionStore {
         throw new Error('The tool result does not answer this call.')
       }
       const prepared = this.prepareBody(result)
-      if (update && Object.keys(update).some(key => !['todos', 'loadedExpert'].includes(key))) throw new Error('Invalid tool state update.')
+      if (update && Object.keys(update).some(key => !['todos', 'loadedExpert', 'retainedExpert', 'expertMcpDiscoveries', 'expertResourceDiscoveries'].includes(key))) throw new Error('Invalid tool state update.')
       const updateBytes = update === undefined ? null : encodeExecutionValue({
         ...(update.todos === undefined ? {} : { todos: update.todos }),
-        ...(update.loadedExpert === undefined ? {} : { loaded_expert: update.loadedExpert })
+        ...(update.loadedExpert === undefined ? {} : { loaded_expert: update.loadedExpert }),
+        ...(update.retainedExpert === undefined ? {} : { retained_expert: update.retainedExpert }),
+        ...(update.expertResourceDiscoveries === undefined ? {} : { expert_resource_discoveries: serializeExpertResourceDiscoveries(update.expertResourceDiscoveries) }),
+        ...(update.expertMcpDiscoveries === undefined ? {} : { expert_mcp_discoveries: serializeExpertMcpDiscoveries(update.expertMcpDiscoveries) })
       })
       if (updateBytes) this.readToolStateUpdate(updateBytes)
       if (call.result_record_id) {
@@ -723,7 +739,10 @@ export class NativeExecutionStore {
         .run(prepared.recordId, updateBytes, scope.threadId, callId)
       if (updateBytes) {
         const previous = readContext(head.context_value), changes = this.readToolStateUpdate(updateBytes)
-        const context = { ...previous, ...changes, ...(changes.loadedExpert ? { loadedExpert: [...new Set([...(previous.loadedExpert ?? []), ...changes.loadedExpert])] } : {}) }
+        const context = { ...previous, ...changes, ...(changes.loadedExpert ? { loadedExpert: [...new Set([...(previous.loadedExpert ?? []), ...changes.loadedExpert])] } : {}),
+          ...(changes.retainedExpert ? { retainedExpert: [...new Set([...(previous.retainedExpert ?? []), ...changes.retainedExpert])] } : {}),
+          ...(changes.expertResourceDiscoveries ? { expertResourceDiscoveries: mergeExpertResourceDiscoveries(previous.expertResourceDiscoveries ?? [], changes.expertResourceDiscoveries) } : {}),
+          ...(changes.expertMcpDiscoveries ? { expertMcpDiscoveries: mergeExpertMcpDiscoveries(previous.expertMcpDiscoveries ?? [], changes.expertMcpDiscoveries) } : {}) }
         this.database.prepare('UPDATE execution_state SET context_value=? WHERE thread_id=?').run(encodeExecutionValue(contextValue(context)), scope.threadId)
       }
       return this.publish(scope, head.phase, [this.readBody({ record_id: prepared.recordId, message_id: result.id, value: prepared.bytes })])
@@ -736,6 +755,20 @@ export class NativeExecutionStore {
       this.database.prepare('UPDATE execution_state SET context_value=? WHERE thread_id=?').run(encodeExecutionValue(contextValue(context)), scope.threadId)
       return { phase: 'prepare_model', records: [] }
     })
+  }
+
+  clearRetainedExperts(threadId: string, keys: readonly string[]): void {
+    this.database.transaction(() => {
+      const head = this.head(threadId)
+      if (!head) return
+      if (!['idle', 'completed', 'cancelled', 'failed'].includes(head.phase)) throw new Error('Wait for the current task before clearing experts.')
+      const context = readContext(head.context_value)
+      const retained = context.retainedExpert?.filter(key => !keys.includes(key))
+      if (retained?.length === context.retainedExpert?.length) return
+      context.retainedExpert = retained
+      this.database.prepare('UPDATE execution_state SET context_value=?,revision_id=? WHERE thread_id=?')
+        .run(encodeExecutionValue(contextValue(context)), randomUUID(), threadId)
+    })()
   }
 
   wait(scope: ExecutionCommitScope, approvals: ExecutionApproval[]): string {
@@ -863,6 +896,8 @@ export class NativeExecutionStore {
           && modelOutputWasTruncated(this.requireBody(scope.threadId, head.response_record_id!).value))
       else delete context.modelRequestFailed
       delete context.loadedExpert
+      delete context.expertResourceDiscoveries
+      delete context.expertMcpDiscoveries
       // Entered operations have been drained by the executor. Preserve every
       // confirmed sibling result even when the remaining work was cancelled.
       const results = this.callRows(scope.threadId).flatMap(call => call.result_record_id ? [this.requireBody(scope.threadId, call.result_record_id)] : [])
@@ -1048,13 +1083,17 @@ export class NativeExecutionStore {
     return row
   }
   private readToolStateUpdate(bytes: Uint8Array): ExecutionToolStateUpdate {
-    const stored = decodeExecutionValue(bytes) as { todos?: ExecutionToolStateUpdate['todos']; loaded_expert?: string[] }
-    if (!stored || !Object.keys(stored).length || Object.keys(stored).some(key => !['todos', 'loaded_expert'].includes(key))) throw new Error('Invalid tool state update.')
+    const stored = decodeExecutionValue(bytes) as { todos?: ExecutionToolStateUpdate['todos']; loaded_expert?: string[]; retained_expert?: string[]; expert_mcp_discoveries?: unknown; expert_resource_discoveries?: unknown }
+    if (!stored || !Object.keys(stored).length || Object.keys(stored).some(key => !['todos', 'loaded_expert', 'retained_expert', 'expert_mcp_discoveries', 'expert_resource_discoveries'].includes(key))) throw new Error('Invalid tool state update.')
     const value: ExecutionToolStateUpdate = {
       ...(stored.todos === undefined ? {} : { todos: stored.todos }),
-      ...(stored.loaded_expert === undefined ? {} : { loadedExpert: stored.loaded_expert })
+      ...(stored.loaded_expert === undefined ? {} : { loadedExpert: stored.loaded_expert }),
+      ...(stored.retained_expert === undefined ? {} : { retainedExpert: stored.retained_expert }),
+      ...(stored.expert_resource_discoveries === undefined ? {} : { expertResourceDiscoveries: expertResourceDiscoveries(stored.expert_resource_discoveries, true) }),
+      ...(stored.expert_mcp_discoveries === undefined ? {} : { expertMcpDiscoveries: validateExpertMcpDiscoveries(stored.expert_mcp_discoveries, true) })
     }
-    validContext({ modelCalls: 0, todos: value.todos === undefined ? [] : value.todos, ...(value.loadedExpert === undefined ? {} : { loadedExpert: value.loadedExpert }) })
+    validContext({ modelCalls: 0, todos: value.todos === undefined ? [] : value.todos, ...(value.loadedExpert === undefined ? {} : { loadedExpert: value.loadedExpert }),
+      ...(value.retainedExpert === undefined ? {} : { retainedExpert: value.retainedExpert }) })
     return value
   }
   recordPosition(threadId: string, recordId: string): number | undefined {

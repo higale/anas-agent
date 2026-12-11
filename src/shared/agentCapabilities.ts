@@ -1,5 +1,9 @@
+import { expertExternalSources, type ExpertExternalSource } from './expertResources'
+import { packageLoadIssues, type PackageLoadIssue } from './packageErrors'
+import { expertPluginSources } from './expertPlugins'
 import { normalizeResourceDirectories, sourceFromDirectory, directoryFromSource, isResourceId, requireResourceName, type ResourceDirectory } from './resourceIdentity'
 import type { ExpertSnapshot, ExpertSkillSource } from './expert'
+import { validateExpertMcpSources, serializeExpertMcpServers, type ExpertMcpSource } from './expertMcp'
 import { pluginCapabilityEnabled } from './pluginCapabilities'
 import { isPluginSkillId, validatePluginToolSelection, validatePluginPromptSelection } from './pluginTools'
 import { normalizeCompressionPrompt } from './summaryPrompt'
@@ -73,11 +77,13 @@ export interface ResolvedAgentCapabilities extends AgentCapabilities {
 }
 
 export interface RunConfiguration {
+  expertPluginSources?: import('./expertPlugins').ExpertPluginSource[]
   /** Registered project sources captured with the selected references for this run. */
   projectSkillSources?: ResourceDirectory[]
   expert?: ExpertSnapshot[]
   /** Only explicitly activated expert contributes its frozen skill sources. */
   expertSkillSources?: ExpertSkillSource[]
+  expertMcpSources?: ExpertMcpSource[]
   /** Immutable tool definitions selected for this run. */
   customTools: CustomToolDefinition[]
   /** Workflow only; never participates in capability selection or intersection. */
@@ -304,41 +310,54 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
   if (expertSkillSources !== undefined && (!Array.isArray(expertSkillSources) || expertSkillSources.length > 100
     || new Set(expertSkillSources.map(source => source?.id)).size !== expertSkillSources.length
     || expertSkillSources.some(source => !source || typeof source.id !== 'string' || !/^[a-f0-9]{12}$/.test(source.id)
-      || !Array.isArray(source.directories)))) {
+      || (source.frozen !== undefined && typeof source.frozen !== 'boolean') || !Array.isArray(source.directories)))) {
     throw new Error('Invalid run expert skill sources.')
   }
   if (expert !== undefined && (!Array.isArray(expert) || expert.length > 100 || new Set(expert.map(e => e?.id)).size !== expert.length
     || expert.some(e => !e || typeof e.id !== "string" || !e.id
       || !isResourceId(e.id) || !requireResourceName(e.name) || typeof e.description !== "string" || !e.configuration || e.configuration.expert !== undefined
+      || e.loadMode !== undefined && !['always', 'retain', 'release'].includes(e.loadMode)
       || e.additionalPrompt !== undefined && (typeof e.additionalPrompt !== 'string' || e.additionalPrompt.length > 1024 * 1024 || e.additionalPrompt.includes('\0'))))) throw new Error("Invalid run expert catalog.")
   if (typeof raw.codingMode !== 'boolean') throw new Error('Invalid run coding mode.')
   const compressionPrompt = normalizeCompressionPrompt(raw.compressionPrompt)
   return { ...(expert ? { expert: expert.map(e => ({ key: requireResourceKey(e.key), id: e.id, name: e.name, description: e.description,
+    ...(e.loadMode === undefined ? {} : { loadMode: e.loadMode }),
+    ...(e.loadErrors === undefined ? {} : { loadErrors: packageLoadIssues(e.loadErrors) }),
+    ...(e.externalSources === undefined ? {} : { externalSources: expertExternalSources(e.externalSources) }),
     ...(e.additionalPrompt?.trim() ? { additionalPrompt: e.additionalPrompt } : {}), configuration: validateRunConfiguration(e.configuration) })) } : {}),
+    ...(raw.expertPluginSources === undefined ? {} : { expertPluginSources: expertPluginSources(raw.expertPluginSources) }),
     ...(raw.projectSkillSources === undefined ? {} : { projectSkillSources: normalizeResourceDirectories(raw.projectSkillSources) }),
-    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, directories: normalizeResourceDirectories(source.directories),
+    ...(raw.expertMcpSources === undefined ? {} : { expertMcpSources: validateExpertMcpSources(raw.expertMcpSources) }),
+    ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, ...(source.frozen === undefined ? {} : { frozen: source.frozen }), directories: normalizeResourceDirectories(source.directories),
       ...(source.packageSource === undefined ? {} : { packageSource: normalizeResourceDirectories([source.packageSource])[0] }) })) } : {}),
     ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools),
     ...(raw.subagentSelectionLimit === undefined ? {} : { subagentSelectionLimit: validateSubagentSelection(raw.subagentSelectionLimit) }) }
 }
 
 type StoredRunConfiguration = {
+  expert_plugin_sources?: import('./expertPlugins').ExpertPluginSource[]
+  expert_mcp_sources?: Array<{ key: string; servers: ReturnType<typeof serializeExpertMcpServers> }>
   project_skill_sources?: ReturnType<typeof serializeResourceSources>
   capabilities: ReturnType<typeof serializeCapabilities>
   coding_mode: boolean
   custom_tools: ReturnType<typeof serializeCustomTool>[]
   compression_prompt?: string
   subagent_selection_limit?: SubagentSelection
-  expert?: Array<{ key?: string; id: string; name: string; description: string; additional_prompt?: string; configuration: StoredRunConfiguration }>
-  expert_skill_sources?: Array<{ key: string; sources: ReturnType<typeof serializeResourceSources>; package_source?: ReturnType<typeof serializeResourceSources>[number] }>
+  expert?: Array<{ key?: string; id: string; name: string; description: string; load_mode?: ExpertSnapshot['loadMode']; load_errors?: PackageLoadIssue[]; additional_prompt?: string; external_sources?: ExpertExternalSource[]; configuration: StoredRunConfiguration }>
+  expert_skill_sources?: Array<{ frozen?: boolean; key: string; sources: ReturnType<typeof serializeResourceSources>; package_source?: ReturnType<typeof serializeResourceSources>[number] }>
 }
 export function serializeRunConfiguration(value: RunConfiguration): StoredRunConfiguration {
   const config = validateRunConfiguration(value)
   return {
+    ...(config.expertPluginSources === undefined ? {} : { expert_plugin_sources: config.expertPluginSources }),
     ...(config.projectSkillSources === undefined ? {} : { project_skill_sources: serializeResourceSources(config.projectSkillSources.map(sourceFromDirectory)) }),
-    ...(config.expert ? { expert: config.expert.map(({ additionalPrompt, ...e }) => ({ ...e,
+    ...(config.expertMcpSources === undefined ? {} : { expert_mcp_sources: config.expertMcpSources.map(source => ({ key: source.key, servers: serializeExpertMcpServers(source.servers, true) })) }),
+    ...(config.expert ? { expert: config.expert.map(({ additionalPrompt, externalSources, loadErrors, loadMode, ...e }) => ({ ...e,
+      ...(loadMode === undefined ? {} : { load_mode: loadMode }),
+      ...(loadErrors === undefined ? {} : { load_errors: loadErrors }),
+      ...(externalSources === undefined ? {} : { external_sources: externalSources }),
       ...(additionalPrompt === undefined ? {} : { additional_prompt: additionalPrompt }), configuration: serializeRunConfiguration(e.configuration) })) } : {}),
-    ...(config.expertSkillSources ? { expert_skill_sources: config.expertSkillSources.map(source => ({ key: source.id,
+    ...(config.expertSkillSources ? { expert_skill_sources: config.expertSkillSources.map(source => ({ key: source.id, ...(source.frozen === undefined ? {} : { frozen: source.frozen }),
       sources: serializeResourceSources(source.directories.map(sourceFromDirectory)),
       ...(source.packageSource === undefined ? {} : { package_source: serializeResourceSources([sourceFromDirectory(source.packageSource)])[0] }) })) } : {}),
     coding_mode: config.codingMode,
@@ -352,17 +371,19 @@ export function serializeRunConfiguration(value: RunConfiguration): StoredRunCon
 export function parseRunConfiguration(value: unknown): RunConfiguration {
   const raw = object(value)
   return validateRunConfiguration({
+    ...(raw.expert_plugin_sources === undefined ? {} : { expertPluginSources: expertPluginSources(raw.expert_plugin_sources) }),
+    ...(raw.expert_mcp_sources === undefined ? {} : { expertMcpSources: validateExpertMcpSources(raw.expert_mcp_sources, true) }),
     ...(raw.project_skill_sources === undefined ? {} : { projectSkillSources: parseResourceSources(raw.project_skill_sources).map(directoryFromSource) }),
     ...(raw.expert === undefined ? {} : { expert: (() => {
       if (!Array.isArray(raw.expert) || raw.expert.length > 100) throw new Error("Invalid run expert catalog.")
-      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { key: e.key, id: e.id, name: e.name, description: e.description, additionalPrompt: e.additional_prompt, configuration: parseRunConfiguration(e.configuration) } })
+      return raw.expert.map(e => { if (!e || !e.configuration || e.configuration.expert !== undefined) throw new Error("Invalid nested expert."); return { key: e.key, id: e.id, name: e.name, description: e.description, loadMode: e.load_mode, loadErrors: e.load_errors, additionalPrompt: e.additional_prompt, externalSources: e.external_sources, configuration: parseRunConfiguration(e.configuration) } })
     })() }),
     codingMode: raw.coding_mode,
     expertSkillSources: raw.expert_skill_sources === undefined ? undefined : (() => {
       if (!Array.isArray(raw.expert_skill_sources)) throw new Error('Invalid run expert skill sources.')
       return raw.expert_skill_sources.map(source => {
         if (!source || typeof source !== 'object') throw new Error('Invalid run expert skill source.')
-        return { id: requireResourceKey(source.key), directories: parseResourceSources(source.sources).map(directoryFromSource),
+        return { id: requireResourceKey(source.key), ...(source.frozen === undefined ? {} : { frozen: source.frozen }), directories: parseResourceSources(source.sources).map(directoryFromSource),
           ...(source.package_source === undefined ? {} : { packageSource: directoryFromSource(parseResourceSources([source.package_source])[0]) }) }
       })
     })(),

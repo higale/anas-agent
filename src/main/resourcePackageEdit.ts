@@ -8,7 +8,7 @@ import { assertPackageDirectoryAvailable, PackageDirectoryOccupied } from './pac
 import { readPackageFile, savePackageFile, validatePackageFileUpdate } from './packageFiles'
 import type { PreparedResourceConfig } from './resourceConfigWriter'
 import { samePath, isSameOrInsideDirectory } from './pathContainment'
-import { writeJsonFileAtomic } from './atomicJson'
+import { writeJsonFileAtomic, writeTextFileAtomic } from './atomicJson'
 import { shell } from 'electron'
 import { renameExclusive } from './renameExclusive'
 
@@ -21,7 +21,10 @@ interface PackageMutationWriter<T> {
   restore(prepared: PreparedResourceConfig<T>): Promise<void>
 }
 
+export interface ResourceOwnerManifest { path: string; before: string; after: string }
+
 interface RemovalRecord {
+  ownerManifest?: ResourceOwnerManifest
   version: 0
   operation: 'remove'
   source: string
@@ -33,6 +36,7 @@ interface RemovalRecord {
 }
 
 interface PublicationRecord {
+  ownerManifest?: ResourceOwnerManifest
   version: 0
   operation: 'publish'
   stage: string
@@ -44,6 +48,7 @@ interface PublicationRecord {
 }
 
 interface EditRecord {
+  ownerManifest?: ResourceOwnerManifest
   version: 0
   source: string
   target: string
@@ -75,6 +80,20 @@ function parseRecord(value: unknown): EditRecord {
     throw new ResourceEditConflict('Invalid resource edit transaction; recovery files retained.')
   }
   return record
+}
+
+async function restoreOwnerManifest(record: { ownerManifest?: ResourceOwnerManifest; source?: string; stage?: string }, committed: boolean): Promise<void> {
+  const owner = record.ownerManifest
+  if (owner === undefined) return
+  const expected = join(dirname(dirname(record.source ?? record.stage!)), 'EXPERT.json')
+  if (!owner || owner.path !== expected || typeof owner.before !== 'string' || typeof owner.after !== 'string') throw new ResourceEditConflict('Invalid resource owner manifest.')
+  const info = await lstat(owner.path)
+  if (!info.isFile() || info.isSymbolicLink()) throw new ResourceEditConflict('Resource owner manifest changed.')
+  const current = await readFile(owner.path, 'utf8'), desired = committed ? owner.after : owner.before
+  if (current !== owner.before && current !== owner.after) throw new ResourceEditConflict('Resource owner manifest changed; transaction retained.')
+  if (current !== desired) await writeTextFileAtomic(owner.path, desired, async () => {
+    if (await readFile(owner.path, 'utf8') !== current) throw new ResourceEditConflict('Resource owner manifest changed.')
+  })
 }
 
 /** Run before discovery. An interrupted edit must never be mistaken for a newly copied package. */
@@ -114,6 +133,7 @@ export async function recoverResourcePackageEdit(configPath: string): Promise<vo
       await rename(directory, record.source)
     }
   }
+  await restoreOwnerManifest(record, committed)
   await rm(journal)
 }
 
@@ -153,6 +173,7 @@ async function recoverPublication(configPath: string, journal: string, record: P
     if (committed) await rmdir(record.stage)
     else await shell.trashItem(record.stage)
   }
+  await restoreOwnerManifest(record, committed)
   await rm(journal)
 }
 
@@ -162,6 +183,7 @@ export async function publishResourcePackages<T>(options: {
   packages: { name: string; write(directory: string): Promise<void> }[]
   value: T
   writer: PackageMutationWriter<T>
+  ownerManifest?: ResourceOwnerManifest
   verify(): Promise<void>
 }): Promise<void> {
   const { root, writer, packages } = options
@@ -176,7 +198,7 @@ export async function publishResourcePackages<T>(options: {
   await mkdir(stage)
   const info = await lstat(stage, { bigint: true })
   const record: PublicationRecord = { version: 0, operation: 'publish', stage, device: String(info.dev), inode: String(info.ino),
-    entries: [], configBefore: prepared.before, configAfter: prepared.after }
+    entries: [], configBefore: prepared.before, configAfter: prepared.after, ...(options.ownerManifest ? { ownerManifest: options.ownerManifest } : {}) }
   let journaled = false
   try {
     for (const item of packages) {
@@ -199,6 +221,7 @@ export async function publishResourcePackages<T>(options: {
       renameExclusive(join(stage, entry.name), join(root, entry.name))
     }
     await options.verify()
+    await restoreOwnerManifest(record, true)
     await writer.publish(prepared)
   } catch (error) {
     try {
@@ -225,6 +248,7 @@ async function recoverRemoval(configPath: string, journal: string, record: Remov
   if (config !== record.configBefore && config !== record.configAfter) throw new ResourceEditConflict('Resource configuration changed during removal recovery.')
   const committed = config === record.configAfter, staged = await exists(record.target)
   const clearStage = async () => {
+    await restoreOwnerManifest(record, committed)
     await rmdir(dirname(record.target)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
     await rm(journal)
   }
@@ -242,7 +266,7 @@ async function recoverRemoval(configPath: string, journal: string, record: Remov
 }
 
 /** Hide the package, commit removal of its registration, then recycle the original entry. */
-export async function removeResourcePackage<T>(options: { source: string; value: T; writer: PackageMutationWriter<T>; verify(): Promise<void> }): Promise<void> {
+export async function removeResourcePackage<T>(options: { source: string; value: T; writer: PackageMutationWriter<T>; ownerManifest?: ResourceOwnerManifest; verify(): Promise<void> }): Promise<void> {
   const { source, writer } = options
   await assertUserResourceDirectory(source)
   await options.verify()
@@ -250,7 +274,7 @@ export async function removeResourcePackage<T>(options: { source: string; value:
   const info = await lstat(source, { bigint: true })
   const prepared = writer.prepare(options.value, randomUUID())
   const record: RemovalRecord = { version: 0, operation: 'remove', source, target: join(dirname(source), `.anas-removed-${randomUUID()}`, basename(source)),
-    device: String(info.dev), inode: String(info.ino), configBefore: prepared.before, configAfter: prepared.after }
+    device: String(info.dev), inode: String(info.ino), configBefore: prepared.before, configAfter: prepared.after, ...(options.ownerManifest ? { ownerManifest: options.ownerManifest } : {}) }
   const journal = resourceEditJournal(prepared.path)
   await writeJsonFileAtomic(journal, record, async () => {
     if (await exists(journal)) throw new Error('An unfinished resource change requires recovery before deleting.')
@@ -263,6 +287,7 @@ export async function removeResourcePackage<T>(options: { source: string; value:
     await mkdir(dirname(record.target))
     await rename(source, record.target)
     await options.verify()
+    await restoreOwnerManifest(record, true)
     await writer.publish(prepared)
   } catch (error) {
     try { await recoverResourcePackageEdit(prepared.path) }
@@ -311,6 +336,7 @@ export async function editResourcePackage<T>(options: {
   update: PackageFileUpdate
   value: T
   writer: PackageMutationWriter<T>
+  ownerManifest?: ResourceOwnerManifest
   verify(): Promise<void>
 }): Promise<PackageFilePreview> {
   const { source, target, file, update, writer } = options
@@ -333,7 +359,7 @@ export async function editResourcePackage<T>(options: {
   const prepared = writer.prepare(options.value, randomUUID())
   const record: EditRecord = { version: 0, source, target, file, resolvedBefore: original.resolvedPath, resolvedAfter,
     device: String(identity.dev), inode: String(identity.ino),
-    contentBefore: original.content!, contentAfter: update.content, configBefore: prepared.before, configAfter: prepared.after }
+    contentBefore: original.content!, contentAfter: update.content, configBefore: prepared.before, configAfter: prepared.after, ...(options.ownerManifest ? { ownerManifest: options.ownerManifest } : {}) }
   const journal = resourceEditJournal(prepared.path)
   await writeJsonFileAtomic(journal, record, async () => {
     if (await exists(journal)) throw new Error('An unfinished resource edit requires recovery before saving.')
@@ -348,6 +374,7 @@ export async function editResourcePackage<T>(options: {
     await options.verify()
     saved = await savePackageFile(target, file, { ...update, resolvedPath: resolvedAfter })
     await options.verify()
+    await restoreOwnerManifest(record, true)
     await writer.publish(prepared)
   } catch (error) {
     try { await recoverResourcePackageEdit(prepared.path) }

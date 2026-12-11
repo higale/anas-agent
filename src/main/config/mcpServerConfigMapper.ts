@@ -5,6 +5,8 @@ import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType } from '@shared/types'
 import { asRecord, type RawMcpServer } from './rawAppConfig'
 import { requireResourceKey } from '@shared/resourceTree'
+import { mcpTimeoutSeconds } from '@shared/mcpTimeout'
+export { mcpTimeoutSeconds } from '@shared/mcpTimeout'
 
 export interface McpServerConfig {
   key?: string
@@ -26,14 +28,6 @@ export interface McpServerConfig {
 }
 
 const mcpServerIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
-
-export function mcpTimeoutSeconds(value: unknown, field: 'startup_timeout_sec' | 'tool_timeout_sec'): number {
-  if (value === undefined) return field === 'startup_timeout_sec' ? 10 : 60
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0.001 || value > 2_147_483.647) {
-    throw new Error(`Config value mcp_server.${field} must be a number from 0.001 to 2147483.647 seconds.`)
-  }
-  return value
-}
 
 function normalizeMcpServerId(value: unknown): string {
   const id = typeof value === 'string' ? value.trim() : ''

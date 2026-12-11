@@ -17,7 +17,7 @@ import settingsDefaults from '../../data/config/settings.json'
 import modelDefaults from '../../data/config/models.json'
 import subagentDefaults from '../../data/config/subagents.json'
 import skillsDefaults from '../../data/config/skills.json'
-import mcpDefaults from '../../data/config/mcp_servers.json'
+import mcpDefaults from '../../data/config/mcps.json'
 import { normalizeToolSettings } from '@shared/toolPackages'
 import toolsDefaults from '../../data/config/tools.json'
 import projectDefaultsDocument from '../../data/config/projects.json'
@@ -38,6 +38,7 @@ import { inspectProjectStorageRepair, repairProjectsForStartup, readRepairProjec
 import { getInputHistoryFile, getProjectStoreFile } from './config/dataDir'
 import { validateExecutionStorageDirectory } from './executionStorageValidation'
 import { normalizeExpertPackageSettings } from '@shared/expertPackages'
+import { expertMcpRegistrations } from '@shared/expertMcp'
 import expertDefaults from '../../data/config/experts.json'
 import { packageExists, repairExpertTransaction } from './expertPackages'
 import { repairResourcePackageEdit } from './resourcePackageEdit'
@@ -57,7 +58,7 @@ const templates: Record<string, unknown> = {
   // user document written by writeRawModelsConfig.
   'models.json': { version: modelDefaults.version, providers: modelDefaults.providers },
   'subagents.json': { version: subagentDefaults.version, order: subagentDefaults.order, disabled: [], external_directories: [], packages: [] },
-  'mcp_servers.json': mcpDefaults, 'skills.json': skillsDefaults, 'tools.json': toolsDefaults
+  'mcps.json': mcpDefaults, 'skills.json': skillsDefaults, 'tools.json': toolsDefaults
 }
 
 class Repair {
@@ -259,8 +260,35 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       repair.validated(value, templates[file] as RecordValue, value => normalizeSubagentPackageSettings(value, true))
     } else if (file === 'experts.json') {
       repair.resourceTree(value, 'packages')
+      for (const [index, entry] of ((value.packages ?? []) as RecordValue[]).entries()) {
+        if (!isObject(entry.settings) || entry.settings.mcp_servers === undefined) continue
+        const settings = entry.settings, path = `packages[${index}].settings.mcp_servers`, raw = settings.mcp_servers
+        if (!Array.isArray(raw)) { repair.replace(settings, 'mcp_servers', [], path); continue }
+        const kept: RecordValue[] = []
+        for (const [position, server] of raw.entries()) {
+          try { expertMcpRegistrations([...kept, server]); kept.push(server); continue } catch { /* Unreadable identities remain in the preservation copy. */ }
+          repair.record(`${path}[${position}] (isolated unreadable registration)`)
+        }
+        settings.mcp_servers = kept
+      }
       repair.validated(value, expertDefaults, value => normalizeExpertPackageSettings(value, true))
     } else if (file === 'plugins.json') {
+      if (value.expert_scopes !== undefined) {
+        if (!isObject(value.expert_scopes)) repair.replace(value, 'expert_scopes', {}, 'expert_scopes')
+        for (const [key, scope] of Object.entries(value.expert_scopes as RecordValue)) {
+          try {
+            requireResourceKey(key)
+            if (!isObject(scope)) throw new Error('Invalid expert plugin scope.')
+            if ('expert_scopes' in scope) { delete scope.expert_scopes; repair.record(`expert_scopes.${key}.expert_scopes`) }
+            const fixed = repairDocument('plugins.json', scope)
+            ;(value.expert_scopes as RecordValue)[key] = fixed.value
+            for (const field of fixed.fields) repair.record(`expert_scopes.${key}.${field}`)
+          } catch {
+            delete (value.expert_scopes as RecordValue)[key]
+            repair.record(`expert_scopes.${key} (isolated unreadable registration)`)
+          }
+        }
+      }
       for (const field of ['plugins', 'order']) if (value[field] !== undefined && !Array.isArray(value[field])) repair.replace(value, field, [], field)
       const kept: RecordValue[] = []
       for (const [index, entry] of ((value.plugins ?? []) as unknown[]).entries()) {
@@ -316,7 +344,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       // inventing new roots or dropping existing directories.
     } else if (file === 'tools.json') {
       repair.resourceTree(value, 'sources')
-    } else if (file === 'mcp_servers.json') {
+    } else if (file === 'mcps.json') {
       const servers = repair.list(value.mcp_servers, 'mcp_servers')
       const occupied = servers.flatMap(server => { try { return [{ key: requireResourceKey(server.key) }] } catch { return [] } })
       const keys = new Set<string>()
@@ -436,7 +464,7 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
     const status: RecoveryFileStatus = { name: file, path, repairableFields: [] }
     plan.files.push(status)
     try {
-      if (file === 'experts/.transaction' || file === 'subagents/.transaction' || file === 'skills.json.edit' || file === 'tools.json.edit') {
+      if (file === 'experts/.transaction' || file === 'subagents/.transaction' || file === 'skills.json.edit' || file === 'tools.json.edit' || file === 'experts.json.edit') {
         if (await packageExists(path)) status.repairableFields = [file]
         continue
       }
@@ -466,13 +494,13 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
       if (repaired.fields.length || before === undefined) plan.candidates.push({ file, path, before, after: `${JSON.stringify(repaired.value, null, 2)}\n`, fields: repaired.fields, unresolved: repaired.unresolved })
     } catch (error) { status.error = errorDetail(error) }
   }
-  if (['settings.json', 'models.json', 'subagents.json', 'mcp_servers.json', 'tools.json'].every((file) => documents.has(file))) {
+  if (['settings.json', 'models.json', 'subagents.json', 'mcps.json', 'tools.json'].every((file) => documents.has(file))) {
     try {
       normalizeAppConfigSnapshot({
         settings: documents.get('settings.json') as RawAppConfig['settings'],
         providers: documents.get('models.json')!.providers as RawAppConfig['providers'],
         subagents: [],
-        mcp_servers: documents.get('mcp_servers.json')!.mcp_servers as unknown[]
+        mcp_servers: documents.get('mcps.json')!.mcp_servers as unknown[]
       })
     } catch (error) {
       // Each domain has passed validation above. The remaining cross-domain
@@ -488,7 +516,7 @@ export async function repairRecoveryData(dataDir: string, file: RecoveryFile, pr
   requireRecoveryFile(file)
   if (file === 'experts/.transaction') return repairExpertTransaction(await realpath(dataDir), preserve)
   if (file === 'subagents/.transaction') return repairSubagentTransaction(await realpath(dataDir), preserve)
-  if (file === 'skills.json.edit' || file === 'tools.json.edit') return repairResourcePackageEdit(join(await realpath(dataDir), 'config', file.slice(0, -5)), preserve)
+  if (file === 'skills.json.edit' || file === 'tools.json.edit' || file === 'experts.json.edit') return repairResourcePackageEdit(join(await realpath(dataDir), 'config', file.slice(0, -5)), preserve)
   const plan = await inspectRecoveryRepair(dataDir)
   const candidates = plan.candidates.filter((candidate) => candidate.file === file)
   const result: RecoveryRepairResult = { repaired: [], unresolved: [] }

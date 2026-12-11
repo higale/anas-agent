@@ -1,7 +1,7 @@
 import capabilities from '../../../data/config/capabilities.json'
 import { capabilityFeatures, defaultCapabilities, serializeCapabilities, parseCapabilities } from '@shared/agentCapabilities'
 import settings from '../../../data/config/settings.json'
-import mcpServers from '../../../data/config/mcp_servers.json'
+import mcpServers from '../../../data/config/mcps.json'
 import models from '../../../data/config/models.json'
 import subagents from '../../../data/config/subagents.json'
 import { beforeAll, describe, expect, it } from 'vitest'

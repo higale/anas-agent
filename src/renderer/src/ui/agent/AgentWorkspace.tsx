@@ -232,6 +232,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
             onOpenPlugin={props.onOpenPlugin} onOpenPluginSettings={props.onOpenPluginSettings}
             project={selectedProject ? { name: selectedProject.name,
               onOpenProcesses: props.activeThreadId ? () => props.panels.open({ kind: 'processes', projectId: selectedProject.id, threadId: props.activeThreadId! }) : undefined,
+              onOpenExperts: props.activeThreadId ? () => props.panels.open({ kind: 'experts', projectId: selectedProject.id, threadId: props.activeThreadId! }) : undefined,
               onOpenMemory: () => props.panels.open({ kind: 'projectMemory', projectId: selectedProject.id }),
               onOpenFiles: () => props.panels.open({
               kind: 'files', projectId: selectedProject.id, threadId: props.activeThreadId,

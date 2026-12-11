@@ -208,7 +208,12 @@ export class PluginTransactions {
   }
 
   async recoverAll(): Promise<void> {
-    const plugins = await this.directory('plugins')
+    let plugins: string
+    try { plugins = await this.directory('plugins') } catch (error) {
+      // A package without plugins has no transactions to recover.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
     const failures: Error[] = []
     for (const name of (await readdir(plugins)).sort()) {
       if (!/^\.transaction-(?:replace|remove)-/.test(name)) continue

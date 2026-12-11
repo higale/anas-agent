@@ -54,7 +54,7 @@
     direction/
 ```
 
-`db/projects/<项目ID>/project.json` 保存项目定义与设置，其中可选 `skill_sources`、`tool_sources` 保存项目独立的来源树、绝对路径和条目 key，缺省按空列表读取。格式仍为 v0；旧 `advanced_settings` 和 `script_auto_approve_skills` 不再参与计算，读取时不改写文件，能力选择与提示词直接生效。目录文件原地引用，不纳入应用备份。`db/projects/state.json` 只保存按项目 ID 引用的界面状态，`db/input_history.json` 保存全局输入历史和置顶输入，`db/plugins/<id>/` 保存插件的独立数据和业务设置；`config/plugins.json` 保存宿主登记、顺序、启停、标题栏图标、首页位置及工具／提示词选择，插件技能用途仍归 `config/skills.json`。用户插件代码直接位于 `plugins/<id>/`，内置资源直接读取程序包 `data/`，目前无内置插件；用户插件无额外的 `package/` 层级。项目重置只删除项目元数据、catalog 及对话资源，保留输入历史和插件数据。项目修复保留同目录其他文件，并在切换前核对源数据未变化。
+`db/projects/<项目ID>/project.json` 保存项目定义与设置，其中可选 `skill_sources`、`tool_sources` 保存项目独立的来源树、绝对路径和条目 key，缺省按空列表读取。格式仍为 v0；旧 `advanced_settings` 和 `script_auto_approve_skills` 不再参与计算，读取时不改写文件，能力选择与提示词直接生效。目录文件原地引用，不纳入应用备份。`db/projects/state.json` 只保存按项目 ID 引用的界面状态，`db/input_history.json` 保存全局输入历史和置顶输入，`db/plugins/<id>/` 保存全局插件的业务状态与本机凭据，专家使用 `db/plugins/.experts/<专家key>/<id>/`；`config/plugins.json` 保存宿主登记、顺序、全局启停与本机界面偏好，专家登记位于可选 `expert_scopes`。插件的技能用途、工具／提示词开关与普通业务设置保存于包内 `settings.json`，密码类型使用本机 `credentials.json`。专家插件包位于 `experts/<专家>/plugins/<id>/`，仅加载专家的 Agent 可用。用户插件代码直接位于 `plugins/<id>/`，内置资源直接读取程序包 `data/`，目前无内置插件；用户插件无额外的 `package/` 层级。项目重置只删除项目元数据、catalog 及对话资源，保留输入历史和插件数据。项目修复保留同目录其他文件，并在切换前核对源数据未变化。
 
 内置技能位于程序包 `data/skills/`，示例、帮助和内置语言分别位于包内 `data/examples/`、`data/help/`、`data/lang/`；开发时生成的示例位于 `out/examples/`。旧数据目录副本不再刷新或作为内置来源加载，原文件保留。配置和资源 ID 不变；备份恢复组合恢复目录中的用户内容与当前包内定义，无需携带内置副本。
 

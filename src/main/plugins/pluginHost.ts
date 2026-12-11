@@ -17,7 +17,7 @@ import type { PanelState, PanelLocation } from '@shared/panels'
 import { panelPages as views } from '../panels/panelRegistry'
 import { refreshPanelAppearance } from '../panels/panelHost'
 import { pluginPanel, pluginBackendContext, pluginMoveTarget, pluginCloseTarget } from './pluginPanel'
-import { pluginRuntime as runtime, changed, stopPluginBackends, setPluginBackendViews, setPluginBackendViewAction, notifyPluginViewsChanged } from './pluginRuntime'
+import { pluginRuntime as runtime, changed, stopPluginBackends, setPluginBackendViews, setPluginBackendViewAction, notifyPluginViewsChanged, resolvePluginAddress, setPluginViewCloser, pluginIconAddress } from './pluginRuntime'
 
 let installWatcher: { token: string; dispose(): void } | undefined
 function clearInstallWatcher(token?: string): void {
@@ -45,16 +45,18 @@ export function registerPluginProtocol(): void {
     try {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 })
       const url = new URL(request.url)
-      const { store } = runtime()
       const relativePath = decodeURIComponent(url.pathname.slice(1))
       if (relativePath.startsWith(PLUGIN_ICON_PATH)) {
-        const { bytes, mime } = await store.iconResource(url.hostname, relativePath.slice(PLUGIN_ICON_PATH.length))
+        const { store, id } = pluginIconAddress(url.hostname)
+        const { bytes, mime } = await store.iconResource(id, relativePath.slice(PLUGIN_ICON_PATH.length))
         return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': mime, 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*',
           'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" } })
       }
-      await store.requireEnabled(url.hostname)
+      const { runtime: scoped, id } = resolvePluginAddress(url.hostname)
+      const { store } = scoped
+      await store.requireEnabled(id)
       if (relativePath === '_anas/sdk.js') return new Response(pluginSdk, { headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' } })
-      const path = await store.packageFile(url.hostname, relativePath)
+      const path = await store.packageFile(id, relativePath)
       const response = await net.fetch(pathToFileURL(path).toString())
       const headers = new Headers(response.headers)
       headers.set('Cache-Control', 'no-store')
@@ -66,18 +68,27 @@ export function registerPluginProtocol(): void {
   })
 }
 
-async function invoke(id: string, method: unknown, params: unknown, caller?: PanelState, assertAvailable = () => {}, parent?: BrowserWindow): Promise<unknown> {
+export async function openPluginPage(address: string, target: 'window' | 'home' = 'window'): Promise<void> {
+  const { runtime } = resolvePluginAddress(address)
+  await invoke(address, target === 'home' ? 'host.openHome' : 'host.openView', target === 'home' ? undefined : { instanceId: 'main', location: 'window' }, undefined, () => {
+    if (runtime.revoked) throw new Error('Plugin scope has ended.')
+    runtime.store.assertActive()
+  })
+}
+
+async function invoke(address: string, method: unknown, params: unknown, caller?: PanelState, assertAvailable = () => {}, parent?: BrowserWindow): Promise<unknown> {
+  const { runtime: scoped, id } = resolvePluginAddress(address)
   if (method === 'host.selectDirectory' || method === 'host.showItemInFolder') {
     requirePluginJson(params ?? null)
     if (!caller) throw new Error('Plugin page required.')
     if (params != null && (typeof params !== 'object' || Array.isArray(params))) throw new Error('Invalid file dialog options.')
-    await runApplicationDataOperation(() => runtime().store.requireEnabled(id))
+    await runApplicationDataOperation(() => scoped.store.requireEnabled(id))
     const input = params as { title?: unknown; path?: unknown } | null
     if (method === 'host.selectDirectory') {
       if (input?.title !== undefined && (typeof input.title !== 'string' || input.title.length > 200)) throw new Error('Invalid directory dialog title.')
       // A modal dialog must not retain the application data lock while waiting for the user.
       const result = await showModalOpenDialog(parent, { ...(typeof input?.title === 'string' ? { title: input.title } : {}), properties: ['openDirectory', 'createDirectory'] })
-      await runApplicationDataOperation(() => runtime().store.requireEnabled(id))
+      await runApplicationDataOperation(() => scoped.store.requireEnabled(id))
       if (!views.list().some(view => view.viewId === caller.viewId)) throw new Error('Plugin page closed.')
       return result.canceled ? null : result.filePaths[0] ?? null
     }
@@ -89,7 +100,7 @@ async function invoke(id: string, method: unknown, params: unknown, caller?: Pan
   if (method === 'host.openHome' || method === 'host.openView') {
     const prepared = await runApplicationDataOperation(async () => {
       requirePluginJson(params ?? null)
-      const { store } = runtime()
+      const { store } = scoped
       await refreshPanelAppearance()
       return store.exclusive(async () => {
         assertAvailable()
@@ -99,7 +110,7 @@ async function invoke(id: string, method: unknown, params: unknown, caller?: Pan
         if (!manifest.ui) throw new Error('Plugin has no UI entry.')
         const summary = await store.read(id)
         assertAvailable()
-        return { ready: views.open(pluginPanel(summary, options)) }
+        return { ready: views.open(pluginPanel(summary, options, address)) }
       })
     })
     await prepared.ready
@@ -109,9 +120,9 @@ async function invoke(id: string, method: unknown, params: unknown, caller?: Pan
     const target = await runApplicationDataOperation(async () => {
       requirePluginJson(params ?? null)
       const input = params as { location?: unknown; instanceId?: unknown } | undefined
-      await runtime().store.requireEnabled(id)
+      await scoped.store.requireEnabled(id)
       assertAvailable()
-      const panel = pluginMoveTarget(id, views.list(), caller, input?.location, input?.instanceId)
+      const panel = pluginMoveTarget(address, views.list(), caller, input?.location, input?.instanceId)
       return { viewId: panel.viewId, location: input!.location as PanelLocation }
     })
     await views.move(target.viewId, target.location)
@@ -120,20 +131,21 @@ async function invoke(id: string, method: unknown, params: unknown, caller?: Pan
   if (method === 'host.closeView') {
     const target = await runApplicationDataOperation(async () => {
       requirePluginJson(params ?? null)
-      await runtime().store.requireEnabled(id)
+      await scoped.store.requireEnabled(id)
       assertAvailable()
-      return pluginCloseTarget(id, views.list(), (params as { instanceId?: unknown } | null)?.instanceId)
+      return pluginCloseTarget(address, views.list(), (params as { instanceId?: unknown } | null)?.instanceId)
     })
     // Disposal may call the plugin backend. Do not hold application/store locks.
     if (target) await views.close(target.viewId)
     return null
   }
-  return runApplicationDataOperation(() => invokeData(id, method, params, caller))
+  return runApplicationDataOperation(() => invokeData(address, method, params, caller))
 }
 
-async function invokeData(id: string, method: unknown, params: unknown, caller?: PanelState): Promise<unknown> {
+async function invokeData(address: string, method: unknown, params: unknown, caller?: PanelState): Promise<unknown> {
   requirePluginJson(params ?? null)
-  const { store, backends } = runtime()
+  const { runtime: scoped, id } = resolvePluginAddress(address)
+  const { store, backends } = scoped
   const input = params && typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : {}
   switch (method) {
     case 'host.home': return store.exclusive(() => store.home(id))
@@ -142,7 +154,7 @@ async function invokeData(id: string, method: unknown, params: unknown, caller?:
       const config = await getAppConfigSnapshot()
       const language = await resolveConfiguredLanguage(config.settings.language)
       const view = caller
-      return { apiVersion: PLUGIN_API_VERSION, appVersion: app.getVersion(), pluginId: id,
+      return { apiVersion: PLUGIN_API_VERSION, appVersion: app.getVersion(), pluginId: address,
         language: language.code,
         theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', fontSize: config.settings.fontSize,
         ...(view ? { view: { instanceId: view.content.kind === 'plugin' ? view.content.instanceId : undefined, location: view.location } } : {}) }
@@ -164,7 +176,7 @@ async function invokeData(id: string, method: unknown, params: unknown, caller?:
       if (input.concurrent !== undefined && typeof input.concurrent !== 'boolean') throw new Error('Invalid backend call options.')
       const prepared = await store.exclusive(() => backends.prepare(id))
       await prepared.ready
-      return backends.call(id, input.method, input.params, prepared, () => pluginBackendContext(id, views.list(), caller), { concurrent: input.concurrent as boolean | undefined })
+      return backends.call(id, input.method, input.params, prepared, () => pluginBackendContext(address, views.list(), caller), { concurrent: input.concurrent as boolean | undefined })
     }
     default: throw new Error('Unknown plugin host method.')
   }
@@ -176,6 +188,7 @@ export function registerPluginIpc(): void {
     return readPluginWidget(store, backends, id, widgetId, modelConfigId, action)
   })
   views.onChanged(notifyPluginViewsChanged)
+  setPluginViewCloser(address => views.closeWhere(content => content.kind === 'plugin' && content.pluginId === address))
   setPluginBackendViews(id => pluginBackendContext(id, views.list()).views)
   setPluginBackendViewAction((id, method, params, assertAvailable) => invoke(id, 'host.' + method, params, undefined, assertAvailable))
   handleMainIpc('plugins:list', async (): Promise<PluginSummary[]> => {
@@ -261,6 +274,12 @@ export function registerPluginIpc(): void {
     await store.exclusive(() => store.setShowInTitlebar(id, show))
     changed()
   })
+  handleMainIpc('plugins:setSkillUse', async (_event, id: string, skillId: string, update: import('@shared/pluginPackageSettings').PluginSkillUse) => {
+    const { store } = runtime()
+    const result = await store.exclusive(() => store.setSkillUse(id, skillId, update))
+    changed()
+    return result
+  })
   handleMainIpc('plugins:uninstall', async (_event, id: string, deleteData = false) => {
     if (typeof deleteData !== 'boolean') throw new Error('Invalid plugin data deletion option.')
     const { store, backends } = runtime()
@@ -273,7 +292,7 @@ export function registerPluginIpc(): void {
     }).finally(changed)
   })
   handleMainIpc('plugins:openWindow', async (_event, id: string) => {
-    await invoke(id, 'host.openView', { instanceId: 'main', location: 'window' })
+    await openPluginPage(id)
   })
   handleMainIpc('plugins:startBackend', async (_event, id: string) => {
     runtime().backends.resumeAutomatic(id)

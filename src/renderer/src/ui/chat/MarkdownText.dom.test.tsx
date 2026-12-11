@@ -27,6 +27,32 @@ beforeEach(() => {
 })
 
 describe('Markdown local files and images', () => {
+  it('opens a relative file link in the same project used by its inline image', async () => {
+    const path = 'generated/kitten-20261210/kitten.png'
+    const absolute = `/Users/user/Documents/${path}`
+    const text = `[查看原图](${path})\n\n![小猫图片](${path})\n\n已保存至：\`${absolute}\`。`
+    const view = render(<MarkdownWorkspaceProjectProvider projectId="project-a">
+      <MarkdownText text={text} />
+    </MarkdownWorkspaceProjectProvider>)
+    await waitFor(() => expect(previewMocks.loadAttachmentPreview).toHaveBeenCalledWith(
+      path, { mode: 'thumbnail', projectId: 'project-a' }
+    ))
+    fireEvent.click(view.getByRole('link', { name: '查看原图' }))
+    await waitFor(() => expect(previewMocks.showItemInFolder).toHaveBeenCalledWith(path, 'project-a'))
+    fireEvent.click(view.getByRole('link', { name: absolute }))
+    await waitFor(() => expect(previewMocks.showItemInFolder).toHaveBeenCalledWith(absolute, 'project-a'))
+    expect(previewMocks.openExternalUrl).not.toHaveBeenCalled()
+  })
+
+  it('passes decoded relative filenames with the current project after switching context', async () => {
+    const text = '[Report](notes/report%20%23%20100%25%20literal%2520.pdf?download=1#page)'
+    const content = (id: string) => <MarkdownWorkspaceProjectProvider projectId={id}><MarkdownText text={text} /></MarkdownWorkspaceProjectProvider>
+    const view = render(content('project-a'))
+    view.rerender(content('project-b'))
+    fireEvent.click(view.getByRole('link', { name: 'Report' }))
+    await waitFor(() => expect(previewMocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith('notes/report # 100% literal%20.pdf', 'project-b'))
+    expect(previewMocks.openExternalUrl).not.toHaveBeenCalled()
+  })
   it('resolves document-relative images against the Markdown file, including encoded filename characters', async () => {
     render(<MarkdownText text="![Local](./images/photo%20%231.png)" documentPath="/skills/demo/SKILL.md" />)
     await waitFor(() => expect(previewMocks.loadAttachmentPreview).toHaveBeenCalledWith(
@@ -62,7 +88,7 @@ describe('Markdown local files and images', () => {
   })
 
   it('keeps web links on the external URL action', async () => {
-    const view = render(<MarkdownText text="[Website](https://example.com/report.pdf)" />)
+    const view = render(<MarkdownWorkspaceProjectProvider projectId="project-a"><MarkdownText text="[Website](https://example.com/report.pdf)" /></MarkdownWorkspaceProjectProvider>)
     expect(fireEvent.click(view.getByRole('link', { name: 'Website' }))).toBe(false)
     await waitFor(() => expect(previewMocks.openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/report.pdf'))
     expect(previewMocks.showItemInFolder).not.toHaveBeenCalled()

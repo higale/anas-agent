@@ -1,3 +1,5 @@
+import { packageResourceErrors } from '@shared/packageResources'
+import { listSubagentToolSnapshot } from './toolsStore'
 import { createResourceDirectories } from './resourceDirectories'
 import { saveImage } from './imageExport'
 import { registerExpertIpc } from './expertIpc'
@@ -5,7 +7,6 @@ import { resolveProjectSourceFolders } from './projectWorkspace'
 import { addExternalSubagentDirectory, listSubagentRoots, updateExternalSubagentDirectory, importSubagentPackages, nextSubagentPackageName, findSubagentPackage } from './subagentPackages'
 import { listSubagentFiles, readSubagentFile, saveSubagentFile } from './subagentPackageFiles'
 import { listSubagentSkills } from './skillsStore'
-import { listSubagentTools } from './toolsStore'
 import { setToolEnabled, addExternalToolDirectory, updateExternalToolDirectory, removeExternalToolDirectory, moveExternalToolDirectory, listToolFiles, readToolFile, saveToolFile, createToolFile, toolFileExists, importToolDirectories, initializeToolsStore, listToolSnapshot, toToolImportError } from './toolsStore'
 import type { ToolImportResult } from '@shared/types'
 import { projectOperation } from './projectOperation'
@@ -29,10 +30,11 @@ import { createProject, getProject, listProjects, updateProject, updateProjectSt
 import { runtimeLog } from './runtimeLogger'
 import { deleteProjectLifecycle, deleteProjectThreadsLifecycle, recoverPendingProjectDeletion } from './agent/agentIpcHandlers'
 import { handleMainIpc } from './ipcSecurity'
-import { resolveWorkspaceImagePath } from './workspaceImagePath'
+import { resolveWorkspaceContentPath } from './workspaceContentPath'
 import { consumePendingAvatarUpdate } from './avatarConfigService'
 import { runApplicationDataOperation } from './applicationDataLifecycle'
 import { refreshPanelAppearance, updatePanelProject } from './panels/panelHost'
+import { reconcileExpertSessions } from './agent/agentIpcHandlers'
 import { panelPages } from './panels/panelRegistry'
 import { resourceIconCatalog } from '@shared/iconChoice'
 
@@ -96,6 +98,7 @@ export function registerWorkspaceIpcHandlers(): void {
     await recoverPendingProjectDeletion()
     const project = await updateProject(projectId, request)
     await updatePanelProject(project)
+    await reconcileExpertSessions(projectId)
     return project
   }))
   handleMainIpc('projects:updateState', async (_event, projectId: string, update: ProjectStateUpdate): Promise<Project> => {
@@ -212,7 +215,8 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('subagents:updateDirectory', (_event, id: string, update: import('@shared/subagentPackages').SubagentDirectoryUpdate) => updateExternalSubagentDirectory(id, update))
   handleMainIpc('subagents:resources', async (_event, id: string) => {
     const ids = [(await findSubagentPackage(id)).key!]
-    return { skills: await listSubagentSkills(ids), tools: await listSubagentTools(ids) }
+    const skills = await listSubagentSkills(ids), tools = await listSubagentToolSnapshot(ids[0])
+    return { skills, tools: tools.tools, loadErrors: packageResourceErrors(skills, tools) }
   })
   handleMainIpc('subagents:listFiles', (_event, id: string, path?: string) => listSubagentFiles(id, path))
   handleMainIpc('subagents:readFile', (_event, id: string, path: string) => readSubagentFile(id, path))
@@ -376,7 +380,7 @@ export function registerWorkspaceIpcHandlers(): void {
       : ''
     const requestedPath = filePath.trim()
     const project = !isAbsolute(requestedPath) && projectId ? await getProject(projectId) : undefined
-    const resolvedPath = await resolveWorkspaceImagePath(requestedPath, project)
+    const resolvedPath = await resolveWorkspaceContentPath(requestedPath, project)
     if (!resolvedPath) return null
     return readAttachmentPreview(resolvedPath, normalizedOptions && {
       mode: normalizedOptions.mode,
@@ -399,10 +403,14 @@ export function registerWorkspaceIpcHandlers(): void {
     if (error) throw new Error(error)
     return directoryPath
   })
-  handleMainIpc('files:showItemInFolder', async (_event, filePath: string): Promise<string> => {
+  handleMainIpc('files:showItemInFolder', async (_event, filePath: string, projectId?: string): Promise<string> => {
     if (typeof filePath !== 'string' || filePath.trim().length === 0) throw new Error('File path is required.')
-    await stat(filePath)
-    shell.showItemInFolder(filePath)
-    return filePath
+    const project = !isAbsolute(filePath) && typeof projectId === 'string' && projectId.trim()
+      ? await getProject(projectId.trim()) : undefined
+    const resolvedPath = await resolveWorkspaceContentPath(filePath, project)
+    if (!resolvedPath) throw new Error('Relative file path requires a project.')
+    await stat(resolvedPath)
+    shell.showItemInFolder(resolvedPath)
+    return resolvedPath
   })
 }

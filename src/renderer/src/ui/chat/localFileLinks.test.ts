@@ -25,6 +25,23 @@ describe('local file links', () => {
   })
 
   it.each([
+    ['generated/kitten-20261210/kitten.png', 'generated/kitten-20261210/kitten.png'],
+    ['./report.pdf?download=1#page', './report.pdf'],
+    ['notes/%E7%8C%AB%20%23%20100%25%20literal%2520.txt', 'notes/猫 # 100% literal%20.txt'],
+    ['images%5Ckitten.png', 'images\\kitten.png']
+  ])('recognizes relative file destinations only with project context: %s', (href, path) => {
+    expect(localFilePathFromHref(href)).toBeUndefined()
+    expect(localFilePathFromHref(href, true)).toBe(path)
+    expect(localFilePathFromHref(localFileHref(path), true)).toBe(path)
+  })
+
+  it.each(['', '#section', '?query', '//example.com/image.png', 'https://example.com/image.png',
+    'mailto:user@example.com', 'javascript:alert(1)', 'data:image/png;base64,AA==', 'images/bad%ZZ.png'])(
+    'does not treat URLs, anchors or malformed destinations as relative files: %s', href => {
+    expect(localFilePathFromHref(href, true)).toBeUndefined()
+  })
+
+  it.each([
     undefined, '', 'https://example.com/file.txt', '//example.com/file.txt',
     'mailto:user@example.com', 'javascript:alert(1)', './report.txt', '#section',
     'C:%5Cbad%ZZ.txt', 'anas-local-file:javascript%3Aalert(1)', 'file://server/%ZZ'

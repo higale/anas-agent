@@ -117,7 +117,7 @@ export class NativeRunHost {
     })())
   }
 
-  private async withConversationMutation<T>(threadId: string, mutate: () => Promise<T>, creating = false): Promise<T> {
+  protected async withConversationMutation<T>(threadId: string, mutate: () => Promise<T>, creating = false): Promise<T> {
     this.assertOpen()
     const thread = this.database.resources.getThread(threadId)
     if (!thread && !creating) throw new Error(`Thread ${threadId} was not found.`)
@@ -394,6 +394,7 @@ export class NativeRunHost {
           await this.resourceCleanup.drainPendingFileEditCleanup()
           try { await directoryTreePages.closeIdleCursors(owner.runId) } catch (error) { active.diagnostics.push(error) }
           this.database.activityProjection.releaseRun(owner.runId)
+          try { await this.afterRunSettled(owner.threadId) } catch (error) { active.diagnostics.push(error) }
         }
         this.active.delete(owner.threadId)
         const run = this.requireRun(owner)
@@ -402,6 +403,8 @@ export class NativeRunHost {
     }))
     return active
   }
+
+  protected async afterRunSettled(_threadId: string): Promise<void> {}
 
   async waitForIdle(): Promise<void> {
     do {

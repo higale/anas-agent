@@ -530,7 +530,7 @@
 .settings-global-memory .memory-file-view > :not(.settings-detail-heading) { min-height: 6lh; }
 .settings-global-memory .memory-file-view > :not(.settings-detail-heading) { contain: size; }
 
-.settings-detail-heading > div:first-child {
+.settings-detail-heading > div:first-child:not([role="radiogroup"]) {
   display: grid;
   flex: 1 1 0;
   gap: 4px;
@@ -547,13 +547,6 @@
 .settings-detail-heading small,
 .settings-skill-metadata dt {
   color: var(--text-muted);
-}
-
-.settings-skill-root-editor {
-  display: grid;
-  gap: 10px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--border-muted);
 }
 
 .settings-skill-metadata {

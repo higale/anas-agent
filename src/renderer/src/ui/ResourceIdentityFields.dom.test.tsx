@@ -2,12 +2,34 @@ import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ResourceDirectoryUpdate } from '@shared/resourceIdentity'
-import { ResourceIdentityFields } from './ResourceIdentityFields'
+import { ResourceIdentityFields, ResourceNameEditor } from './ResourceIdentityFields'
 import { notice } from './notice'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 vi.mock('./notice', () => ({ notice: { error: vi.fn() } }))
 afterEach(() => vi.clearAllMocks())
+
+describe('inline directory names', () => {
+  it.each([false, true])('handles an external name update while editing (local draft: %s)', async changed => {
+    const onCommit = vi.fn()
+    const view = render(<ResourceNameEditor value="Library" onCommit={onCommit} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'common.edit' }))
+    const input = screen.getByRole('textbox', { name: 'resource.name' })
+    if (changed) { await user.clear(input); await user.type(input, 'My draft') }
+    view.rerender(<ResourceNameEditor value="Refreshed name" onCommit={onCommit} />)
+    expect(input).toHaveValue(changed ? 'My draft' : 'Refreshed name')
+    await user.tab()
+    if (changed) {
+      expect(input).toBeInTheDocument()
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith('My draft')
+    } else {
+      expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+      expect(screen.getByText('Refreshed name')).toBeVisible()
+      expect(onCommit).not.toHaveBeenCalled()
+    }
+  })
+})
 
 describe('resource identity acknowledgements', () => {
   it.each(['name', 'id'] as const)('normalizes %s on commit and keeps the value through a queued acknowledgement', async field => {

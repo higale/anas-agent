@@ -736,6 +736,10 @@ export interface SkillInvocationResult {
 
 export interface GaleApi {
   experts: {
+    pluginRequest(id: string, method: keyof import('./plugins').PluginsApi, args: unknown[]): Promise<unknown>
+    mcpStatus(id: string): Promise<McpToolStatus>
+    setMcpRunning(id: string, serverId: string, running: boolean): Promise<McpToolStatus>
+    onMcpStatusChanged(callback: (key: string) => void): () => void
     nextName(rootId: string): Promise<string>
     save(expert: import('./expert').ExpertSave, expected: import('./expert').Expert | null, createSource?: import('./expertPackages').ExpertPackageSource): Promise<import('./expert').Expert>
     delete(id: string, expected: import('./expert').Expert): Promise<void>
@@ -744,7 +748,12 @@ export interface GaleApi {
     addDirectory(): Promise<boolean>
     updateDirectory(id: string, update: import('./expertPackages').ExpertDirectoryUpdate): Promise<void>
     import(source: import('./expertPackages').ExpertPackageSource): Promise<boolean>
-    resources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
+    newSkillDraft(id: string): Promise<import('./packageFiles').PackageFilePreview>
+    saveResource(id: string, kind: 'skill' | 'tool', entry: string | undefined, content: string, expected?: import('./packageFiles').PackageFileUpdate): Promise<string>
+    deleteResource(id: string, kind: 'skill' | 'tool', entry: string, expected: import('./expertResources').ExpertResourceRemoval): Promise<void>
+    importResources(id: string, kind: 'skill' | 'tool'): Promise<import('./expertResources').ExpertResourceImportResult>
+    previewReference(reference: import('./expertResources').ExpertExternalReference): Promise<{ names: string[]; errors: Array<{ name: string; error: string }> }>
+    resources(id: string): Promise<import('./packageResources').PackageResourceCatalog>
     listFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
     saveFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
@@ -789,7 +798,7 @@ export interface GaleApi {
     addSubagentDirectory(): Promise<boolean>
     updateSubagentDirectory(id: string, update: import('./subagentPackages').SubagentDirectoryUpdate): Promise<void>
     importSubagentPackage(source: { id: string; path: string }): Promise<string[] | null>
-    subagentResources(id: string): Promise<{ skills: SkillSnapshot; tools: import('./toolPackages').ToolPackage[] }>
+    subagentResources(id: string): Promise<import('./packageResources').PackageResourceCatalog>
     listSubagentFiles(id: string, path?: string): Promise<import('./packageFiles').PackageFileNode[]>
     readSubagentFile(id: string, path: string): Promise<import('./packageFiles').PackageFilePreview>
     saveSubagentFile(id: string, path: string, update: import('./packageFiles').PackageFileUpdate): Promise<import('./packageFiles').PackageFilePreview>
@@ -855,7 +864,7 @@ export interface GaleApi {
     saveImage(dataUri: string): Promise<string | null>
     readFileIcon(path: string, size?: FileIconSize): Promise<FileIconImage | null>
     openDirectory(path: string): Promise<string>
-    showItemInFolder(path: string): Promise<string>
+    showItemInFolder(path: string, projectId?: string): Promise<string>
     getPathForFile(file: File): string
     readIconImageSource(path: string): Promise<import('./iconImageEdit').IconImageSourceFile>
     getAvatar(): Promise<AppAvatar>

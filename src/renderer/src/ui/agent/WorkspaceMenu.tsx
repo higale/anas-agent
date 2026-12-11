@@ -10,7 +10,7 @@ import { ThemeButton } from '../ThemeButton'
 import { useTitlebarMenuPosition } from '../floatingViewport'
 
 export function WorkspaceMenu({ project, plugins, theme, onOpenPlugin, onOpenPluginSettings, onOpenMemoryActivity }: {
-  project?: { name: string; onOpenFiles(): void; onOpenMemory?(): void; onOpenProcesses?(): void }
+  project?: { name: string; onOpenFiles(): void; onOpenMemory?(): void; onOpenProcesses?(): void; onOpenExperts?(): void }
   plugins: PluginSummary[]; onOpenPlugin?(plugin: PluginSummary): void; onOpenPluginSettings?(): void
   theme?: ComponentProps<typeof ThemeButton>
   onOpenMemoryActivity(): void
@@ -65,6 +65,9 @@ export function WorkspaceMenu({ project, plugins, theme, onOpenPlugin, onOpenPlu
           </DropdownMenu.Item>}
           <DropdownMenu.Item className="ui-menu-item ui-menu-item-row" disabled={!project.onOpenProcesses} onSelect={project.onOpenProcesses}>
             <BuiltinPanelIcon kind="processes" /><span>{t('agent.process_list')}</span>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item className="ui-menu-item ui-menu-item-row" disabled={!project.onOpenExperts} onSelect={project.onOpenExperts}>
+            <BuiltinPanelIcon kind="experts" /><span>{t('agent.loaded_experts')}</span>
           </DropdownMenu.Item>
         </DropdownMenu.Group>}
         {project && onOpenPluginSettings && <DropdownMenu.Separator className="ui-menu-separator" />}

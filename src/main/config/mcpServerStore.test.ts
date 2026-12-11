@@ -7,13 +7,27 @@ let root: string, file: string, store: typeof import('./mcpServerStore')
 beforeEach(async () => {
   vi.resetModules()
   root = await mkdtemp(join(tmpdir(), 'anas-mcp-registration-'))
-  file = join(root, 'config/mcp_servers.json')
+  file = join(root, 'config/mcps.json')
   await mkdir(join(root, 'config'))
-  vi.doMock('./dataDir', () => ({ mcpServersConfigFileName: 'mcp_servers.json', getDataDir: () => root,
-    getConfigFile: () => file, getBundledConfigFile: (name: string) => resolve('data/config', name) }))
+  vi.doMock('./dataDir', () => ({ mcpServersConfigFileName: 'mcps.json', getDataDir: () => root,
+    getConfigFile: (name: string) => join(root, 'config', name), getBundledConfigFile: (name: string) => resolve('data/config', name) }))
   store = await import('./mcpServerStore')
 })
 afterEach(async () => { vi.doUnmock('./dataDir'); await rm(root, { recursive: true, force: true }) })
+
+it.each(['{invalid JSON', JSON.stringify({ version: 0, mcp_servers: [{ id: 'retired', enabled: true, command: 'old-server' }] })])(
+  'creates the current MCP configuration without reading or changing the retired file (%s)', async retired => {
+    const retiredFile = join(root, 'config/mcp_servers.json')
+    await writeFile(retiredFile, retired)
+    expect(await store.readMcpServerDocument()).toEqual({ version: 0, mcp_servers: [] })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 0, mcp_servers: [] })
+    await store.mcpServerWriter.run(async document => {
+      document.mcp_servers.push({ id: 'current', enabled: true, command: 'current-server' })
+      await store.mcpServerWriter.commit(document)
+    })
+    expect(JSON.parse(await readFile(file, 'utf8')).mcp_servers[0].id).toBe('current')
+    expect(await readFile(retiredFile, 'utf8')).toBe(retired)
+  })
 
 it('persists one key before concurrent readers see a server and preserves it across call ID changes', async () => {
   await writeFile(file, JSON.stringify({ version: 0, mcp_servers: [{ id: 'reader', enabled: true, disabled_tools: ['query'] }] }))

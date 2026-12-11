@@ -48,6 +48,14 @@ function openToolCapabilities() {
 }
 
 describe('custom tool settings', () => {
+  it('marks the source and all-tools rows for a child error before expanding either group', async () => {
+    serverTools = [{ ...toolPackageFixture(definition), error: { code: 'invalid_json', path: '/tools/submit_result/TOOL.json' } }]
+    render(<CustomToolsGroup tools={serverTools} onConfigChange={vi.fn()} />)
+    const tree = within(document.querySelector('.ui-list-pane')!)
+    await waitFor(() => expect(tree.getByRole('button', { name: /^custom_tools.all/ })).toHaveTextContent('settings.error'))
+    expect(tree.getByRole('button', { name: /^settings.skill_group_user/ })).toHaveTextContent('settings.error')
+  })
+
   it('resets detail scrolling between tools but preserves it after a catalog refresh', async () => {
     serverTools = [toolPackageFixture(definition), toolPackageFixture({ ...definition, id: 'second', name: 'second_tool' })]
     const view = render(<CustomToolsGroup tools={serverTools} onConfigChange={vi.fn()} />)
@@ -344,8 +352,9 @@ describe('custom tool settings', () => {
     vi.stubGlobal('gale', { tools: { ...toolApi, get, updateDirectory } })
     const view = render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await openGroup(await screen.findByRole('button', { name: /^Shared/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
     const input = screen.getByRole('textbox', { name: `resource.${field}` })
-    const editor = view.container.querySelector('.settings-skill-root-editor')
+    const editor = view.container.querySelector('.settings-detail-heading')
     const list = screen.getByRole('list', { name: 'custom_tools.title' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
@@ -363,8 +372,8 @@ describe('custom tool settings', () => {
     expect(screen.getByRole('list', { name: 'custom_tools.title' })).toBe(list)
     await act(async () => finishRead())
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: `resource.${field}` })).toBe(input)
-    expect(view.container.querySelector('.settings-skill-root-editor')).toBe(editor)
+    expect(screen.queryByRole('textbox', { name: `resource.${field}` })).not.toBeInTheDocument()
+    expect(view.container.querySelector('.settings-detail-heading')).toBe(editor)
     expect(screen.getByRole('list', { name: 'custom_tools.title' })).toBe(list)
     expect(input).toHaveValue('updated')
     expect(list).not.toHaveAttribute('inert')
@@ -382,6 +391,7 @@ describe('custom tool settings', () => {
     vi.stubGlobal('gale', { tools: { ...toolApi, get: vi.fn(async () => ({ roots: [source], tools: [] })), updateDirectory } })
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
     const input = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(input)
     await userEvent.type(input, 'updated{Enter}')
@@ -396,7 +406,7 @@ describe('custom tool settings', () => {
     await waitFor(() => expect(updateDirectory).toHaveBeenCalledTimes(2))
     expect(updateDirectory).toHaveBeenLastCalledWith('shared', { id: 'shared', name: 'updated' })
     await waitFor(() => expect(input).not.toHaveAttribute('readonly'))
-    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
+    expect(screen.queryByRole('textbox', { name: 'resource.name' })).not.toBeInTheDocument()
   })
 
   it('retries only the catalog after a committed directory rename, keeping old tool IDs inert until confirmed', async () => {
@@ -411,6 +421,7 @@ describe('custom tool settings', () => {
     vi.stubGlobal('gale', { tools: { ...toolApi, get, updateDirectory } })
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await openGroup(await screen.findByRole('button', { name: /^Shared/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
     const input = screen.getByRole('textbox', { name: 'resource.name' })
     const list = screen.getByRole('list', { name: 'custom_tools.title' })
     await userEvent.clear(input); await userEvent.type(input, 'updated{Enter}')
@@ -425,7 +436,7 @@ describe('custom tool settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'common.retry' }))
     await waitFor(() => expect(list).not.toHaveAttribute('inert'))
     expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'shared', name: 'updated' })
-    expect(screen.getByRole('textbox', { name: 'resource.name' })).toBe(input)
+    expect(screen.queryByRole('textbox', { name: 'resource.name' })).not.toBeInTheDocument()
     await userEvent.click(within(list).getByRole('button'))
     expect(screen.getByRole('button', { name: 'custom_tools.edit_information' })).toBeEnabled()
   })
@@ -437,16 +448,19 @@ describe('custom tool settings', () => {
     render(<CustomToolsGroup tools={[]} onConfigChange={vi.fn()} />)
     await userEvent.click(await screen.findByRole('button', { name: /^Shared/ }))
     expect(screen.queryByRole('button', { name: 'common.save' })).not.toBeInTheDocument()
-    const name = screen.getByRole('textbox', { name: 'resource.name' })
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
+    let name = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(name)
     await userEvent.type(name, 'Renamed')
     expect(updateDirectory).not.toHaveBeenCalled()
     await userEvent.keyboard(key)
     await waitFor(() => expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'shared', name: 'Renamed' }))
-    await waitFor(() => expect(name).toBeEnabled())
-    await userEvent.click(name)
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'resource.name' })).not.toBeInTheDocument())
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
     await userEvent.tab()
     expect(updateDirectory).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: 'common.edit' }))
+    name = screen.getByRole('textbox', { name: 'resource.name' })
     await userEvent.clear(name)
     await userEvent.keyboard(key)
     expect(updateDirectory).toHaveBeenCalledTimes(1)
@@ -476,7 +490,7 @@ describe('custom tool settings', () => {
     await userEvent.click(await screen.findByRole('button', { name: /^Missing/ }))
     expect(screen.getByRole('alert')).toHaveTextContent('custom_tools.load_error_path_not_found')
     expect(screen.getByRole('alert')).not.toHaveTextContent('ENOENT')
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /^settings.skill_group_user/ }))
     await userEvent.click(screen.getByRole('button', { name: 'custom_tools.import' }))
     expect(notice.error).toHaveBeenCalledWith(`custom_tools.import_error_invalid_tool\ncustom_tools.load_error_path_not_found\n${path}`, { id: 'settings-tool-status' })
@@ -918,7 +932,7 @@ describe('custom tool settings', () => {
     expect(latest?.customTools).toEqual([replacement])
   })
 
-  it.each(['user', 'external'] as const)('keeps list creation and page import actions visible while browsing (%s)', async source => {
+  it.each(['user', 'external'] as const)('shows page import only for writable selections while keeping list creation visible (%s)', async source => {
     const user = userEvent.setup()
     const tool = { ...toolPackageFixture(definition), source, rootId: source }
     const root = { id: source, source, name: 'Shared', path: '/tools' }
@@ -929,11 +943,14 @@ describe('custom tool settings', () => {
     } })
     const props = { tools: [tool], onConfigChange: vi.fn() }
     const view = render(<CustomToolsGroup {...props} />)
-    function expectActions() {
+    function expectActions(canImport = true) {
       expect(within(view.container.querySelector('.ui-list-pane-header')!).getByRole('button', { name: 'custom_tools.add' })).toBeVisible()
-      expect(within(view.container.querySelector('header')!).getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+      const header = within(view.container.querySelector('header')!)
+      if (canImport) expect(header.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+      else expect(header.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
+      expect(header.getByRole('button', { name: 'custom_tools.add_directory' })).toBeVisible()
     }
-    expectActions()
+    expectActions(false)
     const label = source === 'external' ? 'Shared' : `settings.skill_group_${source}`
     await openGroup(await screen.findByRole('button', { name: new RegExp(`^${label}`) }))
     expectActions()
@@ -948,10 +965,11 @@ describe('custom tool settings', () => {
     await screen.findByText('settings.skill_binary_preview_unavailable')
     expectActions()
     view.rerender(<CustomToolsGroup {...props} catalogView={<div>Catalog</div>} />)
-    expectActions()
+    expectActions(false)
     view.rerender(<CustomToolsGroup {...props} />)
-    await openGroup(screen.getByRole('button', { name: /^custom_tools.all/ }))
     expectActions()
+    await openGroup(screen.getByRole('button', { name: /^custom_tools.all/ }))
+    expectActions(false)
   })
   it('opens source and tool directories from their titles and the tool location using the keyboard', async () => {
     const user = userEvent.setup()
@@ -1007,7 +1025,7 @@ describe('custom tool settings', () => {
     const importDirectories = vi.fn(async () => { serverTools = [imported]; return { status: 'imported', ids: [imported.id], names: [imported.name] } })
     vi.stubGlobal('gale', { tools: { ...toolApi, get, importDirectories } })
     render(<Harness />)
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: source === 'user' ? /^settings.skill_group_user/ : /^Shared/ }))
     fireEvent.click(screen.getByRole('button', { name: 'custom_tools.import' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'submit_result', pressed: true })).toBeVisible())
@@ -1016,7 +1034,7 @@ describe('custom tool settings', () => {
     expect(screen.getByRole('button', { name: 'custom_tools.edit_information' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /^custom_tools.all/ }))
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
   })
   it.each(['cancelled', 'error'])('preserves the current list when import is %s', async status => {
     const change = vi.fn()

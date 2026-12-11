@@ -1,4 +1,4 @@
-import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { ResourceNameEditor } from '../ResourceIdentityFields'
 import { SettingsSelectionActions } from './SettingsListActions'
 import { PackageList, PackageTreeRoot, PackageTreeItem, PackageFileTree, PackageFileViewer, packageNodeKey as nodeKey } from './PackageTree'
 import { SettingsAvailabilityBadge } from './SettingsAvailabilityBadge'
@@ -254,6 +254,7 @@ export function SkillsSettings({
       expandLabel={t(isExpanded ? 'settings.skill_collapse' : 'settings.skill_expand', { name: skill.name })}
       onExpand={() => void expandFiles(skill.id)} onSelect={() => selectSkill(skill.id)}>
       <PackageFileTree packageId={skill.id} depth={depth + 1} childrenByKey={children} expanded={expanded}
+        errorPaths={skill.loadError ? [`${skill.dirPath}/SKILL.md`] : []}
         selectedPath={selection?.kind === 'file' && selection.skillId === skill.id ? selection.relativePath : undefined}
         onSelect={file => void selectFile(skill.id, file)} />
     </PackageTreeItem>
@@ -271,6 +272,7 @@ export function SkillsSettings({
     const isExpanded = expanded.has(key) || Boolean(previousId && expanded.has(`root:${previousId}`))
     const rootSkills = allSkills.filter(skill => skill.rootId === root.id)
     return <PackageTreeRoot key={root.id} name={rootLabel(root)} source={root.kind} count={rootSkills.length} expanded={isExpanded}
+      error={!root.available || rootSkills.some(skill => Boolean(skill.loadError))}
       selected={selectedRoot?.id === root.id}
       expandLabel={t(isExpanded ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: rootLabel(root) })}
       onExpand={() => toggle(key)} onSelect={() => { setSelection({ kind: 'root', rootId: root.id }); clearPreview() }}>
@@ -320,6 +322,7 @@ export function SkillsSettings({
           onRefresh={() => void refresh()} />
         <div className="ui-scroll-list settings-skill-tree" inert={busy}>
           <PackageTreeRoot name={t('settings.skill_group_all')} count={allSkills.length} expanded={expanded.has('group:all')}
+            error={roots.some(root => !root.available) || allSkills.some(skill => Boolean(skill.loadError))}
             selected={selection?.kind === 'all'} icon={<ListTree size={15} />}
             expandLabel={t(expanded.has('group:all') ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: t('settings.skill_group_all') })}
             onExpand={() => toggle('group:all')} onSelect={() => { setSelection({ kind: 'all' }); clearPreview() }}>
@@ -338,14 +341,12 @@ export function SkillsSettings({
 
         {selectedRoot && <>
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between">
-            <div><div className="ui-row"><button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button></div><small>{selectedRoot.path}</small></div>
+            <div><div className="ui-row"><ResourceNameEditor key={selectedRoot.path} value={selectedRoot.name} disabled={working || disabled}
+              onCommit={selectedRoot.removable ? name => updateRoot(selectedRoot, { id: selectedRoot.id, name }) : undefined}>
+              <button className="ui-link-button" type="button" disabled={!selectedRoot.available} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedRoot.path)}>{rootLabel(selectedRoot)}</button>
+            </ResourceNameEditor></div><small>{selectedRoot.path}</small></div>
           </div>
           {!selectedRoot.available && <div className="ui-note ui-note-danger">{rootIssue}</div>}
-          {selectedRoot.removable && (
-            <div key={selectedRoot.path} className="settings-skill-root-editor">
-              <ResourceIdentityFields value={selectedRoot} showId={false} disabled={working || disabled} onCommit={value => updateRoot(selectedRoot, value)} />
-            </div>
-          )}
         </>}
 
         {groupSkills && <PackageList label={t('settings.skills')} emptyLabel={t('settings.skill_group_empty')} onSelect={selectSkill} disabled={working || disabled} pending={savingDirectory}

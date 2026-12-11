@@ -1,3 +1,4 @@
+import { usePluginApi } from '../plugins/PluginApi'
 import * as Dialog from '@radix-ui/react-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +14,7 @@ import { ConfirmDialog } from '../dialogs/ConfirmDialog'
 function PreferencesEditor({ plugin, title, initial, onClose, onSaved }: {
   plugin: PluginSummary; title: string; initial: PluginSettingsSnapshot; onClose(): void; onSaved(value: PluginSettingsSnapshot): void
 }) {
+  const api = usePluginApi()
   const { t, i18n } = useTranslation()
   // A catalog refresh must never replace the form or the user's draft during editing.
   const [fields] = useState(plugin.manifest!.settings!)
@@ -37,7 +39,7 @@ function PreferencesEditor({ plugin, title, initial, onClose, onSaved }: {
         const value = draft[field.key]
         return [field.key, field.type === 'number' ? (String(value).trim() ? Number(value) : NaN) : value]
       })), true)
-      onSaved(await window.gale.plugins.invoke(plugin.id, 'settings.set', { values, revision: snapshot.revision }) as PluginSettingsSnapshot)
+      onSaved(await api.invoke(plugin.id, 'settings.set', { values, revision: snapshot.revision }) as PluginSettingsSnapshot)
       onClose()
     } catch (reason) {
       const detail = errorDetail(reason)
@@ -50,7 +52,7 @@ function PreferencesEditor({ plugin, title, initial, onClose, onSaved }: {
     setBusy(true)
     try {
       // Close and reopen when the installed form changed; do not apply old field definitions to new values.
-      const latest = await window.gale.plugins.invoke(plugin.id, 'settings.get') as PluginSettingsSnapshot
+      const latest = await api.invoke(plugin.id, 'settings.get') as PluginSettingsSnapshot
       if (JSON.stringify(fields) !== JSON.stringify(plugin.manifest?.settings)) { onSaved(latest); onClose(); return }
       setSnapshot(latest); setDraft(latest.values); setError('')
     } catch (reason) { setError(errorDetail(reason)) }
@@ -101,6 +103,7 @@ function PreferencesEditor({ plugin, title, initial, onClose, onSaved }: {
 }
 
 export function PluginPreferences({ plugin }: { plugin: PluginSummary }) {
+  const api = usePluginApi()
   const { t, i18n } = useTranslation()
   const [snapshot, setSnapshot] = useState<PluginSettingsSnapshot>()
   const [editing, setEditing] = useState<PluginSettingsSnapshot>()
@@ -117,11 +120,11 @@ export function PluginPreferences({ plugin }: { plugin: PluginSummary }) {
   useEffect(() => {
     let active = true
     const request = ++readRevision.current
-    void window.gale.plugins.invoke(plugin.id, 'settings.get').then(value => {
+    void api.invoke(plugin.id, 'settings.get').then(value => {
       if (active && request === readRevision.current) { setSnapshot(value as PluginSettingsSnapshot); setError('') }
     }).catch(reason => { if (active && request === readRevision.current) setError(errorDetail(reason)) })
     return () => { active = false }
-  }, [plugin])
+  }, [api, plugin])
   return <div className="ui-form-section">
     <div className="ui-toolbar ui-toolbar-between"><strong>{title}</strong>
       <button type="button" className="ui-icon-button" aria-label={t('common.edit')} data-tooltip={t('common.edit')} disabled={!snapshot || Boolean(error) || !plugin.enabled}

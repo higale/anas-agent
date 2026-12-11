@@ -4,7 +4,7 @@ import { resolveProjectSourceFolders } from './projectWorkspace'
 import { isSameOrInsideDirectory } from './pathContainment'
 import { canonicalizeAbsolutePath, resolveCanonicalWorkspacePath } from './workspacePath'
 
-export async function resolveWorkspaceImagePath(
+export async function resolveWorkspaceContentPath(
   filePath: string,
   project?: Project
 ): Promise<string | undefined> {
@@ -16,7 +16,7 @@ export async function resolveWorkspaceImagePath(
     resolveCanonicalWorkspacePath(filePath, primaryFolder, 'follow')
   ])
   if (!isSameOrInsideDirectory(root.canonicalPath, target.canonicalPath)) {
-    throw new Error('Relative image path must stay inside the primary project folder.')
+    throw new Error('Relative file path must stay inside the primary project folder.')
   }
   return target.canonicalPath
 }

@@ -3,14 +3,14 @@ import type { ExpertSnapshot } from '../shared/expert'
 
 export const loadExpertSpec = {
   name: 'load_expert',
-  description: 'Load one or more experts from the available expert catalog when needed. Their capabilities and additional instructions are added to your baseline from the next model request until your current task finishes (the user turn for the main agent, or the delegated task for a subagent). Repeated loads are harmless. There is no unload operation; cleanup is automatic. Do not call newly loaded tools in the same batch as this request.',
+  description: 'Load one or more experts from the available expert catalog when needed. Their capabilities and instructions join your baseline from the next model request. The catalog loading mode determines their lifetime: release lasts for the current task; retain and always persist in this main conversation until the user clears them. Subagents always release experts at the end of their delegated task. MCP discovery failures are returned in mcp_errors without disabling other capabilities. Repeat the load to retry failed discovery. Do not call newly loaded tools in the same batch as this request.',
   inputSchema: z.object({ ids: z.array(z.string().min(1)).min(1).max(100).describe('Exact expert IDs from the available catalog (for example, research).') })
 }
 export function expertPrompt(catalog: readonly ExpertSnapshot[], loaded: readonly string[]): string {
   if (!catalog.length) return ''
   return ['<expert>', 'Use load_expert only when a listed expert helps the current task.',
-    'Expert capabilities and additional instructions are valid for your current task only: the user turn for the main agent, or the delegated task for a subagent, including approval waits and recovery. The host automatically releases them when your task ends. Your baseline capabilities remain available. Each subagent loads its own experts independently.',
-    ...catalog.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description, loaded: loaded.includes(item.id) })), '</expert>'].join('\n')
+    'Loading modes: always is loaded automatically; retain stays available across user turns in this conversation until cleared; release lasts for the current user turn only. Subagents use experts only for their delegated task, including approval waits and recovery. Your baseline capabilities remain available. Each conversation and subagent has independent expert state.',
+    ...catalog.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description, load_mode: item.loadMode ?? 'release', loaded: loaded.includes(item.id) })), '</expert>'].join('\n')
 }
 
 export function expertInstructionPrompt(catalog: readonly ExpertSnapshot[], loaded: readonly string[]): string {

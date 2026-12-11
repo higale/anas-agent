@@ -462,7 +462,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
       if (!(await ensureModelDraftCanLeave())) { await window.gale.panels.cancelRequest(requestId); return }
       if (!(await window.gale.panels.hasRequest(requestId))) return
       const content = view.content
-      if (content.kind === 'subagent' && content.threadId !== panelThreadId) await openPanelThread(content.threadId)
+      if (panelScope(content) !== undefined && 'threadId' in content && content.threadId && content.threadId !== panelThreadId) await openPanelThread(content.threadId)
       const latest = (await window.gale.panels.list()).find(current => current.viewId === view.viewId)
       if (!(await window.gale.panels.hasRequest(requestId))) return
       if (!latest) { await window.gale.panels.cancelRequest(requestId); return }

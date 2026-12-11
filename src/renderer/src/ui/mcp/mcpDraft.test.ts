@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildMcpPayload, mcpDetailToDraft, validateMcpDraftArguments, validateMcpDraftHeaders, validateMcpDraftId, validateMcpDraftIdUnique, type McpDraft } from './mcpDraft'
+import { buildMcpPayload, mcpDetailToDraft, validateMcpDraftArguments, validateMcpDraftHeaders, validateMcpDraftId, validateMcpDraftIdUnique, validateMcpDraftForEnable, type McpDraft } from './mcpDraft'
 
 const t = ((key: string) => key) as Parameters<typeof validateMcpDraftIdUnique>[2]
 
@@ -21,6 +21,11 @@ function draft(update: Partial<McpDraft> = {}): McpDraft {
 }
 
 describe('MCP draft validation', () => {
+  it('allows package services to be enabled before discovery while validating their connection fields', () => {
+    expect(validateMcpDraftForEnable(draft(), t, undefined, true)).toBeUndefined()
+    expect(validateMcpDraftForEnable(draft({ command: '' }), t, undefined, true)).toBe('settings.command_required_enable')
+    expect(validateMcpDraftForEnable(draft(), t, undefined)).toBe('settings.mcp_tools_required_enable')
+  })
   it.each(['http', 'sse'] as const)('round-trips %s headers and lets an empty field clear them', type => {
     const value = draft({ type, headersText: 'Authorization=Basic token==\nX-Key=abc=def\nX-Empty=' })
     const payload = buildMcpPayload(value)

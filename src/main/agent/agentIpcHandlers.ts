@@ -80,9 +80,25 @@ import type {
 import { handleMainIpc } from '../ipcSecurity'
 import { dialogParentFromEvent, showModalSaveDialog } from '../modalDialog'
 import { userInputService } from './userInputService'
+import type { ConversationExpertResources } from './conversationExperts'
 
 let storage: AgentStorage<NativeConversationDatabase> | undefined
 let runtime: NativeRuntimeCoordinator | undefined
+const suspendedExpertSessions = new Map<string, ConversationExpertResources>()
+
+async function closeSuspendedExpertSessions(): Promise<void> {
+  const results = await Promise.allSettled([...suspendedExpertSessions].map(async ([id, session]) => {
+    await session.close()
+    suspendedExpertSessions.delete(id)
+  }))
+  const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+  if (failures.length) throw new AggregateError(failures, 'Could not close every suspended expert session.')
+}
+
+export async function reconcileExpertSessions(projectId?: string): Promise<void> {
+  try { await runtime?.reconcileExperts(projectId) }
+  catch (error) { runtimeLog('warn', 'expert', 'Failed to release disabled expert sessions.', { error }) }
+}
 type AgentRuntimeLifecycle = 'open' | 'closing' | 'closed'
 let agentRuntimeLifecycle: AgentRuntimeLifecycle = 'open'
 let agentRuntimeCloseAttempt: Promise<boolean> | undefined
@@ -393,7 +409,7 @@ function resumeAfterIncompleteClose(): void {
   agentRuntimeCloseAttempt = undefined
 }
 
-function beginAgentRuntimeClose(timeoutMs: number): Promise<boolean> {
+function beginAgentRuntimeClose(timeoutMs: number, preserveExpertSessions: boolean): Promise<boolean> {
   agentRuntimeLifecycle = 'closing'
   const startedAt = Date.now()
   const acceptedWork = (async () => {
@@ -408,9 +424,11 @@ function beginAgentRuntimeClose(timeoutMs: number): Promise<boolean> {
     if (!await settlesWithin(acceptedWork, timeoutMs)) return false
     const remainingMs = Math.max(0, timeoutMs - (Date.now() - startedAt))
     const shutdownResult = runtime
-      ? await runtime.shutdown({ timeoutMs: remainingMs })
+      ? await runtime.shutdown({ timeoutMs: remainingMs, preserveExpertSessions })
       : { drained: true }
     if (!shutdownResult?.drained) return false
+    if (preserveExpertSessions) runtime?.takeExpertSessions(suspendedExpertSessions)
+    else await closeSuspendedExpertSessions()
     runtime = undefined
     storage?.close()
     storage = undefined
@@ -431,6 +449,14 @@ export function validatePanelContext(content: BuiltinPanel): void {
 }
 
 export function registerAgentIpcHandlers(): void {
+  handleAgentIpc('agent:experts:list', (_event, input: unknown) => {
+    const { threadId } = z.object({ threadId: z.string().min(1).max(256) }).strict().parse(input)
+    return currentRuntime().forThread(threadId).listExperts(threadId)
+  })
+  handleAgentIpc('agent:experts:clear', (_event, input: unknown) => {
+    const { threadId, key } = z.object({ threadId: z.string().min(1).max(256), key: z.string().regex(/^[a-f0-9]{12}$/).optional() }).strict().parse(input)
+    return currentRuntime().forThread(threadId).clearExperts(threadId, key)
+  })
   const processListInput = z.object({ threadId: z.string().min(1).max(256), cursor: z.string().uuid().optional() }).strict()
   handleAgentIpc('agent:processes:list', (_event, input: unknown) => {
     const query = processListInput.parse(input)
@@ -440,7 +466,10 @@ export function registerAgentIpcHandlers(): void {
     const query = z.object({ threadId: z.string().min(1).max(256), callId: z.string().uuid(), process: z.unknown() }).strict().parse(input)
     terminateConversationProcess(currentRuntime().databaseForThread(query.threadId), { ...query, process: processIdentitySchema.parse(query.process) })
   })
-  onAppConfigChanged(({ snapshot }) => runtime?.memory.settingsChanged(snapshot))
+  onAppConfigChanged(({ snapshot }) => {
+    runtime?.memory.settingsChanged(snapshot)
+    void reconcileExpertSessions()
+  })
   const preferenceScope = z.discriminatedUnion('kind', [z.object({ kind: z.literal('global') }).strict(),
     z.object({ kind: z.literal('project'), projectId: z.string().min(1).max(200) }).strict()])
   handleAgentIpc('memory:activity', () => currentRuntime().memory.snapshot())
@@ -941,17 +970,21 @@ export function hasAgentWork(): boolean {
 export async function closeAgentRuntime(options: {
   allowIncomplete?: boolean
   timeoutMs?: number
+  preserveExpertSessions?: boolean
 } = {}): Promise<boolean> {
   const timeoutMs = options.timeoutMs ?? agentRuntimeCloseTimeoutMs
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) {
     throw new Error('Agent runtime close timeout must be a non-negative safe integer.')
   }
-  if (agentRuntimeLifecycle === 'closed') return true
-  const attempt = agentRuntimeCloseAttempt ?? beginAgentRuntimeClose(timeoutMs)
+  const attempt = agentRuntimeLifecycle === 'closed' ? Promise.resolve(true)
+    : agentRuntimeCloseAttempt ?? beginAgentRuntimeClose(timeoutMs, options.preserveExpertSessions === true)
   agentRuntimeCloseAttempt = attempt
   try {
     const closed = await attempt
-    if (closed) return true
+    if (closed) {
+      if (!options.preserveExpertSessions) await closeSuspendedExpertSessions()
+      return true
+    }
     runtimeLog('warn', 'agent', 'Agent runtime did not stop before the close deadline.')
     if (options.allowIncomplete) return false
     throw new Error(
@@ -977,6 +1010,7 @@ export async function initializeAgentRuntime(): Promise<void> {
     agentRuntimeLifecycle = 'open'
     agentRuntimeCloseAttempt = undefined
   }
+  await currentRuntime().restoreExpertSessions(suspendedExpertSessions)
   await currentRuntime().waitForStartupCleanup()
   currentRuntime().memory.start()
 }

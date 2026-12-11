@@ -8,6 +8,7 @@ import { armCurrentAgentToolEffect } from './toolEffectScope'
 
 export function pluginToolDefinitions(definitions: readonly ResolvedPluginTool[], options: {
   preview: boolean
+  invoke?: typeof invokePluginTool
 }): ToolDefinition[] {
   return definitions.map(definition => defineContentTool({
     name: definition.name,
@@ -20,7 +21,7 @@ export function pluginToolDefinitions(definitions: readonly ResolvedPluginTool[]
       const control = currentToolExecution()
       if (!control) throw new Error('Plugin tools require managed execution.')
       try {
-        const result = await invokePluginTool(definition, args, {
+        const result = await (options.invoke ?? invokePluginTool)(definition, args, {
           signal: control.signal,
           onDispatch: () => {
             control.signal.throwIfAborted()

@@ -15,7 +15,7 @@ const binaryExtensions = new Set(['.7z', '.avi', '.bin', '.bmp', '.db', '.dmg', 
 const maxPreviewBytes = 1024 * 1024
 /** Agent manifests embed an SVG of up to 1 MB as Base64 alongside their definition. */
 export function packageFileByteLimit(path: string): number {
-  return ['AGENT.json', 'EXPERT.json'].includes(basename(path)) ? 4 * 1024 * 1024 : maxPreviewBytes
+  return ['AGENT.json', 'EXPERT.json', 'mcps.json'].includes(basename(path)) ? 4 * 1024 * 1024 : maxPreviewBytes
 }
 export function validatePackageJsonSize(path: string, value: unknown): void {
   if (Buffer.byteLength(`${JSON.stringify(value, null, 2)}\n`, 'utf8') > packageFileByteLimit(path)) {
@@ -84,7 +84,7 @@ export async function listPackageFiles(packageDirectory: string, relativePath?: 
       }
     }))
   return nodes.sort((left, right) => (
-    Number(right.kind === 'directory' || right.linkDirectory) - Number(left.kind === 'directory' || left.linkDirectory)
+    Number(right.kind === 'directory' || right.linkDirectory === true) - Number(left.kind === 'directory' || left.linkDirectory === true)
     || left.name.localeCompare(right.name)
   ))
 }

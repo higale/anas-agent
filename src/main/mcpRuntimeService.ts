@@ -3,6 +3,9 @@ import { BrowserWindow } from 'electron'
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { SseError } from '@modelcontextprotocol/sdk/client/sse.js'
 import type { McpCatalogTool, McpToolCatalog } from '@shared/mcpCatalog'
+import type { ExpertMcpSource, ExpertMcpDiscovery } from '@shared/expertMcp'
+import { expertMcpRuntimeServer } from './expertMcpConfiguration'
+import { hasExpertMcpPackage, saveExpertMcpCatalog } from './expertPackages'
 import { mcpConfigKey } from './config/mcpServerConfigMapper'
 import type { ToolDefinition } from '../runtime/toolDefinition'
 import { McpToolResultError } from '../mcp/toolResult'
@@ -23,7 +26,7 @@ import type { ManagedCallControl } from './agent/managedCallService'
 
 type McpRuntimeState = 'idle' | 'starting' | 'ready' | 'degraded' | 'failed' | 'stopped'
 type McpManagerLifecycle = 'open' | 'opening' | 'quiescing' | 'closed'
-type McpStartReason = 'tool_call' | 'manual_start' | 'tools_changed'
+type McpStartReason = 'tool_call' | 'manual_start' | 'tools_changed' | 'expert_load'
 
 interface McpServerRuntimeStatus {
   id: string
@@ -157,7 +160,8 @@ class McpServerRuntime {
 
   hasLiveWork(): boolean { return this.activeInvocations > 0 || this.operations.size > 0 }
 
-  constructor(private server: McpServerConfig, private onStatusChanged: () => void, private canUse: () => boolean) {
+  constructor(private server: McpServerConfig, private onStatusChanged: () => void, private canUse: () => boolean,
+    private host?: { current(): Promise<McpServerConfig | undefined>; save(catalog: McpToolCatalog): Promise<boolean> }) {
     this.configKey = runtimeKey(server)
     this.catalog = server.toolCatalog?.connection_key === this.configKey ? server.toolCatalog : undefined
   }
@@ -169,6 +173,8 @@ class McpServerRuntime {
   get isReady(): boolean {
     return this.state === 'ready'
   }
+
+  catalogSnapshot(): McpToolCatalog | undefined { return this.catalog && structuredClone(this.catalog) }
 
   matches(server: McpServerConfig): boolean {
     return this.configKey === runtimeKey(server)
@@ -202,7 +208,7 @@ class McpServerRuntime {
         const requireCurrent = async () => {
           const config = await getMcpRuntimeConfigSnapshot()
           if (!this.canUse() || this.stopping) throw new Error('MCP runtime is unavailable while stopping.')
-          const current = config.servers.find(server => server.id === this.server.id)
+          const current = this.host ? await this.host.current() : config.servers.find(server => server.id === this.server.id)
           if (!config.enabled || !current?.enabled || current.disabledTools?.includes(definition.name)) throw new Error(`MCP tool is disabled: ${definition.name}`)
           if (runtimeKey(current) !== key || this.configKey !== key) throw new Error(`MCP connection changed; refresh the tool catalog: ${definition.name}`)
           if (!current.toolCatalog?.tools.some(tool => tool.name === definition.name)) throw new Error(`此工具已不存在: ${definition.name} (${this.server.name})`)
@@ -377,7 +383,7 @@ class McpServerRuntime {
       }
       if (connectionError) throw connectionError
       const catalog = { connection_key: this.configKey, tools: tools.map(cachedTool) }
-      if (!await saveMcpToolCatalog(this.server.id, catalog)) throw new Error('MCP configuration changed during discovery.')
+      if (!await (this.host ? this.host.save(catalog) : saveMcpToolCatalog(this.server.id, catalog))) throw new Error('MCP configuration changed during discovery.')
       if (!this.isCurrentGeneration(generation)) return
       if (connectionError) throw connectionError
       this.catalog = catalog
@@ -543,8 +549,12 @@ class McpServerRuntime {
   }
 }
 
+interface ExpertMcpOwner { closed: boolean; connections: Set<string> }
+interface ExpertMcpRuntimeEntry { scope: string; server: McpServerConfig; runtime: McpServerRuntime; owners: Set<ExpertMcpOwner>; calls: number }
 class McpRuntimeManager {
   private runtimes = new Map<string, McpServerRuntime>()
+  private expertRuntimes = new Map<string, ExpertMcpRuntimeEntry>()
+  private deletedExperts = new Set<string>()
   private cachedStatus?: McpToolStatus
   private mutationTail: Promise<void> = Promise.resolve()
   private lifecycle: McpManagerLifecycle = 'open'
@@ -554,7 +564,7 @@ class McpRuntimeManager {
   private pendingMutations = 0
 
   hasLiveWork(): boolean {
-    return this.pendingMutations > 0 || [...this.runtimes.values()].some(runtime => runtime.hasLiveWork())
+    return this.pendingMutations > 0 || [...this.runtimes.values(), ...[...this.expertRuntimes.values()].map(item => item.runtime)].some(runtime => runtime.hasLiveWork())
   }
 
   get status(): McpToolStatus | null {
@@ -590,6 +600,7 @@ class McpRuntimeManager {
     const task = this.enqueueMutation(async () => {
       if (this.lifecycleGeneration !== generation) return
       this.lifecycle = 'open'
+      this.deletedExperts.clear()
       this.shutdownTask = undefined
     })
     this.reopenTask = task
@@ -622,6 +633,214 @@ class McpRuntimeManager {
     // Start waits for discovery and persistence, but does not block Stop's queue.
     if (running) await runtime.waitForCurrentOperation()
     return this.enqueueMutation(async () => this.broadcast())
+  }
+
+  /** Frozen tools reacquire their own connection on demand, even after an idle version was retired. */
+  expertTools(sources: readonly ExpertMcpSource[], owner?: ExpertMcpOwner, discoveries: readonly ExpertMcpDiscovery[] = []): ToolDefinition[] {
+    return sources.flatMap(source => source.servers.filter(server => server.enabled).flatMap((definition, index) => {
+      const discovered = discoveries.find(item => item.expertKey === source.key && item.serverKey === definition.key)
+      const server = expertMcpRuntimeServer(discovered?.tools === undefined ? definition : { ...definition, tools: discovered.tools }, index)
+      if (server.toolCatalog?.connection_key !== runtimeKey(server)) return []
+      const existing = this.expertRuntimes.get(this.expertRuntimeKey(source.key, server))
+      if (owner && !owner.closed && existing) {
+        existing.owners.add(owner)
+        owner.connections.add(this.expertRuntimeKey(source.key, server))
+      }
+      return server.toolCatalog.tools.filter(tool => !server.disabledTools?.includes(tool.name)).map(tool => ({
+        name: tool.name, description: tool.description, inputSchema: tool.input_schema, metadata: { annotations: tool.annotations },
+        execute: async (args, context) => {
+          if (!owner || owner.closed) throw new Error('Expert MCP task has ended.')
+          const runtime = await this.expertRuntime(source.key, server, owner)
+          const key = this.expertRuntimeKey(source.key, server)
+          const entry = this.expertRuntimes.get(key)
+          if (!entry || entry.runtime !== runtime) throw new Error('Expert MCP connection was closed.')
+          try {
+            const current = runtime.catalogDefinitions().find(item => item.name === tool.name)
+            if (!current) throw new Error(`MCP tool no longer exists: ${tool.name}`)
+            if (stableStringify(current.inputSchema) !== stableStringify(tool.input_schema)
+              || stableStringify(current.metadata?.annotations) !== stableStringify(tool.annotations)) throw new Error(`MCP tool definition changed; use the refreshed definition: ${tool.name}`)
+            return await current.execute(args, context)
+          } finally {
+            await this.finishExpertCall(entry, owner)
+          }
+        }
+      }))
+    }))
+  }
+
+  expertDiscoveries(sources: readonly ExpertMcpSource[], previous: readonly ExpertMcpDiscovery[] = []): ExpertMcpDiscovery[] {
+    return sources.flatMap(source => source.servers.filter(server => server.enabled).flatMap((server, index) => {
+      const runtime = this.expertRuntimes.get(this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index)))?.runtime
+      const catalog = runtime?.isReady ? runtime.catalogSnapshot() : undefined
+      if (catalog) return [{ expertKey: source.key, serverKey: server.key!, tools: catalog.tools.map(tool => ({ ...tool, name: tool.name.slice(`mcp__${server.id}__`.length) })) }]
+      const saved = previous.find(item => item.expertKey === source.key && item.serverKey === server.key)
+      return saved ? [saved] : server.tools === undefined ? [] : [{ expertKey: source.key, serverKey: server.key!, tools: server.tools }]
+    }))
+  }
+
+  async loadExpertTools(sources: readonly ExpertMcpSource[], owner: ExpertMcpOwner, previous: readonly ExpertMcpDiscovery[], signal?: AbortSignal): Promise<ExpertMcpDiscovery[]> {
+    const discoveries = this.expertDiscoveries(sources, previous)
+    return Promise.all(sources.flatMap(source => source.servers.filter(server => server.enabled).map(async (definition, index) => {
+      signal?.throwIfAborted()
+      const identity = { expertKey: source.key, serverKey: definition.key! }
+      const server = expertMcpRuntimeServer(definition, index)
+      let entry: ExpertMcpRuntimeEntry | undefined
+      try {
+        if (owner.closed) throw new Error('Expert MCP task has ended.')
+        const saved = discoveries.find(item => item.expertKey === source.key && item.serverKey === definition.key)
+        if (saved?.tools !== undefined) {
+          this.expertTools([{ ...source, servers: [definition] }], owner, [saved])
+          return saved
+        }
+        const runtime = await this.expertRuntime(source.key, server, owner)
+        entry = this.expertRuntimes.get(this.expertRuntimeKey(source.key, server))
+        signal?.throwIfAborted()
+        if (!runtime.isReady) await waitForStart(runtime.start('expert_load'), signal)
+        signal?.throwIfAborted()
+        if (owner.closed) throw new Error('Expert MCP task has ended.')
+        if (!runtime.isReady) throw new Error(`MCP 启动失败 (${server.name}): ${runtime.status().lastError ?? '启动已取消或连接已停止。'}`)
+        return this.expertDiscoveries([{ ...source, servers: [definition] }])[0]
+      } catch (error) {
+        signal?.throwIfAborted()
+        return { ...identity, error: mcpErrorMessage(error, server.httpHeaders) }
+      } finally {
+        if (entry) await this.finishExpertCall(entry, owner)
+      }
+    })))
+  }
+
+  private expertRuntimeKey(scope: string, server: McpServerConfig): string {
+    return `${scope}:${server.key}:${runtimeKey(server)}`
+  }
+
+  private async expertRuntime(scope: string, server: McpServerConfig, owner?: ExpertMcpOwner): Promise<McpServerRuntime> {
+    this.assertOpen()
+    return this.enqueueMutation(async () => {
+      this.assertOpen()
+      if (owner?.closed) throw new Error('Expert MCP task has ended.')
+      if (this.deletedExperts.has(scope)) throw new Error('Expert package was removed.')
+      if (!(await getMcpRuntimeConfigSnapshot()).enabled) throw new Error('MCP is disabled.')
+      const key = this.expertRuntimeKey(scope, server)
+      const found = this.expertRuntimes.get(key)
+      if (found) {
+        if (owner) { found.owners.add(owner); found.calls++; owner.connections.add(key) }
+        return found.runtime
+      }
+      if (!await hasExpertMcpPackage(scope)) throw new Error('Expert package is unavailable.')
+      // Retire idle obsolete definitions. Frozen tasks can recreate them without reading edited settings.
+      for (const [otherKey, item] of this.expertRuntimes) {
+        if (item.scope === scope && item.server.key === server.key && !item.owners.size && !item.calls && !item.runtime.hasLiveWork()) {
+          await item.runtime.stop('config_changed')
+          this.expertRuntimes.delete(otherKey)
+        }
+      }
+      // Availability belongs to each frozen task; the shared connection serves their union.
+      const frozen = { ...structuredClone(server), enabled: true, disabledTools: [] }
+      const runtime: McpServerRuntime = new McpServerRuntime(frozen, () => this.broadcastExpert(scope),
+        () => this.lifecycle === 'open' && !this.deletedExperts.has(scope) && this.expertRuntimes.get(key)?.runtime === runtime, {
+          current: async () => frozen,
+          save: async catalog => {
+            // Editing a package does not change an already frozen task's definition.
+            await saveExpertMcpCatalog(scope, frozen.key!, catalog)
+            frozen.toolCatalog = catalog
+            return true
+          }
+        })
+      this.expertRuntimes.set(key, { scope, server: frozen, runtime, owners: new Set(owner ? [owner] : []), calls: owner ? 1 : 0 })
+      owner?.connections.add(key)
+      return runtime
+    })
+  }
+
+  async releaseExpertConnections(owner: ExpertMcpOwner): Promise<void> {
+    owner.closed = true
+    await this.enqueueMutation(async () => {
+      for (const key of owner.connections) this.expertRuntimes.get(key)?.owners.delete(owner)
+      await this.releaseDetachedExpertConnections(owner)
+    })
+  }
+
+  async reconcileExpertConnections(owner: ExpertMcpOwner, sources: readonly ExpertMcpSource[]): Promise<void> {
+    const keep = new Set(sources.flatMap(source => source.servers.filter(server => server.enabled)
+      .map((server, index) => this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index)))))
+    await this.enqueueMutation(async () => {
+      for (const key of owner.connections) if (owner.closed || !keep.has(key)) this.expertRuntimes.get(key)?.owners.delete(owner)
+      await this.releaseDetachedExpertConnections(owner)
+    })
+  }
+
+  private async releaseDetachedExpertConnections(owner: ExpertMcpOwner): Promise<void> {
+    const released = await Promise.allSettled([...owner.connections].map(async key => {
+      const entry = this.expertRuntimes.get(key)
+      if (!entry) { owner.connections.delete(key); return }
+      if (entry.owners.has(owner)) return
+      if (!entry.owners.size && !entry.calls) {
+        await entry.runtime.stop('shutdown')
+        this.expertRuntimes.delete(key)
+      }
+      if (!entry.calls) owner.connections.delete(key)
+    }))
+    const failures = released.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, 'Failed to release every expert MCP connection.')
+  }
+
+  private async finishExpertCall(entry: ExpertMcpRuntimeEntry, owner: ExpertMcpOwner): Promise<void> {
+    entry.calls--
+    if (owner.closed) await this.releaseExpertConnections(owner)
+    else if (!entry.owners.has(owner)) await this.enqueueMutation(() => this.releaseDetachedExpertConnections(owner))
+  }
+
+  async stopExpert(scope: string): Promise<void> {
+    this.deletedExperts.add(scope)
+    await this.enqueueMutation(async () => {
+      const stopped = await Promise.allSettled([...this.expertRuntimes].filter(([, entry]) => entry.scope === scope).map(async ([key, entry]) => {
+        await entry.runtime.stop('deleted')
+        this.expertRuntimes.delete(key)
+      }))
+      const failures = stopped.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+      if (failures.length) throw new AggregateError(failures, 'Failed to stop every expert MCP connection.')
+    })
+  }
+
+  async expertStatus(source: ExpertMcpSource, running?: { id: string; value: boolean }): Promise<McpToolStatus> {
+    this.assertOpen()
+    await this.enqueueMutation(async () => {
+      const current = new Set(source.servers.map((server, index) => this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index))))
+      for (const [key, entry] of this.expertRuntimes) if (entry.scope === source.key && !current.has(key) && !entry.owners.size && !entry.calls) {
+        await entry.runtime.stop('config_changed')
+        this.expertRuntimes.delete(key)
+      }
+    })
+    if (running) {
+      const server = source.servers.find(item => item.id === running.id)
+      if (!server) throw new Error('Expert MCP server does not exist.')
+      if (running.value) {
+        const runtime = await this.expertRuntime(source.key, expertMcpRuntimeServer(server, source.servers.indexOf(server)))
+        void runtime.start('manual_start'); await runtime.waitForCurrentOperation()
+      } else await this.enqueueMutation(async () => {
+        for (const entry of this.expertRuntimes.values()) if (entry.scope === source.key && entry.server.key === server.key) await entry.runtime.stop('manual')
+      })
+    }
+    const runtimes = source.servers.map((server, index) => {
+      const config = expertMcpRuntimeServer(server, index)
+      return this.expertRuntimes.get(this.expertRuntimeKey(source.key, config))?.runtime
+        ?? new McpServerRuntime(config, () => {}, () => false)
+    })
+    const status = this.statusFor(runtimes)
+    status.servers = status.servers.map((server, index) => ({ ...server, index,
+      disabledTools: source.servers[index].disabledTools.map(name => `mcp__${server.id}__${name}`) }))
+    return status
+  }
+
+  private statusFor(runtimes: McpServerRuntime[]): McpToolStatus {
+    const results = runtimes.map(runtime => runtime.result())
+    return { servers: runtimes.map(runtime => runtime.status()), loaded: results.flatMap(result => result.loaded),
+      errors: results.flatMap(result => result.errors), tools: runtimes.flatMap(runtime => runtime.catalogDefinitions().map(serializeToolDefinition)),
+      toolNames: runtimes.flatMap(runtime => runtime.status().toolNames) }
+  }
+
+  private broadcastExpert(key: string): void {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('experts:mcpStatusChanged', key)
   }
 
   async loadFromCurrentConfig(): Promise<McpToolStatus> {
@@ -683,13 +902,14 @@ class McpRuntimeManager {
   }
 
   private async stopAll(reason: 'disabled' | 'shutdown'): Promise<void> {
-    const current = Array.from(this.runtimes.values())
+    const current = [...this.runtimes.values(), ...[...this.expertRuntimes.values()].map(item => item.runtime)]
     const stopped = await Promise.allSettled(current.map((runtime) => runtime.stop(reason)))
     stopped.forEach((result, index) => {
       const runtime = current[index]
       if (result.status === 'fulfilled' && runtime && this.runtimes.get(runtime.id) === runtime) {
         this.runtimes.delete(runtime.id)
       }
+      if (result.status === 'fulfilled') for (const [key, item] of this.expertRuntimes) if (item.runtime === runtime) this.expertRuntimes.delete(key)
     })
     const failures = stopped.flatMap((result) => (
       result.status === 'rejected' ? [result.reason] : []
@@ -764,4 +984,18 @@ export function getCachedMcpStatus(): McpToolStatus | null {
 
 export async function setMcpServerRunning(id: string, running: boolean): Promise<McpToolStatus> {
   return mcpRuntimeManager.setServerRunning(id, running)
+}
+
+export function getExpertMcpTools(sources: readonly ExpertMcpSource[], discoveries: readonly ExpertMcpDiscovery[] = []): ToolDefinition[] { return mcpRuntimeManager.expertTools(sources, undefined, discoveries) }
+export function createExpertMcpLease() {
+  const owner: ExpertMcpOwner = { closed: false, connections: new Set() }
+  return { tools: (sources: readonly ExpertMcpSource[], discoveries: readonly ExpertMcpDiscovery[] = []) => mcpRuntimeManager.expertTools(sources, owner, discoveries),
+    load: (sources: readonly ExpertMcpSource[], previous: readonly ExpertMcpDiscovery[] = [], signal?: AbortSignal) => mcpRuntimeManager.loadExpertTools(sources, owner, previous, signal),
+    discoveries: (sources: readonly ExpertMcpSource[], previous: readonly ExpertMcpDiscovery[] = []) => mcpRuntimeManager.expertDiscoveries(sources, previous),
+    reconcile: (sources: readonly ExpertMcpSource[]) => mcpRuntimeManager.reconcileExpertConnections(owner, sources),
+    close: () => mcpRuntimeManager.releaseExpertConnections(owner) }
+}
+export function stopExpertMcp(key: string): Promise<void> { return mcpRuntimeManager.stopExpert(key) }
+export function getExpertMcpStatus(source: ExpertMcpSource, running?: { id: string; value: boolean }): Promise<McpToolStatus> {
+  return mcpRuntimeManager.expertStatus(source, running)
 }

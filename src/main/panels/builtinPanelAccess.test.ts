@@ -49,6 +49,12 @@ describe('built-in panel context boundaries', () => {
     expect(builtinPanelCanInvoke(subagent, 'files:readAttachmentPreview', ['result.png', { projectId: 'project-b' }])).toBe(false)
     expect(builtinPanelCanInvoke(subagent, 'files:readAttachmentPreview', ['/absolute/result.png', { mode: 'original' }])).toBe(true)
   })
+  it('resolves file links in the panel project and preserves absolute file actions', () => {
+    expect(builtinPanelCanInvoke(subagent, 'files:showItemInFolder', ['generated/kitten.png', 'project-a'])).toBe(true)
+    expect(builtinPanelCanInvoke(subagent, 'files:showItemInFolder', ['generated/kitten.png', 'project-b'])).toBe(false)
+    expect(builtinPanelCanInvoke(subagent, 'files:showItemInFolder', ['/absolute/kitten.png'])).toBe(true)
+    expect(builtinPanelCanInvoke({ kind: 'document', documentId: 'USER_GUIDE.en.md' }, 'files:showItemInFolder', ['kitten.png', 'project-a'])).toBe(false)
+  })
   it('never gives a presentation page general task, configuration, or plugin administration', () => {
     for (const panel of [files, subagent, { kind: 'document', documentId: 'USER_GUIDE.en.md' } as const]) {
       for (const channel of ['agent:runs:submit', 'agent:runs:cancel', 'config:get', 'config:updateSettings', 'plugins:invoke', 'projects:delete']) {
@@ -60,9 +66,9 @@ describe('built-in panel context boundaries', () => {
   })
 })
 
-it('binds process reads and termination to the panel conversation', () => {
-  const panel = { kind: 'processes', projectId: 'project', threadId: 'thread' } as const
-  for (const channel of ['agent:processes:list', 'agent:processes:terminate']) {
+it.each(['processes', 'experts'] as const)('binds %s reads and cleanup to the panel conversation', kind => {
+  const panel = { kind, projectId: 'project', threadId: 'thread' } as const
+  for (const channel of kind === 'processes' ? ['agent:processes:list', 'agent:processes:terminate'] : ['agent:experts:list', 'agent:experts:clear']) {
     expect(builtinPanelCanInvoke(panel, channel, [{ threadId: 'thread' }])).toBe(true)
     expect(builtinPanelCanInvoke(panel, channel, [{ threadId: 'other' }])).toBe(false)
     expect(builtinPanelCanInvoke({ kind: 'files', projectId: 'project', threadId: 'thread' }, channel, [{ threadId: 'thread' }])).toBe(false)

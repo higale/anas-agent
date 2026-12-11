@@ -6,14 +6,14 @@ import { runtimeLog } from '../runtimeLogger'
 import { AgentThreadLockedError } from './agentErrors'
 import type { AgentStorage, ConversationStorageConnection } from './agentStorage'
 import type { AgentRunSubmissionExecutionInput } from './agentRunInput'
-import { validateShutdownTimeout, waitForShutdownDrain, type AgentRuntimeShutdownResult as RuntimeShutdownResult } from './runtimeShutdown'
+import { validateShutdownTimeout, waitForShutdownDrain, type AgentRuntimeShutdownOptions, type AgentRuntimeShutdownResult as RuntimeShutdownResult } from './runtimeShutdown'
 import { acquireConversationLease, ownsConversationLease, withConversationLeaseScope } from './agentConversationLease'
 import { withApplicationDataMutation } from '../applicationDataSnapshot'
 
 export interface ConversationRuntimeLifetime {
   hasLiveWork(): boolean
   retireIfIdle(): boolean
-  shutdown(options?: { timeoutMs?: number }): Promise<RuntimeShutdownResult>
+  shutdown(options?: AgentRuntimeShutdownOptions): Promise<RuntimeShutdownResult>
   resumeAfterIncompleteShutdown(): void
 }
 
@@ -22,7 +22,7 @@ const maximumIdleConversations = 32
 /** Shared product directory ownership: leases, idle handles, project exclusion
  * and physical deletion. It does not interpret execution state or events. */
 export class ConversationRuntimeDirectory<Connection extends ConversationStorageConnection, Runtime extends ConversationRuntimeLifetime> {
-  private readonly runtimes = new Map<Connection, Runtime>()
+  protected readonly runtimes = new Map<Connection, Runtime>()
   private readonly mutatingProjects = new Set<string>()
   private readonly creatingProjects = new Map<string, object>()
   private closing = false
@@ -342,7 +342,7 @@ export class ConversationRuntimeDirectory<Connection extends ConversationStorage
     finally { this.leaseWaiters.delete(check) }
   }
 
-  async shutdown(options: { timeoutMs?: number } = {}): Promise<RuntimeShutdownResult> {
+  async shutdown(options: AgentRuntimeShutdownOptions = {}): Promise<RuntimeShutdownResult> {
     validateShutdownTimeout(options.timeoutMs)
     this.closing = true
     if (this.pruneTask) clearImmediate(this.pruneTask)

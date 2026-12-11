@@ -5,13 +5,17 @@ import { CheckboxButton } from '../CheckboxButton'
 import { CommitTextInput, CommitTextarea } from '../CommitTextField'
 import { SegmentedControl } from '../SegmentedControl'
 import { UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
-import { McpRuntimeControls } from './McpRuntimeControls'
+import { McpRuntimeControls, type McpRuntimeActions } from './McpRuntimeControls'
 import { McpHeadersField } from './McpHeadersField'
 import { mcpDraftHasTools, type McpDraft } from './mcpDraft'
 
 type SelectedMcpServer = AppConfigSnapshot['mcpServers'][number]
 
 interface McpEditorProps {
+  className?: string
+  allowUndiscoveredTools?: boolean
+  runtimeActions?: McpRuntimeActions
+  workingDirectoryPlaceholder?: string
   disabled?: boolean
   mcpDraft: McpDraft
   onFlushDraft(): Promise<string>
@@ -22,6 +26,9 @@ interface McpEditorProps {
 }
 
 export function McpEditor({
+  className = 'ui-editor',
+  runtimeActions, allowUndiscoveredTools = false,
+  workingDirectoryPlaceholder,
   disabled = false,
   mcpDraft,
   onFlushDraft,
@@ -31,7 +38,7 @@ export function McpEditor({
   onUpdateDraft
 }: McpEditorProps) {
   const { t } = useTranslation()
-  const enableBlocked = !mcpDraft.enabled && !mcpDraftHasTools(mcpDraft, status)
+  const enableBlocked = !allowUndiscoveredTools && !mcpDraft.enabled && !mcpDraftHasTools(mcpDraft, status)
   const transportOptions = [
     { value: 'stdio', label: 'STDIO' },
     { value: 'http', label: 'HTTP' },
@@ -39,8 +46,8 @@ export function McpEditor({
   ] as const
 
   return (
-    <div className="ui-editor">
-      <div className="ui-toolbar">
+    <div className={className}>
+      <div className="ui-toolbar ui-toolbar-between">
         <SegmentedControl<McpServerType>
           ariaLabel={t('settings.transport')}
           disabled={disabled}
@@ -48,13 +55,13 @@ export function McpEditor({
           value={mcpDraft.type}
           onChange={(type) => onUpdateDraft({ type })}
         />
-        <CheckboxButton
+        <div className="ui-push-end"><CheckboxButton
           checked={mcpDraft.enabled}
           disabled={disabled || enableBlocked}
           tooltip={enableBlocked ? t('settings.mcp_tools_required_enable') : undefined}
           label={t('settings.enabled')}
           onChange={(enabled) => onUpdateDraft({ enabled })}
-        />
+        /></div>
       </div>
       <div className="ui-resource-identity-fields">
         <label className="ui-resource-identity-field"><span>{t('settings.name')}</span>
@@ -84,7 +91,7 @@ export function McpEditor({
             <CommitTextInput
               value={mcpDraft.workingDir}
               onCommit={(workingDir) => onUpdateDraft({ workingDir })}
-              placeholder={t('settings.mcp_working_directory_placeholder')}
+              placeholder={workingDirectoryPlaceholder ?? t('settings.mcp_working_directory_placeholder')}
               disabled={disabled}
             />
           </label>
@@ -114,7 +121,7 @@ export function McpEditor({
       )}
 
       {selectedServer && <McpRuntimeControls key={selectedServer.id} id={selectedServer.id}
-        enabled={mcpDraft.enabled} status={status} onFlushDraft={onFlushDraft} />}
+        enabled={mcpDraft.enabled} status={status} onFlushDraft={onFlushDraft} actions={runtimeActions} />}
     </div>
   )
 }

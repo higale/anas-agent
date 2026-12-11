@@ -30,7 +30,7 @@ function dataRuntime(replaceData: boolean): DataRestoreLifecycle {
         draining,
         ...(replaceData ? [Promise.resolve().then(() => panelPages.closeAll())] : []),
         replaceData ? closePluginHost() : (pluginPause = pausePluginBackendsForDataOperation())?.stopped,
-        closeAgentRuntime(),
+        closeAgentRuntime({ preserveExpertSessions: !replaceData }),
         ...(replaceData ? [closeCachedMcpRuntime()] : [])
       ])
       const failures = stopped.flatMap(result => result.status === 'rejected' ? [result.reason] : [])

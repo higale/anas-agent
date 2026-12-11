@@ -1,30 +1,54 @@
+import { expertExternalReferences, type ExpertExternalReference, type ExpertExternalSource } from './expertResources'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities, validateCapabilities, mcpServerSelection, type AgentCapabilities, type RunConfiguration } from './agentCapabilities'
 import { builtinToolCatalog } from './toolRegistry'
-import { isResourceId, requireResourceName, normalizeResourceDirectories, readResourceDirectories } from './resourceIdentity'
-import { requireResourceKey } from './resourceTree'
+import { isResourceId, requireResourceName, normalizeResourceDirectories } from './resourceIdentity'
+import { requireResourceEntryPath, requireResourceKey } from './resourceTree'
 import { iconChoiceFromRaw, iconChoiceToRaw, requireIconChoice } from './iconChoice'
 import type { IconChoice } from './iconAppearance'
+import { validateExpertMcpServers, serializeExpertMcpServers, type ExpertMcpServer } from './expertMcp'
 
-export interface Expert { key?: string; directory?: string; id: string; name: string; iconChoice?: IconChoice; description: string; enabled: boolean; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory; packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory; capabilities: AgentCapabilities }
-export type ExpertSave = Omit<Expert, 'directory'>
-export interface ExpertSkillSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
+export interface Expert { loadErrors?: import('./packageErrors').PackageLoadIssue[]; key?: string; directory?: string; id: string; name: string; iconChoice?: IconChoice; description: string; additionalPrompt?: string; enabled: boolean; defaultLoadMode?: ExpertLoadMode; mcpServers?: ExpertMcpServer[]; skillDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; toolDirectories?: import('@shared/resourceIdentity').ResourceDirectory[]; packageSkillSource?: import('@shared/resourceIdentity').ResourceDirectory; packageToolSource?: import('@shared/resourceIdentity').ResourceDirectory; externalReferences?: ExpertExternalReference[]; capabilities: AgentCapabilities }
+export type ExpertSave = Omit<Expert, 'directory' | 'loadErrors'>
+export interface ExpertSkillSource { frozen?: boolean; id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
 export interface ExpertToolSource { id: string; directories: import('@shared/resourceIdentity').ResourceDirectory[]; packageSource?: import('@shared/resourceIdentity').ResourceDirectory }
-export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[] }
-export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'directory' | 'skillDirectories' | 'toolDirectories' | 'iconChoice'> { additionalPrompt?: string; configuration: RunConfiguration }
+export type ExpertLoadMode = 'always' | 'retain' | 'release'
+export const expertDefaultLoadModes = ['always', 'retain', 'release'] as const
+export const expertLoadModes = [...expertDefaultLoadModes, 'off'] as const
+export interface ExpertSelection { mode: 'all' | 'custom' | 'off'; ids: string[]; lifecycles?: Record<string, ExpertLoadMode> }
+export interface ExpertSnapshot extends Omit<Expert, 'capabilities' | 'enabled' | 'defaultLoadMode' | 'directory' | 'skillDirectories' | 'toolDirectories' | 'iconChoice' | 'mcpServers' | 'externalReferences'> { loadMode?: ExpertLoadMode; externalSources?: ExpertExternalSource[]; configuration: RunConfiguration }
+export function expertLoadMode(selection: ExpertSelection | undefined, key: string, defaultMode: ExpertLoadMode = 'release'): ExpertLoadMode | 'off' {
+  if (!selection || selection.mode === 'all') return defaultMode
+  return expertSelected(selection, key) ? selection.lifecycles?.[key] ?? 'release' : 'off'
+}
+export function requireExpertLoadMode(value: unknown): ExpertLoadMode {
+  if (value !== 'always' && value !== 'retain' && value !== 'release') throw new Error('Invalid expert loading mode.')
+  return value
+}
+
+export const maxExpertPromptLength = 1024 * 1024
+export function expertAdditionalPrompt(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.length > maxExpertPromptLength || value.includes('\0')) throw new Error('Invalid Expert additional prompt.')
+  return value
+}
 
 /** Discovery may add child registrations while an editor is open; only editable values form its conflict baseline. */
 export function expertEditDefinition(expert: Expert | undefined): string | undefined {
   if (!expert) return undefined
   const directories = (items: Expert['skillDirectories']) => (items ?? []).map(({ id, name, path }) => ({ id, name, path }))
-  return JSON.stringify([expert.key, expert.id, expert.directory, expert.name, expert.iconChoice, expert.description, expert.enabled,
-    directories(expert.skillDirectories), directories(expert.toolDirectories), expert.capabilities])
+  return JSON.stringify([expert.key, expert.id, expert.directory, expert.name, expert.iconChoice, expert.description, expert.additionalPrompt ?? '', expert.enabled, expert.defaultLoadMode ?? 'release',
+    directories(expert.skillDirectories), directories(expert.toolDirectories), expert.externalReferences ?? [], expert.capabilities,
+    serializeExpertMcpServers(expert.mcpServers ?? []).map(({ tools: _tools, ...server }) => server)])
 }
 
 export function expertSelection(value: unknown): ExpertSelection {
   if (value === undefined) return { mode: 'all', ids: [] }
   const v = value as ExpertSelection
   if (!v || !['all', 'custom', 'off'].includes(v.mode) || !Array.isArray(v.ids) || v.ids.some(id => typeof id !== 'string' || !id.trim())) throw new Error('Invalid expert selection.')
-  return { mode: v.mode, ids: [...new Set(v.ids)] }
+  if (v.lifecycles !== undefined && (!v.lifecycles || typeof v.lifecycles !== 'object' || Array.isArray(v.lifecycles)
+    || Object.keys(v.lifecycles).length > 100)) throw new Error('Invalid expert lifecycles.')
+  const lifecycles = v.lifecycles === undefined ? undefined : Object.fromEntries(Object.entries(v.lifecycles).map(([key, mode]) => [requireResourceKey(key), requireExpertLoadMode(mode)]))
+  return { mode: v.mode, ids: [...new Set(v.ids)], ...(lifecycles === undefined ? {} : { lifecycles }) }
 }
 export function expertSelected(selection: ExpertSelection | undefined, id: string): boolean {
   const value = expertSelection(selection)
@@ -34,29 +58,41 @@ export function validateExpert(value: unknown, stored = false): Expert[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 100) throw new Error('Invalid expert list (maximum 100).')
   const result = value.map((item): Expert => {
-    const skillDirectories = item && (stored ? item.skill_directories : item.skillDirectories)
-    const toolDirectories = item && (stored ? item.tool_directories : item.toolDirectories)
+    const skillDirectories = item && !stored ? item.skillDirectories : undefined
+    const toolDirectories = item && !stored ? item.toolDirectories : undefined
     const icon = item && (stored ? item.icon_choice : item.iconChoice)
+    const additionalPrompt = expertAdditionalPrompt(item && (stored ? item.additional_prompt : item.additionalPrompt))
     if (!item || !isResourceId(item.id)
       || typeof item.name !== 'string'
       || typeof item.description !== 'string' || !item.description.trim() || item.description.length > 2000
       || typeof item.enabled !== 'boolean') throw new Error('Invalid expert definition.')
+    const capabilities = stored ? parseCapabilities(item.capabilities) : validateCapabilities(item.capabilities)
+    if (stored) {
+      for (const entry of capabilities.skills.entries) requireResourceEntryPath(entry.id)
+      for (const id of capabilities.customTools.entries) requireResourceEntryPath(id)
+    }
     return { id: item.id, ...(item.key === undefined ? {} : { key: requireResourceKey(item.key) }),
       ...(icon === undefined ? {} : { iconChoice: stored ? iconChoiceFromRaw(icon) : requireIconChoice(icon) }),
+      ...(additionalPrompt === undefined ? {} : { additionalPrompt }),
       ...(item.packageSkillSource ? { packageSkillSource: item.packageSkillSource } : {}), ...(item.packageToolSource ? { packageToolSource: item.packageToolSource } : {}),
       ...(typeof item.directory === 'string' ? { directory: item.directory } : {}), name: requireResourceName(item.name), description: item.description.trim(), enabled: item.enabled,
-      ...(skillDirectories === undefined ? {} : { skillDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(skillDirectories) }),
-      ...(toolDirectories === undefined ? {} : { toolDirectories: (stored ? readResourceDirectories : normalizeResourceDirectories)(toolDirectories) }),
-      capabilities: stored ? parseCapabilities(item.capabilities) : validateCapabilities(item.capabilities) }
+      ...(item.defaultLoadMode === undefined ? {} : { defaultLoadMode: requireExpertLoadMode(item.defaultLoadMode) }),
+      ...(skillDirectories === undefined ? {} : { skillDirectories: normalizeResourceDirectories(skillDirectories) }),
+      ...(toolDirectories === undefined ? {} : { toolDirectories: normalizeResourceDirectories(toolDirectories) }),
+      ...((stored ? item.mcp_servers : item.mcpServers) === undefined ? {} : { mcpServers: validateExpertMcpServers(stored ? item.mcp_servers : item.mcpServers, stored) }),
+      ...((stored ? item.external_references : item.externalReferences) === undefined ? {} : { externalReferences: expertExternalReferences(stored ? item.external_references : item.externalReferences) }),
+      capabilities }
   })
   if (new Set(result.map(item => item.id.toLowerCase())).size !== result.length) throw new Error('Expert IDs must be unique.')
   return result
 }
 export function serializeExpert(value: unknown) {
-  return validateExpert(value).map(({ skillDirectories, toolDirectories, iconChoice, ...item }) => ({ ...item,
+  return validateExpert(value).map(({ skillDirectories: _skillDirectories, toolDirectories: _toolDirectories, iconChoice, additionalPrompt, mcpServers, externalReferences, ...item }) => ({ ...item,
+    ...(additionalPrompt === undefined ? {} : { additional_prompt: additionalPrompt }),
+    ...(externalReferences?.length ? { external_references: expertExternalReferences(externalReferences) } : {}),
+    ...(mcpServers === undefined ? {} : { mcp_servers: serializeExpertMcpServers(mcpServers) }),
     ...(iconChoice === undefined ? {} : { icon_choice: iconChoiceToRaw(iconChoice) }),
-    ...(skillDirectories === undefined ? {} : { skill_directories: skillDirectories }),
-    ...(toolDirectories === undefined ? {} : { tool_directories: toolDirectories }), capabilities: serializeCapabilities(item.capabilities) }))
+    capabilities: serializeCapabilities(item.capabilities) }))
 }
 export function emptyExpertCapabilities(): AgentCapabilities {
   return { ...structuredClone(defaultCapabilities), profile: false, environment: false, workspace: false, memory: false,
@@ -94,17 +130,20 @@ export function unionCapabilities(a: AgentCapabilities, b: AgentCapabilities): A
     customTools: { project: false, entries: union(a.customTools.entries, b.customTools.entries) },
     mcp: { defaultMode: allMcp ? 'all' : 'selected', servers } }
 }
-export function effectiveExpertConfiguration(base: RunConfiguration, loaded: readonly string[]): RunConfiguration {
+export function effectiveExpertConfiguration(base: RunConfiguration, loaded: readonly string[], discoveries: readonly import('./expertDiscoveries').ExpertResourceDiscovery[] = []): RunConfiguration {
   const result = structuredClone(base)
   const selected = new Set(loaded)
   for (const id of selected) if (!base.expert?.some(item => item.id === id)) throw new Error(`Expert ${id} is not available in this run.`)
-  for (const { configuration: extra } of base.expert?.filter(item => selected.has(item.id)) ?? []) {
+  const extras = (base.expert ?? []).filter(item => selected.has(item.id)).flatMap(item => [item.configuration, ...discoveries.filter(found => found.id === item.id).map(found => found.configuration)])
+  for (const extra of extras) {
     result.capabilities = unionCapabilities(result.capabilities, extra.capabilities)
+    if (extra.expertPluginSources?.length) result.expertPluginSources = [...(result.expertPluginSources ?? []), ...structuredClone(extra.expertPluginSources)]
+    if (extra.expertMcpSources?.length) result.expertMcpSources = [...(result.expertMcpSources ?? []), ...structuredClone(extra.expertMcpSources)]
     if (extra.expertSkillSources?.length) {
       const sources = new Map((result.expertSkillSources ?? []).map(source => [source.id, source]))
       for (const source of extra.expertSkillSources) {
         const previous = sources.get(source.id)
-        sources.set(source.id, { ...source, directories: [...new Map([...(previous?.directories ?? []), ...source.directories].map(item => [item.id, item])).values()] })
+        sources.set(source.id, { ...previous, ...source, directories: [...new Map([...(previous?.directories ?? []), ...source.directories].map(item => [item.id, item])).values()] })
       }
       result.expertSkillSources = [...sources.values()]
     }

@@ -31,14 +31,16 @@ export function localFileHref(path: string): string {
   return `${localFileHrefPrefix}${encodeURIComponent(path)}`
 }
 
-export function localFilePathFromHref(href: string | undefined): string | undefined {
+export function localFilePathFromHref(href: string | undefined, allowRelative = false): string | undefined {
   if (!href) return undefined
   try {
     // Internal links encode the whole path; Markdown destinations also have URL suffixes.
     const path = href.startsWith(localFileHrefPrefix)
       ? decodeURIComponent(href.slice(localFileHrefPrefix.length))
       : /^file:/i.test(href) ? fileUrlToPath(href) : decodeURIComponent(href.split(/[?#]/, 1)[0])
-    return path && absoluteLocalPathPattern.test(path) ? path : undefined
+    if (!path || path.startsWith('//')) return undefined
+    if (absoluteLocalPathPattern.test(path)) return path
+    return allowRelative && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(path) ? path : undefined
   } catch {
     return undefined
   }

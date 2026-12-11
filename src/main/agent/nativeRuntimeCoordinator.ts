@@ -11,13 +11,39 @@ import { PreferenceMemoryService, type PreferenceMessage, type PreferenceSource 
 import { getAppConfigSnapshot } from '../config/appConfig'
 import { listProjects } from '../projectStore'
 import { setImmediate as yieldToLoop } from 'node:timers/promises'
-import { waitForShutdownDrain } from './runtimeShutdown'
+import { waitForShutdownDrain, type AgentRuntimeShutdownOptions } from './runtimeShutdown'
+import type { ConversationExpertResources } from './conversationExperts'
 import { contentText } from '../../runtime/inputContent'
 import { conversationContentBlocks } from '../../providers/conversationInput'
 
 /** Native application entry. Startup/IPC select it only with native storage;
  * ordinary UI commands never choose a framework or create an execution factory. */
 export class NativeRuntimeCoordinator extends ConversationRuntimeDirectory<NativeConversationDatabase, NativeAgentRuntime> {
+  takeExpertSessions(target: Map<string, ConversationExpertResources>): void {
+    const opened = this.storage.openedConversations()
+    if (opened.some(({ ownerId }) => target.has(ownerId))) throw new Error('Expert sessions already await recovery for this conversation.')
+    for (const { ownerId, database } of opened) {
+      const session = this.runtimes.get(database)?.takeExpertSession()
+      if (session) target.set(ownerId, session)
+    }
+  }
+
+  async restoreExpertSessions(sessions: Map<string, ConversationExpertResources>): Promise<void> {
+    const results = await Promise.allSettled([...sessions].map(async ([ownerId, session]) => {
+      if (this.readableThread(ownerId)) this.useRuntime(ownerId, runtime => runtime.restoreExpertSession(session))
+      else await session.close()
+      sessions.delete(ownerId)
+    }))
+    const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, 'Could not restore every retained expert session.')
+  }
+
+  async reconcileExperts(projectId?: string): Promise<void> {
+    await Promise.all(this.storage.openedConversations().map(async ({ ownerId, database }) => {
+      if (projectId && this.storage.getThread(ownerId)?.projectId !== projectId) return
+      await this.runtimes.get(database)?.reconcileExperts(ownerId)
+    }))
+  }
   readonly memory: PreferenceMemoryService
   constructor(storage: AgentStorage<NativeConversationDatabase>, events: RunEventSink, options: NativeAgentRuntimeOptions = {}) {
     super(storage, { create: database => new NativeAgentRuntime(database, storage.dataDir, events, options),
@@ -99,7 +125,7 @@ export class NativeRuntimeCoordinator extends ConversationRuntimeDirectory<Nativ
     }
   }
 
-  override async shutdown(options: { timeoutMs?: number } = {}) {
+  override async shutdown(options: AgentRuntimeShutdownOptions = {}) {
     const memoryDrain = this.memory.stop()
     const [result, memoryStopped] = await Promise.all([super.shutdown(options), waitForShutdownDrain(memoryDrain, options.timeoutMs)])
     return { ...result, drained: result.drained && memoryStopped,

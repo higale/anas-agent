@@ -22,7 +22,7 @@ export interface SubagentRootSummary extends SubagentExternalDirectory {
   available: boolean
   issue?: 'not_found' | 'not_directory' | 'unreadable'
   agentIds: string[]
-  errors: { path: string; message: string }[]
+  errors: { path: string; message: string; packageId?: string }[]
 }
 export function requireSubagentPackageId(value: unknown): string { return requireResourceId(value) }
 

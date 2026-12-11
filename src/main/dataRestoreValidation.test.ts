@@ -84,7 +84,7 @@ describe('restored native data validation', () => {
     expect(await readFile(join(root, 'config/assets/avatar.json'), 'utf8')).toBe('{retired invalid metadata')
   })
 
-  it.each(['settings', 'models', 'subagents', 'mcp_servers', 'skills', 'tools'])('requires the current explicit version in %s and never rewrites rejected data', async name => {
+  it.each(['settings', 'models', 'subagents', 'mcps', 'skills', 'tools'])('requires the current explicit version in %s and never rewrites rejected data', async name => {
     const root = await fixture()
     const path = join(root, 'config', `${name}.json`)
     const document = JSON.parse(await readFile(path, 'utf8'))

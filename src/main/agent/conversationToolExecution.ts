@@ -1,5 +1,7 @@
+import type { ExpertResourceDiscovery } from '@shared/expertDiscoveries'
 import { loadExpertSpec } from '../../runtime/expert'
 import type { ExpertSnapshot } from '@shared/expert'
+import type { ExpertMcpDiscovery } from '@shared/expertMcp'
 import { requireObjectToolCall } from '../../runtime/toolInput'
 import { randomUUID } from 'node:crypto'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
@@ -41,6 +43,9 @@ export interface ConversationToolExecutionOptions {
   operations: ToolRunScope
   planning: boolean
   expert?: ExpertSnapshot[]
+  loadExpertResources?(experts: ExpertSnapshot[], previous: ExpertResourceDiscovery[], signal: AbortSignal): Promise<ExpertResourceDiscovery[]>
+  loadExpertPlugins?(experts: ExpertSnapshot[]): Promise<{ expert_id: string; plugin?: string; error: string }[]>
+  loadExpertMcp?(experts: ExpertSnapshot[], previous: ExpertMcpDiscovery[], signal: AbortSignal): Promise<ExpertMcpDiscovery[]>
   managed?: ManagedResults
   persistFileChange(record: FilePatchEditRecord, observed: boolean): void
 }
@@ -84,16 +89,28 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
         update = { todos: changed.todos }
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, content: changed.content, resultStatus: 'success' }
       } } : undefined : call.name === loadExpertSpec.name && options.expert?.length ? {
-      ...loadExpertSpec, execute: args => {
+      ...loadExpertSpec, execute: async args => {
         const ids = [...new Set(args.ids as string[])]
         const selected = ids.map(id => {
           const item = options.expert!.find(item => item.id === id)
           if (!item) throw new ToolInputError('Requested expert is not available in this project.')
           return item
         })
-        update = { loadedExpert: selected.map(item => item.id) }
+        const resources = await options.loadExpertResources?.(selected, current.context.expertResourceDiscoveries ?? [], request.signal) ?? []
+        const pluginErrors = await options.loadExpertPlugins?.(selected) ?? []
+        const discoveries = await options.loadExpertMcp?.(selected, current.context.expertMcpDiscoveries ?? [], request.signal) ?? []
+        request.signal.throwIfAborted()
+        const retained = selected.filter(item => item.loadMode === 'always' || item.loadMode === 'retain').map(item => item.key!)
+        update = { loadedExpert: selected.map(item => item.id), ...(retained.length ? { retainedExpert: retained } : {}), ...(resources.length ? { expertResourceDiscoveries: resources } : {}), ...(discoveries.length ? { expertMcpDiscoveries: discoveries } : {}) }
+        const errors = discoveries.filter(item => item.error !== undefined).map(item => {
+          const expert = selected.find(expert => expert.configuration.expertMcpSources?.some(source => source.key === item.expertKey))!
+          const server = expert.configuration.expertMcpSources!.find(source => source.key === item.expertKey)!.servers.find(server => server.key === item.serverKey)!
+          return { expert_id: expert.id, server_id: server.id, error: item.error }
+        })
+        const resourceErrors = [...selected.flatMap(item => (item.loadErrors ?? []).map(issue => ({ expert_id: item.id, name: issue.path, error: issue.message }))),
+          ...resources.flatMap(item => item.errors.map(error => ({ expert_id: item.id, ...error })))]
         return { kind: 'tool', name: call.name, resultFor: call.providerCallId ?? call.id, resultStatus: 'success',
-          content: JSON.stringify({ loaded: selected.map(item => ({ id: item.id, name: item.name })) }) }
+          content: JSON.stringify({ loaded: selected.map(item => ({ id: item.id, name: item.name })), ...(pluginErrors.length ? { plugin_errors: pluginErrors } : {}), ...(errors.length ? { mcp_errors: errors } : {}), ...(resourceErrors.length ? { resource_errors: resourceErrors } : {}) }) }
       }
     } : available.get(call.name)
     try {

@@ -19,6 +19,9 @@ import { samePath } from './pathContainment'
 import { readPackageFile, savePackageFile, packageFileByteLimit, validatePackageJsonSize } from './packageFiles'
 import { registerNativePackage, discoverNativePackageSources, portablePackageCapabilities } from './nativeResourceRegistration'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
+import { parsePackagePart, type PackageIssueReporter } from '@shared/packageErrors'
+import { iconChoiceFromRaw } from '@shared/iconChoice'
+import { readPackageCapabilities } from './packageCapabilities'
 
 const configPath = (root: string) => join(root, 'config', 'subagents.json')
 const maxSourceEntries = 2048
@@ -34,7 +37,7 @@ export async function packageExists(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
 }
 
-export async function readSubagentPackage(directory: string, followSourceLinks = false): Promise<RawSubagentConfig> {
+export async function readSubagentPackage(directory: string, followSourceLinks = false, report?: PackageIssueReporter): Promise<RawSubagentConfig> {
   const text = async (file: string) => {
     const path = followSourceLinks ? await realpath(join(directory, file)) : join(directory, file)
     const info = await lstat(path)
@@ -44,9 +47,15 @@ export async function readSubagentPackage(directory: string, followSourceLinks =
   const raw = JSON.parse(await text('AGENT.json'))
   if (!raw || raw.version !== 0) throw new Error(`Unsupported Agent manifest: ${directory}`)
   const id = requireSubagentPackageId(raw.id)
+  if (report) {
+    if (raw.capabilities !== undefined) raw.capabilities = serializeCapabilities(readPackageCapabilities(raw.capabilities, report))
+    if (raw.icon_choice !== undefined && !parsePackagePart('icon_choice', () => iconChoiceFromRaw(raw.icon_choice), report)) delete raw.icon_choice
+  }
+  let prompt = ''
+  try { prompt = await text('PROMPT.md') } catch (error) { if (!report) throw error; report('PROMPT.md', error) }
   const result: RawSubagentConfig = { ...raw, id, directory, key: undefined, packageSkillSource: undefined, packageToolSource: undefined,
     expert: undefined, model_config_id: undefined, model_parameter_preset_id: undefined,
-    capabilities: raw.capabilities ?? serializeCapabilities(defaultCapabilities), enabled: true, system_prompt: await text('PROMPT.md') }
+    capabilities: raw.capabilities ?? serializeCapabilities(defaultCapabilities), enabled: true, system_prompt: prompt }
   const normalized = rawSubagentFromSave({ ...normalizeSubagent(result, 0), enabled: false }, result)
   return { ...normalized, enabled: true }
 }
@@ -100,6 +109,7 @@ interface SubagentTransactionRecord {
   version: number; directory: string; hadPackage: boolean; remove: boolean; before: string; after: string
   externalRootId?: string; stageId?: string; previous_directory?: string
   definition_only?: boolean; prepared?: boolean
+  prompt_missing?: boolean
 }
 
 function externalTransactionSource(record: Partial<SubagentTransactionRecord> | undefined) {
@@ -122,6 +132,7 @@ async function readSubagentTransaction(root: string, repairing = false) {
     || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
     || typeof record.before !== 'string' || typeof record.after !== 'string'
     || record.definition_only !== undefined && (record.definition_only !== true || !record.hadPackage || record.remove || typeof record.prepared !== 'boolean')
+    || record.prompt_missing !== undefined && (record.prompt_missing !== true || !record.definition_only)
     || record.previous_directory !== undefined && (!record.hadPackage || record.remove || !isResourceId(record.previous_directory)))) throw new Error('Invalid Agent transaction.')
   let parent = join(root, 'subagents'), payload = stage
   if (record.externalRootId !== undefined) {
@@ -227,13 +238,15 @@ async function restoreSubagentDefinitions(root: string, transaction: Awaited<Ret
   const desired = committed ? incoming : previous, desiredAgent = committed ? published! : prior!
   const occupied = await otherSubagentIds(root, parent, [original!, target!])
   if (occupied.has(desiredAgent.id!.toLowerCase())) conflict('Restored Agent ID is duplicated; recovery files retained.')
-  const repairDamaged = repairing && !await recoverableSubagentPackage(active)
+  const repairDamaged = repairing && !await recoverableSubagentPackage(active, false)
   // Check both files before replacing either. An external valid edit remains authoritative.
   const files = await Promise.all(subagentDefinitionFiles.map(async file => {
-    const before = await readFile(join(previous, file), 'utf8'), after = await readFile(join(incoming, file), 'utf8')
+    const missing = file === 'PROMPT.md' && transaction.record.prompt_missing === true
+    if (missing && await packageExists(join(previous, file))) conflict('Unexpected retained Agent prompt; recovery files retained.')
+    const before = missing ? undefined : await readFile(join(previous, file), 'utf8'), after = await readFile(join(incoming, file), 'utf8')
     const exists = await packageExists(join(active, file))
     if (!exists) {
-      if (!repairDamaged) conflict('Agent definition is missing; recovery files retained.')
+      if (!missing && !repairDamaged) conflict('Agent definition is missing; recovery files retained.')
       return { file, content: committed ? after : before, current: undefined }
     }
     const info = await lstat(join(active, file))
@@ -244,7 +257,13 @@ async function restoreSubagentDefinitions(root: string, transaction: Awaited<Ret
     return { file, content: committed ? after : before, current }
   }))
   for (const { file, content, current } of files) {
-    if (!current) await cp(join(desired, file), join(active, file), { errorOnExist: true, force: false })
+    if (content === undefined) {
+      if (current) {
+        const latest = await readPackageFile(active, file)
+        if (latest.revision !== current.revision || latest.resolvedPath !== current.resolvedPath) conflict('Agent definition changed during recovery; files retained.')
+        await rm(join(active, file))
+      }
+    } else if (!current) await cp(join(desired, file), join(active, file), { errorOnExist: true, force: false })
     else if (current.content !== content) await savePackageFile(active, file, { content, revision: current.revision!, resolvedPath: current.resolvedPath })
   }
   if (!committed && active !== original) {
@@ -253,11 +272,11 @@ async function restoreSubagentDefinitions(root: string, transaction: Awaited<Ret
   }
 }
 
-async function recoverableSubagentPackage(directory: string): Promise<RawSubagentConfig | undefined> {
+async function recoverableSubagentPackage(directory: string, partial = true): Promise<RawSubagentConfig | undefined> {
   try {
     const info = await lstat(directory)
     if (!info.isDirectory() || info.isSymbolicLink()) return undefined
-    const agent = await readSubagentPackage(directory)
+    const agent = await readSubagentPackage(directory, false, partial ? () => {} : undefined)
     return agent.preset ? undefined : agent
   } catch { return undefined }
 }
@@ -448,15 +467,23 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
         try {
           requireSubagentPackageId(entry.name)
           if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`Invalid Agent directory: ${entry.name}`)
-          const agent = await readSubagentPackage(join(canonical, entry.name)), id = agent.id!
+          const issues: { path: string; message: string }[] = []
+          const report: PackageIssueReporter | undefined = source.kind === 'system' ? undefined : (resource, error) => {
+            const file = ['PROMPT.md', 'skills', 'tools'].includes(resource) ? resource : 'AGENT.json'
+            issues.push({ path: join(source.path, entry.name, file), message: `${resource}: ${String(error)}` })
+          }
+          const agent = await readSubagentPackage(join(canonical, entry.name), false, report), id = agent.id!
           if (source.kind === 'system') validateSystemAgent(agent, entry.name)
           else if (agent.preset) throw new Error('User packages cannot declare a built-in Agent preset.')
           if (ids.has(id.toLowerCase())) throw new Error(`Duplicate Agent ID: ${id}`)
           const registration = registerNativePackage(settings.packages, source.id, entry.name)
-          const sources = await discoverNativePackageSources(registration, agent.directory!)
+          const sources = await discoverNativePackageSources(registration, agent.directory!, false, report)
           const defaults = parseCapabilities(agent.capabilities)
           const binding = source.kind === 'system' ? undefined : registration.settings
-          const capabilities = binding?.capabilities === undefined ? serializeCapabilities(defaults) : binding.capabilities
+          const capabilities = binding?.capabilities === undefined ? serializeCapabilities(defaults)
+            : report ? serializeCapabilities(readPackageCapabilities(binding.capabilities, (resource, error) => {
+              issues.push({ path: configPath(root), message: `${resource}: ${String(error)}` })
+            })) : binding.capabilities
           const configured: RawSubagentConfig = { ...agent, key: registration.key, packageSkillSource: sources.packageSkillSource, packageToolSource: sources.packageToolSource,
             ...(binding?.model_config_id === undefined ? {} : { model_config_id: binding.model_config_id as string }),
             ...(binding?.model_parameter_preset_id === undefined ? {} : { model_parameter_preset_id: binding.model_parameter_preset_id as string | null }),
@@ -464,11 +491,11 @@ async function readCatalogExclusive(root: string): Promise<{ agents: RawSubagent
           normalizeSubagent(configured, result.length)
           ids.add(id.toLowerCase()); source.agentIds.push(id)
           result.push(configured)
+          source.errors.push(...issues.map(issue => ({ ...issue, packageId: id })))
         } catch (error) {
-          // Invalid user packages stay visible as source errors; filesystem failures
-          // and bundled definitions still retain their existing failure boundary.
-          const code = (error as NodeJS.ErrnoException).code
-          if (source.kind === 'system' || source.kind === 'user' && code && code !== 'ENOENT') throw error
+          // User package failures remain visible without hiding independent packages;
+          // bundled definitions stay strict.
+          if (source.kind === 'system') throw error
           source.errors.push({ path: join(source.path, entry.name), message: String(error) })
         }
       }
@@ -588,7 +615,7 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
     }
     const updated = updatedSettings()
     normalizeSubagentPackageSettings(updated)
-    const originalDefinition = old ? await readSubagentPackage(original!) : undefined
+    const originalDefinition = old ? await readSubagentPackage(original!, false, () => {}) : undefined
     const portable = { ...agent, key: undefined, capabilities: originalDefinition?.capabilities ?? serializeCapabilities(defaultCapabilities) }
     if (!old && await packageExists(target)) throw new Error('Agent directory already exists.')
     if (!old && (await sourceEntries(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Agent directory cannot exceed ${maxSourceEntries} entries.`)
@@ -610,23 +637,31 @@ export async function writeSubagentPackages(agents: RawSubagentConfig[], expecte
       // Write recovery metadata before creating a staging directory on the external volume.
       await writeJsonFileAtomic(join(stage, 'transaction.json'), record)
       if (external) await mkdir(payload)
-      const originals = definitionOnly ? await Promise.all(subagentDefinitionFiles.map(file => readPackageFile(original!, file))) : []
-      if (originals.some(file => file.kind !== 'text' || !samePath(file.resolvedPath, join(original!, file.name)))) throw new Error(subagentSaveConflict)
+      const originals = definitionOnly ? await Promise.all(subagentDefinitionFiles.map(async name => ({ name,
+        preview: await readPackageFile(original!, name).catch(error => {
+          if (name !== 'PROMPT.md' || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          return undefined
+        }) }))) : []
+      if (originals.some(({ name, preview }) => preview && (preview.kind !== 'text' || !samePath(preview.resolvedPath, join(original!, name))))) throw new Error(subagentSaveConflict)
+      if (originals.some(file => file.name === 'PROMPT.md' && !file.preview)) record.prompt_missing = true
       if (!removed.length) {
         await writeSubagentDefinition(join(payload, 'incoming'), portable)
         if (definitionOnly) {
           await mkdir(join(payload, 'previous'))
-          for (const file of originals) await writeFile(join(payload, 'previous', file.name), file.content!)
+          for (const file of originals) if (file.preview) await writeFile(join(payload, 'previous', file.name), file.preview.content!)
         }
       }
       if (await readFile(configPath(root), 'utf8') !== before) throw new Error(subagentSaveConflict)
-      if (old && JSON.stringify(await readSubagentPackage(original!)) !== JSON.stringify(originalDefinition)) throw new Error(subagentSaveConflict)
+      if (old && JSON.stringify(await readSubagentPackage(original!, false, () => {})) !== JSON.stringify(originalDefinition)) throw new Error(subagentSaveConflict)
       assertToolDirectoryTreeIdle(original ?? target)
       if (definitionOnly) {
         await writeJsonFileAtomic(join(stage, 'transaction.json'), { ...record, prepared: true })
-        for (const file of originals) await savePackageFile(original!, file.name, {
-          content: await readFile(join(payload, 'incoming', file.name), 'utf8'), revision: file.revision!, resolvedPath: file.resolvedPath
-        })
+        for (const { name, preview } of originals) {
+          if (!preview) await cp(join(payload, 'incoming', name), join(original!, name), { errorOnExist: true, force: false })
+          else await savePackageFile(original!, name, {
+            content: await readFile(join(payload, 'incoming', name), 'utf8'), revision: preview.revision!, resolvedPath: preview.resolvedPath
+          })
+        }
         if (original !== target) {
           await assertPackageDirectoryAvailable(original!, target)
           await rename(original!, target)

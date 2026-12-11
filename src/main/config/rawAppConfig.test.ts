@@ -41,7 +41,7 @@ async function loadRawConfig() {
     models: 'models.json',
     subagents: 'subagents.json',
     experts: 'experts.json',
-    mcpServers: 'mcp_servers.json',
+    mcpServers: 'mcps.json',
     customTools: 'tools.json',
     skills: 'skills.json'
   } as const

@@ -24,7 +24,7 @@ async function fixture() {
   const data = join(root, 'data')
   await mkdir(join(data, 'config'), { recursive: true })
   await mkdir(join(data, 'db'))
-  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'experts.json', 'models.json', 'mcp_servers.json', 'tools.json', 'skills.json', 'plugins.json']) {
+  for (const file of ['capabilities.json', 'settings.json', 'subagents.json', 'experts.json', 'models.json', 'mcps.json', 'tools.json', 'skills.json', 'plugins.json']) {
     await writeFile(join(data, 'config', file), await readFile(join(process.cwd(), 'data/config', file)))
   }
   return { root, data }
@@ -39,6 +39,17 @@ function providerFixture() {
 }
 
 describe('field-level recovery', () => {
+  it('repairs expert MCP registrations without discarding package selections or valid identities', () => {
+    const raw = { version: 0, order: ['aaaaaaaaaaaa'], disabled: [], external_directories: [], packages: [{ key: 'aaaaaaaaaaaa', source_id: 'user', relative_path: 'reader', skill_sources: [], tool_sources: [],
+      settings: { capabilities, mcp_servers: [{ key: 'bbbbbbbbbbbb', id: 'local' }, { key: 'invalid', id: 'bad' }, { key: 'cccccccccccc', id: 'remote' }] } }] }
+    const original = structuredClone(raw)
+    const result = repairDocument('experts.json', raw)
+    expect(result.value.packages).toEqual([{ ...raw.packages[0], settings: { capabilities,
+      mcp_servers: [{ key: 'bbbbbbbbbbbb', id: 'local' }, { key: 'cccccccccccc', id: 'remote' }] } }])
+    expect(result.fields).toHaveLength(1)
+    expect(repairDocument('experts.json', result.value).fields).toEqual([])
+    expect(raw).toEqual(original)
+  })
   it('repairs only damaged inline avatar metadata, retaining vector bytes and unrelated settings', () => {
     const data = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
     const raw = { ...structuredClone(settings), profile: { ...settings.profile, assistant: {
@@ -161,13 +172,13 @@ describe('field-level recovery', () => {
   it('repairs only malformed or duplicate MCP registration keys while retaining definitions', () => {
     const servers = ['first', 'copy', 'broken'].map((id, index) => ({ id, name: id, enabled: true, type: 'stdio', command: 'node', args: [], env: {},
       key: index === 2 ? 'invalid' : '111111111111' }))
-    const repaired = repairDocument('mcp_servers.json', { version: 0, mcp_servers: servers })
+    const repaired = repairDocument('mcps.json', { version: 0, mcp_servers: servers })
     const result = repaired.value.mcp_servers as typeof servers
     expect(result[0]).toEqual(servers[0])
     expect(new Set(result.map(server => server.key)).size).toBe(3)
     expect(result.map(({ key: _key, ...server }) => server)).toEqual(servers.map(({ key: _key, ...server }) => server))
     for (const server of result) expect(server.key).toMatch(/^[a-f0-9]{12}$/)
-    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
+    expect(repairDocument('mcps.json', repaired.value).fields).toEqual([])
   })
   it('exposes damaged subagent transactions and preserves their files before clearing the startup blocker', async () => {
     const { root, data } = await fixture()
@@ -264,14 +275,14 @@ describe('field-level recovery', () => {
       args: [], env: {}, disabled_tools: [tool.name, 'another', false, '', tool.name],
       tool_catalog: { connection_key: 'a'.repeat(64), tools: [null, tool, { ...tool, name: 'bad', input_schema: null }, tool] } }
     const original = { version: 0, mcp_servers: [server] }
-    const repaired = repairDocument('mcp_servers.json', original)
+    const repaired = repairDocument('mcps.json', original)
     const fixed = (repaired.value.mcp_servers as Record<string, unknown>[])[0]
     expect(fixed).toEqual({ ...server, tool_catalog: { ...server.tool_catalog, tools: [tool] }, disabled_tools: [tool.name, 'another'] })
-    expect(repaired.fields).toEqual(['mcp_servers.json: mcp_servers[0].tool_catalog', 'mcp_servers.json: mcp_servers[0].disabled_tools'])
+    expect(repaired.fields).toEqual(['mcps.json: mcp_servers[0].tool_catalog', 'mcps.json: mcp_servers[0].disabled_tools'])
     expect(original.mcp_servers[0]).toBe(server)
     expect(server.tool_catalog.tools).toHaveLength(4)
-    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
-    const noIdentity = repairDocument('mcp_servers.json', { ...original, mcp_servers: [{ ...server,
+    expect(repairDocument('mcps.json', repaired.value).fields).toEqual([])
+    const noIdentity = repairDocument('mcps.json', { ...original, mcp_servers: [{ ...server,
       tool_catalog: { ...server.tool_catalog, connection_key: 'broken' } }] })
     expect((noIdentity.value.mcp_servers as Record<string, unknown>[])[0]).not.toHaveProperty('tool_catalog')
     expect((noIdentity.value.mcp_servers as Record<string, unknown>[])[0]).toMatchObject({ id: 'alpha', url: server.url, enabled: true })
@@ -280,27 +291,27 @@ describe('field-level recovery', () => {
   it('repairs invalid MCP deadlines independently and leaves missing optional fields absent', () => {
     const server = { id: 'alpha', type: 'stdio', command: 'node', enabled: false, args: [], env: {} }
     const missing = { version: 0, mcp_servers: [server] }
-    expect(repairDocument('mcp_servers.json', missing)).toMatchObject({ value: missing, fields: [] })
+    expect(repairDocument('mcps.json', missing)).toMatchObject({ value: missing, fields: [] })
     const original = { ...missing, mcp_servers: [{ ...server, startup_timeout_sec: 0, tool_timeout_sec: 120 },
       { ...server, id: 'beta', startup_timeout_sec: 0.5, tool_timeout_sec: 'bad' }] }
-    const repaired = repairDocument('mcp_servers.json', original)
+    const repaired = repairDocument('mcps.json', original)
     expect(repaired.value.mcp_servers).toEqual([
       { ...original.mcp_servers[0], startup_timeout_sec: 10 },
       { ...original.mcp_servers[1], tool_timeout_sec: 60 }
     ])
     expect(repaired.fields).toHaveLength(2)
     expect(original.mcp_servers[0].startup_timeout_sec).toBe(0)
-    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
+    expect(repairDocument('mcps.json', repaired.value).fields).toEqual([])
   })
 
   it('salvages valid HTTP headers without guessing damaged credentials or rewriting valid configuration', () => {
     const raw = { version: 0, mcp_servers: [{ id: 'alpha', type: 'http', url: 'https://example.test/mcp',
       enabled: false, args: [], env: {}, http_headers: { Authorization: 'Bearer token==', 'X-Empty': '', 'Bad Name': 'bad', 'X-Number': 42 } }] }
-    const repaired = repairDocument('mcp_servers.json', raw)
+    const repaired = repairDocument('mcps.json', raw)
     expect(repaired.value.mcp_servers).toEqual([{ ...raw.mcp_servers[0], http_headers: { authorization: 'Bearer token==', 'x-empty': '' } }])
-    expect(repaired.fields).toEqual(['mcp_servers.json: mcp_servers[0].http_headers'])
+    expect(repaired.fields).toEqual(['mcps.json: mcp_servers[0].http_headers'])
     expect(raw.mcp_servers[0].http_headers).toHaveProperty('Bad Name')
-    expect(repairDocument('mcp_servers.json', repaired.value).fields).toEqual([])
+    expect(repairDocument('mcps.json', repaired.value).fields).toEqual([])
   })
 
   it.each([undefined, 1, 99])('rescues input history version %s without pruning, reordering, or changing pinned entries', async version => {

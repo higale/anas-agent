@@ -88,6 +88,16 @@ describe('whole resource capability choices', () => {
 })
 
 describe('compression configuration compatibility', () => {
+  it('preserves expert resource diagnostics across a frozen task round trip', () => {
+    const configuration = { customTools: [], codingMode: false, capabilities: structuredClone(defaultCapabilities) }
+    const loadErrors = [{ path: 'EXPERT.json:skills[0]', message: 'Invalid relative resource location.' }]
+    const value = { ...configuration, expert: [{ key: fixtureKey('partial-expert'), id: 'partial', name: 'Partial', description: 'Valid resources', loadErrors, configuration }] }
+    const stored = serializeRunConfiguration(value)
+    expect(stored.expert?.[0].load_errors).toEqual(loadErrors)
+    expect(stored.expert?.[0]).not.toHaveProperty('loadErrors')
+    expect(parseRunConfiguration(stored).expert?.[0].loadErrors).toEqual(loadErrors)
+  })
+
   it('accepts absent fields and round trips a frozen custom template', () => {
     const config = { customTools: [], codingMode: false, capabilities: structuredClone(defaultCapabilities) }
     expect(parseRunConfiguration(serializeRunConfiguration(config))).not.toHaveProperty('compressionPrompt')

@@ -19,9 +19,9 @@ export function fixturePluginKeys(manifest: import('../shared/plugins').PluginMa
 /** Install expert fixtures through the same host registry used by catalog discovery. */
 export async function registerExpertFixtures(root: string, snapshot: { experts?: import('../shared/expert').Expert[] }) {
   const { serializeCapabilities } = await import('../shared/agentCapabilities')
-  const { sourceFromDirectory } = await import('../shared/resourceIdentity')
   const { serializeExpertPackageSettings } = await import('../shared/expertPackages')
   const { readExpertPackages } = await import('../main/expertPackages')
+  const { expertMcpsDocument } = await import('../shared/expertMcp')
   const experts = snapshot.experts ?? []
   const sources = new Map<string, ResourceDirectory>()
   const packages = []
@@ -29,13 +29,14 @@ export async function registerExpertFixtures(root: string, snapshot: { experts?:
     const directory = expert.directory ?? join(root, 'experts', expert.id)
     const source = directoryReference(dirname(directory))
     sources.set(source.id, source)
-    await writeText(join(directory, 'EXPERT.json'), JSON.stringify({ version: 0, id: expert.id, name: expert.name, description: expert.description }))
+    await writeText(join(directory, 'EXPERT.json'), JSON.stringify({ version: 0, id: expert.id, name: expert.name, description: expert.description, additional_prompt: expert.additionalPrompt, capabilities: serializeCapabilities(expert.capabilities), external_references: expert.externalReferences }))
+    if (expert.mcpServers !== undefined) await writeText(join(directory, 'mcps/mcps.json'), JSON.stringify(expertMcpsDocument(expert.mcpServers)))
     packages.push({ key: fixtureKey(expert.id), sourceId: source.id, relativePath: basename(directory),
-      skillSources: (expert.skillDirectories ?? []).map(sourceFromDirectory), toolSources: (expert.toolDirectories ?? []).map(sourceFromDirectory),
-      settings: { capabilities: serializeCapabilities(expert.capabilities) } })
+      skillSources: [], toolSources: [] })
   }
   await writeText(join(root, 'config/experts.json'), JSON.stringify(serializeExpertPackageSettings({ version: 0,
     order: experts.map(expert => fixtureKey(expert.id)), disabled: experts.filter(expert => !expert.enabled).map(expert => fixtureKey(expert.id)),
+    default_modes: Object.fromEntries(experts.filter(expert => expert.defaultLoadMode !== undefined).map(expert => [fixtureKey(expert.id), expert.defaultLoadMode!])),
     external_directories: [...sources.values()].filter(source => source.path !== join(root, 'experts')), packages: packages.map(item => ({ ...item,
       sourceId: sources.get(item.sourceId)?.path === join(root, 'experts') ? 'user' : item.sourceId })) })))
   const registered = await readExpertPackages(root)
@@ -58,6 +59,7 @@ export async function registeredExpertSource(root: string, id: string, paths: st
   settings.packages.push({ key, sourceId: 'user', relativePath: id, skillSources: [], toolSources: [], [kind === 'skill' ? 'skillSources' : 'toolSources']: directories.map(({ id: key, ...directory }) => ({ ...directory, key, entries: [] })) })
   await writeText(join(root, 'experts', id, 'EXPERT.json'), JSON.stringify({ version: 0, id, name: id, description: 'Test expert' }))
   await writeText(join(root, 'config/experts.json'), JSON.stringify(serializeExpertPackageSettings(settings)))
-  const expert = (await readExpertPackages(root)).find(item => item.key === key)!
-  return { id: key, directories: (kind === 'skill' ? expert.skillDirectories : expert.toolDirectories)! }
+  await readExpertPackages(root)
+  const { discoverResourceDirectories } = await import('../main/resourceSourceDiscovery')
+  return { id: key, directories: await discoverResourceDirectories(directories, kind) }
 }

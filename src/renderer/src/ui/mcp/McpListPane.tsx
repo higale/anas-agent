@@ -6,7 +6,7 @@ import { SettingsAvailabilityBadge } from '../settings/SettingsAvailabilityBadge
 import { mcpErrorStatus, mcpLoadedStatus, mcpServerRuntimeStatus } from './mcpDraft'
 
 interface McpListPaneProps {
-  config: AppConfigSnapshot | undefined
+  config: Pick<AppConfigSnapshot, 'mcpServers'> | undefined
   disabled?: boolean
   onRefresh?(): Promise<void>
   editingIndex?: number

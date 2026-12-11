@@ -173,7 +173,7 @@ async function removeBackupTemporaryDirectory(path: string): Promise<void> {
 
 async function createDataBackupArchive(targetPath: string): Promise<DataBackupResult> {
   const dataDir = resolve(getDataDir())
-  for (const file of ['skills.json.edit', 'tools.json.edit']) {
+  for (const file of ['skills.json.edit', 'tools.json.edit', 'experts.json.edit']) {
     const pending = await lstat(join(dataDir, 'config', file)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
     })

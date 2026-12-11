@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
 import { parseResourceEntries, serializeResourceEntries, requireResourceKey, type ResourceEntry } from '@shared/resourceTree'
-import type { PluginCapabilityChoices } from '@shared/pluginCapabilities'
 import { requirePluginId, type PluginManifest, type PluginSummary } from '@shared/plugins'
 import { registerResourceEntries } from '../resourceRegistration'
 
@@ -10,7 +9,6 @@ export interface PluginHostSettings {
   key?: string
   enabled: boolean
   showInTitlebar?: boolean
-  capabilityChoices?: PluginCapabilityChoices
   resources: Record<'skill' | 'tool' | 'prompt', ResourceEntry[]>
 }
 
@@ -22,23 +20,14 @@ export function parsePluginHostSettings(value: unknown): PluginHostSettings {
   if (raw.home_open_location !== undefined && !['sidebar', 'window'].includes(raw.home_open_location as string)) throw new Error('Invalid plugin home location.')
   const resources = raw.resources as Record<string, unknown> | undefined
   if (resources !== undefined && (!resources || typeof resources !== 'object' || Array.isArray(resources))) throw new Error('Invalid plugin resource registrations.')
-  const choices = raw.capability_choices as PluginCapabilityChoices | undefined
-  if (choices !== undefined) {
-    if (!choices || typeof choices !== 'object' || Array.isArray(choices)) throw new Error('Invalid plugin choices.')
-    for (const [kind, entries] of Object.entries(choices)) {
-      if (kind !== 'tool' && kind !== 'prompt' || !entries || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('Invalid plugin choices.')
-      for (const [key, value] of Object.entries(entries)) { requireResourceKey(key); if (typeof value !== 'boolean') throw new Error('Invalid plugin choice.') }
-    }
-  }
   return { id: raw.id as string, ...(raw.home_open_location === undefined ? {} : { homeOpenLocation: raw.home_open_location as 'sidebar' | 'window' }), enabled: raw.enabled as boolean ?? true, ...(raw.key === undefined ? {} : { key: requireResourceKey(raw.key) }),
     ...(raw.show_in_titlebar === undefined ? {} : { showInTitlebar: raw.show_in_titlebar as boolean }),
-    ...(choices === undefined ? {} : { capabilityChoices: choices }),
     resources: { skill: parseResourceEntries(resources?.skill === undefined ? [] : resources.skill), tool: parseResourceEntries(resources?.tool === undefined ? [] : resources.tool), prompt: parseResourceEntries(resources?.prompt === undefined ? [] : resources.prompt) } }
 }
 
 export function serializePluginHostSettings(state: PluginHostSettings) {
   return { id: state.id, key: state.key, enabled: state.enabled, show_in_titlebar: state.showInTitlebar,
-    home_open_location: state.homeOpenLocation, capability_choices: state.capabilityChoices, resources: { skill: serializeResourceEntries(state.resources.skill), tool: serializeResourceEntries(state.resources.tool), prompt: serializeResourceEntries(state.resources.prompt) } }
+    home_open_location: state.homeOpenLocation, resources: { skill: serializeResourceEntries(state.resources.skill), tool: serializeResourceEntries(state.resources.tool), prompt: serializeResourceEntries(state.resources.prompt) } }
 }
 
 export function registerPluginContributions(state: PluginHostSettings, manifest: PluginManifest): NonNullable<PluginSummary['resourceKeys']> {
@@ -55,15 +44,11 @@ export function registerPluginContributions(state: PluginHostSettings, manifest:
   return keys
 }
 
-export function pluginChoicesForDeclarations(state: PluginHostSettings, keys: NonNullable<PluginSummary['resourceKeys']>): PluginCapabilityChoices {
-  return Object.fromEntries((['tool', 'prompt'] as const).map(kind => [kind,
-    Object.fromEntries(Object.entries(keys[kind]).flatMap(([id, key]) => state.capabilityChoices?.[kind]?.[key] === undefined ? [] : [[id, state.capabilityChoices[kind]![key]]]))]))
-}
-
 export interface PluginConfiguration {
   version: 0
   plugins: PluginHostSettings[]
   order: string[]
+  expertScopes?: Record<string, PluginConfiguration>
 }
 
 export function parsePluginConfiguration(value: unknown): PluginConfiguration {
@@ -77,11 +62,21 @@ export function parsePluginConfiguration(value: unknown): PluginConfiguration {
   if (new Set(keys).size !== keys.length) throw new Error('Duplicate plugin registration key.')
   const order = ((raw.order ?? []) as unknown[]).map(requireResourceKey)
   if (new Set(order).size !== order.length) throw new Error('Duplicate plugin order key.')
-  return { version: 0, plugins, order }
+  let expertScopes: PluginConfiguration['expertScopes']
+  if (raw.expert_scopes !== undefined) {
+    if (!raw.expert_scopes || typeof raw.expert_scopes !== 'object' || Array.isArray(raw.expert_scopes)) throw new Error('Invalid expert plugin registrations.')
+    expertScopes = Object.fromEntries(Object.entries(raw.expert_scopes).map(([key, scope]) => {
+      requireResourceKey(key)
+      if (scope && typeof scope === 'object' && 'expert_scopes' in scope) throw new Error('Nested expert plugin registrations are not supported.')
+      return [key, parsePluginConfiguration(scope)]
+    }))
+  }
+  return { version: 0, plugins, order, ...(expertScopes ? { expertScopes } : {}) }
 }
 
-export function serializePluginConfiguration(state: PluginConfiguration) {
-  return { version: 0, plugins: state.plugins.map(serializePluginHostSettings), order: state.order }
+export function serializePluginConfiguration(state: PluginConfiguration): Record<string, unknown> {
+  return { version: 0, plugins: state.plugins.map(serializePluginHostSettings), order: state.order,
+    ...(state.expertScopes ? { expert_scopes: Object.fromEntries(Object.entries(state.expertScopes).map(([key, scope]) => [key, serializePluginConfiguration(scope)])) } : {}) }
 }
 
 /** Only the affected plugin is restored; unrelated settings survive crash recovery. */

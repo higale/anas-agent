@@ -57,6 +57,7 @@ describe('closed application data operations', () => {
     const closing = applicationDataRuntime.deactivate()
     await expect(runApplicationDataOperation(async () => 'new work')).rejects.toThrow('unavailable')
     await closing
+    expect(services.agentClose).toHaveBeenCalledWith({ preserveExpertSessions: true })
     for (const stop of [services.agentClose, services.pluginClose]) {
       expect(stop).toHaveBeenCalledOnce()
     }
@@ -97,6 +98,7 @@ describe('closed application data operations', () => {
 
   it('closes old MCP connections only when restoring and loads the restored definitions', async () => {
     await withInactiveApplicationData(applicationDataRestoreRuntime, async () => ({}))
+    expect(services.agentClose).toHaveBeenCalledWith({ preserveExpertSessions: false })
     expect(services.mcpClose).toHaveBeenCalledOnce()
     expect(services.mcpOpen).toHaveBeenCalledOnce()
     expect(services.mcpLoad).toHaveBeenCalledOnce()

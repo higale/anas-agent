@@ -1,12 +1,30 @@
 import { directoryReference, fixtureKey } from '../test/resourceFixtures'
 import { describe, expect, it } from 'vitest'
-import { emptyExpertCapabilities, expertSelection, expertSelected, validateExpert, serializeExpert, unionCapabilities, effectiveExpertConfiguration } from './expert'
+import { emptyExpertCapabilities, expertSelection, expertSelected, expertLoadMode, validateExpert, serializeExpert, unionCapabilities, effectiveExpertConfiguration } from './expert'
 import { serializeResourceSources } from './resourceTree'
 import { sourceFromDirectory } from './resourceIdentity'
 import { parseRunConfiguration, serializeRunConfiguration } from './agentCapabilities'
 
 describe('expert configuration', () => {
-  it('round trips frozen instruction text without persisting it in expert definitions and rejects malformed text', () => {
+  it('validates project loading modes and defaults missing modes to per-turn release', () => {
+    const key = fixtureKey('lifecycle'), selection = { mode: 'custom' as const, ids: [key], lifecycles: { [key]: 'retain' as const } }
+    expect(expertSelection(selection)).toEqual(selection)
+    expect(expertLoadMode(selection, key)).toBe('retain')
+    expect(expertLoadMode({ ...selection, mode: 'off' }, key)).toBe('off')
+    expect(expertLoadMode({ mode: 'all', ids: [] }, key)).toBe('release')
+    expect(expertLoadMode({ ...selection, mode: 'all' }, key, 'always')).toBe('always')
+    expect(expertLoadMode({ ...selection, mode: 'all' }, key, 'release')).toBe('release')
+    expect(expertLoadMode(selection, key, 'release')).toBe('retain')
+    expect(expertLoadMode(undefined, key, 'always')).toBe('always')
+    for (const lifecycles of [null, [], { [key]: 'off' }, { [key]: 'bad' }, { invalid: 'always' }]) expect(() => expertSelection({ ...selection, lifecycles })).toThrow()
+    const base = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }
+    const config = { ...base, expert: [{ key, id: 'lifecycle', name: 'Lifecycle', description: 'Lifecycle', loadMode: 'retain' as const, configuration: base }] }
+    const stored = serializeRunConfiguration(config)
+    expect(stored.expert![0].load_mode).toBe('retain')
+    expect(stored.expert![0]).not.toHaveProperty('loadMode')
+    expect(parseRunConfiguration(stored)).toEqual(config)
+  })
+  it('round trips instruction text in expert definitions and frozen snapshots and rejects malformed text', () => {
     const base = { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }
     const item = { id: 'review', key: fixtureKey('review'), name: '审核', description: 'Review changes', configuration: base }
     const additionalPrompt = '# Rules\n\n  Keep Markdown formatting.\n'
@@ -15,13 +33,19 @@ describe('expert configuration', () => {
     expect(stored.expert![0].additional_prompt).toBe(additionalPrompt)
     expect(stored.expert![0]).not.toHaveProperty('additionalPrompt')
     expect(parseRunConfiguration(stored)).toEqual(config)
-    expect(serializeExpert([{ ...item, ...base, additionalPrompt, enabled: true }])[0]).not.toHaveProperty('additionalPrompt')
+    const definition = { id: item.id, key: item.key, name: item.name, description: item.description, capabilities: base.capabilities, additionalPrompt, enabled: true, defaultLoadMode: 'release' as const }
+    const manifest = serializeExpert([definition])[0]
+    expect(manifest).not.toHaveProperty('additionalPrompt')
+    expect(manifest.additional_prompt).toBe(additionalPrompt)
+    expect(validateExpert([manifest], true)).toEqual([definition])
     for (const empty of [undefined, '', ' \n\t']) {
       expect(parseRunConfiguration({ ...stored, expert: [{ ...stored.expert![0], additional_prompt: empty }] }).expert![0]).toEqual(item)
     }
     for (const invalid of [null, 42, {}, 'bad\0text', 'x'.repeat(1024 * 1024 + 1)]) {
       expect(() => parseRunConfiguration({ ...stored, expert: [{ ...stored.expert![0], additional_prompt: invalid }] })).toThrow()
       expect(() => serializeRunConfiguration({ ...base, expert: [{ ...item, additionalPrompt: invalid }] } as never)).toThrow()
+      expect(() => validateExpert([{ ...definition, additionalPrompt: invalid }])).toThrow()
+      expect(() => validateExpert([{ ...manifest, additional_prompt: invalid }], true)).toThrow()
     }
   })
   it('defaults to an empty catalog and all project entries without replacing an explicit empty selection', () => {
@@ -42,31 +66,29 @@ describe('expert configuration', () => {
     expect(() => validateExpert([item, item])).toThrow()
     expect(() => validateExpert([{ ...item, description: '' }])).toThrow()
   })
-  it.each([['skillDirectories', 'skill_directories'], ['toolDirectories', 'tool_directories']] as const)(
-    'round trips optional %s references without changing missing or explicitly empty lists', (field, storedField) => {
-    const entry = { id: 'reader', key: fixtureKey('reader'), name: 'reader', description: 'Read sources', enabled: false, capabilities: emptyExpertCapabilities() }
-    expect(validateExpert([entry])[0][field] ?? []).toEqual([])
-    expect(serializeExpert([entry])[0]).not.toHaveProperty(storedField)
-    for (const directories of [[], ['/shared/resources', '/team/resources'].map(directoryReference)]) {
-      const item = { ...entry, [field]: directories }
-      const [stored] = serializeExpert([item])
-      expect(stored).toMatchObject({ [storedField]: directories })
-      expect(stored).not.toHaveProperty(field)
-      expect(validateExpert([stored], true)).toEqual([item])
+  it('stores a single external directory without persisting resolved host directories', () => {
+    const entry = { id: 'reader', name: 'reader', description: 'Read sources', enabled: true, defaultLoadMode: 'release' as const, capabilities: emptyExpertCapabilities() }
+    const externalReferences = [
+      { name: 'Guides', kind: 'skill' as const, path: '~/.bailian/skills' },
+      { name: 'Tools', kind: 'tool' as const, path: '~/tools' }
+    ]
+    const stored = serializeExpert([{ ...entry, externalReferences, skillDirectories: [directoryReference('/local/skills')] }])[0]
+    expect(stored.external_references).toEqual(externalReferences)
+    expect(stored).not.toHaveProperty('skill_directories')
+    expect(validateExpert([stored], true)).toEqual([{ ...entry, externalReferences }])
+    expect(validateExpert([{ ...stored, skill_directories: 'obsolete', tool_directories: [] }], true)).toEqual([{ ...entry, externalReferences }])
+    expect(validateExpert([{ ...entry, externalReferences: [{ name: 'Missing', kind: 'skill' }] }])[0].externalReferences).toEqual([{ name: 'Missing', kind: 'skill', path: '' }])
+    for (const path of [null, [], false, {}, 'C:relative', '~someone/skills', 'relative/path', 'bad\0path']) {
+      expect(() => validateExpert([{ ...entry, externalReferences: [{ name: 'Invalid', kind: 'skill', path }] }])).toThrow()
     }
-    for (const directories of [null, 'resources', [''], [42]]) {
-      expect(() => validateExpert([{ ...entry, [field]: directories }])).toThrow()
-      expect(validateExpert([{ ...serializeExpert([entry])[0], [storedField]: directories }], true)[0][field]).toEqual([])
+    for (const path of ['~\\.bailian\\skills', '~/.bailian/skills', '~\\.bailian/skills', '~/.bailian\\skills',
+      'C:\\skills', 'C:/skills', '\\\\server\\share\\skills', '//server/share/skills', '/Users/shared/skills', '~/folder\\name/skills', '/Users/shared/folder\\name/skills', '~', '']) {
+      const configured = { ...entry, externalReferences: [{ name: 'Guides', kind: 'skill', path }] }
+      expect(validateExpert(serializeExpert([configured]), true)[0].externalReferences?.[0].path).toBe(path)
     }
-  })
-  it('preserves independent skill and tool references when serializing the same expert', () => {
-    const entry = { id: 'reader', key: fixtureKey('reader'), name: 'reader', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities(),
-      skillDirectories: [directoryReference('/team/skills')], toolDirectories: [directoryReference('/team/tools')] }
-    expect(validateExpert(serializeExpert([entry]), true)).toEqual([entry])
-    expect(validateExpert(serializeExpert([{ ...entry, toolDirectories: [] }]), true)[0]).toMatchObject({ skillDirectories: entry.skillDirectories, toolDirectories: [] })
   })
   it('keeps readable names separate from references and frozen across serialization', () => {
-    const item = { id: 'internal-reader', key: fixtureKey('internal-reader'), name: 'research', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities() }
+    const item = { id: 'internal-reader', key: fixtureKey('internal-reader'), name: 'research', description: 'Read sources', enabled: true, defaultLoadMode: 'release' as const, capabilities: emptyExpertCapabilities() }
     const [stored] = serializeExpert([item])
     expect(stored).toMatchObject({ id: item.id, key: fixtureKey(item.id), name: 'research' })
     expect(validateExpert([stored], true)).toEqual([item])
@@ -112,7 +134,7 @@ describe('expert configuration', () => {
     expect(base).toEqual(original)
   })
   it('uses public IDs for references and allows duplicate display names', () => {
-    const item = { id: 'research', key: fixtureKey('research'), name: '资料研究', description: 'Read sources', enabled: true, capabilities: emptyExpertCapabilities() }
+    const item = { id: 'research', key: fixtureKey('research'), name: '资料研究', description: 'Read sources', enabled: true, defaultLoadMode: 'release' as const, capabilities: emptyExpertCapabilities() }
     expect(validateExpert([item, { ...item, id: 'another' }])).toHaveLength(2)
     expect(() => validateExpert([item, { ...item, id: 'RESEARCH' }])).toThrow(/unique/)
     for (const name of ['', 'a'.repeat(101), null, 42]) expect(() => validateExpert([{ ...item, name }])).toThrow()

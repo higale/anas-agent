@@ -898,9 +898,8 @@ describe('skillsStore', () => {
       expect((await h.store.listSkillSnapshot()).skills.find(skill => skill.id === skillId)).toMatchObject({
         modelAvailable: kind === 'tool' && configured.modelAvailable, userAvailable: kind === 'tool' && configured.userAvailable, configuredAvailability: configured
       })
-      expect(JSON.parse(await readFile(h.configFile, 'utf8')).availability[skillId]).toEqual({
-        model_available: configured.modelAvailable, user_available: configured.userAvailable
-      })
+      expect(JSON.parse(await readFile(h.configFile, 'utf8')).availability[skillId]).toBeUndefined()
+      expect((await plugins.packageSettings('skill-fixture')).skills.guide).toEqual(configured)
       expect(Boolean((await h.store.buildUserSkillInvocation('project', 'guide', '1', '')).promptText)).toBe(kind === 'tool' && configured.userAvailable)
       const selection = { mode: 'off' as const, project: false, entries: [{ id: skillId, model: true, shortcut: true }] }
       expect((await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection })).includes('- guide:')).toBe(kind === 'tool' && configured.modelAvailable)

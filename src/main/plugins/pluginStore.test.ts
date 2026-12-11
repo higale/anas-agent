@@ -28,6 +28,147 @@ beforeEach(async () => {
 afterEach(async () => { vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }) })
 
 describe('plugin installation and data', () => {
+  it.each(['global', 'expert'] as const)('does not create a %s plugin directory while reading or recovering an empty catalog', async scope => {
+    const directory = scope === 'expert' ? join(root, 'expert') : join(root, 'data')
+    if (scope === 'expert') {
+      await mkdir(directory)
+      store = new PluginStore(join(root, 'data'), {}, { key: 'aaaaaaaaaaaa', directory })
+    }
+    const plugins = join(directory, 'plugins')
+    for (let refresh = 0; refresh < 2; refresh++) {
+      await store.recoverTransactions()
+      expect(await store.list()).toEqual([])
+      await expect(lstat(plugins)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await store.install(source)
+    expect((await store.list()).map(plugin => plugin.id)).toEqual([manifest.id])
+    expect(await readFile(join(plugins, manifest.id, 'index.html'), 'utf8')).toBe('<p>Hello</p>')
+  })
+
+  it('reports an invalid plugin root during recovery instead of treating it as empty', async () => {
+    const plugins = join(root, 'data/plugins')
+    await writeFile(plugins, 'Keep this file')
+    await expect(store.recoverTransactions()).rejects.toThrow('Plugin directory is not a managed directory.')
+    expect(await readFile(plugins, 'utf8')).toBe('Keep this file')
+  })
+
+  it('attaches definition, contribution and settings diagnostics to their actual files', async () => {
+    await store.install(source)
+    const directory = await store.packageDirectory(manifest.id)
+    await writeFile(join(directory, 'PLUGIN.json'), JSON.stringify({ ...manifest, tools: [null],
+      skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }] }))
+    await writeFile(join(directory, 'settings.json'), JSON.stringify({ version: 0, enabled: 'invalid' }))
+    const plugin = await store.read(manifest.id)
+    expect(plugin.loadErrors?.map(issue => issue.path)).toEqual([
+      join(directory, 'PLUGIN.json'), join(directory, 'skills/guide/SKILL.md'), join(directory, 'settings.json')
+    ])
+    expect(plugin.error).toBeUndefined()
+    await writeFile(join(directory, 'settings.json'), '{')
+    expect(await store.read(manifest.id)).toMatchObject({ errorPath: join(directory, 'settings.json'), error: expect.any(String) })
+    await writeFile(join(directory, 'PLUGIN.json'), '{')
+    expect(await store.read(manifest.id)).toMatchObject({ errorPath: join(directory, 'PLUGIN.json'), error: expect.any(String) })
+  })
+
+  it('locates errors in bundled defaults and host overrides without conflating the two files', async () => {
+    const bundled = new PluginStore(join(root, 'data'), { [manifest.id]: source })
+    await writeFile(join(source, 'settings.json'), JSON.stringify({ version: 0, enabled: 'invalid' }))
+    expect((await bundled.read(manifest.id)).loadErrors).toEqual([expect.objectContaining({ path: join(source, 'settings.json') })])
+    const override = join(root, 'data/db/plugins', manifest.id, 'settings.json')
+    await writeFile(override, JSON.stringify({ version: 0, enabled: 'invalid' }))
+    expect((await bundled.read(manifest.id)).loadErrors).toEqual([expect.objectContaining({ path: override })])
+    await writeFile(override, '{')
+    expect(await bundled.read(manifest.id)).toMatchObject({ errorPath: override, error: expect.any(String) })
+  })
+
+  it.each(['tool-switch', 'tool-group', 'capabilities', 'skill-switch', 'skill-group', 'enabled'] as const)('repairs a damaged %s through its control without resetting unrelated settings', async damage => {
+    await mkdir(join(source, 'skills/guide'), { recursive: true })
+    await writeFile(join(source, 'skills/guide/SKILL.md'), '---\nname: guide\ndescription: Guide\n---\nInstructions')
+    await writeFile(join(source, 'backend.cjs'), 'module.exports = {}')
+    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, backend: 'backend.cjs',
+      tools: ['echo', 'other'].map(id => ({ id, handler: id, description: id, effect: 'read', input_schema: { type: 'object' } })),
+      skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }] }))
+    await mkdir(join(root, 'expert'))
+    const expertStore = new PluginStore(join(root, 'data'), {}, { key: 'aaaaaaaaaaaa', directory: join(root, 'expert') })
+    await expertStore.install(source)
+    const path = join(await expertStore.packageDirectory(manifest.id), 'settings.json')
+    const settings = { version: 0, values: null, ...(damage === 'tool-switch' ? { capability_choices: { tool: { echo: 'bad', other: 'also bad' } } }
+      : damage === 'tool-group' ? { capability_choices: { tool: null } }
+      : damage === 'capabilities' ? { capability_choices: null }
+      : damage === 'skill-switch' ? { skills: { guide: { model_available: 'bad', user_available: false } } }
+      : damage === 'skill-group' ? { skills: null } : { enabled: 'bad' }) }
+    await writeFile(path, JSON.stringify(settings))
+    expect((await expertStore.read(manifest.id)).loadErrors?.length).toBeGreaterThan(1)
+    if (damage.startsWith('skill')) {
+      expect(await expertStore.setSkillUse(manifest.id, 'guide', { modelAvailable: true })).toEqual({ modelAvailable: true, userAvailable: false })
+    } else if (damage === 'enabled') {
+      await expertStore.setEnabled(manifest.id, true)
+      expect((await expertStore.read(manifest.id)).enabled).toBe(true)
+    } else {
+      const choices = await expertStore.setCapabilityEnabled(manifest.id, 'tool', ['echo'], true)
+      expect(choices.tool).toEqual({ echo: true, other: false })
+    }
+    const saved = JSON.parse(await readFile(path, 'utf8'))
+    expect(saved.values).toBeNull()
+    if (damage === 'tool-switch') expect(saved.capability_choices.tool.other).toBe('also bad')
+    expect((await expertStore.read(manifest.id)).loadErrors).toHaveLength(damage === 'tool-switch' ? 2 : 1)
+    await expect(expertStore.packageSettings(manifest.id)).rejects.toThrow()
+  })
+
+  it.each(['tool', 'prompt', 'skills', 'values', 'capability_choices'] as const)('isolates a malformed %s settings group and preserves the file', async group => {
+    await mkdir(join(source, 'skills/guide'), { recursive: true })
+    await writeFile(join(source, 'skills/guide/SKILL.md'), '---\nname: guide\ndescription: Guide\n---\nGuide body')
+    await writeFile(join(source, 'tone.md'), 'Healthy prompt')
+    await writeFile(join(source, 'backend.cjs'), 'module.exports = {}')
+    await writeFile(join(source, 'PLUGIN.json'), JSON.stringify({ ...manifest, backend: 'backend.cjs',
+      tools: [{ id: 'echo', handler: 'echo', description: 'Echo', effect: 'read', input_schema: { type: 'object' } }],
+      skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }], prompts: [{ id: 'tone', path: 'tone.md', description: 'Tone' }] }))
+    await store.install(source)
+    const settings = { version: 0, ...(group === 'tool' || group === 'prompt'
+      ? { capability_choices: { [group]: null } } : { [group]: null }) }
+    const content = JSON.stringify(settings), path = join(await store.packageDirectory(manifest.id), 'settings.json')
+    await writeFile(path, content)
+    const plugin = await store.read(manifest.id)
+    expect(plugin.error).toBeUndefined(); expect(plugin.enabled).toBe(true)
+    expect(plugin.loadErrors).toHaveLength(1)
+    expect(plugin.capabilityChoices?.tool?.echo ?? true).toBe(!['tool', 'capability_choices'].includes(group))
+    expect(plugin.capabilityChoices?.prompt?.tone ?? true).toBe(!['prompt', 'capability_choices'].includes(group))
+    expect(plugin.skillUses?.guide).toEqual({ modelAvailable: group !== 'skills', userAvailable: group !== 'skills' })
+    if (!['prompt', 'capability_choices'].includes(group)) expect(await store.promptText(manifest.id, 'tone.md')).toBe('Healthy prompt')
+    if (!['tool', 'capability_choices'].includes(group)) expect(await store.resolveTools([pluginResourceRef(plugin, 'tool', 'echo')])).toHaveLength(1)
+    else await expect(store.resolveTools([pluginResourceRef(plugin, 'tool', 'echo')])).rejects.toThrow('unavailable')
+    await expect(store.packageSettings(manifest.id)).rejects.toThrow()
+    expect(await readFile(path, 'utf8')).toBe(content)
+  })
+
+  it('isolates invalid declarations and missing files while retaining healthy plugin contributions', async () => {
+    await store.install(source)
+    const directory = await store.packageDirectory(manifest.id)
+    await mkdir(join(directory, 'skills/guide'), { recursive: true })
+    await writeFile(join(directory, 'skills/guide/SKILL.md'), '---\nname: guide\ndescription: Guide\n---\nInstructions')
+    await writeFile(join(directory, 'PROMPT.md'), 'Healthy instruction')
+    await writeFile(join(directory, 'backend.cjs'), 'module.exports = {}')
+    const content = JSON.stringify({ ...manifest, ui: 'missing.html', backend: 'backend.cjs',
+      tools: [{ id: 'broken', effect: 'invalid' }, { id: 'echo', handler: 'echo', description: 'Echo', effect: 'read', input_schema: { type: 'object' } }],
+      skills: [{ id: 'missing', path: 'skills/missing/SKILL.md' }, { id: 'guide', path: 'skills/guide/SKILL.md' }],
+      prompts: [{ id: 'broken', path: '../outside.md', description: 'Bad' }, { id: 'healthy', path: 'PROMPT.md', description: 'Healthy' }] })
+    await writeFile(join(directory, 'PLUGIN.json'), content)
+    const plugin = await store.read(manifest.id)
+    expect(plugin.error).toBeUndefined()
+    expect(plugin.enabled).toBe(true)
+    expect(plugin.loadErrors).toHaveLength(4)
+    expect(plugin.manifest?.ui).toBeUndefined()
+    expect(plugin.manifest?.skills?.map(item => item.id)).toEqual(['guide'])
+    expect(plugin.manifest?.prompts?.map(item => item.id)).toEqual(['healthy'])
+    expect((await store.resolveTools([pluginResourceRef(plugin, 'tool', 'echo')])).map(tool => tool.name)).toEqual(['plugin__test-plugin__echo'])
+    expect(await store.promptText(manifest.id, 'PROMPT.md')).toBe('Healthy instruction')
+    expect(await readFile(join(directory, 'PLUGIN.json'), 'utf8')).toBe(content)
+    await rm(join(directory, 'backend.cjs'))
+    const withoutBackend = await store.read(manifest.id)
+    expect(withoutBackend.manifest?.tools).toEqual([])
+    expect(withoutBackend.manifest?.skills?.map(item => item.id)).toEqual(['guide'])
+    expect(withoutBackend.error).toBeUndefined()
+  })
+
   it('ignores obsolete host settings even when damaged and checks new registration keys', async () => {
     const old = join(root, 'data/db/plugins/test-plugin/anas-installation.json')
     await mkdir(dirname(old), { recursive: true })
@@ -184,7 +325,7 @@ describe('plugin installation and data', () => {
     const updated = await store.settings(manifest.id)
     expect(updated.values).toEqual({ enabled: false, count: 0, label: '' })
     await expect(store.settings(manifest.id, { revision: first.revision, values: first.values })).rejects.toThrow('changed')
-    const path = join(await store.directory('db/plugins', manifest.id), 'anas-settings.json')
+    const path = join(await store.packageDirectory(manifest.id), 'settings.json')
     await writeFile(path, '{broken')
     await expect(store.settings(manifest.id)).rejects.toThrow()
     expect(await readFile(path, 'utf8')).toBe('{broken')
@@ -198,12 +339,13 @@ describe('plugin installation and data', () => {
     await store.install(source)
     const initial = await store.settings(manifest.id)
     expect(initial.values).toEqual({ query_id: '', query_key: '' })
-    const path = join(root, 'data/db/plugins/test-plugin/anas-settings.json')
+    const path = join(root, 'data/db/plugins/test-plugin/credentials.json')
     await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
     const saved = await store.settings(manifest.id, { revision: initial.revision, values: { query_id: 'fixture-id', query_key: 'fixture-secret' } })
     store = new PluginStore(join(root, 'data'))
     expect(await store.settings(manifest.id)).toEqual(saved)
-    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ version: 0, values: saved.values })
+    expect(JSON.parse(await readFile(path, 'utf8'))).toEqual({ version: 0, values: { query_key: 'fixture-secret' } })
+    expect((await store.packageSettings(manifest.id)).values).toEqual({ query_id: 'fixture-id' })
     await expect(stat(join(root, 'data/.env'))).rejects.toMatchObject({ code: 'ENOENT' })
     await store.settings(manifest.id, { revision: saved.revision, values: { query_id: '', query_key: '' } })
     expect((await store.settings(manifest.id)).values).toEqual(initial.values)
@@ -557,7 +699,8 @@ describe('plugin language packs', () => {
     await writeFile(join(lang, 'ja.json'), '{"version":1}')
     const item = await store.read(manifest.id)
     expect(item.error).toBeUndefined()
-    expect(item.languageErrors).toHaveLength(2)
+    expect(item.loadErrors).toHaveLength(2)
+    expect(item.loadErrors?.map(issue => issue.path)).toEqual([join(lang, 'fr.json'), join(lang, 'ja.json')])
     expect(pluginDisplayText(item, 'fr')).toBe('Notebook')
     expect(Object.keys((await store.languageResources(manifest.id)).resources)).toEqual(['en', 'zh-CN'])
     expect(await readFile(join(lang, 'fr.json'), 'utf8')).toBe('{broken')
@@ -585,10 +728,21 @@ describe('plugin language packs', () => {
   it('reports oversized language files without disabling the plugin or preventing uninstall', async () => {
     const lang = await localized()
     await writeFile(join(lang, 'fr.json'), 'x'.repeat(128 * 1024 + 1))
-    expect((await store.read(manifest.id)).languageErrors?.join()).toContain('size limit')
+    expect((await store.read(manifest.id)).loadErrors?.map(issue => issue.message).join()).toContain('size limit')
     expect((await store.read(manifest.id)).manifest?.id).toBe(manifest.id)
+    expect(Object.keys((await store.languageResources(manifest.id)).resources)).toEqual(['en', 'zh-CN'])
     await store.uninstall(manifest.id)
     expect(await store.list()).toEqual([])
+  })
+
+  it('keeps other languages when a language entry cannot be read as a file', async () => {
+    const lang = await localized()
+    await mkdir(join(lang, 'aa.json'))
+    const item = await store.read(manifest.id)
+    expect(item.loadErrors).toEqual([expect.objectContaining({ path: join(lang, 'aa.json') })])
+    expect(item.languages?.map(language => language.code)).toEqual(['en', 'zh-CN'])
+    await rm(join(lang, 'aa.json'), { recursive: true })
+    expect((await store.read(manifest.id)).loadErrors).toBeUndefined()
   })
 
   it('rejects a language directory link outside the package without reading or removing its files', async () => {
@@ -598,7 +752,7 @@ describe('plugin language packs', () => {
     await mkdir(outside)
     await writeFile(join(outside, 'en.json'), '{"version":0}')
     await symlink(outside, join(root, 'data/plugins/test-plugin/lang'), process.platform === 'win32' ? 'junction' : 'dir')
-    expect((await store.read(manifest.id)).languageErrors?.join()).toContain('directory')
+    expect((await store.read(manifest.id)).loadErrors?.map(issue => issue.message).join()).toContain('directory')
     await store.uninstall(manifest.id)
     expect(await readFile(join(outside, 'en.json'), 'utf8')).toBe('{"version":0}')
   })
@@ -1102,7 +1256,7 @@ describe('executing package resources', () => {
   })
 })
 
-it('persists host capability switches across toggles, restart and replacement without modifying plugin code', async () => {
+it('persists portable capability switches across toggles, restart and replacement without modifying plugin code', async () => {
   const definition = { ...manifest, backend: 'backend.cjs', tools: [
     { id: 'echo', handler: 'echo', description: 'Echo', input_schema: { type: 'object' }, effect: 'read' },
     { id: 'second', handler: 'echo', description: 'Second', input_schema: { type: 'object' }, effect: 'read' }
@@ -1126,8 +1280,9 @@ it('persists host capability switches across toggles, restart and replacement wi
   await store.setEnabled(manifest.id, true)
   expect((await new PluginStore(join(root, 'data')).read(manifest.id)).capabilityChoices).toEqual(choices)
   const registered = await store.read(manifest.id)
-  expect(await savedPlugin()).toMatchObject({ enabled: true, show_in_titlebar: true, key: registered.key,
-    capability_choices: { tool: { [registered.resourceKeys!.tool.echo]: false, [registered.resourceKeys!.tool.second]: false }, prompt: { [registered.resourceKeys!.prompt.tone]: false } } })
+  expect(await savedPlugin()).toMatchObject({ enabled: true, show_in_titlebar: true, key: registered.key })
+  expect(await savedPlugin()).not.toHaveProperty('capability_choices')
+  expect((await store.packageSettings(manifest.id)).capabilityChoices).toEqual(choices)
   expect(await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')).toBe(pluginBefore)
   await expect(store.resolveTools([await toolRef('echo')])).rejects.toThrow('unavailable')
   const saved = await readFile(path, 'utf8')

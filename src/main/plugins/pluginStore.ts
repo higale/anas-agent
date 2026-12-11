@@ -15,9 +15,12 @@ import { inspectSkillText } from '../skillDefinition'
 import type { PluginPromptPreview, PluginSkillSummary } from '@shared/plugins'
 import { pluginSettingValues, type PluginSettingsSnapshot } from '@shared/pluginSettings'
 import { newPluginTransaction, PluginTransactionError, PluginTransactions, writePluginTransaction } from './pluginTransactions'
-import { createResourceConfigWriter } from '../resourceConfigWriter'
+import { pluginConfiguration } from './pluginConfiguration'
+import { parsePluginPackageSettings, serializePluginPackageSettings, pluginSkillUse, type PluginPackageSettings, type PluginSkillUse } from '@shared/pluginPackageSettings'
+import { requireResourceKey } from '@shared/resourceTree'
 import { newResourceKey } from '../resourceRegistration'
-import { parsePluginHostSettings, parsePluginConfiguration, serializePluginConfiguration, applyPluginConfigChange, registerPluginContributions, pluginChoicesForDeclarations, type PluginConfiguration, type PluginHostSettings } from './pluginRegistration'
+import { parsePluginHostSettings, applyPluginConfigChange, registerPluginContributions, type PluginConfiguration, type PluginHostSettings } from './pluginRegistration'
+import type { PackageLoadIssue, PackageIssueReporter } from '@shared/packageErrors'
 
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_PLUGIN_MANIFEST_BYTES = 512 * 1024
@@ -52,6 +55,14 @@ async function validateBundledPlugin(directory: string): Promise<void> {
   parsePluginManifest(await optionalJson(join(directory, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
 }
 
+function validatePackageSettings(manifest: PluginManifest, settings: PluginPackageSettings): void {
+  pluginSettingValues((manifest.settings ?? []).filter(field => field.type !== 'password'), settings.values)
+  // Passwords never travel in settings.json, including manually authored packages.
+  if ((manifest.settings ?? []).some(field => field.type === 'password' && Object.hasOwn(settings.values, field.key))) {
+    throw new Error('Password settings must be configured locally.')
+  }
+}
+
 export async function validateBundledPluginZip(path: string, temporaryRoot: string): Promise<void> {
   await mkdir(temporaryRoot, { recursive: true })
   const stage = await mkdtemp(join(temporaryRoot, 'plugin-example-'))
@@ -64,20 +75,20 @@ export async function validateBundledPluginZip(path: string, temporaryRoot: stri
 }
 
 export class PluginStore {
+  private settingsSnapshots = new WeakMap<PluginPackageSettings, string | undefined>()
+  private retired = false
+  retire(): void { this.retired = true }
+  assertActive(): void { if (this.retired) throw new Error('Expert plugin package changed; retry in a new turn.') }
   private resourceUses = new Map<string, number>()
   private tail: Promise<unknown> = Promise.resolve()
   private pending?: { stage: string; preview: PluginInstallPreview; identity?: string }
   private transactionErrors = new Map<string, Error>()
-  private configuration = createResourceConfigWriter<PluginConfiguration>({
-    file: async () => {
-      const path = join(await this.directory('config', undefined, true), 'plugins.json')
-      if (await optionalJson(path, 16 * 1024 * 1024) === undefined) await writeJsonFileAtomic(path, { version: 0, plugins: [], order: [] }, async () => {
-        if (await optionalJson(path, 16 * 1024 * 1024) !== undefined) throw new Error('Plugin configuration changed; refresh before saving.')
-      })
-      return path
-    }, parse: parsePluginConfiguration, serialize: serializePluginConfiguration, conflict: 'Plugin configuration changed; refresh before saving.'
-  })
-  constructor(readonly dataDirectory: string, private bundled: Readonly<Record<string, string>> = {}) {}
+  private configuration: ReturnType<typeof pluginConfiguration>
+  constructor(readonly dataDirectory: string, private bundled: Readonly<Record<string, string>> = {},
+    readonly expert?: { key: string; directory: string }) {
+    if (expert) requireResourceKey(expert.key)
+    this.configuration = pluginConfiguration(dataDirectory, async () => join(await this.directory('config', undefined, true), 'plugins.json'), expert?.key)
+  }
 
   isBuiltin(id: string): boolean { return Object.hasOwn(this.bundled, id) }
 
@@ -91,10 +102,18 @@ export class PluginStore {
    * null is a process whose dynamically loaded paths cannot be enumerated. */
   async withPackageResources<T>(paths: readonly string[] | null, operation: () => Promise<T>): Promise<T> {
     const held = await this.exclusive(async () => {
-      const root = join(await realpath(this.dataDirectory), 'plugins')
+      let root: string
+      try { root = this.expert ? join(await realpath(this.expert.directory), 'plugins') : join(await realpath(this.dataDirectory), 'plugins') }
+      catch (error) {
+        // An offline external expert has no files to pin. Keep its store so a
+        // reconnected directory participates in the next operation again.
+        if (this.expert && ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return []
+        throw error
+      }
       const resolved = paths === null ? [root] : await Promise.all(paths.map(async path =>
         (await canonicalizeAbsolutePath(path, 'follow')).canonicalPath))
       const held = [...new Set(resolved.filter(path => isSameOrInsideDirectory(root, path) || isSameOrInsideDirectory(path, root)))]
+      if (held.length) this.assertActive()
       for (const path of held) this.resourceUses.set(path, (this.resourceUses.get(path) ?? 0) + 1)
       return held
     })
@@ -119,8 +138,10 @@ export class PluginStore {
   // Managed directories must retain their physical identity across reads and writes.
   async directory(group: 'plugins' | 'db/plugins' | 'tmp' | 'config', id?: string, create = false): Promise<string> {
     if (id) requirePluginId(id)
-    let target = await realpath(this.dataDirectory)
-    for (const part of [...group.split('/'), ...(id ? [group === 'tmp' ? `anas-plugin-${id}` : id] : [])]) {
+    let target = await realpath(this.expert && group === 'plugins' ? this.expert.directory : this.dataDirectory)
+    // A dotted namespace cannot be a public plugin ID, including on Windows.
+    const parts = [...group.split('/'), ...(this.expert && (group === 'db/plugins' || group === 'tmp') ? ['.experts', this.expert.key] : [])]
+    for (const part of [...parts, ...(id ? [group === 'tmp' ? `anas-plugin-${id}` : id] : [])]) {
       target = join(target, part)
       if (create) await mkdir(target).catch(error => { if (error.code !== 'EEXIST') throw error })
       const info = await lstat(target)
@@ -148,6 +169,13 @@ export class PluginStore {
 
   async read(id: string, includeLanguages = true): Promise<PluginSummary> {
     requirePluginId(id)
+    const directory = this.bundled[id] ?? join(this.expert?.directory ?? this.dataDirectory, 'plugins', id)
+    const loadErrors: PackageLoadIssue[] = []
+    const report: PackageIssueReporter = (resource, error) => loadErrors.push({ path: join(directory, resource), message: error instanceof Error ? error.message : String(error) })
+    let errorPath = directory
+    const reportField: PackageIssueReporter = (field, error) => loadErrors.push({ path: errorPath, message: `${field}: ${error instanceof Error ? error.message : String(error)}` })
+    let manifest: PluginManifest | undefined
+    let registered: Pick<PluginSummary, 'key' | 'resourceKeys'> | undefined
     try {
       if (this.transactionErrors.has(id)) throw this.transactionErrors.get(id)
       const builtin = this.isBuiltin(id)
@@ -158,16 +186,32 @@ export class PluginStore {
         })
         if (collision) throw new Error(`A user-installed plugin already uses the built-in ID "${id}". Its files are preserved in plugins/${id}; move that installation out before using the built-in plugin.`)
       }
-      const manifest = await this.readManifest(id)
-      for (const entry of [manifest.ui, manifest.backend]) if (entry) await this.packageFile(id, entry)
-      const skillSummaries = await this.validateContributions(manifest, entry => this.packageFile(id, entry))
+      errorPath = join(directory, 'PLUGIN.json')
+      manifest = await this.readManifest(id, reportField)
+      for (const kind of ['ui', 'backend'] as const) {
+        const entry = manifest[kind]
+        if (entry) try { await this.packageFile(id, entry) } catch (error) {
+          report(entry, error)
+          delete manifest[kind]
+          if (kind === 'backend') { manifest.tools = []; manifest.widgets = [] }
+        }
+      }
+      const skillSummaries = await this.validateContributions(manifest, entry => this.packageFile(id, entry), report)
+      errorPath = join(this.dataDirectory, 'config/plugins.json')
       const { state, resourceKeys } = await this.registerContributions(manifest)
+      registered = { key: state.key, resourceKeys }
       const error = manifest.platforms && !manifest.platforms.includes(process.platform) ? 'Plugin does not support this platform.' : undefined
-      const language = includeLanguages ? await loadPluginLanguages(await this.packageDirectory(id), manifest) : undefined
-      return { id, key: state.key, resourceKeys, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries,
-        capabilityChoices: pluginChoicesForDeclarations(state, resourceKeys), enabled: state.enabled, showInTitlebar: state.showInTitlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages, languageErrors: language?.errors }
+      errorPath = directory
+      const language = includeLanguages ? await loadPluginLanguages(await this.packageDirectory(id), manifest,
+        (path, reason) => loadErrors.push({ path, message: reason instanceof Error ? reason.message : String(reason) })) : undefined
+      errorPath = join(directory, 'settings.json')
+      const settings = await this.packageSettings(id, reportField, manifest, path => { errorPath = path })
+      try { validatePackageSettings(manifest, settings) } catch (error) { reportField('values', error) }
+      return { id, directory, ...(loadErrors.length ? { loadErrors } : {}), ...(error ? { errorPath: join(directory, 'PLUGIN.json') } : {}), key: state.key, resourceKeys, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries,
+        skillUses: Object.fromEntries((manifest.skills ?? []).map(skill => [skill.id, pluginSkillUse(settings, skill.id)])),
+        capabilityChoices: settings.capabilityChoices, enabled: this.expert ? settings.enabled : state.enabled, showInTitlebar: state.showInTitlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages }
     } catch (error) {
-      return { id, ...(this.isBuiltin(id) ? { builtin: true } : {}), enabled: false, error: error instanceof Error ? error.message : String(error), backendStatus: 'stopped' }
+      return { id, directory, errorPath, ...registered, ...(manifest ? { manifest } : {}), ...(loadErrors.length ? { loadErrors } : {}), ...(this.isBuiltin(id) ? { builtin: true } : {}), enabled: false, error: error instanceof Error ? error.message : String(error), backendStatus: 'stopped' }
     }
   }
 
@@ -189,27 +233,37 @@ export class PluginStore {
     })
   }
 
-  private async readManifest(id: string): Promise<PluginManifest> {
-    const manifest = parsePluginManifest(await optionalJson(await this.packageFile(id, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
+  private async readManifest(id: string, report: PackageIssueReporter = () => {}): Promise<PluginManifest> {
+    const manifest = parsePluginManifest(await optionalJson(await this.packageFile(id, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES), report)
     if (manifest.id !== id) throw new Error('Plugin ID does not match its installation directory.')
     return manifest
   }
 
-  private async validateContributions(manifest: PluginManifest, file: (path: string) => Promise<string>): Promise<PluginSkillSummary[]> {
+  private async validateContributions(manifest: PluginManifest, file: (path: string) => Promise<string>, report?: PackageIssueReporter): Promise<PluginSkillSummary[]> {
     const names = new Set<string>()
     const summaries: PluginSkillSummary[] = []
     for (const skill of manifest.skills ?? []) {
-      const path = await file(skill.path)
-      if ((await stat(path)).size > 1024 * 1024) throw new Error('Plugin skill exceeds 1 MiB.')
-      const parsed = inspectSkillText(await readFile(path, 'utf8'), basename(dirname(path)))
-      if ('code' in parsed) throw new Error(`Invalid plugin skill ${skill.id}: ${parsed.code}`)
-      if (names.has(parsed.name)) throw new Error(`Duplicate plugin skill name: ${parsed.name}`)
-      names.add(parsed.name)
-      summaries.push({ id: skill.id, name: parsed.name, description: parsed.description })
+      try {
+        const path = await file(skill.path)
+        if ((await stat(path)).size > 1024 * 1024) throw new Error('Plugin skill exceeds 1 MiB.')
+        const parsed = inspectSkillText(await readFile(path, 'utf8'), basename(dirname(path)))
+        if ('code' in parsed) throw new Error(`Invalid plugin skill ${skill.id}: ${parsed.code}`)
+        if (names.has(parsed.name)) throw new Error(`Duplicate plugin skill name: ${parsed.name}`)
+        names.add(parsed.name)
+        summaries.push({ id: skill.id, name: parsed.name, description: parsed.description })
+      } catch (error) { if (!report) throw error; report(skill.path, error) }
     }
+    const validPrompts = new Set<string>()
     for (const prompt of manifest.prompts ?? []) {
-      const path = await file(prompt.path)
-      if ((await stat(path)).size > MAX_PLUGIN_PROMPT_BYTES || !(await readFile(path, 'utf8')).trim()) throw new Error('Plugin prompt is empty or exceeds 16 KiB.')
+      try {
+        const path = await file(prompt.path)
+        if ((await stat(path)).size > MAX_PLUGIN_PROMPT_BYTES || !(await readFile(path, 'utf8')).trim()) throw new Error('Plugin prompt is empty or exceeds 16 KiB.')
+        validPrompts.add(prompt.id)
+      } catch (error) { if (!report) throw error; report(prompt.path, error) }
+    }
+    if (report) {
+      manifest.skills = manifest.skills?.filter(skill => summaries.some(summary => summary.id === skill.id))
+      manifest.prompts = manifest.prompts?.filter(prompt => validPrompts.has(prompt.id))
     }
     return summaries
   }
@@ -397,6 +451,8 @@ export class PluginStore {
       })
       const staged = parsePluginManifest(await optionalJson(join(incoming, 'PLUGIN.json'), MAX_PLUGIN_MANIFEST_BYTES))
       if (JSON.stringify(staged) !== JSON.stringify(manifest)) throw new Error('Plugin manifest changed while installing.')
+      const packageSettings = parsePluginPackageSettings(await optionalJson(join(incoming, 'settings.json')))
+      validatePackageSettings(manifest, packageSettings)
       for (const entry of [manifest.ui, manifest.backend]) {
         if (entry && !(await stat(join(incoming, entry))).isFile()) throw new Error('Missing plugin entry.')
       }
@@ -432,7 +488,7 @@ export class PluginStore {
   }
 
   private transactions(): PluginTransactions {
-    return new PluginTransactions(group => this.directory(group, undefined, group === 'plugins'), (id, change, reverse) =>
+    return new PluginTransactions(group => this.directory(group), (id, change, reverse) =>
       this.configuration.run(async config => {
         const next = structuredClone(config)
         if (applyPluginConfigChange(next, id, change, reverse)) await this.configuration.commit(next)
@@ -477,10 +533,16 @@ export class PluginStore {
       if (installed && deleteData) await dataDirectory()
       if (installed) {
         await this.assertPackageIdle(manifest.id)
+        validatePackageSettings(manifest, await this.packageSettings(manifest.id))
         await beforeReplace?.(manifest.id)
       }
       await unchanged()
       // Shutdown can finish writing or create the plugin's data directory.
+      if (installed) {
+        const settings = await this.packageSettings(manifest.id)
+        validatePackageSettings(manifest, settings)
+        await writeJsonFileAtomic(join(stage, 'incoming', 'settings.json'), serializePluginPackageSettings(settings))
+      }
       const data = installed && deleteData ? await dataDirectory() : undefined
       const config = await this.configuration.read()
       const before = config.plugins.find(item => item.id === manifest.id) ?? null
@@ -506,7 +568,9 @@ export class PluginStore {
     if (this.transactionErrors.has(id)) throw this.transactionErrors.get(id)
     const item = await this.read(id)
     if (enabled && item.error) throw new Error(item.error)
-    await this.configuration.run(async config => { this.hostSettings(config, id).enabled = enabled; await this.configuration.commit(config) })
+    if (this.expert) {
+      await this.updatePackageSwitches(id, [{ path: ['enabled'], value: enabled }])
+    } else await this.configuration.run(async config => { this.hostSettings(config, id).enabled = enabled; await this.configuration.commit(config) })
   }
 
   async setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices> {
@@ -516,13 +580,75 @@ export class PluginStore {
     if (plugin.error || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin manifest is unavailable.')
     const declarations = kind === 'tool' ? plugin.manifest.tools : plugin.manifest.prompts
     if (ids.some(id => !declarations?.some(item => item.id === id))) throw new Error('Plugin capability is unavailable.')
-    return this.configuration.run(async config => {
-      const state = this.hostSettings(config, id)
-      const keys = registerPluginContributions(state, plugin.manifest!), choices = state.capabilityChoices ?? {}
-      state.capabilityChoices = { ...choices, [kind]: { ...choices[kind], ...Object.fromEntries(ids.map(id => [keys[kind][id], enabled])) } }
-      await this.configuration.commit(config)
-      return pluginChoicesForDeclarations(state, keys)
+    const settings = await this.updatePackageSwitches(id, ids.map(localId => ({ path: ['capability_choices', kind, localId], value: enabled })))
+    return settings.capabilityChoices
+  }
+
+  private async packageSettingsPath(id: string): Promise<string> {
+    // Built-in files are immutable; only their override is host-local.
+    return join(this.isBuiltin(id) ? await this.directory('db/plugins', id, true) : await this.packageDirectory(id), 'settings.json')
+  }
+
+  async packageSettings(id: string, report?: PackageIssueReporter, declarations?: PluginManifest, onReadFile?: (path: string) => void): Promise<PluginPackageSettings> {
+    const path = await this.packageSettingsPath(id)
+    onReadFile?.(path)
+    const saved = await optionalJson(path)
+    let source = saved
+    if (saved === undefined && this.isBuiltin(id)) {
+      const defaults = join(await this.packageDirectory(id), 'settings.json')
+      onReadFile?.(defaults)
+      source = await optionalJson(defaults)
+    }
+    const value = parsePluginPackageSettings(source, report, declarations)
+    this.settingsSnapshots.set(value, JSON.stringify(saved))
+    return value
+  }
+
+  private async savePackageSettings(id: string, value: PluginPackageSettings): Promise<void> {
+    const document = serializePluginPackageSettings(value)
+    parsePluginPackageSettings(document)
+    requirePluginJson(document)
+    const path = await this.packageSettingsPath(id)
+    await writeJsonFileAtomic(path, document, async () => {
+      if (JSON.stringify(await optionalJson(path)) !== this.settingsSnapshots.get(value)) throw new Error('Plugin settings changed. Reload before saving.')
     })
+  }
+
+  /** Edit only the requested switches; unrelated damaged settings remain visible and intact. */
+  private async updatePackageSwitches(id: string, updates: { path: string[]; value: boolean }[]): Promise<PluginPackageSettings> {
+    const path = await this.packageSettingsPath(id), before = await optionalJson(path)
+    const source = before === undefined && this.isBuiltin(id) ? await optionalJson(join(await this.packageDirectory(id), 'settings.json')) : before
+    const manifest = await this.readManifest(id)
+    const defaults = serializePluginPackageSettings(parsePluginPackageSettings(source, () => {}, manifest))
+    const document = structuredClone(source ?? { version: 0 }) as Record<string, unknown>
+    const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+    for (const update of updates) {
+      let current = document, fallback = defaults as Record<string, unknown>
+      for (const key of update.path.slice(0, -1)) {
+        const next = fallback[key]
+        fallback = isRecord(next) ? next : {}
+        if (!isRecord(current[key])) current[key] = structuredClone(fallback)
+        current = current[key] as Record<string, unknown>
+      }
+      current[update.path.at(-1)!] = update.value
+    }
+    const result = parsePluginPackageSettings(document, () => {}, manifest)
+    requirePluginJson(document)
+    if (Buffer.byteLength(JSON.stringify(document)) > 1024 * 1024) throw new Error('Plugin settings exceed 1 MiB.')
+    await writeJsonFileAtomic(path, document, async () => {
+      if (JSON.stringify(await optionalJson(path)) !== JSON.stringify(before)) throw new Error('Plugin settings changed. Reload before saving.')
+    })
+    return result
+  }
+
+  async setSkillUse(id: string, skillId: string, update: Partial<PluginSkillUse>): Promise<PluginSkillUse> {
+    const plugin = await this.read(id, false)
+    if (plugin.error || !plugin.manifest?.skills?.some(skill => skill.id === skillId)) throw new Error(plugin.error ?? 'Plugin skill is unavailable.')
+    if (Object.entries(update).some(([key, value]) => !['modelAvailable', 'userAvailable'].includes(key) || typeof value !== 'boolean')) throw new Error('Invalid plugin skill use.')
+    const settings = await this.updatePackageSwitches(id, Object.entries(update).map(([key, value]) => ({
+      path: ['skills', skillId, key === 'modelAvailable' ? 'model_available' : 'user_available'], value
+    })))
+    return pluginSkillUse(settings, skillId)
   }
 
   async setShowInTitlebar(id: string, show: boolean): Promise<void> {
@@ -592,11 +718,15 @@ export class PluginStore {
     if (plugin.error || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin is unavailable.')
     const fields = plugin.manifest.settings ?? []
     if (!fields.length) throw new Error('Plugin has no settings declaration.')
-    const path = join(await this.directory('db/plugins', id, true), 'anas-settings.json')
+    const settings = await this.packageSettings(id)
+    const path = join(await this.directory('db/plugins', id, true), 'credentials.json')
     const raw = await optionalJson(path) as { version?: unknown; values?: unknown } | undefined
     if (raw !== undefined && (!raw || raw.version !== 0 || !raw.values || typeof raw.values !== 'object' || Array.isArray(raw.values))) throw new Error('Invalid plugin settings file; original content was preserved.')
-    const saved = (raw?.values ?? {}) as Record<string, unknown>
-    const revision = (values: unknown) => createHash('sha256').update(JSON.stringify([fields, values])).digest('hex')
+    const credentials = (raw?.values ?? {}) as Record<string, unknown>
+    const localFields = fields.filter(field => field.type === 'password')
+    const saved = { ...settings.values, ...Object.fromEntries(localFields.filter(field => Object.hasOwn(credentials, field.key)).map(field => [field.key, credentials[field.key]])) }
+    for (const field of localFields) if (!Object.hasOwn(credentials, field.key)) delete saved[field.key]
+    const revision = (values: Record<string, unknown>) => createHash('sha256').update(JSON.stringify([fields, Object.fromEntries(Object.entries(values).sort(([a], [b]) => a.localeCompare(b)))])).digest('hex')
     const current = { values: pluginSettingValues(fields, saved), revision: revision(saved) }
     if (!update) return current
     if (!plugin.enabled) throw new Error('Plugin is disabled.')
@@ -606,7 +736,13 @@ export class PluginStore {
     const next = { ...saved, ...values }
     requirePluginJson(next)
     if (Buffer.byteLength(JSON.stringify({ version: 0, values: next }, null, 2)) + 1 > 1024 * 1024) throw new Error('Plugin settings exceed 1 MiB.')
-    await writeJsonFileAtomic(path, { version: 0, values: next })
+    const local = { ...credentials, ...Object.fromEntries(localFields.map(field => [field.key, values[field.key]])) }
+    settings.values = Object.fromEntries(Object.entries(next).filter(([key]) => !localFields.some(field => field.key === key))) as PluginPackageSettings['values']
+    if (localFields.length) await writeJsonFileAtomic(path, { version: 0, values: local })
+    try { await this.savePackageSettings(id, settings) } catch (error) {
+      if (localFields.length) await writeJsonFileAtomic(path, { version: 0, values: credentials })
+      throw error
+    }
     return { values, revision: revision(next) }
   }
 }

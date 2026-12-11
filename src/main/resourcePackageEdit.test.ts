@@ -194,3 +194,35 @@ describe('resource package editing', () => {
     await expect(readFile(resourceEditJournal(path))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
+
+it.each([false, true])('recovers the owner manifest together with a child rename (committed=%s)', async committed => {
+  const owner = join(root, 'EXPERT.json'), tools = join(root, 'tools')
+  await mkdir(tools); await rename(source, join(tools, 'old'))
+  source = join(tools, 'old'); target = join(tools, 'new')
+  await writeFile(owner, 'owner before')
+  await journal()
+  const record = JSON.parse(await readFile(resourceEditJournal(path), 'utf8'))
+  record.ownerManifest = { path: owner, before: 'owner before', after: 'owner after' }
+  await writeFile(resourceEditJournal(path), JSON.stringify(record))
+  await rename(source, target); await writeFile(join(target, 'TOOL.json'), after)
+  await writeFile(owner, 'owner after')
+  if (committed) await writeFile(path, configAfter)
+  await recoverResourcePackageEdit(path)
+  expect(await readFile(owner, 'utf8')).toBe(committed ? 'owner after' : 'owner before')
+  expect(await readFile(join(committed ? target : source, 'TOOL.json'), 'utf8')).toBe(committed ? after : before)
+})
+
+it('restores the child and owner selections if publishing the host registration fails', async () => {
+  const owner = join(root, 'EXPERT.json'), tools = join(root, 'tools')
+  await mkdir(tools); await rename(source, join(tools, 'old'))
+  source = join(tools, 'old'); target = join(tools, 'new')
+  await writeFile(owner, 'owner before')
+  const current = await readPackageFile(source, 'TOOL.json'), config = writer()
+  await expect(config.run(async () => editResourcePackage({ source, target, file: 'TOOL.json', value: { location: 'new' },
+    update: { content: after, revision: current.revision!, resolvedPath: current.resolvedPath },
+    ownerManifest: { path: owner, before: 'owner before', after: 'owner after' }, verify: async () => {},
+    writer: { ...config, publish: async () => { throw new Error('disk full') } } }))).rejects.toThrow('disk full')
+  expect(await readFile(owner, 'utf8')).toBe('owner before')
+  expect(await readFile(join(source, 'TOOL.json'), 'utf8')).toBe(before)
+  expect(await readFile(path, 'utf8')).toBe(configBefore)
+})

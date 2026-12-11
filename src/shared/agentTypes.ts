@@ -529,6 +529,7 @@ export interface AgentEventSubscription {
 }
 
 export interface AgentApi {
+  experts: import('./conversationExperts').ConversationExpertsApi
   processes: import('./processes').ProcessListApi
   userInput: import('./userInput').UserInputApi
   changes: {

@@ -1,4 +1,5 @@
 import { matchLanguageCode } from './languages'
+import { parsePackageEntries, parsePackagePart } from './packageErrors'
 import type { PluginCapabilityChoices, PluginCapabilityKind } from './pluginCapabilities'
 import { parsePluginTools, pluginToolName, type PluginToolDefinition } from './pluginTools'
 import { parsePluginSettings, type PluginSetting } from './pluginSettings'
@@ -150,6 +151,10 @@ function parseContributions(value: unknown, kind: 'skill' | 'prompt'): PluginSki
 }
 
 export interface PluginSummary {
+  directory?: string
+  loadErrors?: import('./packageErrors').PackageLoadIssue[]
+  assetId?: string
+  expertKey?: string
   key?: string
   resourceKeys?: Record<'skill' | 'tool' | 'prompt', Record<string, string>>
   id: string
@@ -159,11 +164,12 @@ export interface PluginSummary {
   showInTitlebar?: boolean
   capabilityChoices?: PluginCapabilityChoices
   error?: string
+  errorPath?: string
   backendStatus: 'stopped' | 'starting' | 'running' | 'failed'
   backendError?: string
   languages?: PluginLanguage[]
-  languageErrors?: string[]
   skillSummaries?: PluginSkillSummary[]
+  skillUses?: Record<string, import('./pluginPackageSettings').PluginSkillUse>
 }
 
 export interface PluginSkillSummary { id: string; name: string; description: string }
@@ -187,6 +193,7 @@ export interface PluginsApi {
   move(id: string, direction: -1 | 1): Promise<void>
   setEnabled(id: string, enabled: boolean): Promise<void>
   setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices>
+  setSkillUse(id: string, skillId: string, update: Partial<import('./pluginPackageSettings').PluginSkillUse>): Promise<import('./pluginPackageSettings').PluginSkillUse>
   setShowInTitlebar(id: string, show: boolean): Promise<void>
   uninstall(id: string, deleteData?: boolean): Promise<void>
   openWindow(id: string): Promise<void>
@@ -211,7 +218,7 @@ export function requirePluginPath(value: unknown): string {
   return value
 }
 
-export function parsePluginManifest(value: unknown): PluginManifest {
+export function parsePluginManifest(value: unknown, report?: import('./packageErrors').PackageIssueReporter): PluginManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid PLUGIN.json.')
   const raw = value as Record<string, unknown>
   if (raw.version !== 0) throw new Error('Unsupported plugin manifest version; expected v0.')
@@ -221,27 +228,34 @@ export function parsePluginManifest(value: unknown): PluginManifest {
   if (raw.api_version !== PLUGIN_API_VERSION) throw new Error(`Unsupported plugin API version; expected ${PLUGIN_API_VERSION}.`)
   if (raw.description !== undefined && (typeof raw.description !== 'string' || raw.description.length > 2000)) throw new Error('Invalid plugin description.')
   if (raw.settings_title !== undefined && (typeof raw.settings_title !== 'string' || !raw.settings_title.trim() || raw.settings_title.length > 120)) throw new Error('Invalid plugin settings title.')
-  const ui = raw.ui === undefined ? undefined : requirePluginPath(raw.ui)
-  const backend = raw.backend === undefined ? undefined : requirePluginPath(raw.backend)
-  const tools = parsePluginTools(raw.tools, Boolean(backend))
-  const widgets = parsePluginWidgets(raw.widgets, Boolean(backend))
-  if (tools.some(tool => pluginToolName(id, tool.id).length > 64)) {
-    throw new Error('Plugin model tool names must be at most 64 characters. Shorten the plugin ID or tool ID.')
-  }
-  const skills = parseContributions(raw.skills, 'skill')
-  const prompts = parseContributions(raw.prompts, 'prompt') as PluginPromptDefinition[]
-  if (!ui && !backend && !skills.length && !prompts.length) throw new Error('A plugin must provide an entry, skill or prompt.')
-  if (ui && !/\.html$/i.test(ui)) throw new Error('Plugin UI entry must be HTML.')
-  if (backend && !backend.endsWith('.cjs')) throw new Error('Plugin backend entry must be .cjs.')
+  const ui = raw.ui === undefined ? undefined : parsePackagePart('ui', () => {
+    const path = requirePluginPath(raw.ui)
+    if (!/\.html$/i.test(path)) throw new Error('Plugin UI entry must be HTML.')
+    return path
+  }, report)
+  const backend = raw.backend === undefined ? undefined : parsePackagePart('backend', () => {
+    const path = requirePluginPath(raw.backend)
+    if (!path.endsWith('.cjs')) throw new Error('Plugin backend entry must be .cjs.')
+    return path
+  }, report)
+  const tools = parsePackageEntries(raw.tools, value => {
+    const tools = parsePluginTools(value, Boolean(backend))
+    if (tools.some(tool => pluginToolName(id, tool.id).length > 64)) throw new Error('Plugin model tool names must be at most 64 characters. Shorten the plugin ID or tool ID.')
+    return tools
+  }, 'tools', report, 128)
+  const widgets = parsePackageEntries(raw.widgets, value => parsePluginWidgets(value, Boolean(backend)), 'widgets', report, 128)
+  const skills = parsePackageEntries(raw.skills, value => parseContributions(value, 'skill'), 'skills', report, 128)
+  const prompts = parsePackageEntries(raw.prompts, value => parseContributions(value, 'prompt') as PluginPromptDefinition[], 'prompts', report, 128)
+  if (!ui && !backend && !skills.length && !prompts.length) parsePackagePart('PLUGIN.json', () => { throw new Error('A plugin must provide an entry, skill or prompt.') }, report)
   const platforms = raw.platforms
   if (platforms !== undefined && (!Array.isArray(platforms) || platforms.length === 0
     || platforms.some(item => !['win32', 'darwin', 'linux'].includes(item)))) throw new Error('Invalid plugin platforms.')
   return { id, name: raw.name.trim(), pluginVersion: raw.plugin_version, apiVersion: raw.api_version,
     description: raw.description as string ?? '', ui, backend, platforms: platforms as string[] | undefined,
-    lang: raw.lang === undefined ? undefined : requirePluginPath(raw.lang), home: parsePluginHome(raw.home),
-    icon: raw.icon === undefined ? undefined : requirePluginIcon(raw.icon),
+    lang: raw.lang === undefined ? undefined : parsePackagePart('lang', () => requirePluginPath(raw.lang), report), home: parsePackagePart('home', () => parsePluginHome(raw.home), report),
+    icon: raw.icon === undefined ? undefined : parsePackagePart('icon', () => requirePluginIcon(raw.icon), report),
     tools, ...(widgets.length ? { widgets } : {}), ...(skills.length ? { skills } : {}), ...(prompts.length ? { prompts } : {}),
-    ...(raw.settings === undefined ? {} : { settings: parsePluginSettings(raw.settings) }),
+    ...(raw.settings === undefined ? {} : { settings: parsePackageEntries(raw.settings, parsePluginSettings, 'settings', report, 64) }),
     ...(raw.settings_title === undefined ? {} : { settingsTitle: (raw.settings_title as string).trim() }) }
 }
 

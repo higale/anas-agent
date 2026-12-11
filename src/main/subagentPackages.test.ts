@@ -105,6 +105,47 @@ it.each(['user', 'external'] as const)('reports unsupported %s Agent packages wh
   expect(await readFile(join(directory, 'old-agent/PROMPT.md'), 'utf8')).toBe('Keep the original prompt.')
 })
 
+it.each(['save', 'rename', 'delete'] as const)('allows %s after a user Agent prompt was deleted', async operation => {
+  const directory = await addAgent('missing-prompt')
+  await writeFile(join(directory, 'resource.txt'), 'Preserved resource')
+  await rm(join(directory, 'PROMPT.md'))
+  const current = await packages.readSubagentPackages(root)
+  const next = operation === 'delete' ? current.filter(item => item.id !== 'missing-prompt') : current.map(item => item.id === 'missing-prompt'
+    ? { ...item, ...(operation === 'rename' ? { id: 'restored-agent' } : {}), system_prompt: 'Restored instructions' } : item)
+  await packages.writeSubagentPackages(next, current)
+  if (operation === 'delete') expect(await packages.packageExists(directory)).toBe(false)
+  else {
+    const saved = await packages.findSubagentPackage(operation === 'rename' ? 'restored-agent' : 'missing-prompt')
+    expect(saved.system_prompt).toBe('Restored instructions')
+    expect(await readFile(join(saved.directory!, 'resource.txt'), 'utf8')).toBe('Preserved resource')
+    expect((await packages.listSubagentRoots()).flatMap(root => root.errors)).toEqual([])
+  }
+})
+
+it.each(['save', 'rename', 'delete'] as const)('restores the missing prompt and partial manifest state after a failed Agent %s', async operation => {
+  const directory = await addAgent('partial-agent'), path = join(directory, 'AGENT.json')
+  const raw = JSON.parse(await readFile(path, 'utf8'))
+  raw.capabilities.environment = 'invalid'
+  const original = JSON.stringify(raw)
+  await writeFile(path, original); await rm(join(directory, 'PROMPT.md'))
+  const current = await packages.readSubagentPackages(root)
+  const next = operation === 'delete' ? current.filter(item => item.id !== 'partial-agent') : current.map(item => item.id === 'partial-agent'
+    ? { ...item, ...(operation === 'rename' ? { id: 'renamed-agent' } : {}), system_prompt: 'New prompt' } : item)
+  const atomic = await import('./atomicJson')
+  let fail = true
+  vi.doMock('./atomicJson', () => ({ ...atomic, writeJsonFileAtomic: async (...args: Parameters<typeof atomic.writeJsonFileAtomic>) => {
+    if (fail && args[0] === join(root, 'config/subagents.json')) { fail = false; throw new Error('Partial Agent commit failed') }
+    await atomic.writeJsonFileAtomic(...args)
+  } }))
+  vi.resetModules(); packages = await import('./subagentPackages')
+  await expect(packages.writeSubagentPackages(next, current)).rejects.toThrow('Partial Agent commit failed')
+  expect(await readFile(path, 'utf8')).toBe(original)
+  expect(await packages.packageExists(join(directory, 'PROMPT.md'))).toBe(false)
+  expect(await packages.packageExists(join(root, 'subagents/.transaction'))).toBe(false)
+  expect((await packages.readSubagentPackages(root)).some(item => item.id === 'partial-agent')).toBe(true)
+  await packages.writeSubagentPackages(next, current)
+})
+
 it('keeps invalid bundled Agent definitions fatal', async () => {
   await writeFile(join(bundled, 'subagents/general-purpose/AGENT.json'), '{broken')
   await expect(packages.readSubagentPackages(root)).rejects.toThrow()
@@ -122,7 +163,7 @@ it('keeps external Agent registration keys immutable when editing source names',
   expect((await packages.listSubagentRoots()).filter(item => item.kind === 'external').map(item => item.path)).toEqual([first, second])
 })
 
-it.each(['root', 'manifest'] as const)('does not hide user Agent %s filesystem failures as unsupported data', async kind => {
+it.each(['root', 'manifest'] as const)('reports user Agent %s filesystem failures at the affected boundary', async kind => {
   const directory = await addAgent('reader'), fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   const denied = Object.assign(new Error('Access denied'), { code: 'EACCES' })
   vi.doMock('node:fs/promises', () => ({ ...fs,
@@ -136,7 +177,32 @@ it.each(['root', 'manifest'] as const)('does not hide user Agent %s filesystem f
     }
   }))
   vi.resetModules(); packages = await import('./subagentPackages')
-  await expect(packages.readSubagentPackages(root)).rejects.toThrow('Access denied')
+  if (kind === 'root') await expect(packages.readSubagentPackages(root)).rejects.toThrow('Access denied')
+  else {
+    expect((await packages.readSubagentPackages(root)).some(agent => agent.id === 'general-purpose')).toBe(true)
+    const user = (await packages.listSubagentRoots()).find(source => source.kind === 'user')!
+    expect(user.errors).toEqual([{ path: directory, message: 'Error: Access denied' }])
+  }
+})
+
+it('retains an editable Agent and its valid capabilities when one selection and its prompt fail', async () => {
+  const directory = join(root, 'subagents/partial'), path = join(directory, 'AGENT.json')
+  await packages.writeSubagentDefinition(directory, agentDefinition('partial'))
+  const manifest = JSON.parse(await readFile(path, 'utf8'))
+  manifest.capabilities.skills.entries = [null, { id: 'guide', model: true, shortcut: false }]
+  const content = JSON.stringify(manifest)
+  await writeFile(path, content)
+  await rm(join(directory, 'PROMPT.md'))
+  const agent = await packages.findSubagentPackage('partial')
+  expect(parseCapabilities(agent.capabilities).skills.entries.map(item => item.id)).toEqual(['guide'])
+  expect(parseCapabilities(agent.capabilities).memory).toBe(true)
+  expect(agent.system_prompt).toBe('')
+  const issues = (await packages.listSubagentRoots()).find(source => source.kind === 'user')!.errors
+  expect(issues).toHaveLength(2)
+  expect(issues.map(issue => issue.path)).toEqual([path, join(directory, 'PROMPT.md')])
+  expect(issues.every(issue => issue.packageId === 'partial')).toBe(true)
+  expect((await files.readSubagentFile('partial', 'AGENT.json')).content).toBe(content)
+  expect(await readFile(path, 'utf8')).toBe(content)
 })
 
 it.each(['root', 'ancestor'])('rejects Agent creation and import after the external %s is redirected, without leaving a transaction', async kind => {

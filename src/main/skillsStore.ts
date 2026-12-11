@@ -289,7 +289,7 @@ async function resolveSkillRoots(directories?: ResourceDirectory[], expertSource
       if (!isAbsolute(source.packageSource.path)) throw new Error('Invalid expert package directory.')
       roots.push({ ...source.packageSource, id: `expert:${source.id}:skill:${source.packageSource.id}`, kind: 'expert', packageOwned: true, removable: false, available: true })
     }
-    for (const directory of await discoverResourceDirectories(parseResourceDirectories(source.directories), 'skill')) {
+    for (const directory of source.frozen ? parseResourceDirectories(source.directories) : await discoverResourceDirectories(parseResourceDirectories(source.directories), 'skill')) {
       roots.push({ ...directory, id: `expert:${source.id}:skill:${directory.id}`, kind: 'expert', removable: true, available: true })
     }
   }
@@ -440,19 +440,23 @@ function precedence(kind: SkillRootKind): number {
   return kind === 'project' ? 0 : kind === 'user' ? 1 : kind === 'external' ? 2 : kind === 'system' ? 3 : 4
 }
 
-async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins: boolean): Promise<RootScan[]> {
-  const { store } = pluginRuntime()
+async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins: boolean, source?: import('@shared/expertPlugins').ExpertPluginSource): Promise<RootScan[]> {
+  const store = source ? (await import('./plugins/expertPlugins')).expertPluginStore(source) : pluginRuntime().store
   return store.exclusive(async () => {
     const scans: RootScan[] = []
     for (const plugin of await store.list()) {
       if ((!plugin.enabled && !includeDisabledPlugins) || plugin.error || !plugin.manifest?.skills?.length) continue
       const path = await store.packageDirectory(plugin.id)
-      const root: SkillRootSummary = { id: `plugin:${plugin.key}`, kind: 'plugin', name: plugin.manifest.name,
+      const root: SkillRootSummary = { id: `plugin:${plugin.key}`, kind: source ? 'expert' : 'plugin', name: plugin.manifest.name,
         path, removable: false, available: true }
-      const scan = await scanRoot(root, config, plugin.manifest.skills.map(skill => ({
+      const scan = await scanRoot(root, config, plugin.manifest.skills.filter(skill => !source || source.skills.includes(pluginResourceRef(plugin, 'skill', skill.id))).map(skill => ({
         id: pluginResourceRef(plugin, 'skill', skill.id), name: basename(dirname(skill.path)), path: join(path, dirname(skill.path)), linked: false
       })))
       for (const skill of scan.skills) {
+        const declaration = plugin.manifest.skills.find(item => pluginResourceRef(plugin, 'skill', item.id) === skill.summary.id)!
+        const use = plugin.skillUses?.[declaration.id] ?? { modelAvailable: true, userAvailable: true }
+        skill.summary.modelAvailable = use.modelAvailable
+        skill.summary.userAvailable = !source && use.userAvailable
         skill.summary.configuredAvailability = { modelAvailable: skill.summary.modelAvailable, userAvailable: skill.summary.userAvailable }
         if (!plugin.enabled) {
           skill.summary.modelAvailable = false
@@ -503,6 +507,14 @@ function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = [])
 
 function subagentSkillRootId(id: string): string { return `subagent:${id}:skill` }
 
+/** Scan one explicitly supplied expert source without loading global catalogs. */
+export async function listExpertSkillSource(expertKey: string, directory: ResourceDirectory, packageOwned = false): Promise<SkillSnapshot> {
+  const root: SkillRootSummary = { ...directory, id: `expert:${expertKey}:skill:${directory.id}`, kind: 'expert',
+    removable: false, available: true, ...(packageOwned ? { packageOwned: true } : {}) }
+  const scan = await scanRoot(root, { version: 1, external_directories: [], availability: {}, sources: [] })
+  return { roots: [scan.root], skills: scan.skills.map(item => item.summary) }
+}
+
 export async function listSubagentSkills(ids: readonly string[]): Promise<SkillSnapshot> {
   const scans: RootScan[] = []
   for (const id of [...new Set(ids)]) {
@@ -522,6 +534,7 @@ export async function listSubagentSkills(ids: readonly string[]): Promise<SkillS
 export type SkillAgentScope = { kind: 'main' } | { kind: 'subagent'; id?: string }
 
 export interface SkillCatalogRequest extends SkillCatalogInput {
+  expertPluginSources?: import('@shared/expertPlugins').ExpertPluginSource[]
   /** The caller owns discovery scope; saved selections never add package sources. */
   agent: SkillAgentScope
   selection?: SkillSelection
@@ -539,7 +552,7 @@ function loadCatalog(request: SkillCatalogRequest): Promise<{ roots: SkillRootSu
   })
 }
 
-async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, skillDirectories, expertSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, skillDirectories, expertSources, expertPluginSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
   if (projectId && skillDirectories === undefined) {
     skillDirectories = await registerProjectResources(projectId, 'skill')
   }
@@ -547,8 +560,10 @@ async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, s
   const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories, expertSources), readSkillsConfig()])
   // A source owns its IDs, availability and explicit shortcut namespace even when
   // another source points to the same directory. Resolve winners after selection.
-  const scans = await Promise.all(roots.map(root => scanRoot(root, config)))
+  const frozenRoots = new Set((expertSources ?? []).filter(source => source.frozen).flatMap(source => [...source.directories, ...(source.packageSource ? [source.packageSource] : [])].map(directory => `expert:${source.id}:skill:${directory.id}`)))
+  const scans = await Promise.all(roots.map(root => scanRoot(root, config, frozenRoots.has(root.id) ? (root.entries ?? []).map(entry => ({ name: entry.relativePath, path: join(root.path, entry.relativePath), linked: false })) : undefined)))
   scans.push(...await loadPluginSkills(config, includeDisabledPlugins))
+  for (const source of expertPluginSources ?? []) scans.push(...await loadPluginSkills(config, false, source))
   if (agent.kind === 'subagent' && agent.id) {
     const prefix = `${subagentSkillRootId(agent.id)}:`
     // Resolved custom selections enumerate resources within the explicit owner's scope.
@@ -617,6 +632,16 @@ export async function updateSkillAvailability(projectId: string | undefined, ski
   if (!hasModelAvailable && !hasUserAvailable) throw new Error('Skill availability update is empty or invalid.')
   if (update.modelAvailable !== undefined && !hasModelAvailable) throw new Error('Skill model availability is invalid.')
   if (update.userAvailable !== undefined && !hasUserAvailable) throw new Error('Skill user availability is invalid.')
+  if (isPluginSkillId(skillId)) {
+    const { store } = pluginRuntime()
+    return store.exclusive(async () => {
+      for (const plugin of await store.list()) {
+        const skill = plugin.manifest?.skills?.find(item => pluginResourceRef(plugin, 'skill', item.id) === skillId)
+        if (skill) return store.setSkillUse(plugin.id, skill.id, update)
+      }
+      throw new Error('Plugin skill is unavailable.')
+    })
+  }
   return mutateSkillsConfig(async (config) => {
     const currentSkill = await findSkill(projectId, skillId)
     if (currentSkill.summary.source === 'project') throw new Error('Select project skills in project capability settings.')

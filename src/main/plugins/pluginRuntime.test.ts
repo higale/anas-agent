@@ -150,3 +150,64 @@ async function ref(id: string, kind: 'tool' | 'skill' | 'prompt', local: string)
   const plugin = (await runtime.pluginRuntime().store.list()).find(plugin => plugin.id === id)!
   return pluginResourceRef(plugin, kind, local)
 }
+
+it('waits for every runtime to stop before restoring healthy backends after a cleanup failure', async () => {
+  const { PluginBackends } = await import('./pluginBackend')
+  const { store, backends: failing } = runtime.pluginRuntime()
+  const healthy = new PluginBackends(store, () => {}), slow = new Child()
+  const unregister = runtime.registerPrivatePluginRuntime({ store, backends: healthy })
+  const children: Child[] = []
+  state.fork.mockImplementation(() => {
+    const next = children.length === 1 ? slow : new Child()
+    children.push(next)
+    setTimeout(() => next.emit('message', { ready: true }), 0)
+    return next
+  })
+  slow.postMessage.mockImplementation(() => {})
+  try {
+    await failing.start('fixture-worker'); await healthy.start('fixture-worker')
+    children[0].postMessage.mockImplementation(message => {
+      if (message.stop) queueMicrotask(() => { children[0].emit('message', { stopError: 'deactivate failed' }); children[0].emit('exit', 0) })
+    })
+    const pause = runtime.pausePluginBackendsForDataOperation()!
+    let settled = false
+    const outcome = pause.stopped.then(() => { settled = true }, error => { settled = true; return error })
+    await vi.waitFor(() => expect(failing.status('fixture-worker').backendStatus).toBe('failed'))
+    expect(settled).toBe(false)
+    expect(healthy.hasLiveWork()).toBe(true)
+    slow.emit('exit', 0)
+    expect(await outcome).toBeInstanceOf(AggregateError)
+    await expect(pause.restore()).resolves.toBeUndefined()
+    expect(healthy.status('fixture-worker').backendStatus).toBe('running')
+    expect(healthy.canStartAutomatically('fixture-worker')).toBe(true)
+    expect(failing.status('fixture-worker').backendStatus).toBe('failed')
+    expect(children).toHaveLength(3)
+  } finally { slow.emit('exit', 0); unregister(); await healthy.stopAll() }
+})
+
+it('waits for healthy runtime activation before reporting another runtime restore failure', async () => {
+  const { PluginBackends } = await import('./pluginBackend')
+  const { store, backends: failing } = runtime.pluginRuntime()
+  const healthy = new PluginBackends(store, () => {}), children: Child[] = []
+  const unregister = runtime.registerPrivatePluginRuntime({ store, backends: healthy })
+  state.fork.mockImplementation(() => {
+    const next = new Child()
+    children.push(next)
+    if (children.length <= 2) setTimeout(() => next.emit('message', { ready: true }), 0)
+    return next
+  })
+  try {
+    await failing.start('fixture-worker'); await healthy.start('fixture-worker')
+    const pause = runtime.pausePluginBackendsForDataOperation()!
+    await pause.stopped
+    let settled = false
+    const outcome = pause.restore().then(() => { settled = true }, error => { settled = true; return error })
+    await vi.waitFor(() => expect(children).toHaveLength(4))
+    children[2].emit('message', { ready: false, error: 'activation failed' })
+    await vi.waitFor(() => expect(failing.status('fixture-worker').backendStatus).toBe('failed'))
+    expect(settled).toBe(false)
+    children[3].emit('message', { ready: true })
+    expect(await outcome).toBeInstanceOf(AggregateError)
+    expect(healthy.status('fixture-worker').backendStatus).toBe('running')
+  } finally { unregister(); await healthy.stopAll() }
+})

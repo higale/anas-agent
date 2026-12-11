@@ -1,16 +1,18 @@
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { errorDetail } from '@shared/recovery'
-import type { McpToolStatus } from '@shared/types'
+import type { GaleApi, McpToolStatus } from '@shared/types'
 import { CapabilityGroupActions } from '../CapabilityGroupActions'
 import { notice } from '../notice'
 import { CheckboxField } from '../CheckboxField'
 
-export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
+export type McpRuntimeActions = Pick<GaleApi['mcp'], 'setRunning' | 'setToolsEnabled'>
+export function McpRuntimeControls({ id, enabled, status, onFlushDraft, actions = window.gale.mcp }: {
   id: string
   enabled: boolean
   status?: McpToolStatus
   onFlushDraft(): Promise<string>
+  actions?: McpRuntimeActions
 }) {
   const { t } = useTranslation()
   const runtime = status?.servers.find(server => server.id === id)
@@ -29,7 +31,7 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
     setPendingAction(true)
     try {
       const savedId = await onFlushDraft()
-      await window.gale.mcp.setRunning(savedId, value)
+      await actions.setRunning(savedId, value)
     } catch (error) { notice.error(t('settings.failed_start_mcp'), { description: errorDetail(error) }) }
     finally { actionPending.current = false; setPendingAction(false) }
   }
@@ -42,7 +44,7 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
       else next.add(name)
     }
     setPendingDisabledTools([...next])
-    try { await window.gale.mcp.setToolsEnabled(id, names, enabled) }
+    try { await actions.setToolsEnabled(id, names, enabled) }
     catch (error) { notice.error(t('settings.failed_save_mcp_tools'), { description: errorDetail(error) }) }
     finally { choicesPending.current = false; setPendingDisabledTools(undefined) }
   }
@@ -51,7 +53,7 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft }: {
       <button type="button" className="ui-button" disabled={running || starting}
         aria-busy={pendingAction || undefined} onClick={() => void setRunning(true)}>{t('settings.mcp_start')}</button>
       <button type="button" className="ui-button" disabled={!runtime || ['idle', 'stopped'].includes(runtime.state)}
-        onClick={() => void window.gale.mcp.setRunning(id, false).catch(error => notice.error(t('settings.failed_stop_mcp'), { description: errorDetail(error) }))}>{t('settings.mcp_stop')}</button>
+        onClick={() => void actions.setRunning(id, false).catch(error => notice.error(t('settings.failed_stop_mcp'), { description: errorDetail(error) }))}>{t('settings.mcp_stop')}</button>
       <span className="ui-muted">{t(starting ? 'settings.mcp_starting' : running ? 'settings.running' : 'settings.mcp_stopped')}</span>
     </div>
     {runtime?.lastError && <p className="ui-status-danger">{runtime.lastError}</p>}

@@ -3,8 +3,9 @@ import { CapabilityGroupActions } from './CapabilityGroupActions'
 import { CapabilityModeControl, type CapabilityModeControlProps } from './CapabilityModeControl'
 
 /** Inner resource groups remain visible whenever their top-level capability section is open. */
-export function CapabilityResourceGroup({ label, ariaLabel = label, count, actions, divider = false, tooltip, inactiveReason, onSelectionChange, allSelected = false, selectionDisabled, sourceMode, children }: {
+export function CapabilityResourceGroup({ label, labelContent, ariaLabel = label, count, actions, divider = false, tooltip, inactiveReason, onSelectionChange, allSelected = false, selectionDisabled, sourceMode, children }: {
   label: string
+  labelContent?: ReactNode
   ariaLabel?: string
   count: ReactNode
   actions?: ReactNode
@@ -22,7 +23,7 @@ export function CapabilityResourceGroup({ label, ariaLabel = label, count, actio
     {inactiveReason && <span id={reasonId} hidden>{inactiveReason}</span>}
     <div className="ui-form-row ui-form-row-inline">
       <div className="ui-row ui-capability-source-heading">
-        <span className={`ui-truncate${inactiveReason ? ' ui-resource-unavailable' : ''}`} data-tooltip={[inactiveReason, tooltip].filter(Boolean).join('\n') || undefined}>{label}</span><small>{count}</small>
+        {labelContent ?? <span className={`ui-truncate${inactiveReason ? ' ui-resource-unavailable' : ''}`} data-tooltip={[inactiveReason, tooltip].filter(Boolean).join('\n') || undefined}>{label}</span>}<small>{count}</small>
         {onSelectionChange && <CapabilityGroupActions allSelected={allSelected} disabled={selectionDisabled} onChange={onSelectionChange} />}
         {sourceMode && <CapabilityModeControl {...sourceMode} ariaLabel={ariaLabel} embedded />}
       </div>

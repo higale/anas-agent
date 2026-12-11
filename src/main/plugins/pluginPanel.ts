@@ -22,14 +22,14 @@ export function pluginMoveTarget(id: string, panels: PanelState[], caller: Panel
   return panel
 }
 
-export function pluginPanel(summary: PluginSummary, options: PluginViewOptions): PanelDefinition {
+export function pluginPanel(summary: PluginSummary, options: PluginViewOptions, address = summary.id): PanelDefinition {
   return {
-    ownerId: `plugin:${summary.id}`,
-    content: { kind: 'plugin', pluginId: summary.id, instanceId: options.instanceId },
+    ownerId: `plugin:${address}`,
+    content: { kind: 'plugin', pluginId: address, instanceId: options.instanceId },
     location: options.location,
     locations: options.instanceId === 'main' ? pluginHomePolicy(summary.manifest!).locations : ['sidebar', 'window'],
-    pluginUrl: pluginPageUrl(summary.manifest!, options.instanceId),
-    icon: pluginIconSources(summary.id, options.icon ?? summary.manifest?.icon),
+    pluginUrl: pluginPageUrl({ ...summary.manifest!, id: address }, options.instanceId),
+    icon: pluginIconSources(address, options.icon ?? summary.manifest?.icon),
     name: language => options.title ?? pluginDisplayText(summary, language)
   }
 }

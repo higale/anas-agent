@@ -39,7 +39,7 @@ nativeFs.rename = Object.assign((...args: Parameters<typeof nativeRename>) => {
 afterAll(() => { nativeFs.rename = nativeRename })
 
 const temporaryDirectories: string[] = []
-const configFileNames = ['capabilities.json', 'settings.json', 'models.json', 'subagents.json', 'experts.json', 'mcp_servers.json', 'tools.json', 'skills.json'] as const
+const configFileNames = ['capabilities.json', 'settings.json', 'models.json', 'subagents.json', 'experts.json', 'mcps.json', 'tools.json', 'skills.json'] as const
 
 async function temporaryDirectory(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'anas-backup-service-'))

@@ -45,6 +45,7 @@ async function verifyAttachmentPreviews(launchApplication) {
   const large = join(root, '超大 # %.bmp')
   const generatedName = 'generated 猫.bmp'
   const generated = join(root, generatedName)
+  const relativeFile = 'generated/kitten-20261210/report # 100% literal%20.txt'
   // Ordinary Windows filenames cannot end in a space; macOS exercises that case on disk.
   const nativePath = join(root, process.platform === 'win32' ? '报告 # 100%.txt' : '报告 # 100% ')
   const pathPrompt = `  请分析这个文件\n${nativePath}`
@@ -78,6 +79,8 @@ async function verifyAttachmentPreviews(launchApplication) {
           + `\n\n![Absolute photo](<${photo.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
           + `\n\n[Local file](<${tiny.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
           + `\n\n[Encoded file](<${photo.replaceAll('%', '%25').replaceAll('#', '%23')}>)`
+          + `\n\n[Relative image file](${encodeURIComponent(generatedName)})`
+          + `\n\n[Nested relative file](${relativeFile.split('/').map(encodeURIComponent).join('/')})`
           + `\n\n[File URL](${pathToFileURL(tiny).href})\n\n[Empty link]()`
       } else if (requests === 1) {
         assert.equal(images.length, 0)
@@ -110,6 +113,8 @@ async function verifyAttachmentPreviews(launchApplication) {
     await writeFile(tiny, bitmap(8, 6))
     await writeFile(large, bitmap(3072, 3000))
     await writeFile(generated, bitmap(800, 600))
+    await mkdir(dirname(join(root, relativeFile)), { recursive: true })
+    await writeFile(join(root, relativeFile), 'Generated file link fixture.')
     await writeFile(nativePath, 'Convert this file without sending its contents.')
     await writeFile(svg, svgSource)
     await mkdir(join(profile, 'config'), { recursive: true })
@@ -275,7 +280,8 @@ async function verifyAttachmentPreviews(launchApplication) {
 
     await input.fill('Keep this draft when opening local files.')
     await page.evaluate(() => { globalThis.__anasLocalLinkPage = 'unchanged' })
-    for (const [name, path] of [['Local file', tiny], ['Encoded file', photo], ['File URL', tiny]]) {
+    for (const [name, path] of [['Local file', tiny], ['Encoded file', photo], ['File URL', tiny],
+      ['Relative image file', await realpath(generated)], ['Nested relative file', await realpath(join(root, relativeFile))]]) {
       const previousCount = await application.evaluate(() => globalThis.__anasRevealedImages.length)
       await page.getByRole('link', { name, exact: true }).click()
       await expect.poll(() => application.evaluate(() => globalThis.__anasRevealedImages.length)).toBe(previousCount + 1)

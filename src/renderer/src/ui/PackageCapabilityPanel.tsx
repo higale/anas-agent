@@ -11,8 +11,8 @@ import { CapabilityModeControl } from './CapabilityModeControl'
 
 type Resources = Awaited<ReturnType<typeof window.gale.config.subagentResources>>
 export function PackageCapabilityPanel({ resources, value, onChange,
-  skillSources = resources.skills.roots.map(root => root.id), toolSources = [...new Set(resources.tools.map(tool => tool.rootId))]
-}: { resources: Resources; value: AgentCapabilities; onChange(value: AgentCapabilities): void; skillSources?: string[]; toolSources?: string[] }) {
+  skillSources = resources.skills.roots.map(root => root.id), toolSources = [...new Set(resources.tools.map(tool => tool.rootId))], kind, open
+}: { resources: Resources; value: AgentCapabilities; onChange(value: AgentCapabilities): void; skillSources?: string[]; toolSources?: string[]; kind?: 'skill' | 'tool'; open?: boolean }) {
   const { t } = useTranslation()
   const skillMode = (id: string) => resourceSourceMode(value.skills, id, true)
   const toolMode = (id: string) => resourceSourceMode(value.customTools, id, true)
@@ -25,7 +25,7 @@ export function PackageCapabilityPanel({ resources, value, onChange,
   return <>
     {resources.skills.roots.filter(root => root.issue && root.issue !== 'not_found').map(root => <span key={root.id} className="ui-resource-unavailable"
       data-tooltip={t(`settings.skill_root_${root.issue}`)}>{root.path}</span>)}
-    {Boolean(skillSources.length || resources.skills.skills.length) && <details className="ui-form-section ui-form-section-divided" aria-label={t('settings.subagent_package_skills')}>
+    {kind !== 'tool' && Boolean(skillSources.length || resources.skills.skills.length) && <details open={open} className="ui-form-section ui-form-section-divided" aria-label={t('settings.subagent_package_skills')}>
       <summary className="ui-disclosure-trigger ui-row ui-capability-source-heading"><span>{t('settings.subagent_package_skills')}</span>
         <small className="ui-disclosure-count"><span>{resources.skills.skills.length}</span><ChevronRight className="ui-disclosure-chevron" size={UI_ICON_SIZE_SMALL} aria-hidden="true" /></small>
         <CapabilityGroupActions allSelected={resources.skills.skills.every(skill => skill.loadError || skillSelected(skill.id, skill.rootId))}
@@ -48,7 +48,7 @@ export function PackageCapabilityPanel({ resources, value, onChange,
         })}
       </div>
     </details>}
-    {Boolean(toolSources.length || resources.tools.length) && <details className="ui-form-section ui-form-section-divided" aria-label={t('settings.subagent_package_tools')}>
+    {kind !== 'skill' && Boolean(toolSources.length || resources.tools.length) && <details open={open} className="ui-form-section ui-form-section-divided" aria-label={t('settings.subagent_package_tools')}>
       <summary className="ui-disclosure-trigger ui-row ui-capability-source-heading"><span>{t('settings.subagent_package_tools')}</span>
         <small className="ui-disclosure-count"><span>{resources.tools.length}</span><ChevronRight className="ui-disclosure-chevron" size={UI_ICON_SIZE_SMALL} aria-hidden="true" /></small>
         <CapabilityGroupActions allSelected={resources.tools.every(tool => tool.error || toolSelected(tool.id, tool.rootId))}

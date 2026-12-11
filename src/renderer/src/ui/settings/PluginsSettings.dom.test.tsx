@@ -11,7 +11,7 @@ import { notice } from '../notice'
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }))
 vi.mock('../notice', () => ({ notice: { error: vi.fn(), success: vi.fn() } }))
 const move = vi.fn(), invoke = vi.fn(), uninstall = vi.fn(), install = vi.fn(), confirmInstall = vi.fn(), cancelInstall = vi.fn(), readPrompt = vi.fn(), setEnabled = vi.fn()
-const startBackend = vi.fn(), stopBackend = vi.fn(), setShowInTitlebar = vi.fn(), setCapabilityEnabled = vi.fn()
+const startBackend = vi.fn(), stopBackend = vi.fn(), setShowInTitlebar = vi.fn(), setCapabilityEnabled = vi.fn(), openWindow = vi.fn()
 const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'stopped', manifest: { tools: [],
   id: 'example', name: 'Example', pluginVersion: '1.0.0', apiVersion: 2, description: '', ui: 'index.html',
   home: { defaultLocation: 'window', locations: ['window', 'sidebar'] }
@@ -35,11 +35,58 @@ beforeEach(() => {
   setShowInTitlebar.mockReset().mockResolvedValue(undefined)
   startBackend.mockReset().mockResolvedValue(undefined)
   stopBackend.mockReset().mockResolvedValue(undefined)
+  openWindow.mockReset().mockResolvedValue(undefined)
   readPrompt.mockReset().mockResolvedValue({ content: '# Guide body', resolvedPath: 'C:/plugins/guide/SKILL.md' })
-  Object.defineProperty(window, 'gale', { configurable: true, value: { plugins: { move, invoke, uninstall, install, confirmInstall, cancelInstall, readPrompt, setEnabled, setShowInTitlebar, setCapabilityEnabled, startBackend, stopBackend } } })
+  Object.defineProperty(window, 'gale', { configurable: true, value: { plugins: { move, invoke, uninstall, install, confirmInstall, cancelInstall, readPrompt, setEnabled, setShowInTitlebar, setCapabilityEnabled, startBackend, stopBackend, openWindow } } })
 })
 
 describe('plugin settings', () => {
+  it('keeps a plugin with failed registration browsable and its undeclared skill references inert', async () => {
+    const damaged = { ...plugin, key: undefined, resourceKeys: undefined, enabled: false,
+      error: 'Invalid plugin host settings.', directory: 'D:/plugins/example', errorPath: 'D:/config/plugins.json',
+      manifest: { ...plugin.manifest!, skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }] } }
+    renderSettings([damaged])
+    await userEvent.click(screen.getByRole('button', { name: 'Example' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid plugin host settings.')
+    expect(screen.getByText('guide')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'settings.skill_model_available' })).toBeDisabled()
+    expect(updateSkillAvailability).not.toHaveBeenCalled()
+  })
+
+  it('opens an expert plugin page through its own API without launching on browse and reports failures', async () => {
+    const openExpert = vi.fn().mockRejectedValueOnce(new Error('page unavailable')).mockResolvedValue(undefined)
+    const expertPlugin = { ...plugin, expertKey: fixtureKey('expert') }
+    const props = { plugins: [expertPlugin], api: { ...window.gale.plugins, invoke: openExpert },
+      embedded: true, selection: plugin.id, onRefresh: vi.fn(), onUpdateSkillAvailability: updateSkillAvailability }
+    const view = render(<PluginsSettings {...props} />)
+    expect(openExpert).not.toHaveBeenCalled()
+    expect(screen.queryByRole('checkbox', { name: 'plugins.show_in_titlebar' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'plugins.open_page' }))
+    expect(openExpert).toHaveBeenCalledExactlyOnceWith(plugin.id, 'host.openHome')
+    expect(openWindow).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(notice.error).toHaveBeenCalledWith('plugins.operation_failed', { description: 'page unavailable' })
+    await userEvent.click(screen.getByRole('button', { name: 'plugins.open_page' }))
+    expect(openExpert).toHaveBeenCalledTimes(2)
+    view.rerender(<PluginsSettings {...props} plugins={[{ ...expertPlugin, manifest: { ...expertPlugin.manifest!, home: { defaultLocation: 'sidebar', locations: ['sidebar'] } } }]} />)
+    await userEvent.click(screen.getByRole('button', { name: 'plugins.open_page' }))
+    expect(openExpert).toHaveBeenLastCalledWith(plugin.id, 'host.openHome')
+    expect(openExpert).toHaveBeenCalledTimes(3)
+    view.rerender(<PluginsSettings {...props} plugins={[{ ...expertPlugin, enabled: false }]} />)
+    expect(screen.getByRole('button', { name: 'plugins.open_page' })).toBeDisabled()
+    view.rerender(<PluginsSettings {...props} plugins={[{ ...expertPlugin, manifest: { ...expertPlugin.manifest!, ui: undefined } }]} />)
+    expect(screen.queryByRole('button', { name: 'plugins.open_page' })).not.toBeInTheDocument()
+  })
+
+  it.each(['sidebar', 'window'])('opens the home through the host when its saved location is %s', async location => {
+    invoke.mockImplementation(async (_id, method) => method === 'host.home' ? { location, locations: ['window', 'sidebar'] } : null)
+    renderSettings()
+    await waitFor(() => expect(screen.getByRole('radio', { name: `plugins.home_${location}` })).toBeChecked())
+    await userEvent.click(screen.getByRole('button', { name: 'plugins.open_page' }))
+    expect(invoke).toHaveBeenLastCalledWith(plugin.id, 'host.openHome')
+    expect(openWindow).not.toHaveBeenCalled()
+  })
+
   it('uses shared add/move/delete actions, preserves selection and locks move boundaries', async () => {
     const builtin = { ...plugin, id: 'builtin', key: fixtureKey('builtin'), builtin: true, manifest: { ...plugin.manifest!, id: 'builtin', name: 'Builtin' } }
     const refresh = vi.fn(async () => {})
@@ -195,7 +242,7 @@ describe('plugin settings', () => {
     const second = { ...skillSnapshot.skills[0], id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`, name: 'second' }
     const unrelated = { ...second, id: `plugin:${fixtureKey('other')}:skill:${fixtureKey('second')}` }
     let stored = { ...skillSnapshot, skills: [...skillSnapshot.skills, second, unrelated] }
-    const twoSkills = { ...previewPlugin, manifest: { ...previewPlugin.manifest!, skills: [
+    const twoSkills = { ...previewPlugin, skillUses: { guide: { modelAvailable: true, userAvailable: true }, second: { modelAvailable: true, userAvailable: true } }, manifest: { ...previewPlugin.manifest!, skills: [
       ...previewPlugin.manifest!.skills!, { id: 'second', path: 'skills/second/SKILL.md', tools: [] }
     ] } }
     Object.assign(twoSkills, fixturePluginKeys(twoSkills.manifest!))

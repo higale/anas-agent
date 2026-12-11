@@ -32,6 +32,10 @@ export const contentServices: ContentServices = {
     readFileIcon: (path, size) => ipcRenderer.invoke('files:readFileIcon', path, size)
   },
   agent: {
+    experts: {
+      list: input => ipcRenderer.invoke('agent:experts:list', input),
+      clear: input => ipcRenderer.invoke('agent:experts:clear', input)
+    },
     processes: {
       list: input => ipcRenderer.invoke('agent:processes:list', input),
       terminate: input => ipcRenderer.invoke('agent:processes:terminate', input)

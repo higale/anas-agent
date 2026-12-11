@@ -1,25 +1,35 @@
+import { recoverResourcePackageEdit } from './resourcePackageEdit'
+import { expertPackageCapabilities } from './expertCapabilities'
 import { newResourceKey } from './resourceRegistration'
 import { withApplicationDataMutation } from './applicationDataSnapshot'
 import { normalizeResourceDirectory, requireResourceName } from '@shared/resourceIdentity'
 import { copyPackageContents } from './copyPackageContents'
 import { selectWritablePackageRoot, assertPackageDirectoryAvailable, nextAvailableAgentPackageName, renamePackageDirectory } from './packageDirectory'
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import type { Stats } from 'node:fs'
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { expertSaveConflict, normalizeExpertPackageSettings, serializeExpertPackageSettings, requireExpertPackageId, type ExpertPackageSettings, type ExpertRootSummary, type ExpertDirectoryUpdate, type ExpertPackageSource } from '@shared/expertPackages'
-import { validateExpert, serializeExpert, emptyExpertCapabilities, expertEditDefinition, type Expert, type ExpertSave } from '@shared/expert'
+import { validateExpert, serializeExpert, emptyExpertCapabilities, expertEditDefinition, expertAdditionalPrompt, type Expert, type ExpertSave } from '@shared/expert'
 import { isResourceId } from '@shared/resourceIdentity'
 import { parseResourceDirectories } from './resourceDirectories'
 import { getBundledDataDir, getDataDir } from './config/dataDir'
-import { writeJsonFileAtomic } from './atomicJson'
+import { writeJsonFileAtomic, writeTextFileAtomic } from './atomicJson'
 import { assertToolDirectoryTreeIdle } from './toolsStore'
 import { assertUserResourceDirectory } from './bundledDirectories'
 import { samePath } from './pathContainment'
 import { errorDetail, type RecoveryRepairResult } from '@shared/recovery'
-import { registerNativePackage, discoverNativePackageSources, saveNativePackageSources } from './nativeResourceRegistration'
-import { parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
-import { mergeResourceRegistrations } from './resourceSourceDiscovery'
+import { registerNativePackage, discoverNativePackageSources } from './nativeResourceRegistration'
+import { serializeCapabilities } from '@shared/agentCapabilities'
 import { packageFileByteLimit, validatePackageJsonSize } from './packageFiles'
+import { registerExpertMcp, expertMcpRuntimeServer, expertMcpsPath, readExpertMcpsFile } from './expertMcpConfiguration'
+import { parseExpertMcps, parseExpertMcpDocument, expertMcpsDocument } from '@shared/expertMcp'
+import { mcpConfigKey } from './config/mcpServerConfigMapper'
+import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
+import { parsePackageEntries, parsePackagePart, type PackageIssueReporter } from '@shared/packageErrors'
+import { expertExternalReferences } from '@shared/expertResources'
+import { iconChoiceFromRaw } from '@shared/iconChoice'
+import { readPackageCapabilities } from './packageCapabilities'
 
 const configPath = (root: string) => join(root, 'config', 'experts.json')
 const maxSourceEntries = 2048
@@ -35,24 +45,37 @@ export async function packageExists(path: string): Promise<boolean> {
   try { await lstat(path); return true } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error }
 }
 
-export async function readExpertPackage(directory: string, followSourceLinks = false): Promise<Expert> {
+export async function readExpertPackage(directory: string, followSourceLinks = false, report?: PackageIssueReporter): Promise<Expert> {
   const path = followSourceLinks ? await realpath(join(directory, 'EXPERT.json')) : join(directory, 'EXPERT.json')
-  return { ...await readExpertManifest(path), directory }
+  const expert = await readExpertManifest(path, report)
+  let mcpServers: Expert['mcpServers'] = []
+  try {
+    const mcps = await readExpertMcpsFile(directory, followSourceLinks)
+    mcpServers = mcps === null ? [] : parseExpertMcps(mcps, report)
+  } catch (error) { if (!report) throw error; report('mcps/mcps.json', error) }
+  return { ...expert, mcpServers, directory }
 }
 
-async function readExpertManifest(path: string): Promise<Expert> {
+async function readExpertManifest(path: string, report?: PackageIssueReporter): Promise<Expert> {
   const info = await lstat(path)
   // Retained transaction files and resolved import links can have another filename.
   if (!info.isFile() || info.isSymbolicLink() || info.size > packageFileByteLimit('EXPERT.json')) throw new Error(`Invalid Expert package file: ${path}`)
-  return parseExpertManifest(await readFile(path, 'utf8'), path)
+  return parseExpertManifest(await readFile(path, 'utf8'), path, report)
 }
 
-export function parseExpertManifest(content: string, path: string): Expert {
+export function parseExpertManifest(content: string, path: string, report?: PackageIssueReporter): Expert {
   const raw = JSON.parse(content)
   if (!raw || raw.version !== 0) throw new Error(`Unsupported Expert manifest: ${path}`)
   requireExpertPackageId(raw.id)
+  if (report) {
+    if (raw.capabilities !== undefined) raw.capabilities = serializeCapabilities(readPackageCapabilities(raw.capabilities, report, true))
+    if (raw.external_references !== undefined) raw.external_references = parsePackageEntries(raw.external_references, expertExternalReferences, 'external_references', report, 256)
+    if (raw.icon_choice !== undefined && !parsePackagePart('icon_choice', () => iconChoiceFromRaw(raw.icon_choice), report)) delete raw.icon_choice
+    if (raw.additional_prompt !== undefined) raw.additional_prompt = parsePackagePart('additional_prompt', () => expertAdditionalPrompt(raw.additional_prompt), report)
+  }
   return normalizeExpertDefinition({ ...raw, key: undefined, packageSkillSource: undefined, packageToolSource: undefined,
-    skill_directories: undefined, tool_directories: undefined, capabilities: raw.capabilities ?? serializeCapabilities(emptyExpertCapabilities()), enabled: true }, true)
+    mcp_servers: undefined,
+    skill_directories: undefined, tool_directories: undefined, capabilities: raw.capabilities ?? serializeCapabilities(emptyExpertCapabilities()), defaultLoadMode: undefined, enabled: true }, true)
 }
 
 export function normalizeExpertDefinition(value: unknown, stored = false): Expert {
@@ -62,10 +85,10 @@ export function normalizeExpertDefinition(value: unknown, stored = false): Exper
 }
 
 function expertDocument(expert: Expert) {
-  const { enabled: _enabled, directory: _directory, key: _key, packageSkillSource: _skills, packageToolSource: _tools,
-    skill_directories: _skillDirectories, tool_directories: _toolDirectories, capabilities: _capabilities, ...definition } = serializeExpert([normalizeExpertDefinition(expert)])[0]
+  const { enabled: _enabled, defaultLoadMode: _defaultLoadMode, directory: _directory, key: _key, packageSkillSource: _skills, packageToolSource: _tools,
+    capabilities: _capabilities, mcp_servers: _mcps, ...definition } = serializeExpert([normalizeExpertDefinition(expert)])[0]
   requireExpertPackageId(expert.id)
-  const document = { ...definition, version: 0, ...(expert.key === undefined ? { capabilities: _capabilities } : {}) }
+  const document = { ...definition, version: 0, capabilities: _capabilities }
   validatePackageJsonSize('EXPERT.json', document)
   return document
 }
@@ -106,18 +129,71 @@ async function writeExpertSettings(root: string, settings: ExpertPackageSettings
   return `${JSON.stringify(document, null, 2)}\n`
 }
 
+async function replaceExpertMcps(directory: string, content: string | null, before: string | null): Promise<void> {
+  const unchanged = async () => { if (await readExpertMcpsFile(directory) !== before) throw new Error(expertSaveConflict) }
+  await unchanged()
+  if (content === null) { if (before !== null) await rm(expertMcpsPath(directory)); return }
+  await writeTextFileAtomic(expertMcpsPath(directory), content, unchanged)
+}
+
+/** Update the visible services while retaining invalid rows and untouched cached tool entries. */
+function updatedExpertMcps(before: string | null, previous: NonNullable<Expert['mcpServers']>, next: NonNullable<Expert['mcpServers']>): string | null {
+  const desired = expertMcpsDocument(next)
+  if (before === null) return desired.mcp_servers.length ? `${JSON.stringify(desired, null, 2)}\n` : null
+  const { document, entries } = parseExpertMcpDocument(before, () => {})
+  if (JSON.stringify(expertMcpsDocument(entries.map(item => item.server))) !== JSON.stringify(expertMcpsDocument(previous))) throw new Error(expertSaveConflict)
+  if (document.mcp_servers !== undefined && !Array.isArray(document.mcp_servers)) throw new Error('Repair the mcp_servers list in mcps/mcps.json before editing services.')
+  const replacements = next.map((server, index) => {
+    const prior = previous.find(item => server.key ? item.key === server.key : item.id === server.id)
+    const source = prior && entries.find(item => item.server.id === prior.id)
+    const raw = source ? document.mcp_servers[source.index] : undefined
+    const result = { ...raw, ...desired.mcp_servers[index] }
+    if (source && JSON.stringify(source.server.tools) === JSON.stringify(server.tools)) {
+      if (Object.hasOwn(raw, 'tools')) result.tools = raw.tools
+      else delete result.tools
+    } else if (server.tools === undefined) delete result.tools
+    return result
+  })
+  const positions = new Set(entries.map(item => item.index))
+  document.mcp_servers = (document.mcp_servers ?? []).flatMap((item: unknown, index: number) =>
+    positions.has(index) ? replacements.length ? [replacements.shift()!] : [] : [item])
+  document.mcp_servers.push(...replacements)
+  validatePackageJsonSize('mcps.json', document)
+  const content = `${JSON.stringify(document, null, 2)}\n`
+  // A retained duplicate must not replace or shadow the service the user just edited.
+  if (JSON.stringify(expertMcpsDocument(parseExpertMcps(content, () => {}))) !== JSON.stringify(desired)) {
+    throw new Error('Conflicting MCP entries remain in mcps/mcps.json; edit the file before changing these services.')
+  }
+  return content
+}
+
+async function recoverExpertMcps(transaction: Awaited<ReturnType<typeof readExpertTransaction>>, committed: boolean): Promise<void> {
+  const { record, directory, renamedDirectory } = transaction
+  if (!record.manifest_only || !record.mcps) return
+  const target = committed ? renamedDirectory ?? directory : directory
+  const current = await readExpertMcpsFile(target)
+  const expected = committed ? record.mcps.after : record.mcps.before
+  if (current === expected) return
+  if (committed || current !== record.mcps.after) throw new Error('Expert MCP configuration changed during recovery; retained files need repair.')
+  await replaceExpertMcps(target, expected, current)
+}
+
 async function readExpertTransaction(root: string) {
   const stage = join(root, 'experts', '.transaction')
   if (!(await lstat(stage)).isDirectory() || (await lstat(stage)).isSymbolicLink()) throw new Error('Invalid Expert transaction directory.')
   const record = JSON.parse(await readFile(join(stage, 'transaction.json'), 'utf8')) as {
     version: number; directory: string; original_id: string; hadPackage: boolean; remove: boolean; manifest_only: boolean; manifest_after: string;
-    before: string; after: string; externalRootId?: string; stageId?: string; renamed_directory?: string
+    before: string; after: string; externalRootId?: string; stageId?: string; renamed_directory?: string; mcps?: { before: string | null; after: string | null }
   }
   if (record.version !== 0 || !isResourceId(record.original_id) || !isResourceId(record.directory)
     || typeof record.hadPackage !== 'boolean' || typeof record.remove !== 'boolean'
     || record.manifest_only !== (record.hadPackage && !record.remove) || typeof record.manifest_after !== 'string'
     || typeof record.before !== 'string' || typeof record.after !== 'string'
     || record.renamed_directory !== undefined && (!record.manifest_only || !isResourceId(record.renamed_directory))) throw new Error('Invalid Expert transaction.')
+  if (record.mcps !== undefined) {
+    if (!record.mcps || record.remove || [record.mcps.before, record.mcps.after].some(value => value !== null && typeof value !== 'string')) throw new Error('Invalid Expert MCP transaction.')
+    for (const value of [record.mcps.before, record.mcps.after]) if (value !== null) parseExpertMcps(value, () => {})
+  }
   let parent = join(root, 'experts'), payload = stage
   if (record.externalRootId !== undefined) {
     if (resolve(root) !== resolve(getDataDir())) throw new Error('Recover external Expert transactions in the original data directory before backup or restore.')
@@ -174,8 +250,8 @@ async function registerRecoveredExpertLocation(root: string, transaction: Awaite
 }
 
 async function discardExpertTransaction({ stage, payload }: Awaited<ReturnType<typeof readExpertTransaction>>): Promise<void> {
-  if (await packageExists(payload) && (await readdir(payload)).some(name => name.startsWith('retained-manifest-'))) {
-    throw new Error('Preserved Expert manifests need manual transaction isolation.')
+  if (await packageExists(payload) && (await readdir(payload)).some(name => name.startsWith('retained-manifest-') || name.startsWith('retained-mcps-'))) {
+    throw new Error('Preserved Expert manifests or MCP files need manual transaction isolation.')
   }
   if (payload !== stage) await rm(payload, { recursive: true, force: true })
   await rm(stage, { recursive: true })
@@ -197,6 +273,50 @@ async function expertRecoveryDirectory(directory: string): Promise<boolean> {
   return true
 }
 
+async function ensureExpertRecoveryPayload(transaction: Awaited<ReturnType<typeof readExpertTransaction>>): Promise<void> {
+  if (await expertRecoveryDirectory(transaction.payload)) return
+  // External payload cleanup can finish before journal cleanup. Recreate only
+  // this validated staging path, never a replaced directory or link.
+  if (transaction.payload === transaction.stage || !await expertRecoveryDirectory(dirname(transaction.payload))) throw new Error('Expert recovery directory is missing.')
+  await mkdir(transaction.payload)
+  if (!await expertRecoveryDirectory(transaction.payload)) throw new Error('Expert recovery destination changed.')
+}
+
+async function expertMcpRepairSnapshot(directory: string): Promise<{ content: string | null; damaged?: { path: string; info: Stats } }> {
+  const inspect = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return undefined })
+  const parent = join(directory, 'mcps'), parentInfo = await inspect(parent)
+  if (!parentInfo) return { content: null }
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink()) return { content: null, damaged: { path: parent, info: parentInfo } }
+  const path = expertMcpsPath(directory), info = await inspect(path)
+  if (!info) return { content: null }
+  if (!info.isFile() || info.isSymbolicLink() || info.size > packageFileByteLimit(path)) return { content: null, damaged: { path, info } }
+  const content = await readExpertMcpsFile(directory)
+  if (content === null) throw new Error('Expert MCP file changed during repair.')
+  try { parseExpertMcps(content, () => {}); return { content } }
+  catch { return { content, damaged: { path, info } } }
+}
+
+async function repairExpertMcps(transaction: Awaited<ReturnType<typeof readExpertTransaction>>, directory: string, keepExisting: boolean, published: boolean): Promise<boolean> {
+  const { record } = transaction
+  if (!record.mcps || record.remove) return false
+  if (!await expertRecoveryDirectory(directory)) throw new Error('Expert recovery destination changed.')
+  const snapshot = await expertMcpRepairSnapshot(directory)
+  let current = snapshot.content
+  const desired = published ? record.mcps.after : record.mcps.before
+  if (!snapshot.damaged && current !== null && (keepExisting || current !== record.mcps.before && current !== record.mcps.after)) return false
+  if (snapshot.damaged) {
+    await ensureExpertRecoveryPayload(transaction)
+    const latest = await expertMcpRepairSnapshot(directory), previous = snapshot.damaged, next = latest.damaged
+    if (!next || next.path !== previous.path || latest.content !== snapshot.content
+      || next.info.dev !== previous.info.dev || next.info.ino !== previous.info.ino
+      || next.info.size !== previous.info.size || next.info.mtimeMs !== previous.info.mtimeMs) throw new Error('Expert MCP file changed during repair.')
+    await rename(previous.path, join(transaction.payload, `retained-mcps-${randomUUID()}`))
+    current = null
+  }
+  if (current !== desired) await replaceExpertMcps(directory, desired, current)
+  return Boolean(snapshot.damaged) || current !== desired
+}
+
 async function occupiedExpertIds(root: string, directory: string, transaction: { stage: string; payload: string }): Promise<Set<string>> {
   // Use the ordinary catalog's source and invalid-package rules without reentering recovery.
   const catalog = await readCatalogExclusive(root, transaction)
@@ -208,7 +328,7 @@ async function validateRetainedExpert(root: string, transaction: Awaited<ReturnT
   if (!await expertRecoveryDirectory(payload) || !record.manifest_only && !await expertRecoveryDirectory(previous)) {
     throw new Error('Retained Expert package is missing; recovery files retained.')
   }
-  const original = record.manifest_only ? await readExpertManifest(previous) : await readExpertPackage(previous)
+  const original = record.manifest_only ? await readExpertManifest(previous, () => {}) : await readExpertPackage(previous, false, () => {})
   if (original.id !== record.original_id) throw new Error('Retained Expert identity does not match the transaction.')
   if ((await occupiedExpertIds(root, renamedDirectory ?? directory, transaction)).has(original.id.toLowerCase())) {
     throw new Error('Retained Expert ID is duplicated; recovery files retained.')
@@ -250,12 +370,13 @@ async function recover(root: string, mode: 'recover' | 'abort' | 'commit' = 'rec
     if ((await occupiedExpertIds(root, directory, transaction)).has(expert.id.toLowerCase())) throw new Error('Committed Expert ID is duplicated; recovery files retained.')
   }
   // No original has been moved (or rollback finished); discard only our unpublished staging files.
-  if (!hasPrevious && (record.hadPackage ? hasTarget : hasIncoming || !hasTarget)) {
+  if (current !== record.after && !hasPrevious && (record.hadPackage ? hasTarget : hasIncoming || !hasTarget)) {
     await discardExpertTransaction(transaction)
     return
   }
   // A live save knows its commit result. Restart recovery has only the marker.
   if (mode !== 'abort' && current !== record.before && current !== record.after) throw new Error('Expert settings changed during transaction recovery.')
+  await recoverExpertMcps(transaction, current === record.after)
   if (current !== record.after) {
     if (record.hadPackage && !hasPrevious) throw new Error('Original Expert package is missing; recovery files retained.')
     // The old directory is never deleted before the settings commit.
@@ -268,9 +389,9 @@ async function recover(root: string, mode: 'recover' | 'abort' | 'commit' = 'rec
       await rename(previous, target)
     } else if (!record.hadPackage && !await packageExists(incoming) && await packageExists(target)) {
       const entries = await readdir(target)
-      const prompt = entries.includes('PROMPT.md') ? await lstat(join(target, 'PROMPT.md')) : undefined
-      if (!entries.includes('EXPERT.json') || entries.some(name => name !== 'EXPERT.json' && name !== 'PROMPT.md')
-        || prompt && (!prompt.isFile() || prompt.isSymbolicLink() || prompt.size !== 0)
+      const mcps = entries.includes('mcps') ? await readdir(join(target, 'mcps')) : []
+      if (!entries.includes('EXPERT.json') || entries.some(name => !['EXPERT.json', 'mcps'].includes(name))
+        || mcps.some(name => name !== 'mcps.json') || await readExpertMcpsFile(target) !== (record.mcps?.after ?? null)
         || (await lstat(target)).isSymbolicLink()
         || (await lstat(join(target, 'EXPERT.json'))).isSymbolicLink()
         || await readFile(join(target, 'EXPERT.json'), 'utf8') !== record.manifest_after) {
@@ -309,11 +430,11 @@ export function repairExpertTransaction(root: string, preserve: () => Promise<st
           const existing = await readableExpertManifest(target)
           if (existing) {
             // A valid independent package is never overwritten or unreferenced.
-            recoverable = { transaction, target, keepExisting: true }
+            recoverable = { transaction, target, keepExisting: true, committed: true }
           } else {
             const definition = parseExpertManifest(record.manifest_after, join(stage, 'transaction.json'))
             recoverable = (await occupiedExpertIds(root, publishedDirectory, transaction)).has(definition.id.toLowerCase())
-              ? { transaction, target, keepExisting: true }
+              ? { transaction, target, keepExisting: true, committed: true }
               : { transaction, target, definition, retainManifest: await packageExists(target), committed: true }
           }
         } else if (!committed && record.hadPackage) {
@@ -341,13 +462,7 @@ export function repairExpertTransaction(root: string, preserve: () => Promise<st
         let retainedManifest: string | undefined
         if (retainManifest) {
           if (committed) await assertExpertSettingsUnchanged(root, transaction.record.after)
-          if (!await expertRecoveryDirectory(transaction.payload)) {
-            // External payload cleanup precedes journal cleanup and may already
-            // have completed. Recreate only this direct, validated staging path.
-            if (transaction.payload === stage || !await expertRecoveryDirectory(dirname(transaction.payload))) throw new Error('Expert recovery directory is missing.')
-            await mkdir(transaction.payload)
-            if (!await expertRecoveryDirectory(transaction.payload)) throw new Error('Expert recovery destination changed.')
-          }
+          await ensureExpertRecoveryPayload(transaction)
           if (await readableExpertManifest(target)) throw new Error('Expert recovery destination changed.')
           retainedManifest = join(transaction.payload, `retained-manifest-${randomUUID()}`)
           await rename(target, retainedManifest)
@@ -365,6 +480,11 @@ export function repairExpertTransaction(root: string, preserve: () => Promise<st
           await rename(transaction.previous, target)
         }
         await registerRecoveredExpertLocation(root, transaction, target, !!keepExisting)
+        const directory = basename(target) === 'EXPERT.json' ? dirname(target) : target
+        const mcpsRepaired = await repairExpertMcps(transaction, directory, !!keepExisting,
+          !!committed || !!keepExisting && transaction.renamedDirectory !== undefined && samePath(directory, transaction.renamedDirectory))
+        const retainedMcps = await readdir(transaction.payload).then(names => names.filter(name => name.startsWith('retained-mcps-')))
+          .catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return [] })
         let retainedPayload = transaction.payload
         if (transaction.payload !== stage && await packageExists(transaction.payload)) {
           retainedPayload = join(dirname(transaction.payload), `.recovery-${randomUUID()}`)
@@ -377,6 +497,8 @@ export function repairExpertTransaction(root: string, preserve: () => Promise<st
           throw error
         }
         const repaired = [target, `experts/.transaction → ${retained}`]
+        if (mcpsRepaired) repaired.push(expertMcpsPath(directory))
+        for (const name of retainedMcps) repaired.push(`Expert MCP files retained: ${join(transaction.payload === stage ? retained : retainedPayload, name)}`)
         if (retainedManifest) repaired.push(`Expert manifest retained: ${join(transaction.payload === stage ? retained : retainedPayload, basename(retainedManifest))}`)
         if (transaction.payload !== stage) repaired.push(`External recovery files retained: ${retainedPayload}`)
         return { preservationPath, repaired, unresolved: keepExisting ? unresolved : [], readyToRestart: true }
@@ -406,6 +528,7 @@ async function initializeExclusive(): Promise<void> {
   if (!await packageExists(configPath(root))) {
     await cp(configPath(getBundledDataDir()), configPath(root), { errorOnExist: true, force: false })
   }
+  await recoverResourcePackageEdit(configPath(root))
   await recover(root)
 }
 
@@ -414,7 +537,7 @@ async function readPackagesExclusive(root: string): Promise<Expert[]> {
 }
 
 async function readCatalogExclusive(root: string, recovery?: { stage: string; payload: string }) {
-  if (!recovery) await recover(root)
+  if (!recovery) { await recoverResourcePackageEdit(configPath(root)); await recover(root) }
   const { settings, content } = await readExpertSettingsSnapshot(root), directory = join(root, 'experts')
   const previousRegistrations = JSON.stringify(settings.packages)
   const result: Expert[] = []
@@ -443,20 +566,28 @@ async function readCatalogExclusive(root: string, recovery?: { stage: string; pa
         .filter(entry => !recovery || ![recovery.stage, recovery.payload].some(path => samePath(path, join(source.path, entry.name))))
       if (entries.length > maxSourceEntries) throw new Error('Too many Expert packages.')
       for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-        if (entry.name.startsWith('.') || !entry.isDirectory() || !await packageExists(join(source.path, entry.name, 'EXPERT.json'))) continue
+        if (entry.name.startsWith('.')) continue
+        const registered = settings.packages.some(item => item.sourceId === source.id && samePath(item.relativePath, entry.name))
+        if (!registered && (!entry.isDirectory() || !await packageExists(join(source.path, entry.name, 'EXPERT.json')))) continue
         try {
           requireExpertPackageId(entry.name)
           if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error(`Invalid Expert directory: ${entry.name}`)
-          const expert = await readExpertPackage(join(canonical, entry.name)), id = expert.id!
+          const issues: { path: string; message: string }[] = []
+          const report: PackageIssueReporter = (resource, error) => {
+            const file = resource.startsWith('mcps/mcps.json') ? 'mcps/mcps.json' : resource === 'skills' || resource === 'tools' ? resource : 'EXPERT.json'
+            issues.push({ path: join(source.path, entry.name, file), message: `${resource}: ${String(error)}` })
+          }
+          const expert = await readExpertPackage(join(canonical, entry.name), false, report), id = expert.id!
           if (ids.has(id.toLowerCase())) { duplicateIds.add(id.toLowerCase()); throw new Error(`Duplicate Expert ID: ${id}`) }
           const registration = registerNativePackage(settings.packages, source.id, entry.name)
-          const sources = await discoverNativePackageSources(registration, expert.directory!)
-          const capabilities = registration.settings?.capabilities === undefined ? expert.capabilities
-            : parseCapabilities(registration.settings.capabilities)
-          const configured = { ...expert, ...sources, key: registration.key, capabilities, enabled: !settings.disabled.includes(registration.key) }
+          const sources = await discoverNativePackageSources(registration, expert.directory!, true, report)
+          const capabilities = expertPackageCapabilities(expert, registration, true)
+          const configured = { ...expert, ...sources, ...(issues.length ? { loadErrors: issues } : {}), key: registration.key, capabilities,
+            ...(expert.mcpServers === undefined ? {} : { mcpServers: registerExpertMcp(expert, registration) }), enabled: !settings.disabled.includes(registration.key), ...(settings.default_modes?.[registration.key] === undefined ? {} : { defaultLoadMode: settings.default_modes[registration.key] }) }
           validateExpert([...result, configured])
           ids.add(id.toLowerCase()); source.expertIds.push(id)
           result.push(configured)
+          source.errors.push(...issues.map(issue => ({ ...issue, packageId: id })))
         } catch (error) {
           source.errors.push({ path: join(source.path, entry.name), message: String(error) })
         }
@@ -508,7 +639,11 @@ export function updateExternalExpertDirectory(id: string, update: ExpertDirector
       if (update.id !== id) throw new Error('Resource registration keys cannot be changed.')
       items[index] = normalizeResourceDirectory({ ...items[index], ...update })
     }
-    else if ('remove' in update && update.remove === true) items.splice(index, 1)
+    else if ('remove' in update && update.remove === true) {
+      const { stopExpertPlugins } = await import('./plugins/expertPlugins')
+      for (const registration of settings.packages.filter(item => item.sourceId === id)) await stopExpertPlugins(registration.key)
+      items.splice(index, 1)
+    }
     else if ('direction' in update && (update.direction === -1 || update.direction === 1)) {
       const next = index + update.direction
       if (next >= 0 && next < items.length) items.splice(next, 0, ...items.splice(index, 1))
@@ -532,19 +667,28 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
   if (before === undefined || JSON.stringify(existing.map(expertEditDefinition)) !== JSON.stringify(expected.map(expertEditDefinition))) throw new Error(expertSaveConflict)
   const next = experts
   const shape = (expert: Expert) => {
-    return expertEditDefinition({ ...expert, enabled: true, directory: undefined })
+    return expertEditDefinition({ ...expert, enabled: true, defaultLoadMode: 'release', directory: undefined })
   }
   const samePackage = (a: Expert, b: Expert) => a.id === b.id || Boolean(a.directory && a.directory === b.directory)
   const removed = existing.filter(a => !next.some(b => samePackage(a, b)))
   const changed = next.filter(a => { const old = existing.find(b => samePackage(a, b)); return !old || shape(old) !== shape(a) })
   if (removed.length + changed.length > 1) throw new Error('Change one Expert package at a time.')
   validateExpert(next)
-  // Offline external packages retain their order and enabled state through unrelated edits.
+  for (const previous of existing) {
+    const current = next.find(item => samePackage(previous, item))
+    if (!current || current.id !== previous.id || previous.enabled && !current.enabled) {
+      const { assertExpertPluginsIdle, stopExpertPlugins } = await import('./plugins/expertPlugins')
+      await assertExpertPluginsIdle(previous.key!)
+      await stopExpertPlugins(previous.key!)
+    }
+  }
+  // Offline external packages retain their order and default modes through unrelated edits.
   const expert = removed[0] ?? changed[0]
   if (!expert) {
     const unseen = (key: string) => !existing.some(item => item.key === key)
     const updated = { ...settings, order: [...next.map(item => item.key!), ...settings.order.filter(unseen)],
-      disabled: [...next.filter(item => !item.enabled).map(item => item.key!), ...settings.disabled.filter(unseen)] }
+      disabled: [...next.filter(item => !item.enabled).map(item => item.key!), ...settings.disabled.filter(unseen)],
+      default_modes: { ...Object.fromEntries(Object.entries(settings.default_modes ?? {}).filter(([key]) => unseen(key))), ...Object.fromEntries(next.filter(item => item.defaultLoadMode !== undefined).map(item => [item.key!, item.defaultLoadMode!])) } }
     await writeExpertSettings(root, updated, before)
     return next
   }
@@ -559,29 +703,38 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
   const registration = old ? settings.packages.find(item => item.key === old.key)! : registerNativePackage(settings.packages, targetRoot.id, folder)
   if (expert.key !== undefined && expert.key !== registration.key) throw new Error('Resource registration keys cannot be changed.')
   expert.key = registration.key
+  await discoverNativePackageSources(registration, target, true)
   if (removed.length) settings.packages = settings.packages.filter(item => item !== registration)
   else {
     registration.relativePath = basename(renamedDirectory ?? target)
-    const skills = mergeResourceRegistrations(old?.skillDirectories ?? [], expert.skillDirectories ?? [], id => `expert:${registration.key}:skill:${id}`)
-    const tools = mergeResourceRegistrations(old?.toolDirectories ?? [], expert.toolDirectories ?? [], id => `expert:${registration.key}:tool:${id}`)
-    expert.skillDirectories = skills.directories
-    expert.toolDirectories = tools.directories
-    expert.capabilities.skills.entries = expert.capabilities.skills.entries.map(entry => ({ ...entry, id: skills.reference(entry.id) }))
-    expert.capabilities.customTools.entries = expert.capabilities.customTools.entries.map(tools.reference)
-    registration.skillSources = saveNativePackageSources(registration.skillSources, skills.directories, 'skill')
-    registration.toolSources = saveNativePackageSources(registration.toolSources, tools.directories, 'tool')
-    registration.settings = { capabilities: serializeCapabilities(expert.capabilities) }
+    expert.skillDirectories = []
+    expert.toolDirectories = []
+    registration.skillSources = registration.skillSources.filter(source => source.path === 'skills')
+    registration.toolSources = registration.toolSources.filter(source => source.path === 'tools')
+    if (registration.settings) delete registration.settings.capabilities
+    expert.mcpServers = expert.mcpServers?.map(server => {
+      const current = old?.mcpServers?.find(item => item.key === server.key)
+      if (!current) return server
+      const unchanged = mcpConfigKey(expertMcpRuntimeServer(current, 0)) === mcpConfigKey(expertMcpRuntimeServer(server, 0))
+      return { ...server, tools: unchanged ? current.tools : undefined }
+    })
+    expert.mcpServers = registerExpertMcp({ ...expert, directory: renamedDirectory ?? target }, registration, true)
   }
   const unseen = (key: string) => !existing.some(item => item.key === key)
   const updated = { ...settings, order: [...next.map(item => item.key!), ...settings.order.filter(unseen)],
-    disabled: [...next.filter(item => !item.enabled).map(item => item.key!), ...settings.disabled.filter(unseen)] }
+    disabled: [...next.filter(item => !item.enabled).map(item => item.key!), ...settings.disabled.filter(unseen)],
+      default_modes: { ...Object.fromEntries(Object.entries(settings.default_modes ?? {}).filter(([key]) => unseen(key))), ...Object.fromEntries(next.filter(item => item.defaultLoadMode !== undefined).map(item => [item.key!, item.defaultLoadMode!])) } }
   normalizeExpertPackageSettings(updated)
   const manifestBefore = old ? await readFile(join(target, 'EXPERT.json'), 'utf8') : undefined
-  const manifest = expertDocument(expert)
-  if (manifestBefore !== undefined) {
-    const defaults = JSON.parse(manifestBefore).capabilities
-    if (defaults !== undefined) manifest.capabilities = defaults
+  const mcpsDocument = expertMcpsDocument(expert.mcpServers ?? [])
+  validatePackageJsonSize('mcps.json', mcpsDocument)
+  let mcps: { before: string | null; after: string | null } | undefined
+  if (!removed.length && JSON.stringify(mcpsDocument) !== JSON.stringify(expertMcpsDocument(old?.mcpServers ?? []))) {
+    const before = old ? await readExpertMcpsFile(target) : null
+    const after = updatedExpertMcps(before, old?.mcpServers ?? [], expert.mcpServers ?? [])
+    if (before !== after) mcps = { before, after }
   }
+  const manifest = expertDocument({ ...expert, capabilities: expertPackageCapabilities(expert, registration, false) })
   validatePackageJsonSize('EXPERT.json', manifest)
   if (!old && await packageExists(target)) throw new Error('Expert directory already exists.')
   if (!old && (await sourceEntries(targetRoot.path)).length >= maxSourceEntries) throw new Error(`Expert directory cannot exceed ${maxSourceEntries} entries.`)
@@ -602,19 +755,21 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     // Write recovery metadata before creating a staging directory on the external volume.
     await writeJsonFileAtomic(join(stage, 'transaction.json'), { version: 0, directory: folder, original_id: old?.id ?? expert.id, hadPackage: !!old, remove: !!removed.length,
       manifest_only: manifestOnly, manifest_after: `${JSON.stringify(manifest, null, 2)}\n`, before, after,
+      ...(mcps ? { mcps } : {}),
       ...(renamedDirectory ? { renamed_directory: basename(renamedDirectory) } : {}),
       ...(external ? { externalRootId: external.id, stageId } : {}) })
     if (external) await mkdir(payload)
     if (!removed.length) {
       await mkdir(join(payload, 'incoming'), { recursive: true })
       await writeJsonFileAtomic(join(payload, 'incoming', 'EXPERT.json'), manifest)
-      if (!old) await writeFile(join(payload, 'incoming', 'PROMPT.md'), '', { flag: 'wx' })
+      if (!old && mcps?.after != null) await replaceExpertMcps(join(payload, 'incoming'), mcps.after, null)
     }
     await assertExpertSettingsUnchanged(root, before)
     if (old && await readFile(join(target, 'EXPERT.json'), 'utf8') !== manifestBefore) throw new Error('Expert files changed during save; refresh before saving.')
     assertToolDirectoryTreeIdle(target)
     if (old) await rename(subject, join(payload, 'previous'))
     if (!removed.length) await rename(incoming, subject)
+    if (manifestOnly && mcps) await replaceExpertMcps(target, mcps.after, mcps.before)
     const commit = () => writeJsonFileAtomic(configPath(root), document, () => assertExpertSettingsUnchanged(root, before))
     if (renamedDirectory) await renamePackageDirectory(target, renamedDirectory, commit)
     else await commit()
@@ -634,6 +789,37 @@ export async function findExpertPackage(id: string): Promise<Expert> {
   if (!expert) throw new Error(`Expert package is unavailable: ${id}`)
   if (resolve(await realpath(expert.directory!)) !== resolve(expert.directory!)) throw new Error('Expert package directory is linked.')
   return expert
+}
+
+export function saveExpertMcpCatalog(expertKey: string, serverKey: string, value: McpToolCatalog): Promise<boolean> {
+  return serializeExpertPackages(async () => {
+    const catalog = parseMcpToolCatalog(value)!
+    const { experts } = await readCatalogExclusive(getDataDir())
+    const expert = experts.find(item => item.key === expertKey)
+    const server = expert?.mcpServers?.find(item => item.key === serverKey)
+    if (!expert || !server || mcpConfigKey(expertMcpRuntimeServer(server, 0, expert.directory)) !== catalog.connection_key) return false
+    const path = expertMcpsPath(expert.directory!), before = await readExpertMcpsFile(expert.directory!)
+    if (before === null) return false
+    const { document, entries } = parseExpertMcpDocument(before, () => {})
+    const entry = entries.find(item => item.server.id === server.id), current = entry?.server
+    if (!current || mcpConfigKey(expertMcpRuntimeServer(current, 0, expert.directory)) !== catalog.connection_key) return false
+    const prefix = `mcp__${server.id}__`
+    const tools = catalog.tools.map(tool => {
+      if (!tool.name.startsWith(prefix)) throw new Error('MCP tool does not belong to its service.')
+      return { ...tool, name: tool.name.slice(prefix.length) }
+    })
+    if (JSON.stringify(document.mcp_servers[entry!.index].tools) === JSON.stringify(tools)) return true
+    document.mcp_servers[entry!.index].tools = tools
+    validatePackageJsonSize(path, document)
+    await writeJsonFileAtomic(path, document, async () => {
+      if (await readExpertMcpsFile(expert.directory!) !== before) throw new Error(expertSaveConflict)
+    })
+    return true
+  })
+}
+
+export async function hasExpertMcpPackage(key: string): Promise<boolean> {
+  return (await readExpertPackages(getDataDir())).some(expert => expert.key === key)
 }
 
 export async function registeredExpertSources<T extends import('@shared/expert').ExpertSkillSource>(sources: T[], kind: 'skill' | 'tool'): Promise<T[]> {

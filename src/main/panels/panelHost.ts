@@ -23,7 +23,8 @@ const builtinSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('subagent'), projectId: id, threadId: id, runId: id, subagentId: id, name: z.string().min(1).max(512) }).strict(),
   z.object({ kind: z.literal('memory') }).strict(),
   z.object({ kind: z.literal('projectMemory'), projectId: id }).strict(),
-  z.object({ kind: z.literal('processes'), projectId: id, threadId: id }).strict()
+  z.object({ kind: z.literal('processes'), projectId: id, threadId: id }).strict(),
+  z.object({ kind: z.literal('experts'), projectId: id, threadId: id }).strict()
 ])
 // Serialize context preparation, not page loading or placement acknowledgements.
 let filesPreparation: Promise<unknown> = Promise.resolve()
@@ -36,6 +37,7 @@ async function presentation(content: BuiltinPanel, project?: Project): Promise<P
   return { project: project ? { ...project, sourceFolders: await resolveProjectSourceFolders(project) } : undefined, name: (language, currentProject) => content.kind === 'document' ? helpDocuments[content.documentId]
     : content.kind === 'memory' ? panelLabel(language, 'memory_activity')
     : content.kind === 'processes' ? panelLabel(language, 'process_list')
+    : content.kind === 'experts' ? panelLabel(language, 'loaded_experts')
     : content.kind === 'subagent' ? content.name : `${panelLabel(language, content.kind === 'projectMemory' ? 'project_memory' : 'file_changes')} · ${currentProject!.name}` }
 }
 export async function updatePanelProject(project: Project): Promise<void> {

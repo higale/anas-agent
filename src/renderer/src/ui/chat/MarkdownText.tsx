@@ -90,12 +90,16 @@ function MarkdownCodeBlock({ children, node: _node, ...props }: MarkdownPreProps
 function MarkdownLink({ children, href, node: _node, onClick, onMouseDown, ...props }: MarkdownAnchorProps) {
   const { t } = useTranslation()
   const navigate = useContext(MarkdownNavigationContext)
-  const localPath = localFilePathFromHref(href)
+  const projectId = useContext(MarkdownWorkspaceProjectContext)
+  const localPath = localFilePathFromHref(href, !!projectId && !navigate)
 
   async function openLink(url: string): Promise<void> {
     try {
       if (navigate) await navigate(url)
-      else if (localPath) await contentServices().files.showItemInFolder(localPath)
+      else if (localPath) {
+        if (projectId) await contentServices().files.showItemInFolder(localPath, projectId)
+        else await contentServices().files.showItemInFolder(localPath)
+      }
       else await contentServices().app.openExternalUrl(url)
     } catch {
       notice.error(t('chat.failed_open_link'))
@@ -244,6 +248,7 @@ export function MarkdownText({ text, compact = false, onNavigate, documentPath }
   onNavigate?: (href: string) => void | Promise<void>
   documentPath?: string
 }) {
+  const projectId = useContext(MarkdownWorkspaceProjectContext)
   return (
     <MarkdownNavigationContext.Provider value={onNavigate}>
     <div
@@ -255,7 +260,7 @@ export function MarkdownText({ text, compact = false, onNavigate, documentPath }
         rehypePlugins={onNavigate ? [[rehypeSlug, { prefix: 'document-' }]] : []}
         urlTransform={(url, key) => {
           if (documentPath) url = resolveMarkdownDocumentUrl(url, documentPath)
-          const localPath = key === 'href' ? localFilePathFromHref(url) : undefined
+          const localPath = key === 'href' ? localFilePathFromHref(url, !!projectId && !onNavigate) : undefined
           if (localPath) return localFileHref(localPath)
           return key === 'src' && normalizeLocalImagePath(url) ? url : defaultUrlTransform(url)
         }}

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NativeAgentRuntime } from './nativeAgentRuntime'
+import { ConversationExpertResources } from './conversationExperts'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { NativeRuntimeCoordinator } from './nativeRuntimeCoordinator'
 import { AgentStorage } from './agentStorage'
@@ -68,6 +69,25 @@ async function busyRun(database: NativeConversationDatabase, threadId: string, i
 }
 
 describe('conversation runtime routing', () => {
+  it('restores independent expert sessions while retaining failed cleanup for a retry', async () => {
+    const { storage, coordinator } = await fixture()
+    const thread = storage.createThread(), live = new ConversationExpertResources(), removed = new ConversationExpertResources()
+    live.mcp.tools([{ key: 'aaaaaaaaaaaa', servers: [] }], [])
+    removed.mcp.tools([{ key: 'bbbbbbbbbbbb', servers: [] }], [])
+    const closeRemoved = vi.spyOn(removed, 'close').mockRejectedValueOnce(new Error('service still stopping'))
+    const sessions = new Map([[thread.id, live], [randomUUID(), removed]])
+    await expect(coordinator.restoreExpertSessions(sessions)).rejects.toThrow('Could not restore every retained expert session')
+    expect([...sessions.values()]).toEqual([removed])
+    expect(coordinator.forThread(thread.id).retireIfIdle()).toBe(false)
+    await coordinator.restoreExpertSessions(sessions)
+    expect(sessions.size).toBe(0)
+    expect(closeRemoved).toHaveBeenCalledTimes(2)
+    expect(removed.keys()).toEqual([])
+    expect(live.keys()).toEqual(['aaaaaaaaaaaa'])
+    await coordinator.shutdown()
+    expect(live.keys()).toEqual([])
+  })
+
   it('acknowledges the sending visit even if navigation finishes before the queue write', async () => {
     const { storage, coordinator } = await fixture()
     const a = storage.createThread().id, b = storage.createThread().id

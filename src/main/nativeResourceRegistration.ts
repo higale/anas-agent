@@ -5,6 +5,7 @@ import { newResourceKey } from './resourceRegistration'
 import { discoverResourceDirectories } from './resourceSourceDiscovery'
 import { samePath } from './pathContainment'
 import type { AgentCapabilities } from '@shared/agentCapabilities'
+import type { PackageIssueReporter } from '@shared/packageErrors'
 
 export function registerNativePackage(packages: ResourcePackage[], sourceId: string, relativePath: string): ResourcePackage {
   let registration = packages.find(item => item.sourceId === sourceId && samePath(item.relativePath, relativePath))
@@ -15,14 +16,16 @@ export function registerNativePackage(packages: ResourcePackage[], sourceId: str
   return registration
 }
 
-export async function discoverNativePackageSources(registration: ResourcePackage, directory: string) {
+export async function discoverNativePackageSources(registration: ResourcePackage, directory: string, packageOnly = false, report?: PackageIssueReporter) {
   const load = async (kind: 'skill' | 'tool') => {
     const field = kind === 'skill' ? 'skillSources' : 'toolSources', location = `${kind}s`
-    const sources = registration[field]
+    const sources = packageOnly ? registration[field].filter(source => source.path === location) : registration[field]
     let own = sources.find(source => source.path === location)
     if (!own) { own = { key: newResourceKey(sources), name: location, path: location, entries: [] }; sources.unshift(own) }
     const resolved = sources.map(source => ({ ...directoryFromSource(source), path: source === own ? join(directory, location) : source.path }))
-    const discovered = await discoverResourceDirectories(resolved, kind)
+    let discovered
+    try { discovered = await discoverResourceDirectories(resolved, kind) }
+    catch (error) { if (!report) throw error; report(location, error); discovered = resolved }
     registration[field] = discovered.map(sourceFromDirectory).map(source => source.key === own.key ? { ...source, path: location } : source)
     return { own: discovered.find(source => source.id === own.key)!, external: discovered.filter(source => source.id !== own.key) }
   }

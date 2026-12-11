@@ -306,6 +306,10 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
           asChild
           className="ui-dialog ui-dialog-medium ui-dialog-font-scaled ui-dialog-centered ui-dialog-safe-area ui-dialog-fixed-footer ui-popover project-dialog ui-dialog-split"
           onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={event => {
+            // Let the inline name editor cancel its draft before dismissing the project dialog.
+            if (event.target instanceof Element && event.target.closest('.ui-resource-name-editor')) event.preventDefault()
+          }}
           onOpenAutoFocus={(event) => {
             if (!defaultWorkspace) {
               event.preventDefault()

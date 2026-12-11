@@ -230,12 +230,28 @@ export async function listSubagentTools(ids: readonly string[]): Promise<ToolPac
   return result
 }
 
+/** Scan one explicitly supplied expert source without loading global catalogs. */
+export async function listExpertToolSource(expertKey: string, directory: ResourceDirectory, packageOwned = false): Promise<ToolSnapshot> {
+  const root: ToolRoot = { ...directory, id: `expert:${expertKey}:tool:${directory.id}`, source: 'expert', ...(packageOwned ? { packageOwned: true } : {}) }
+  const tools = await scan(root, { version: 1, order: [], externalDirectories: [], sources: [] })
+  return { roots: [root], tools: tools.map(tool => ({ ...tool, enabled: true })) }
+}
+
 async function readSubagentTools(agent: import('./config/rawAppConfig').RawSubagentConfig): Promise<ToolPackage[]> {
+  const { roots: [root], tools } = await readSubagentToolSnapshot(agent)
+  if (root.error && root.error.code !== 'path_not_found') throw new Error(root.error.detail ?? root.error.code)
+  return tools
+}
+
+export async function listSubagentToolSnapshot(key: string): Promise<ToolSnapshot> {
+  return readSubagentToolSnapshot(await findSubagentRegistration(key))
+}
+
+async function readSubagentToolSnapshot(agent: import('./config/rawAppConfig').RawSubagentConfig): Promise<ToolSnapshot> {
   const source = agent.packageToolSource!
   const root: ToolRoot = { ...source, id: `subagent:${agent.key}:tool:${source.id}`, source: 'subagent', name: agent.name!, packageOwned: true }
   const tools = await scan(root, { version: 1, order: [], externalDirectories: [], sources: [] })
-  if (root.error && root.error.code !== 'path_not_found') throw new Error(root.error.detail ?? root.error.code)
-  return tools.map(tool => ({ ...tool, enabled: true }))
+  return { roots: [root], tools: tools.map(tool => ({ ...tool, enabled: true })) }
 }
 
 export function setToolEnabled(id: string, enabled: boolean): Promise<void> {
@@ -534,6 +550,20 @@ export function toolFileExists(id: string, relativePath: string, toolDirectories
   return serialize(async () => packageFileExists((await findToolPackage(id, toolDirectories)).directory, relativePath))
 }
 
+/** Validate sibling declarations without depending on their host registration. */
+export async function listToolDeclarations(sourceDirectory: string, source: ToolRoot['source']): Promise<ToolPackage[]> {
+  const entries = await readdir(sourceDirectory, { withFileTypes: true }).catch(reason => {
+    if (['ENOENT', 'ENOTDIR'].includes((reason as NodeJS.ErrnoException).code ?? '')) return undefined
+    throw reason
+  })
+  if (!entries) return []
+  const root: ToolRoot = { id: 'package', name: 'tools', path: sourceDirectory, source,
+    entries: registerResourceEntries([], entries.filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink())).map(entry => entry.name)).entries }
+  const tools = await scan(root, { version: 1, order: [], externalDirectories: [], sources: [] })
+  if (root.error) throw new ToolLoadFailure(root.error)
+  return tools
+}
+
 /** Match declared manifests by their real file, retaining the declaring source across links. */
 export async function validateToolManifestFileEdit(sourceDirectory: string, resolvedPath: string, content: string, source: ToolRoot['source']): Promise<void> {
   const entries = await readdir(sourceDirectory, { withFileTypes: true }).catch(reason => {
@@ -552,10 +582,7 @@ export async function validateToolManifestFileEdit(sourceDirectory: string, reso
   const directory = matches[0]
   // File validation is independent of the host registry. Include every sibling
   // declaration so an unregistered package still participates in name checks.
-  const root: ToolRoot = { id: 'package', name: 'tools', path: sourceDirectory, source,
-    entries: registerResourceEntries([], entries.filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isSymbolicLink())).map(entry => entry.name)).entries }
-  const tools = await scan(root, { version: 1, order: [], externalDirectories: [], sources: [] })
-  if (root.error) throw new ToolLoadFailure(root.error)
+  const tools = await listToolDeclarations(sourceDirectory, source)
   const current = tools.find(tool => samePath(tool.directory, directory))
   if (current?.definition && definition.name !== current.name) throw new Error('Edit the tool name in its settings to rename the package directory.')
   if (tools.some(tool => !samePath(tool.directory, directory) && (tool.definition || tool.error?.code === 'duplicate_name')

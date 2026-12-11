@@ -50,22 +50,22 @@ async function verifyCurrentData(launch) {
     await assert.rejects(readFile(`${path}.v0.bak`), { code: 'ENOENT' })
     await closeElectronTestApplication(application)
     application = undefined
-    for (const file of ['settings', 'models', 'subagents', 'mcp_servers', 'skills', 'tools']) {
+    for (const file of ['settings', 'models', 'subagents', 'mcps', 'skills', 'tools']) {
       assert.equal(JSON.parse(await readFile(join(root, `config/${file}.json`), 'utf8')).version, ['subagents', 'skills', 'tools'].includes(file) ? 1 : 0)
     }
     // Configuration failures must open recovery directly, before normal UI
     // subscriptions can request plugins or skills against closed data.
-    const mcpPath = join(root, 'config/mcp_servers.json')
+    const mcpPath = join(root, 'config/mcps.json')
     const mcpBefore = await readFile(mcpPath, 'utf8')
     const invalidMcp = JSON.stringify({ ...JSON.parse(mcpBefore), version: 99 })
     await writeFile(mcpPath, invalidMcp)
     application = await launchApplication(root)
     const configFailure = await application.firstWindow()
-    await expect(configFailure.getByRole('group', { name: 'mcp_servers.json', exact: true })).toBeVisible({ timeout: 20000 })
+    await expect(configFailure.getByRole('group', { name: 'mcps.json', exact: true })).toBeVisible({ timeout: 20000 })
     assert.equal(new URL(configFailure.url()).hash, '#recovery')
     await expect(configFailure.locator('[data-agent-composer-input]')).toHaveCount(0)
     const configFailureState = await configFailure.evaluate(() => globalThis.gale.recovery.inspect())
-    assert.ok(configFailureState.startupError.includes('mcp_servers.json'))
+    assert.ok(configFailureState.startupError.includes('mcps.json'))
     assert.ok(configFailureState.startupError.includes('expected 0'))
     assert.equal(await readFile(mcpPath, 'utf8'), invalidMcp)
     await closeElectronTestApplication(application)

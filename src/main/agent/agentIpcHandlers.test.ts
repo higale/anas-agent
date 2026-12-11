@@ -13,6 +13,8 @@ vi.mock('../languageStore', () => ({ getConfiguredTranslator: async (language: s
 
 function runtimeForStorage<T extends object>(storage: { conversationForThread: (threadId: string) => object }, runtime: T) {
   return Object.assign(runtime, {
+    restoreExpertSessions: vi.fn(async () => {}),
+    takeExpertSessions: vi.fn(),
     memory: { settingsChanged: vi.fn(), start: vi.fn() },
     databaseForThread: storage.conversationForThread,
     storageForOperation: () => storage,
@@ -31,6 +33,52 @@ afterEach(() => {
 })
 
 describe('agent IPC recovery', () => {
+  it.each(['reopen', 'close-failure', 'restore-failure', 'quit-while-closed'] as const)(
+    'preserves retained expert ownership across maintenance %s', async scenario => {
+      const session = { close: vi.fn(async () => {}) }
+      type Session = typeof session
+      let generation = 0, failRestore = scenario === 'restore-failure'
+      const adopted: Session[] = []
+      const close = vi.fn()
+      if (scenario === 'close-failure') close.mockImplementationOnce(() => { throw new Error('database close failed') })
+      vi.doMock('./agentStorage', () => ({ AgentStorage: { openNative: () => ({ close }) } }))
+      vi.doMock('./nativeRuntimeCoordinator', () => ({ NativeRuntimeCoordinator: vi.fn(function () {
+        let owned: Session | undefined = generation++ === 0 ? session : undefined
+        return {
+          memory: { start: vi.fn() }, waitForStartupCleanup: vi.fn(), resumeAfterIncompleteShutdown: vi.fn(),
+          shutdown: async (options: { preserveExpertSessions?: boolean }) => {
+            if (!options.preserveExpertSessions && owned) { await owned.close(); owned = undefined }
+            return { drained: true }
+          },
+          takeExpertSessions: (sessions: Map<string, Session>) => { if (owned) { sessions.set('thread', owned); owned = undefined } },
+          restoreExpertSessions: async (sessions: Map<string, Session>) => {
+            if (!sessions.size) return
+            if (failRestore) { failRestore = false; throw new Error('database reopen failed') }
+            owned = sessions.get('thread'); adopted.push(owned!); sessions.delete('thread')
+          }
+        }
+      }) }))
+      vi.doMock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
+      const module = await import('./agentIpcHandlers')
+      await module.initializeAgentRuntime()
+      const closing = module.closeAgentRuntime({ preserveExpertSessions: true })
+      if (scenario === 'close-failure') await expect(closing).rejects.toThrow('database close failed')
+      else await expect(closing).resolves.toBe(true)
+      expect(session.close).not.toHaveBeenCalled()
+      if (scenario === 'quit-while-closed') {
+        session.close.mockRejectedValueOnce(new Error('service still stopping'))
+        await expect(module.closeAgentRuntime({ allowIncomplete: true })).resolves.toBe(false)
+        expect(adopted).toEqual([])
+      } else {
+        if (scenario === 'restore-failure') await expect(module.initializeAgentRuntime()).rejects.toThrow('database reopen failed')
+        await module.initializeAgentRuntime()
+        expect(adopted).toEqual([session])
+        expect(session.close).not.toHaveBeenCalled()
+      }
+      await expect(module.closeAgentRuntime()).resolves.toBe(true)
+      expect(session.close).toHaveBeenCalledTimes(scenario === 'quit-while-closed' ? 2 : 1)
+    })
+
   it.each(['submit', 'compress', 'recover', 'resume', 'regenerate'] as const)(
     'subscribes before %s dispatch and forwards direct host events exactly once', async (operation) => {
       const handlers = new Map<string, (...args: unknown[]) => unknown>()

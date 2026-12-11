@@ -1,3 +1,9 @@
+export interface AgentRuntimeShutdownOptions {
+  timeoutMs?: number
+  /** Keep conversation-owned services while temporarily closing the data stores. */
+  preserveExpertSessions?: boolean
+}
+
 export interface AgentRuntimeShutdownResult {
   drained: boolean
   lingeringRunIds: string[]

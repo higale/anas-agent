@@ -1,6 +1,7 @@
 import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PluginLanguage, PluginLanguageResources, PluginManifest } from '@shared/plugins'
+import type { PackageIssueReporter } from '@shared/packageErrors'
 import { isSameOrInsideDirectory, samePath } from '../pathContainment'
 
 const MAX_FILES = 128
@@ -8,7 +9,7 @@ const MAX_FILE_BYTES = 128 * 1024
 const MAX_TOTAL_BYTES = 512 * 1024
 const languageFileName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.json$/i
 
-async function readPluginLanguageFiles(root: string, lang: string): Promise<Record<string, string>> {
+async function readPluginLanguageFiles(root: string, lang: string, report: PackageIssueReporter): Promise<Record<string, string>> {
   const directory = join(root, lang)
   try {
     const actual = await realpath(directory)
@@ -22,14 +23,17 @@ async function readPluginLanguageFiles(root: string, lang: string): Promise<Reco
   const files: Record<string, string> = Object.create(null)
   let bytes = 0
   for (const name of entries) {
-    if (name.length > 85 || !languageFileName.test(name)) throw new Error(`Invalid language filename: ${name}`)
-    const path = await realpath(join(directory, name))
-    if (!isSameOrInsideDirectory(root, path)) throw new Error('Plugin language file leaves its package.')
-    const info = await lstat(path)
-    if (!info.isFile() || info.size > MAX_FILE_BYTES || (bytes += info.size) > MAX_TOTAL_BYTES) throw new Error('Plugin language files exceed their size limit.')
-    const text = await readFile(path, 'utf8')
-    if (Buffer.byteLength(text) !== info.size) throw new Error('Plugin language file changed while reading.')
-    files[name] = text
+    try {
+      if (name.length > 85 || !languageFileName.test(name)) throw new Error(`Invalid language filename: ${name}`)
+      const path = await realpath(join(directory, name))
+      if (!isSameOrInsideDirectory(root, path)) throw new Error('Plugin language file leaves its package.')
+      const info = await lstat(path)
+      if (!info.isFile() || info.size > MAX_FILE_BYTES || bytes + info.size > MAX_TOTAL_BYTES) throw new Error('Plugin language files exceed their size limit.')
+      bytes += info.size
+      const text = await readFile(path, 'utf8')
+      if (Buffer.byteLength(text) !== info.size) throw new Error('Plugin language file changed while reading.')
+      files[name] = text
+    } catch (reason) { report(join(directory, name), reason) }
   }
   return files
 }
@@ -38,7 +42,7 @@ function object(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))
 }
 
-export function parsePluginLanguages(files: Record<string, string>): PluginLanguageResources & { languages: PluginLanguage[] } {
+export function parsePluginLanguages(files: Record<string, string>, report?: PackageIssueReporter): PluginLanguageResources & { languages: PluginLanguage[] } {
   const resources: PluginLanguageResources['resources'] = Object.create(null)
   const languages: PluginLanguage[] = []
   const errors: string[] = []
@@ -66,13 +70,27 @@ export function parsePluginLanguages(files: Record<string, string>): PluginLangu
         pluginName: string(plugin.name, 120), pluginDescription: string(plugin.description, 2000), pluginSettingsTitle: string(plugin.settings_title, 120) })
       resources[code] = raw
       codes.add(code.toLowerCase())
-    } catch (reason) { errors.push(`${file}: ${reason instanceof Error ? reason.message : 'Invalid language pack.'}`) }
+    } catch (reason) {
+      errors.push(`${file}: ${reason instanceof Error ? reason.message : 'Invalid language pack.'}`)
+      report?.(file, reason)
+    }
   }
   return { resources, languages, errors }
 }
 
-export async function loadPluginLanguages(root: string, manifest: PluginManifest): Promise<ReturnType<typeof parsePluginLanguages>> {
+export async function loadPluginLanguages(root: string, manifest: PluginManifest, report?: PackageIssueReporter): Promise<ReturnType<typeof parsePluginLanguages>> {
   if (!manifest.lang) return { resources: {}, languages: [], errors: [] }
-  try { return parsePluginLanguages(await readPluginLanguageFiles(root, manifest.lang)) }
-  catch (reason) { return { resources: {}, languages: [], errors: [reason instanceof Error ? reason.message : 'Cannot read plugin language packs.'] } }
+  const errors: string[] = []
+  const reportRead: PackageIssueReporter = (path, reason) => {
+    errors.push(`${path}: ${reason instanceof Error ? reason.message : 'Cannot read plugin language packs.'}`)
+    report?.(path, reason)
+  }
+  try {
+    const result = parsePluginLanguages(await readPluginLanguageFiles(root, manifest.lang, reportRead),
+      (file, reason) => report?.(join(root, manifest.lang!, file), reason))
+    return { ...result, errors: [...errors, ...result.errors] }
+  } catch (reason) {
+    reportRead(join(root, manifest.lang), reason)
+    return { resources: {}, languages: [], errors }
+  }
 }

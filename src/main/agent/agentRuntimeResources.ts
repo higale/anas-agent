@@ -1,7 +1,14 @@
-import { expertSelected, effectiveExpertConfiguration, type Expert, type ExpertSkillSource } from '@shared/expert'
+import { packageResourceErrors } from '@shared/packageResources'
+import type { PackageLoadIssue } from '@shared/packageErrors'
+import { resolveExpertExternalSources } from '../expertExternalResources'
+import { freezeExpertPlugins, type createExpertPluginLease } from '../plugins/expertPlugins'
+import type { ExpertResourceDiscovery } from '@shared/expertDiscoveries'
+import { listExpertSkillSource } from '../skillsStore'
+import { listExpertToolSource } from '../toolsStore'
+import { expertLoadMode, effectiveExpertConfiguration, type Expert, type ExpertSkillSource } from '@shared/expert'
+import type { ExpertMcpDiscovery } from '@shared/expertMcp'
 import { subagentExpertSelection } from '@shared/subagentConfig'
 import { expertPrompt, expertInstructionPrompt } from '../../runtime/expert'
-import { readExpertPrompt } from '../expertPackageFiles'
 import { updateMemoryToolSpec } from '../../runtime/preferenceMemoryTool'
 import { defineContentTool } from '../../runtime/toolDefinition'
 import { mkdir } from 'node:fs/promises'
@@ -23,7 +30,8 @@ import { bundledSearchEnvironment } from '../bundledRipgrep'
 import { createShellCommandAuthorization } from '../shellCommandAuthorization'
 import { fileToolDefinitions } from '../llm/fileTools'
 import { runtimeToolDefinitions } from '../llm/runtimeTools'
-import { getCachedMcpRuntime, getLoadedMcpRuntime } from '../mcpRuntimeService'
+import { getCachedMcpRuntime, getLoadedMcpRuntime, getExpertMcpTools, type createExpertMcpLease } from '../mcpRuntimeService'
+import { freezeExpertMcp } from '../expertMcpConfiguration'
 import { resolveConfiguredLanguage } from '../languageStore'
 import { getProject, registerProjectResources } from '../projectStore'
 import { discoverResourceDirectories } from '../resourceSourceDiscovery'
@@ -50,6 +58,11 @@ import { smartApprovalPrompt, supportsApprovalParameter } from '../../runtime/sm
 
 export interface AgentResourceContext {
   loadedExpert?: string[]
+  retainedExpert?: string[]
+  expertMcpDiscoveries?: ExpertMcpDiscovery[]
+  expertResourceDiscoveries?: ExpertResourceDiscovery[]
+  expertMcp?: ReturnType<typeof createExpertMcpLease>
+  expertPlugins?: ReturnType<typeof createExpertPluginLease>
   writeMemory?(scope: 'global' | 'project', content: string, signal?: AbortSignal): Promise<void>
   requestId?: string
   configuration?: RunConfiguration
@@ -140,7 +153,8 @@ export async function prepareAgentSystemPrompt(
   toolsEnabled = true,
   projectDraft?: Project,
   agent: SkillAgentScope = { kind: 'main' },
-  expertSources: ExpertSkillSource[] = []
+  expertSources: ExpertSkillSource[] = [],
+  privatePlugins?: { prompt: string; sources: import('@shared/expertPlugins').ExpertPluginSource[] }
 ): Promise<{
   workspace: WorkspaceContext
   systemPrompt: ReturnType<typeof buildAgentSystemPrompt>
@@ -153,7 +167,7 @@ export async function prepareAgentSystemPrompt(
     memoryPrompt(features.memory, config.settings.memoryMode === 'foreground'),
     features.skills ? buildSkillsPrompt({ agent, projectId: project.id, selection: effective.skills,
       modelOrder: effective.skills.entries.filter(entry => entry.model).map(entry => entry.id),
-      skillDirectories: project.skillDirectories ?? [], expertSources }) : Promise.resolve(''),
+      skillDirectories: project.skillDirectories ?? [], expertSources, expertPluginSources: privatePlugins?.sources }) : Promise.resolve(''),
     shouldIncludeCommandShell(process.platform, config.settings, features)
       ? getCommandShell().then(describeCommandShell)
       : Promise.resolve(undefined),
@@ -165,7 +179,7 @@ export async function prepareAgentSystemPrompt(
       workspace: features.workspaceContext ? workspace.description : '',
       memory,
       skills,
-      pluginPrompts,
+      pluginPrompts: [pluginPrompts, privatePlugins?.prompt].filter(Boolean).join('\n\n'),
       projectPrompt: project.prompt,
       codingMode: codingMode ?? project.codingMode,
       toolsEnabled,
@@ -212,17 +226,17 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   const projectToolSources = runConfiguration ? [] : options.project
     ? await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
     : await registerProjectResources(thread.projectId, 'tool')
-  async function resolveConfiguration(selection: AgentCapabilities, expert?: Expert): Promise<RunConfiguration> {
-    const expertSources = expert && (expert.skillDirectories?.length || expert.packageSkillSource)
-      ? [{ id: expert.key!, directories: expert.skillDirectories ?? [], packageSource: expert.packageSkillSource }] : []
+  async function resolveConfiguration(selection: AgentCapabilities, expert?: Expert, loadErrors?: PackageLoadIssue[]): Promise<RunConfiguration> {
+    const expertPluginSources = expert ? await freezeExpertPlugins(expert) : []
+    const expertSources = expert?.packageSkillSource
+      ? [{ id: expert.key!, directories: [], packageSource: expert.packageSkillSource }] : []
     const ownCapabilities = resolvePluginCapabilities(selection, await pluginRuntime().store.list(), Boolean(activeSubagent))
     const skillsEnabled = capabilityFeatures(ownCapabilities).skills
-    const globalCatalog = skillsEnabled || expert?.packageSkillSource
-      ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: projectSkillSources, expertSources })
-      : { skills: [] }
-    const globalToolCatalog = await listToolSnapshot({ projectId: thread.projectId, toolDirectories: projectToolSources,
-      expertSources: expert && (expert.toolDirectories?.length || expert.packageToolSource)
-        ? [{ id: expert.key!, directories: expert.toolDirectories ?? [], packageSource: expert.packageToolSource }] : [] })
+    const globalCatalog = expert ? await listExpertSkillSource(expert.key!, expert.packageSkillSource!, true)
+      : skillsEnabled ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: projectSkillSources }) : { roots: [], skills: [] }
+    const globalToolCatalog = expert ? await listExpertToolSource(expert.key!, expert.packageToolSource!, true)
+      : await listToolSnapshot({ projectId: thread.projectId, toolDirectories: projectToolSources })
+    if (expert) loadErrors?.push(...packageResourceErrors(globalCatalog, globalToolCatalog))
     const packageIds = !expert && activeSubagent?.key ? [activeSubagent.key] : []
     const ownedSkills = await listSubagentSkills(packageIds)
     const ownedTools = await listSubagentTools(packageIds)
@@ -240,9 +254,12 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
     const rootSubagents = selectedSubagents(config.subagents, rootSelection)
     capabilities = { ...capabilities, subagents: { ...capabilities.subagents,
       ids: selectedSubagents(rootSubagents, capabilities.subagents).map((subagent) => subagent.key!) } }
+    capabilities.skills.entries.push(...expertPluginSources.flatMap(source => source.skills.map(id => ({ id, model: true, shortcut: false }))))
     return {
+      ...(expertPluginSources.length ? { expertPluginSources } : {}),
       projectSkillSources: structuredClone(projectSkillSources),
-      ...(expertSources.length ? { expertSkillSources: structuredClone(expertSources) } : {}),
+      ...(expert?.mcpServers?.length ? { expertMcpSources: freezeExpertMcp(expert) } : {}),
+      ...(expertSources.length ? { expertSkillSources: structuredClone(expertSources).map(source => ({ ...source, frozen: true })) } : {}),
       customTools: structuredClone(toolCatalog.tools.filter(tool => capabilities.customTools.entries.includes(tool.id)).map(tool => tool.definition!)),
       ...(activeSubagent ? { subagentSelectionLimit: structuredClone(rootSelection) } : {}),
       ...(!activeSubagent && project.compressionPrompt
@@ -256,22 +273,32 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   if (!runConfiguration) {
     runConfiguration = await resolveConfiguration(activeSubagent ? activeSubagent.capabilities : project.capabilities)
     const selection = activeSubagent ? subagentExpertSelection(activeSubagent.expert) : project.expert
-    const available = (config.experts ?? []).filter(item => item.enabled && expertSelected(selection, item.key!))
+    const available = (config.experts ?? []).filter(item => item.enabled && expertLoadMode(selection, item.key!, item.defaultLoadMode) !== 'off')
     if (available.length) runConfiguration.expert = await Promise.all(available.map(async item => {
-      const additionalPrompt = item.directory ? await readExpertPrompt(item.directory) : ''
+      const loadErrors = [...item.loadErrors ?? []]
+      const additionalPrompt = item.additionalPrompt
+      const configuration = await resolveConfiguration(item.capabilities, item, loadErrors)
       return { key: item.key, id: item.id, name: item.name, description: item.description,
-        ...(additionalPrompt.trim() ? { additionalPrompt } : {}), configuration: await resolveConfiguration(item.capabilities, item) }
+        ...(!activeSubagent ? { loadMode: expertLoadMode(selection, item.key!, item.defaultLoadMode) as import('@shared/expert').ExpertLoadMode } : {}),
+        ...(loadErrors.length ? { loadErrors } : {}),
+        externalSources: resolveExpertExternalSources(item.externalReferences ?? []),
+        ...(additionalPrompt?.trim() ? { additionalPrompt } : {}), configuration }
     }))
     context.onConfigurationResolved?.(runConfiguration)
   }
   const baseConfiguration = runConfiguration
-  runConfiguration = effectiveExpertConfiguration(baseConfiguration, context.loadedExpert ?? [])
+  if (!options.persistent && context.loadedExpert === undefined && !activeSubagent) {
+    context = { ...context, loadedExpert: (baseConfiguration.expert ?? [])
+      .filter(item => item.loadMode === 'always' || item.loadMode === 'retain' && context.retainedExpert?.includes(item.key!)).map(item => item.id) }
+  }
+  runConfiguration = effectiveExpertConfiguration(baseConfiguration, context.loadedExpert ?? [], context.expertResourceDiscoveries)
   const capabilities = runConfiguration.capabilities
   const features = capabilityFeatures(capabilities)
   const skillAgent: SkillAgentScope = activeSubagent ? { kind: 'subagent', id: activeSubagent.key } : { kind: 'main' }
+  const privatePlugins = await context.expertPlugins?.resources(runConfiguration.expertPluginSources ?? [], skillAgent.kind, !options.persistent)
   const { workspace, systemPrompt: rootSystemPrompt } = await prepareAgentSystemPrompt(
     thread, config, capabilities, !activeSubagent && runConfiguration.codingMode, true,
-    { ...project, skillDirectories: runConfiguration.projectSkillSources ?? [] }, skillAgent, runConfiguration.expertSkillSources
+    { ...project, skillDirectories: runConfiguration.projectSkillSources ?? [] }, skillAgent, runConfiguration.expertSkillSources, privatePlugins
   )
   const review = options.review
   if (review && !initialModel.capabilities.toolUse) throw new ModelSelectionError('Code review requires an agent project and a model with tool use enabled.')
@@ -300,10 +327,15 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   // Resolved selections apply only to new launches. A running child owns the
   // immutable definition captured when it was created, so config edits cannot
   // change or strand a recoverable execution.
-  const [mcpTools, outputLanguage] = await Promise.all([
+  const [globalMcpTools, outputLanguage] = await Promise.all([
     loadMcpTools(config, capabilities, options.contextPreview),
     resolveConfiguredLanguage(config.settings.language)
   ])
+  const expertMcpTools = runConfiguration.expertMcpSources?.length
+    ? (context.expertMcp?.tools ?? getExpertMcpTools)(runConfiguration.expertMcpSources, context.expertMcpDiscoveries) : []
+  const mcpByName = new Map<string, ToolDefinition>()
+  for (const tool of [...globalMcpTools, ...expertMcpTools]) if (!mcpByName.has(tool.name)) mcpByName.set(tool.name, tool)
+  const mcpTools = [...mcpByName.values()]
   const commandShell = features.commandExecution
     ? await getCommandShell()
     : undefined
@@ -400,7 +432,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
     network: features.networkAccess,
     shell: features.commandExecution,
     commandShell,
-    mcp: features.mcp && activeMcpTools.length > 0,
+    mcp: activeMcpTools.length > 0,
     signal: context.signal,
     mcpTools: activeMcpTools,
     toolNames: activeToolNames,
@@ -450,6 +482,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   const pluginTools = pluginToolDefinitions(pluginDefinitions, {
     preview: !options.persistent
   })
+  pluginTools.push(...privatePlugins?.tools ?? [])
   const requestSystemPrompt = (model: ResolvedModelConfig): AgentSystemPrompt => {
     const rules = foregroundFor(model) ? (offersMemoryWrite(model) ? foregroundRules : readOnlyRules) : backgroundRules
     let prompt = systemPrompt
@@ -459,8 +492,19 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       if (activeSubagent) prompt.text = buildSubagentSystemPrompt(activeSubagent, prompt)
     }
     const provider = model.protocol === 'anthropic_messages' ? 'anthropic' : 'openai'
+    const loaded = (baseConfiguration.expert ?? []).filter(item => context.loadedExpert?.includes(item.id))
+    const expertErrors = [
+      ...loaded.flatMap(item => (item.loadErrors ?? []).map(issue => ({ expert_id: item.id, name: issue.path, error: issue.message }))),
+      ...(context.expertResourceDiscoveries ?? []).filter(item => context.loadedExpert?.includes(item.id)).flatMap(item => item.errors.map(issue => ({ expert_id: item.id, ...issue }))),
+      ...(context.expertMcpDiscoveries ?? []).flatMap(item => {
+        const expert = loaded.find(expert => expert.key === item.expertKey)
+        const server = expert?.configuration.expertMcpSources?.flatMap(source => source.servers).find(server => server.key === item.serverKey)
+        return expert && item.error ? [{ expert_id: expert.id, name: server?.id ?? 'MCP', error: item.error }] : []
+      }), ...(privatePlugins?.errors ?? [])
+    ]
     const suffix = [model.capabilities.toolUse ? expertPrompt(baseConfiguration.expert ?? [], context.loadedExpert ?? []) : '',
       expertInstructionPrompt(baseConfiguration.expert ?? [], context.loadedExpert ?? []), modelSystemGuidance(provider, model.model),
+      expertErrors.length ? `<expert_errors>\n${JSON.stringify(expertErrors)}\n</expert_errors>` : '',
       model.capabilities.toolUse && accessMode() === 'smart_approval'
         ? smartApprovalPrompt(safeApprovalFolders(workspace.trustedFolders, accessMode(), approvalDirectories)) : ''
     ].filter(Boolean).join('\n\n')
@@ -482,7 +526,10 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   }
   async function refreshMcpTools(): Promise<void> {
     const previous = new Set(activeMcpTools.map(tool => tool.name))
-    const current = await loadMcpTools(config, capabilities, true)
+    const global = await loadMcpTools(config, capabilities, true)
+    const byName = new Map<string, ToolDefinition>()
+    for (const tool of [...global, ...expertMcpTools]) if (!byName.has(tool.name)) byName.set(tool.name, tool)
+    const current = [...byName.values()]
     runtimeTools.splice(0, runtimeTools.length, ...runtimeTools.filter(tool => !previous.has(tool.name)), ...current)
     activeMcpTools.splice(0, activeMcpTools.length, ...current)
   }

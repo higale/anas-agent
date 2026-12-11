@@ -39,6 +39,7 @@ interface Props {
   mcpServers?: readonly Pick<McpServerConfigDetail, 'id' | 'key' | 'name' | 'enabled'>[]
   runtimeToolStatus?: RuntimeToolStatus
   subagents?: SubagentSelectionProps['definitions']
+  builtinOnly?: boolean
   subagent?: boolean
   subagentId?: string
   expertId?: string
@@ -57,7 +58,7 @@ interface Props {
   onSetAll?(capabilities: AgentCapabilities, checked: boolean): void
 }
 
-export function CapabilityEditor({ customTools: incomingTools = [], customToolRoots: incomingToolRoots, value: incomingValue, skills: incomingSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, packageSkillSourceId, packageToolSourceId, disabled = false, pending = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
+export function CapabilityEditor({ builtinOnly = false, customTools: incomingTools = [], customToolRoots: incomingToolRoots, value: incomingValue, skills: incomingSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, packageSkillSourceId, packageToolSourceId, disabled = false, pending = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
   const { t } = useTranslation()
   const packageIds = expertId ? `expert:${expertId}` : subagent && subagentId ? `agent:${subagentId}` : ''
   const packageScope = packageIds ? JSON.stringify([packageIds, packageDirectory]) : ''
@@ -198,11 +199,11 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
       profile: checked, environment: checked, workspace: checked, memory: checked,
       applicationEnvironment: checked, backgroundTools: checked, planning: checked,
       toolMode: checked ? 'all' : 'selected', tools: [],
-      pluginGroupMode: checked ? 'all' : 'off',
-      customTools: setAllCustomTools(value.customTools, checked),
-      mcp: { ...value.mcp, mode: checked ? 'all' : 'off' },
-      skills: { ...value.skills, mode: checked ? 'default' : 'off' },
-      subagents: { ...value.subagents, mode: checked ? 'default' : 'off' }
+      pluginGroupMode: builtinOnly ? value.pluginGroupMode : checked ? 'all' : 'off',
+      customTools: builtinOnly ? value.customTools : setAllCustomTools(value.customTools, checked),
+      mcp: builtinOnly ? value.mcp : { ...value.mcp, mode: checked ? 'all' : 'off' },
+      skills: builtinOnly ? value.skills : { ...value.skills, mode: checked ? 'default' : 'off' },
+      subagents: builtinOnly ? value.subagents : { ...value.subagents, mode: checked ? 'default' : 'off' }
     }
     if (onSetAll) onSetAll(next, checked)
     else onChange(next)
@@ -247,6 +248,7 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
           })}
         </div>
         {additionalSections}
+        {!builtinOnly && <>
         <CustomToolSelectionEditor value={value.customTools} tools={customTools} roots={customToolRoots} subagent={subagent}
           excludedSources={ownedToolSources}
           backgroundTools={value.backgroundTools} projectTools={projectTools} expertTools={expertTools}
@@ -337,6 +339,7 @@ export function CapabilityEditor({ customTools: incomingTools = [], customToolRo
         {packageCatalog.pending && <small>{t('capabilities.loading')}</small>}
         {packageCatalog.value && <PackageCapabilityPanel resources={packageCatalog.value} value={value} onChange={commit}
           skillSources={ownedSkillSources} toolSources={ownedToolSources} />}
+        </>}
       </div>
     </fieldset>
   </>

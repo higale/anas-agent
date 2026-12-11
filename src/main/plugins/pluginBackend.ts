@@ -54,7 +54,8 @@ export class PluginBackends {
       || this.statuses.get(id)?.backendStatus === 'starting')
   }
   constructor(private store: PluginStore, private changed: () => void, private timeoutMs = 30_000, private stopGraceMs = 3_000,
-    private readViews?: (id: string) => PluginBackendCallContext['views'], private viewAction?: PluginViewAction) {}
+    private readViews?: (id: string) => PluginBackendCallContext['views'], private viewAction?: PluginViewAction,
+    private runtimeId: (id: string) => string = id => id) {}
 
   status(id: string): Pick<PluginSummary, 'backendStatus' | 'backendError'> {
     return this.statuses.get(id) ?? { backendStatus: 'stopped' }
@@ -96,7 +97,7 @@ export class PluginBackends {
       if (concurrent.stopping) throw new Error('Plugin backend is stopping.')
       return concurrent
     }
-    const child = utilityProcess.fork(join(app.getAppPath(), 'out/main/pluginWorker.js'), [entry, JSON.stringify({ pluginId: id, packageDirectory, dataDirectory, tempDirectory })], {
+    const child = utilityProcess.fork(join(app.getAppPath(), 'out/main/pluginWorker.js'), [entry, JSON.stringify({ pluginId: this.runtimeId(id), packageDirectory, dataDirectory, tempDirectory })], {
       cwd: packageDirectory, stdio: 'pipe', serviceName: `Anas plugin: ${id}`
     })
     child.stdout?.resume()

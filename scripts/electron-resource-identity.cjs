@@ -7,9 +7,8 @@ const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 
 async function watchDirectoryEditor(page) {
   await page.evaluate(() => {
-    const editor = globalThis.document.querySelector('.settings-skill-root-editor')
+    const editor = [...globalThis.document.querySelectorAll('.settings-skill-viewer .settings-detail-heading')].find(node => node.getClientRects().length > 0)
     const viewer = editor.closest('.settings-skill-viewer')
-    const inputs = [...editor.querySelectorAll('input')]
     const appearance = element => {
       if (!element) return 'missing'
       const style = globalThis.getComputedStyle(element)
@@ -23,11 +22,11 @@ async function watchDirectoryEditor(page) {
     const listButton = () => viewer.querySelector('[role="list"] .ui-list-item')
     const selectedRoot = () => [...globalThis.document.querySelectorAll('.settings-skill-tree-root.active')].find(root => root.getClientRects().length > 0)
     const expanded = selectedRoot()?.querySelector('[aria-expanded]')?.getAttribute('aria-expanded')
-    const observed = [...inputs, ...buttons].map(element => ({ element, style: appearance(element) }))
+    const observed = buttons.map(element => ({ element, style: appearance(element) }))
     const listStyle = appearance(listButton())
     const issues = new Set()
     const sample = () => {
-      if (!editor.isConnected || inputs.some(input => !input.isConnected)) issues.add('Directory editor was remounted')
+      if (!editor.isConnected) issues.add('Directory heading was remounted')
       if (!selectedRoot() || selectedRoot().querySelector('[aria-expanded]')?.getAttribute('aria-expanded') !== expanded) issues.add('Directory selection or expansion changed while saving')
       if (!listButton()) issues.add('Directory contents disappeared')
       else if (appearance(listButton()) !== listStyle) issues.add('Directory contents changed appearance while saving')
@@ -55,7 +54,6 @@ async function watchDirectoryEditor(page) {
 
 async function watchScopedDirectory(page, directory) {
   await directory.evaluate(element => {
-    const inputs = [...element.querySelectorAll('.ui-resource-identity-fields input')]
     const list = element.querySelector('.ui-grid-auto')
     const appearance = node => {
       if (!node) return 'missing'
@@ -63,13 +61,13 @@ async function watchScopedDirectory(page, directory) {
       for (let parent = node; parent; parent = parent.parentElement) opacity *= Number(globalThis.getComputedStyle(parent).opacity)
       return `${globalThis.getComputedStyle(node).color}|${opacity}`
     }
-    const observed = [...inputs, ...element.querySelectorAll('button')].map(node => ({ node, style: appearance(node) }))
+    const observed = [...element.querySelectorAll('button')].map(node => ({ node, style: appearance(node) }))
     const listStyle = appearance(list?.firstElementChild)
     const choices = () => [...(list?.querySelectorAll('input[type="checkbox"]') ?? [])].map(input => input.checked).join(',')
     const checked = choices()
     const issues = new Set()
     const sample = () => {
-      if (!element.isConnected || inputs.some(input => !input.isConnected)) issues.add('Scoped directory editor was remounted')
+      if (!element.isConnected) issues.add('Scoped directory editor was remounted')
       if (!list?.isConnected || !list.firstElementChild) issues.add('Scoped directory contents disappeared')
       else if (appearance(list.firstElementChild) !== listStyle) issues.add('Scoped directory contents changed appearance')
       if (choices() !== checked) issues.add('Scoped directory selections changed while editing its identity')
@@ -133,93 +131,45 @@ async function verifyResourceIdentity(launch) {
     assert.ok(Math.abs(nameBox.y - idBox.y) < 2 && idBox.x > nameBox.x, 'Name and ID inputs must share the second row.')
     const labels = editor.locator('.ui-resource-identity-fields').first().locator('label > span')
     assert.ok((await labels.first().boundingBox()).y < nameBox.y, 'Labels must be above their inputs.')
-    const selectedReferences = {}
-    for (const [sectionName, buttonName, path] of [['Skills', 'Add skill directories', skillRoot], ['Custom tools', 'Add tool directories', toolRoot]]) {
-      await application.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, path)
-      const section = editor.getByRole('region', { name: sectionName, exact: true })
-      await section.getByRole('button', { name: buttonName, exact: true }).click()
-      await section.getByRole('button', { name: sectionName, exact: true }).click()
-      const directory = section.getByRole('region', { name: path, exact: true })
-      await expect(directory.getByRole('textbox', { name: 'ID', exact: true })).toHaveCount(0)
-      const resourceKind = sectionName === 'Skills' ? 'skill' : 'tool'
-      const owner = (await snapshot()).experts[0]
-      const source = owner[resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0]
-      const oldSelectionId = `expert:${owner.key}:${resourceKind}:${source.id}:${source.entries[0].key}`
-      selectedReferences[resourceKind] = oldSelectionId
-      await section.getByRole('radiogroup', { name: sectionName, exact: true }).getByText('Custom', { exact: true }).click()
-      await directory.getByRole('checkbox').first().check()
-      await expect.poll(async () => {
-        const capabilities = (await snapshot()).experts[0].capabilities
-        return resourceKind === 'skill' ? capabilities.skills.entries.some(item => item.id === oldSelectionId && item.model)
-          : capabilities.customTools.entries.includes(oldSelectionId)
-      }).toBe(true)
-      const stop = await watchScopedDirectory(page, directory)
-      const input = directory.getByRole('textbox', { name: 'Name', exact: true })
-      await input.fill(`Private ${sectionName}`); await input.press('Tab')
-      await expect.poll(async () => (await snapshot()).experts[0][resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0].name).toBe(`Private ${sectionName}`)
-      await expect(directory.getByRole('checkbox').first()).toBeChecked()
-      await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
-      await stop()
-      const saved = (await snapshot()).experts[0]
-      assert.equal(saved[resourceKind === 'skill' ? 'skillDirectories' : 'toolDirectories'][0].id, source.id)
-      assert.ok((resourceKind === 'skill' ? saved.capabilities.skills.entries.map(item => item.id) : saved.capabilities.customTools.entries).includes(oldSelectionId))
-      if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await section.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-retained-${resourceKind}.png` })
+    const expertToggle = page.locator('.ui-list-pane .settings-skill-tree-row.active .settings-skill-tree-toggle')
+    if (await expertToggle.getAttribute('aria-expanded') === 'false') await expertToggle.click()
+    const references = []
+    for (const [kind, path] of [['skill', skillRoot], ['tool', toolRoot]]) {
+      await page.getByRole('button', { name: new RegExp(`^Package ${kind}s`) }).click()
+      await page.getByRole('button', { name: 'Add external reference', exact: true }).click()
+      const viewer = page.locator('.settings-skill-viewer')
+      const directoryPath = viewer.getByRole('textbox', { name: 'Directory path', exact: true })
+      await directoryPath.fill(path); await directoryPath.press('Tab')
+      await expect.poll(async () => (await snapshot()).experts[0].externalReferences.at(-1).path).toBe(path)
+      const input = viewer.getByRole('textbox', { name: 'Name', exact: true })
+      await expect(input).toHaveCount(0)
+      await viewer.getByRole('button', { name: 'Edit', exact: true }).click()
+      await expect(input).toBeFocused()
+      const displayName = `Private ${kind}s`
+      await input.fill(displayName); await input.press('Tab')
+      references.push({ name: displayName, kind, path })
+      await expect.poll(async () => (await snapshot()).experts[0].externalReferences).toEqual(references)
+      await expect(input).toHaveCount(0)
+      await expect(viewer.getByText(displayName, { exact: true })).toBeVisible()
+      await expect(directoryPath).toHaveValue(path)
+      if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-reference-${kind}.png` })
     }
+    await page.locator('.settings-skill-tree-select').filter({ hasText: (await snapshot()).experts[0].name }).click()
+    const capabilities = (await snapshot()).experts[0].capabilities
     for (const nextId of ['reference-renamed', 'reference']) {
       await id.fill(nextId); await id.press('Tab')
       await expect.poll(async () => (await snapshot()).experts[0].id).toBe(nextId)
       const saved = (await snapshot()).experts[0]
       assert.equal(basename(saved.directory), nextId)
       assert.equal(saved.key, first.key)
-      assert.deepEqual(saved.capabilities.skills.entries, [{ id: selectedReferences.skill, model: true, shortcut: false }])
-      assert.deepEqual(saved.capabilities.customTools.entries, [selectedReferences.tool])
+      assert.deepEqual(saved.capabilities, capabilities)
+      assert.deepEqual(saved.externalReferences, references)
       const manifest = JSON.parse(await readFile(join(saved.directory, 'EXPERT.json'), 'utf8'))
       assert.equal(manifest.key, undefined)
       assert.ok(!JSON.stringify(manifest).includes(first.key))
+      assert.deepEqual(manifest.external_references, references)
       const host = JSON.parse(await readFile(join(home, 'config/experts.json'), 'utf8')).packages.find(item => item.key === first.key)
-      assert.deepEqual(host.settings.capabilities.skills.entries, saved.capabilities.skills.entries)
-      assert.deepEqual(host.settings.capabilities.custom_tools.entries, saved.capabilities.customTools.entries)
-      for (const [sectionName, path] of [['Skills', skillRoot], ['Custom tools', toolRoot]]) {
-        const section = editor.getByRole('region', { name: sectionName, exact: true })
-        const toggle = section.getByRole('button', { name: sectionName, exact: true })
-        if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-        await expect(section.getByRole('region', { name: path, exact: true }).getByRole('checkbox').first()).toBeChecked()
-        await expect(section.getByText('Missing references', { exact: false })).toHaveCount(0)
-      }
-    }
-    await page.evaluate(async () => {
-      const previous = (await globalThis.gale.config.get()).experts[0]
-      await globalThis.gale.experts.save({ ...previous, capabilities: { ...previous.capabilities,
-        skills: { ...previous.capabilities.skills, entries: [...previous.capabilities.skills.entries,
-          { id: 'expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:111111111111', model: true, shortcut: false },
-          { id: 'expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:222222222222', model: false, shortcut: false }] },
-        customTools: { ...previous.capabilities.customTools, entries: [...previous.capabilities.customTools.entries,
-          'expert:aaaaaaaaaaaa:tool:bbbbbbbbbbbb:111111111111', 'expert:aaaaaaaaaaaa:tool:bbbbbbbbbbbb:222222222222'] }
-      } }, previous)
-    })
-    await page.locator('.ui-list-pane-header').getByRole('button', { name: 'Refresh', exact: true }).click()
-    for (const [sectionName, kind] of [['Skills', 'skill'], ['Custom tools', 'tool']]) {
-      const section = editor.getByRole('region', { name: sectionName, exact: true })
-      const toggle = section.getByRole('button', { name: sectionName, exact: true })
-      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-      const missing = section.getByRole('region', { name: kind === 'skill' ? 'Other skills' : 'Other tools', exact: true })
-      assert.ok(!(await missing.textContent()).includes('aaaaaaaaaaaa'))
-      await expect(missing.getByRole('checkbox')).toHaveCount(2)
-      if (kind === 'skill') {
-        for (const selected of [true, false, true]) {
-          await missing.getByRole('button', { name: selected ? 'Select all' : 'Deselect all', exact: true }).click()
-          await expect.poll(async () => (await snapshot()).experts[0].capabilities.skills.entries
-            .filter(entry => entry.id.startsWith('expert:aaaaaaaaaaaa:skill:bbbbbbbbbbbb:')).every(entry => entry.model === selected && !entry.shortcut)).toBe(true)
-          for (const checkbox of await missing.getByRole('checkbox').all()) await expect(checkbox).toBeChecked({ checked: selected })
-        }
-      }
-      if (process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await section.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-missing-${kind}.png` })
-      await missing.getByRole('button', { name: 'Remove missing references in this group', exact: true }).click()
-      await expect(missing).toHaveCount(0)
-      await expect.poll(async () => {
-        const capabilities = (await snapshot()).experts[0].capabilities
-        return kind === 'skill' ? capabilities.skills.entries.map(entry => entry.id) : capabilities.customTools.entries
-      }).toEqual([selectedReferences[kind]])
+      assert.equal(host.settings?.capabilities, undefined)
     }
     const screenshot = process.env.ANAS_E2E_RESOURCE_SCREENSHOT
     if (screenshot) await page.screenshot({ path: screenshot })
@@ -258,10 +208,26 @@ async function verifyResourceIdentity(launch) {
       const rootRow = page.locator('.settings-skill-tree-root').filter({ hasText: basename(path) })
       await rootRow.locator('.settings-skill-tree-select').click()
       if (await rootRow.locator('.settings-skill-tree-toggle').getAttribute('aria-expanded') === 'false') await rootRow.locator('.settings-skill-tree-toggle').click()
-      const directoryEditor = page.locator('.settings-skill-root-editor')
+      const directoryEditor = page.locator('.settings-skill-viewer .settings-detail-heading')
       const fields = { name: directoryEditor.getByRole('textbox', { name: 'Name', exact: true }), id: directoryEditor.getByRole('textbox', { name: 'ID', exact: true }) }
       await expect(fields.id).toHaveCount(0)
       for (const [field, value] of [['name', displayName]]) {
+        await expect(fields[field]).toHaveCount(0)
+        const edit = directoryEditor.getByRole('button', { name: 'Edit', exact: true })
+        await page.mouse.move(10, 10)
+        const idle = await edit.evaluate(node => {
+          const style = globalThis.getComputedStyle(node)
+          return { color: style.color, border: style.borderTopColor, background: style.backgroundColor }
+        })
+        assert.equal(idle.border, 'rgba(0, 0, 0, 0)')
+        assert.equal(idle.background, 'rgba(0, 0, 0, 0)')
+        await edit.hover()
+        await expect.poll(() => edit.evaluate(node => globalThis.getComputedStyle(node).color)).not.toBe(idle.color)
+        await expect(page.getByRole('tooltip')).toHaveText('Edit')
+        if (kind === 'skills' && process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-hover.png` })
+        await edit.click()
+        await expect(fields[field]).toBeFocused()
+        if (kind === 'skills' && process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-editing.png` })
         const stop = await watchDirectoryEditor(page)
         await fields[field].fill(value); await fields[field].press('Tab')
         await expect.poll(async () => page.evaluate(async ({ kind, path, field }) => {
@@ -269,7 +235,8 @@ async function verifyResourceIdentity(launch) {
             : kind === 'subagents' ? await globalThis.gale.config.listSubagentRoots() : (await globalThis.gale[kind].get()).roots
           return roots.find(root => root.path === path)?.[field]
         }, { kind, path, field })).toBe(value)
-        await expect(fields[field]).toHaveValue(value)
+        await expect(fields[field]).toHaveCount(0)
+        await expect(directoryEditor.getByRole('button', { name: value, exact: true })).toBeVisible()
         await expect(page.locator('.ui-list-pane-header[aria-busy="true"]')).toHaveCount(0)
         await stop()
       }
@@ -304,10 +271,17 @@ async function verifyResourceIdentity(launch) {
       }
       await expect(directory.getByRole('textbox', { name: 'ID', exact: true })).toHaveCount(0)
       for (const [field, value] of [['name', `Project ${sectionName}`]]) {
-        const stop = await watchScopedDirectory(page, directory)
         const input = directory.getByRole('textbox', { name: field === 'id' ? 'ID' : 'Name', exact: true })
+        await expect(input).toHaveCount(0)
+        await directory.getByRole('button', { name: 'Edit', exact: true }).click()
+        await input.fill('Canceled directory name'); await input.press('Escape')
+        await expect(projectDialog).toBeVisible()
+        await expect(input).toHaveCount(0)
+        await directory.getByRole('button', { name: 'Edit', exact: true }).click()
+        const stop = await watchScopedDirectory(page, directory)
         await input.fill(value); await input.press('Tab')
-        await expect(input).toHaveValue(value)
+        await expect(input).toHaveCount(0)
+        await expect(directory.getByText(value, { exact: true })).toBeVisible()
         await expect(directory.getByRole('checkbox').first()).toBeVisible()
         await expect.poll(() => directory.evaluate(node => Boolean(node.closest('[inert]')))).toBe(false)
         await stop()
@@ -395,6 +369,12 @@ async function verifyResourceIdentity(launch) {
     assert.equal(repairedAgents.find(item => item.id === 'delegate-new').name, '协作助手')
     assert.equal(await readFile(join(publishedDirectory, 'retained.txt'), 'utf8'), 'Retain the complete Agent package.')
     console.log('Hidden resource keys, scoped roots, public ID rename with preserved selections, nonblocking reads and preserved Agent transaction repair with usable restart and no reactivation of committed old IDs passed.')
+  } catch (error) {
+    if (application && process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX) {
+      const page = await application.firstWindow()
+      await page.screenshot({ path: `${process.env.ANAS_E2E_DIRECTORY_SCREENSHOT_PREFIX}-failure.png` }).catch(() => {})
+    }
+    throw error
   } finally {
     if (application) await closeElectronTestApplication(application)
     await rm(home, { recursive: true, force: true })

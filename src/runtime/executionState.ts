@@ -18,6 +18,10 @@ export interface ExecutionMessageRecord extends ExecutionMessageInput {
 
 export interface ExecutionContext {
   loadedExpert?: string[]
+  /** Package keys retained by the main conversation across user turns. */
+  retainedExpert?: string[]
+  expertResourceDiscoveries?: import('../shared/expertDiscoveries').ExpertResourceDiscovery[]
+  expertMcpDiscoveries?: import('../shared/expertMcp').ExpertMcpDiscovery[]
   modelRecovery?: import('../shared/modelRecovery').ModelRecoveryState
   modelCalls: number
   modelRequestFailed?: boolean
@@ -58,7 +62,7 @@ export interface ExecutionPendingCall extends ExecutionToolCall {
   resultUpdate?: ExecutionToolStateUpdate
 }
 
-export interface ExecutionToolStateUpdate { todos?: AgentTodo[]; loadedExpert?: string[] }
+export interface ExecutionToolStateUpdate { todos?: AgentTodo[]; loadedExpert?: string[]; retainedExpert?: string[]; expertMcpDiscoveries?: ExecutionContext['expertMcpDiscoveries']; expertResourceDiscoveries?: ExecutionContext['expertResourceDiscoveries'] }
 
 export interface ExecutionToolPreparation {
   callId: string

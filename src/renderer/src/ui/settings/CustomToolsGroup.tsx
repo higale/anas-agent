@@ -1,4 +1,4 @@
-import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { ResourceNameEditor } from '../ResourceIdentityFields'
 import stableStringify from 'fast-json-stable-stringify'
 import { SettingsSelectionActions } from './SettingsListActions'
 import { errorDetail } from '@shared/recovery'
@@ -314,6 +314,7 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
       onExpand={() => void expandFiles(tool.id)} onSelect={() => select({ kind: 'tool', id: tool.id })}
       onDoubleClick={() => { if ((tool.source === 'user' || tool.source === 'external') && tool.definition) editTool(tool) }}>
       <PackageFileTree packageId={tool.id} depth={2} childrenByKey={children} expanded={expanded}
+        errorPaths={tool.error ? [tool.error.path] : []}
         selectedPath={selection?.kind === 'file' && selection.id === tool.id ? selection.file.relativePath : undefined}
         onSelect={file => void selectFile(tool.id, file)} />
     </PackageTreeItem>
@@ -355,9 +356,11 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
       <div className="ui-scroll-list settings-skill-tree" ref={tree} inert={busy}>
         {catalogNavigation && <nav className="settings-tool-navigation" aria-label={t('settings.tools_page')}>{catalogNavigation}</nav>}
         <PackageTreeRoot name={t('custom_tools.all')} count={snapshot?.tools.length ?? 0} expanded={expanded.has('all')} selected={!catalogView && selection?.kind === 'all'} icon={<ListTree size={15} />}
+          error={roots.some(root => Boolean(root.error)) || snapshot?.tools.some(tool => Boolean(tool.error))}
           expandLabel={t(expanded.has('all') ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: t('custom_tools.all') })}
           onExpand={() => toggle('all')} onSelect={() => select({ kind: 'all' })}>{snapshot?.tools.map(tool => renderTool(tool, true))}</PackageTreeRoot>
         {roots.map(root => <PackageTreeRoot key={root.id} name={rootLabel(root)} source={root.source} count={snapshot?.tools.filter(tool => tool.rootId === root.id).length ?? 0}
+          error={Boolean(root.error) || snapshot?.tools.some(tool => tool.rootId === root.id && Boolean(tool.error))}
           expanded={expanded.has(root.id)} selected={!catalogView && selection?.kind === 'root' && selection.id === root.id}
           expandLabel={t(expanded.has(root.id) ? 'settings.package_group_collapse' : 'settings.package_group_expand', { name: rootLabel(root) })}
           onExpand={() => toggle(root.id)} onSelect={() => select({ kind: 'root', id: root.id })}>
@@ -372,11 +375,12 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
       </div>}
       {catalogView ?? <>
         {root && <>
-          <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><button className="ui-link-button" type="button" disabled={Boolean(root.error)} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(root.path)}>{rootLabel(root)}</button><small>{root.path}</small></div></div>
+          <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><div className="ui-row" inert={Boolean(directoryRefresh)}>
+            <ResourceNameEditor key={root.path} value={root.name} disabled={working}
+              onCommit={root.source === 'external' ? name => updateDirectory(root.id, { id: root.id, name }) : undefined}>
+              <button className="ui-link-button" type="button" disabled={Boolean(root.error)} data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(root.path)}>{rootLabel(root)}</button>
+            </ResourceNameEditor></div><small>{root.path}</small></div></div>
           {root.error && renderLoadError(root.error)}
-          {root.source === 'external' && <div key={root.path} className="settings-skill-root-editor" inert={Boolean(directoryRefresh)}>
-            <ResourceIdentityFields value={root} showId={false} disabled={working} onCommit={value => updateDirectory(root.id, value)} />
-          </div>}
         </>}
         {selected && selection?.kind === 'tool' && <>
           <div className="settings-detail-heading ui-toolbar ui-toolbar-between"><div><button className="ui-link-button" type="button" data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selected.directory)}>{selected.name}</button></div><div className="ui-toolbar">

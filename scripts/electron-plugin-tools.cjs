@@ -46,8 +46,8 @@ async function verifyPluginTools(launchApplication) {
       if (mode === 'instructions') {
         assert.ok(system.includes('preserve the author'))
         assert.ok(system.replace(/\\+/g, '/').includes('proofread/SKILL.md'), 'Plugin skills must join the ordinary skill catalog.')
-      } else assert.ok(toolName, 'The selected plugin declaration must reach the model.')
-      const calls = mode === 'instructions' || last.role === 'tool' || (Array.isArray(last.content) && last.content.some(block => block.type === 'image_url')) ? undefined : [{ id: `plugin-${requests.length}`, type: 'function',
+      } else if (mode !== 'expert') assert.ok(toolName, 'The selected plugin declaration must reach the model.')
+      const calls = mode === 'expert' ? privateExpertCalls(input, requests.length, system) : mode === 'instructions' || last.role === 'tool' || (Array.isArray(last.content) && last.content.some(block => block.type === 'image_url')) ? undefined : [{ id: `plugin-${requests.length}`, type: 'function',
         function: { name: toolName, arguments: JSON.stringify(mode === 'wait' ? { seconds: 60 } : mode === 'image' ? {} : { text: 'PLUGIN_ECHO_RESULT' }) } }]
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ id: `request-${requests.length}`, object: 'chat.completion', created: 1, model: input.model,
@@ -370,6 +370,7 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     for (const [label, field] of [['Shortcut', 'userAvailable'], ['Available to model', 'modelAvailable']]) {
       const checkbox = usage.getByRole('checkbox', { name: label, exact: true })
       await expect(checkbox).not.toBeChecked()
+      await expect(checkbox).toBeEnabled()
       const stable = await observeStableControls(page, usage)
       await checkbox.check()
       await expect.poll(async () => (await storedSkill()).configuredAvailability[field]).toBe(true)
@@ -462,6 +463,8 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
     assert.equal(builtin, undefined, 'The retired Usage Meter must not return as a plugin.')
     assert.equal(await readFile(join(home, 'plugins/_system/usage-meter/stale.txt'), 'utf8'), 'bundled file from an older backup')
     assert.equal(await readFile(join(home, 'examples/plugins/notepad/stale.txt'), 'utf8'), 'example file from an older backup')
+    mode = 'expert'
+    await verifyPrivateExpertExecution(application, restarted, home)
     assert.deepEqual(errors, [])
     console.log('Plugin backup E2E passed: image history after uninstall/restart and recovery of deleted conversation, package and settings.')
     console.log('Plugin tools E2E passed: ordinary tool results/history, per-call cancellation, persistent backend state without conversation identity, static contributions, shared capability selection and current settings without a page; dark/light settings and large-font layout.')
@@ -482,3 +485,128 @@ for (const [name, handler] of Object.entries(module.exports.tools)) {
   }
 }
 module.exports = { verifyPluginTools }
+
+function privateExpertCalls(input, index, system) {
+  const names = input.tools.map(tool => tool.function.name)
+  const tool = 'expert__private-writer__plugin__private-plugin__echo'
+  const current = input.messages.slice(input.messages.findLastIndex(message => message.role === 'user'))
+  const results = current.filter(message => message.role === 'tool')
+  let name, args
+  if (!results.length) {
+    assert.ok(!names.includes(tool), 'Each new turn starts without private plugin tools.')
+    assert.ok(!system.includes('PRIVATE_PLUGIN_INSTRUCTION'), 'Private prompts require loading the expert.')
+    name = 'load_expert'; args = { ids: ['private-writer'] }
+  } else {
+    assert.ok(names.includes(tool), 'Loading the expert publishes its private plugin tool.')
+    assert.ok(system.includes('PRIVATE_PLUGIN_INSTRUCTION'))
+    assert.ok(JSON.stringify(results[0].content).includes('plugin_errors'), 'Private prompt errors must be returned by load_expert.')
+    assert.ok(JSON.stringify(results[0].content).includes('Selected plugin prompts exceed 64 KiB.'))
+    assert.ok(system.replace(/\\+/g, '/').includes('private-plugin-guide/SKILL.md'))
+    if (results.length > 1) {
+      assert.ok(JSON.stringify(results.at(-1).content).includes('PRIVATE_PLUGIN_RESULT'))
+      return undefined
+    }
+    name = tool; args = {}
+  }
+  return [{ id: `private-${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }]
+}
+
+async function verifyPrivateExpertExecution(application, page, home) {
+  const expert = await page.evaluate(async () => {
+    const api = globalThis.gale, base = (await api.projects.list()).find(project => project.id === 'default-workspace')
+    const capabilities = { ...base.capabilities, toolMode: 'selected', tools: [], planning: false, environment: false, profile: false, workspace: false, memory: false,
+      applicationEnvironment: false, skills: { mode: 'off', project: false, entries: [] }, customTools: { mode: 'off', project: false, entries: [] },
+      subagents: { mode: 'off', ids: [] }, mcp: { mode: 'off', defaultMode: 'selected', servers: [] }, backgroundTools: false,
+      pluginGroupMode: 'off', pluginMode: 'off', plugins: [], pluginTools: [], pluginPrompts: [] }
+    const root = (await api.experts.roots()).find(item => item.kind === 'user')
+    const expert = await api.experts.save({ id: 'private-writer', name: 'Private writer', description: 'Private fixture', enabled: true, capabilities }, null, { id: root.id, path: root.path })
+    const project = await api.projects.create({ ...base, name: 'Private plugin fixture', capabilities, expert: { mode: 'all', ids: [] } })
+    if (project.status !== 'ok') throw new Error(JSON.stringify(project))
+    await api.agent.workspace.set({ mode: 'new_thread', projectId: project.value.id, modelParameterPresetId: null })
+    return expert
+  })
+  const directory = join(expert.directory, 'plugins/private-plugin'), markers = join(home, 'private-plugin-lifecycle.log')
+  await mkdir(join(directory, 'skills/private-plugin-guide'), { recursive: true })
+  await writeFile(join(directory, 'PLUGIN.json'), JSON.stringify({ version: 0, id: 'private-plugin', name: 'Private', plugin_version: '1.0.0', api_version: 2,
+    home: { default_location: 'window', locations: ['window', 'sidebar'] },
+    backend: 'backend.cjs', ui: 'index.html', tools: [{ id: 'echo', handler: 'echo', description: 'Private echo', input_schema: { type: 'object', properties: {}, additionalProperties: false }, effect: 'read' }],
+    skills: [{ id: 'guide', path: 'skills/private-plugin-guide/SKILL.md' }],
+    prompts: Array.from({ length: 5 }, (_, index) => ({ id: `instruction-${index}`, path: `prompt-${index}.md`, description: 'Instruction' })) }))
+  await writeFile(join(directory, 'skills/private-plugin-guide/SKILL.md'), '---\nname: private-plugin-guide\ndescription: Private guide\n---\nRead this guide.')
+  for (let index = 0; index < 5; index++) await writeFile(join(directory, `prompt-${index}.md`), 'PRIVATE_PLUGIN_INSTRUCTION\n' + 'x'.repeat(14 * 1024))
+  await writeFile(join(directory, 'backend.cjs'), `const fs = require('node:fs'), path = require('node:path'); const markers = ${JSON.stringify(markers)};
+const { WebSocketServer } = require(${JSON.stringify(require.resolve('ws'))});
+let context, server;
+module.exports = {
+  async activate(value) {
+    context = value; fs.appendFileSync(markers, 'start\\n');
+    server = new WebSocketServer({ host: '127.0.0.1', port: 0,
+      verifyClient: request => request.origin === 'anas-plugin://' + context.pluginId });
+    await new Promise(resolve => server.once('listening', resolve));
+  },
+  async deactivate() { for (const client of server.clients) client.terminate(); await new Promise(resolve => server.close(resolve)); fs.appendFileSync(markers, 'stop\\n'); },
+  call(method, params) {
+    if (method === 'display') return { url: 'ws://127.0.0.1:' + server.address().port, pluginId: context.pluginId };
+    const file = path.join(context.dataDirectory, 'value.txt');
+    if (method === 'save') fs.writeFileSync(file, params);
+    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  },
+  tools: { async echo(params, ctx) { await ctx.host.openView({ instanceId: 'desktop', location: 'window' }); return 'PRIVATE_PLUGIN_RESULT'; } }
+};`)
+  await writeFile(join(directory, 'index.html'), '<html><body><label>Value<input id="value"></label><button id="save">Save</button><output id="status"></output><script src="/_anas/sdk.js"></script><script type="module" src="app.js"></script></body></html>')
+  await writeFile(join(directory, 'app.js'), `let socket;
+try {
+  const info = await anas.getInfo(), display = await anas.backend.call('display');
+  if (info.pluginId !== display.pluginId || location.hostname !== info.pluginId) throw new Error('Mismatched plugin runtime identity');
+  socket = new WebSocket(display.url);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error('Display origin rejected')); });
+  document.querySelector('#value').value = await anas.backend.call('read');
+  document.querySelector('#save').onclick = async () => {
+    await anas.backend.call('save', document.querySelector('#value').value); document.querySelector('#status').textContent = 'Saved';
+  };
+  anas.registerLifecycle({ prepare() { return null }, activate() {}, resume() {}, dispose() { socket.close() } });
+  await anas.ready();
+} catch (error) { document.querySelector('#status').textContent = error.message; await anas.failed(); }`)
+  await page.reload()
+  await page.locator('[data-agent-composer-input]').waitFor()
+  assert.equal((await page.evaluate(() => globalThis.gale.plugins.list())).some(plugin => plugin.id === 'private-plugin'), false)
+  assert.equal((await page.evaluate(() => globalThis.gale.skills.get())).skills.some(skill => skill.name === 'private-plugin-guide'), false)
+  await page.locator('.sidebar-settings').click()
+  await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
+  await page.locator('[data-settings-tab="expert"]').click()
+  await page.getByRole('button', { name: 'Expand group “Private writer”', exact: true }).click()
+  await page.getByRole('button', { name: 'Package plugins', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Open plugin page', exact: true })).toBeVisible()
+  await assert.rejects(readFile(markers, 'utf8'), { code: 'ENOENT' })
+  await page.getByRole('button', { name: 'Open plugin page', exact: true }).click()
+  let settingsView
+  await expect.poll(async () => {
+    settingsView = await page.evaluate(() => globalThis.gale.panels.list().then(items => items.find(item => item.content.kind === 'plugin' && item.content.pluginId.startsWith('expert-'))))
+    return Boolean(settingsView)
+  }).toBe(true)
+  let frame = await pluginPage(application, settingsView.content.pluginId, 'main', 'window')
+  await frame.getByRole('textbox', { name: 'Value' }).fill('Expert-specific setting')
+  await frame.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(frame.locator('#status')).toHaveText('Saved')
+  await frame.evaluate(() => globalThis.anas.data.set('home_open_location', 'sidebar'))
+  await page.evaluate(id => globalThis.gale.panels.close(id), settingsView.viewId)
+  await page.getByRole('button', { name: 'Open plugin page', exact: true }).click()
+  frame = await pluginPage(application, settingsView.content.pluginId, 'main', 'sidebar')
+  await expect(frame.getByRole('textbox', { name: 'Value' })).toHaveValue('Expert-specific setting')
+  await page.screenshot({ path: resolve('tmp/expert-plugin-page-entry.png') })
+  await page.locator('.sidebar-settings').click()
+  await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
+  await page.evaluate(id => globalThis.gale.experts.pluginRequest(id, 'setEnabled', ['private-plugin', false]), expert.id)
+  await expect.poll(() => page.evaluate(() => globalThis.gale.panels.list().then(items => items.filter(item => item.content.kind === 'plugin' && item.content.pluginId.startsWith('expert-')).length))).toBe(0)
+  await page.evaluate(id => globalThis.gale.experts.pluginRequest(id, 'setEnabled', ['private-plugin', true]), expert.id)
+  assert.equal(await readFile(join(home, 'db/plugins/.experts', expert.key, 'private-plugin/value.txt'), 'utf8'), 'Expert-specific setting')
+  await writeFile(markers, '')
+  await page.getByRole('button', { name: 'Back to app', exact: true }).click()
+  for (let count = 1; count <= 2; count++) {
+    await page.locator('[data-agent-composer-input]').fill(`Use the private expert, round ${count}.`)
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+    await expect(page.getByText('PLUGIN_TOOL_FINISHED', { exact: true })).toHaveCount(count)
+    await expect.poll(async () => (await readFile(markers, 'utf8')).trim().split('\n')).toEqual(Array.from({ length: count }, () => ['start', 'stop']).flat())
+  }
+  console.log('Expert plugin E2E passed: settings entry honors the saved home location, persistence, private WebSocket origins, Agent pages, turn cleanup and next-turn isolation.')
+}

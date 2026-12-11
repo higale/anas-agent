@@ -1,3 +1,4 @@
+import { emptyExpertCapabilities } from '@shared/expert'
 import Database from 'better-sqlite3'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -53,18 +54,32 @@ describe('native message snapshots and incremental bodies', () => {
     const file = join(root, 'execution.sqlite'), first = database(file), store = new NativeExecutionStore(first)
     begin(store); batch(store)
     store.prepareTools(scope(store), [{ callId: 'left', args: {} }, { callId: 'right', args: {} }])
-    store.settleCall(scope(store), 'left', result('left-result', 'Loaded reader'), { loadedExpert: ['reader'] })
+    const firstDiscovery = { expertKey: 'aaaaaaaaaaaa', serverKey: 'bbbbbbbbbbbb', tools: [{ name: 'ping', description: 'Ping', input_schema: { type: 'object' } }] }
+    const resources = { id: 'reader', configuration: { capabilities: emptyExpertCapabilities(), customTools: [], codingMode: false }, errors: [{ name: 'Missing', error: 'Not configured' }] }
+    store.settleCall(scope(store), 'left', result('left-result', 'Loaded reader'), { loadedExpert: ['reader'], retainedExpert: ['aaaaaaaaaaaa'], expertMcpDiscoveries: [firstDiscovery], expertResourceDiscoveries: [resources] })
     store.wait(scope(store), [{ ...approval(), callIds: ['right'] }])
     first.close()
     const reopened = new NativeExecutionStore(database(file, false))
     expect(reopened.load('thread')!.phase).toBe('waiting')
     expect(reopened.load('thread')!.context.loadedExpert).toEqual(['reader'])
+    expect(reopened.load('thread')!.context.retainedExpert).toEqual(['aaaaaaaaaaaa'])
+    expect(() => reopened.clearRetainedExperts('thread', ['aaaaaaaaaaaa'])).toThrow('current task')
+    expect(reopened.load('thread')!.context.expertMcpDiscoveries).toEqual([firstDiscovery])
+    expect(reopened.load('thread')!.context.expertResourceDiscoveries).toEqual([resources])
     reopened.resolveWait(scope(reopened), { approval: 'generation-1' }, () => {})
-    reopened.settleCall(scope(reopened), 'right', result('right-result', 'Loaded planner'), { loadedExpert: ['planner', 'reader'] })
+    const secondDiscovery = { expertKey: 'cccccccccccc', serverKey: 'dddddddddddd', error: 'MCP unavailable' }
+    reopened.settleCall(scope(reopened), 'right', result('right-result', 'Loaded planner'), { loadedExpert: ['planner', 'reader'], expertMcpDiscoveries: [secondDiscovery], expertResourceDiscoveries: [{ ...resources, errors: [] }] })
     expect(reopened.load('thread')!.context.loadedExpert).toEqual(['reader', 'planner'])
+    expect(reopened.load('thread')!.context.expertMcpDiscoveries).toEqual([firstDiscovery, secondDiscovery])
+    expect(reopened.load('thread')!.context.expertResourceDiscoveries).toEqual([resources])
     reopened.finishBatch(scope(reopened))
     reopened.finish(scope(reopened), outcome, outcome === 'failed' ? 'Stopped' : undefined)
     expect(reopened.load('thread')!.context.loadedExpert).toBeUndefined()
+    expect(reopened.load('thread')!.context.retainedExpert).toEqual(['aaaaaaaaaaaa'])
+    reopened.clearRetainedExperts('thread', ['aaaaaaaaaaaa'])
+    expect(reopened.load('thread')!.context.retainedExpert).toEqual([])
+    expect(reopened.load('thread')!.context.expertMcpDiscoveries).toBeUndefined()
+    expect(reopened.load('thread')!.context.expertResourceDiscoveries).toBeUndefined()
     reopened.start({ threadId: 'thread', runId: 'next', expectedRevisionId: reopened.load('thread')!.revisionId, messages: [input('next-input', 'Next task')], context: context() })
     expect(reopened.load('thread')!.context.loadedExpert).toBeUndefined()
   })

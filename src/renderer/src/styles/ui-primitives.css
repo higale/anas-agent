@@ -2234,6 +2234,25 @@ button.ui-avatar:has(> .ui-icon-image):focus-visible,
   width: max-content;
 }
 
+/* Standard controls retain their pill shape while long translations fit narrow editors. */
+.ui-segmented-control[data-item-width]:not([data-embedded]) {
+  max-width: 100%;
+  min-height: var(--control-height);
+  height: auto;
+}
+
+.ui-segmented-control[data-item-width]:not([data-embedded]) > .ui-segmented-option {
+  flex-shrink: 1;
+}
+
+.ui-segmented-control[data-item-width]:not([data-embedded]) > .ui-segmented-option > input[type="radio"] + span {
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .ui-segmented-option:first-child,
 .ui-segmented-option:first-child > span {
   border-start-start-radius: 999px;
@@ -2802,6 +2821,11 @@ html.ui-tab-dragging, html.ui-tab-dragging * { cursor: grabbing !important; user
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
   gap: var(--ui-grid-gap, 12px);
+  min-width: 0;
+}
+
+.ui-resource-name-editor {
+  width: min(10em, 100%);
   min-width: 0;
 }
 

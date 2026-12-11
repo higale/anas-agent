@@ -104,6 +104,12 @@ async function verifyUnifiedPanels() {
     await main.reload()
     await main.locator('[data-agent-composer-input]').waitFor()
 
+    await main.evaluate(fixture => globalThis.gale.panels.open({ kind: 'experts', projectId: fixture.projectId, threadId: fixture.threadId }), fixture)
+    const experts = await panelPage(application, 'experts')
+    await expect(experts.getByText('No experts are loaded in this conversation.', { exact: true })).toBeVisible()
+    await expect(experts.locator('.process-list-panel [role="alert"]')).toHaveCount(0)
+    for (const panel of await main.evaluate(() => globalThis.gale.panels.list())) await main.evaluate(id => globalThis.gale.panels.close(id), panel.viewId)
+
     for (const content of [
       { kind: 'document', documentId: 'USER_GUIDE.en.md' },
       { kind: 'files', projectId: fixture.projectId, threadId: fixture.threadId },

@@ -96,12 +96,12 @@ export function validateMcpDraftHeaders(draft: McpDraft, t: TFunction): string |
   return undefined
 }
 
-export function validateMcpDraftForEnable(draft: McpDraft, t: TFunction, status: McpToolStatus | undefined): string | undefined {
+export function validateMcpDraftForEnable(draft: McpDraft, t: TFunction, status: McpToolStatus | undefined, allowUndiscoveredTools = false): string | undefined {
   if (!draft.name.trim()) return t('settings.name_required_enable')
   if (!draft.id.trim()) return t('settings.mcp_server_id_required_enable')
   if (draft.type === 'stdio' && !draft.command.trim()) return t('settings.command_required_enable')
   if (draft.type !== 'stdio' && !draft.url.trim()) return t('settings.url_required_enable')
-  if (!mcpDraftHasTools(draft, status)) return t('settings.mcp_tools_required_enable')
+  if (!allowUndiscoveredTools && !mcpDraftHasTools(draft, status)) return t('settings.mcp_tools_required_enable')
   return undefined
 }
 

@@ -5,7 +5,7 @@ import { notice } from '../notice'
 import { UI_ICON_SIZE_NAV, UI_ICON_SIZE_SMALL } from '../uiConstants'
 import { CapabilityResourceGroup } from '../CapabilityResourceGroup'
 import { resourceLocalId, type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
-import { ResourceIdentityFields } from '../ResourceIdentityFields'
+import { ResourceNameEditor } from '../ResourceIdentityFields'
 import { resourceSourceMode, type ResourceSourceSelection, type ResourceSelectionMode } from '@shared/resourceSelection'
 
 interface ResourceRoot { id: string; name: string; path: string; available: boolean; error?: string }
@@ -68,6 +68,11 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
   }
   return <>{roots.map((root, index) => <CapabilityResourceGroup key={root.path} divider={index === 0}
     label={`${t(`settings.skill_group_${source}`)} - ${root.name}`} ariaLabel={root.path} tooltip={root.path}
+    labelContent={onUpdateDirectory && <div className={`ui-row${root.error ? ' ui-resource-unavailable' : ''}`} data-tooltip={[root.error, root.path].filter(Boolean).join('\n')}>
+      <span>{t(`settings.skill_group_${source}`)} -</span>
+      <ResourceNameEditor value={root.name} disabled={disabled}
+        onCommit={name => onUpdateDirectory(root.path, { id: resourceLocalId(root.id), name })} />
+    </div>}
     inactiveReason={root.error}
     allSelected={isAllSelected?.(items.filter(item => item.rootId === root.id))}
     onSelectionChange={onSelectionChange ? checked => onSelectionChange(items.filter(item => item.rootId === root.id), checked) : undefined}
@@ -75,8 +80,6 @@ export function ProjectResourceGroup<T extends { rootId: string }>({ kind, sourc
     sourceMode={onSourceModeChange ? { value: resourceSourceMode(sourceSelection, root.id), disabled: disabled || selectionDisabled,
       onChange: mode => onSourceModeChange([root.id], mode) } : undefined}
     count={items.filter(item => item.rootId === root.id).length} actions={rootActions(root)}>
-    {onUpdateDirectory && <ResourceIdentityFields value={{ id: resourceLocalId(root.id), name: root.name }} showId={false} disabled={disabled || selectionDisabled}
-      onCommit={update => onUpdateDirectory(root.path, update)} />}
     <div className="ui-grid-auto">{items.filter(item => item.rootId === root.id).map(renderItem)}</div>
   </CapabilityResourceGroup>)}</>
 }

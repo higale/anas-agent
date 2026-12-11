@@ -48,6 +48,7 @@ const api: GaleApi = {
   usage: { read: (modelId, refresh, presentationOnly) => ipcRenderer.invoke('usage:read', modelId, refresh, presentationOnly),
     setDisplayMode: (providerId, mode) => ipcRenderer.invoke('usage:setDisplayMode', providerId, mode) },
   plugins: {
+    setSkillUse: (id, skillId, update) => ipcRenderer.invoke('plugins:setSkillUse', id, skillId, update),
     readWidget: (id, widgetId, modelConfigId, action) => ipcRenderer.invoke('plugins:readWidget', id, widgetId, modelConfigId, action),
     list: () => ipcRenderer.invoke('plugins:list'),
     readPrompt: (id, promptId) => ipcRenderer.invoke('plugins:readPrompt', id, promptId),
@@ -96,6 +97,7 @@ const api: GaleApi = {
     },
     changes: contentServices.agent.changes,
     processes: contentServices.agent.processes,
+    experts: contentServices.agent.experts,
     workspace: {
       get: (): Promise<AgentWorkspaceState> => ipcRenderer.invoke('agent:workspace:get'),
       set: (state: AgentWorkspaceState): Promise<void> => ipcRenderer.invoke('agent:workspace:set', state)
@@ -188,6 +190,15 @@ const api: GaleApi = {
     chooseToolDirectories: (): Promise<ProjectOperationResult<import('@shared/resourceIdentity').ResourceDirectory[]>> => ipcRenderer.invoke('projects:chooseToolDirectories')
   },
   experts: {
+    pluginRequest: (id, method, args) => ipcRenderer.invoke('experts:plugins', id, method,
+      method === 'install' && args[0] !== undefined ? [webUtils.getPathForFile(args[0] as File)] : args),
+    mcpStatus: id => ipcRenderer.invoke('experts:mcpStatus', id),
+    setMcpRunning: (id, serverId, running) => ipcRenderer.invoke('experts:setMcpRunning', id, serverId, running),
+    onMcpStatusChanged: callback => {
+      const handler = (_event: Electron.IpcRendererEvent, key: string) => callback(key)
+      ipcRenderer.on('experts:mcpStatusChanged', handler)
+      return () => ipcRenderer.removeListener('experts:mcpStatusChanged', handler)
+    },
     nextName: rootId => ipcRenderer.invoke('experts:nextName', rootId),
     save: (expert, expected, createSource) => ipcRenderer.invoke('experts:save', expert, expected, createSource),
     delete: (id, expected) => ipcRenderer.invoke('experts:delete', id, expected),
@@ -196,6 +207,11 @@ const api: GaleApi = {
     addDirectory: () => ipcRenderer.invoke('experts:addDirectory'),
     updateDirectory: (id, update) => ipcRenderer.invoke('experts:updateDirectory', id, update),
     import: source => ipcRenderer.invoke('experts:import', source),
+    newSkillDraft: id => ipcRenderer.invoke('experts:newSkillDraft', id),
+    saveResource: (id, kind, entry, content, expected) => ipcRenderer.invoke('experts:saveResource', id, kind, entry, content, expected),
+    deleteResource: (id, kind, entry, expected) => ipcRenderer.invoke('experts:deleteResource', id, kind, entry, expected),
+    importResources: (id, kind) => ipcRenderer.invoke('experts:importResources', id, kind),
+    previewReference: reference => ipcRenderer.invoke('experts:previewReference', reference),
     resources: id => ipcRenderer.invoke('experts:resources', id),
     listFiles: (id, path) => ipcRenderer.invoke('experts:listFiles', id, path),
     readFile: (id, path) => ipcRenderer.invoke('experts:readFile', id, path),
@@ -298,7 +314,7 @@ const api: GaleApi = {
     saveImage: (dataUri: string): Promise<string | null> => ipcRenderer.invoke('files:saveImage', dataUri),
     readFileIcon: (path: string, size?: FileIconSize): Promise<FileIconImage | null> => ipcRenderer.invoke('files:readFileIcon', path, size),
     openDirectory: (path: string): Promise<string> => ipcRenderer.invoke('files:openDirectory', path),
-    showItemInFolder: (path: string): Promise<string> => ipcRenderer.invoke('files:showItemInFolder', path),
+    showItemInFolder: (path: string, projectId?: string): Promise<string> => ipcRenderer.invoke('files:showItemInFolder', path, projectId),
     getPathForFile: (file: File): string => webUtils.getPathForFile(file),
     readIconImageSource: (path: string) => ipcRenderer.invoke('files:readIconImageSource', path),
     getAvatar: (): Promise<AppAvatar> => ipcRenderer.invoke('files:getAvatar'),
