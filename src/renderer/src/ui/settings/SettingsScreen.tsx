@@ -2,6 +2,7 @@ import type { ExpertSettingsState } from './useExpertSettingsState'
 import { ExpertSettings } from './ExpertSettings'
 import { useState, type Dispatch, type SetStateAction, type FormEvent, type RefObject } from 'react'
 import { PanelLeftOpen } from 'lucide-react'
+import { SettingsNavigationButton } from '../SettingsNavigationButton'
 import { useTranslation } from 'react-i18next'
 import type {
   AppAvatar,
@@ -132,6 +133,7 @@ interface SettingsScreenProps {
   onSaveSkillFile: (preview: import('@shared/types').SkillFilePreview, update: import('@shared/packageFiles').PackageFileUpdate) => Promise<import('@shared/types').SkillFilePreview>
   deletingSkill: boolean
   onToggleSidebar: () => void | Promise<void>
+  onBack: () => void | Promise<void>
   onUpdateEnvDraft: (value: string) => void
   onFlushMcpDraft(): Promise<string>
   onUpdateMcpDraft: (update: Partial<McpDraft>) => void
@@ -232,6 +234,7 @@ export function SettingsScreen({
   onSaveSkillFile,
   deletingSkill,
   onToggleSidebar,
+  onBack,
   onUpdateEnvDraft,
   onFlushMcpDraft,
   onUpdateMcpDraft,
@@ -253,15 +256,18 @@ export function SettingsScreen({
     <main className="workspace workspace-workbench settings-workspace ui-main" aria-label={t('settings.title')}>
       <header className="topbar settings-topbar ui-main">
         {!sidebarVisible && (
-          <button
-            className="topbar-sidebar-toggle ui-tool-button ui-tool-button-square"
-            type="button"
-            aria-label={sidebarLabel}
-            data-tooltip={sidebarLabel}
-            onClick={() => void onToggleSidebar()}
-          >
-            <PanelLeftOpen size={18} />
-          </button>
+          <>
+            <SettingsNavigationButton back onClick={onBack} />
+            <button
+              className="topbar-sidebar-toggle ui-tool-button ui-tool-button-square"
+              type="button"
+              aria-label={sidebarLabel}
+              data-tooltip={sidebarLabel}
+              onClick={() => void onToggleSidebar()}
+            >
+              <PanelLeftOpen size={18} />
+            </button>
+          </>
         )}
       </header>
       <div className="settings-content workspace-content-scroll ui-content ui-content-scroll ui-layer-content" ref={settingsContentRef}>

@@ -1,4 +1,5 @@
-import { customToolCapabilityIssue } from '@shared/customTools'
+import { customToolCapabilityIssue, resolveCustomTool } from '@shared/customTools'
+import { resourcePlatform } from './resourcePlatform'
 import { homedir } from 'node:os'
 import { resolve, posix, win32 } from 'node:path'
 import { realpath, stat } from 'node:fs/promises'
@@ -11,12 +12,16 @@ import { discoverResourceDirectories } from './resourceSourceDiscovery'
 import { listExpertSkillSource } from './skillsStore'
 import { listExpertToolSource } from './toolsStore'
 import { assertUserResourceDirectory } from './bundledDirectories'
+import { resolvePlatformValue } from '@shared/platformValue'
 
-export function resolveExpertExternalSources(references: ExpertExternalReference[], platform = process.platform, home = homedir()): ExpertExternalSource[] {
+export function resolveExpertExternalSources(references: ExpertExternalReference[], platform = process.platform, home = homedir(), arch = process.arch): ExpertExternalSource[] {
   return expertExternalReferences(references).map(reference => {
-    const value = platform === 'win32' ? reference.path.replaceAll('\\', '/') : reference.path
+    let selected: string
+    try { selected = resolvePlatformValue(reference.path, { platform, arch }, 'path') }
+    catch (error) { return { name: reference.name, kind: reference.kind, path: '', error: error instanceof Error ? error.message : String(error) } }
+    const value = platform === 'win32' ? selected.replaceAll('\\', '/') : selected
     const paths = platform === 'win32' ? win32 : posix
-    const path = value === '~' ? home : value.startsWith('~/') ? paths.resolve(home, ...value.slice(2).split('/')) : reference.path
+    const path = value === '~' ? home : value.startsWith('~/') ? paths.resolve(home, ...value.slice(2).split('/')) : selected
     return { name: reference.name, kind: reference.kind, path }
   })
 }
@@ -29,6 +34,7 @@ export async function discoverExpertExternalResources(expert: ExpertSnapshot, si
   for (const source of expert.externalSources ?? []) {
     signal?.throwIfAborted()
     try {
+      if (source.error) throw new Error(source.error)
       if (!source.path) throw new Error('No resource directory configured.')
       if (!(process.platform === 'win32' ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(source.path) : posix.isAbsolute(source.path))) {
         throw new Error('Resource directory must be an absolute path on this system.')
@@ -58,7 +64,7 @@ export async function discoverExpertExternalResources(expert: ExpertSnapshot, si
           else if (tool.definition) {
             const name = tool.definition.name.toLowerCase()
             if (toolNames.has(name)) result.errors.push({ name: `${source.name}/${tool.name}`, error: 'Duplicate tool name; the earlier source takes precedence.' })
-            else { toolNames.add(name); capabilities.customTools.entries.push(tool.id); result.configuration.customTools.push(tool.definition) }
+            else { toolNames.add(name); capabilities.customTools.entries.push(tool.id); result.configuration.customTools.push(resolveCustomTool(tool.definition, resourcePlatform())) }
           }
         }
       }

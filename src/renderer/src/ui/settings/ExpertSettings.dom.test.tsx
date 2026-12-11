@@ -1337,6 +1337,52 @@ describe('expert settings autosave', () => {
 })
 
 describe('expert package MCP tree', () => {
+  it('preserves the authorization template separator through saving and subsequent edits', async () => {
+    setupMcp()
+    server.experts![0].mcpServers = validateExpertMcpServers([{ id: 'sample', name: 'Sample', type: 'http', url: 'https://example.com/mcp' }])
+    render(<Harness />)
+    await openGroup()
+    await userEvent.click(screen.getByRole('button', { name: 'Sample', pressed: false }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.mcp_add_header' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Authorization' }))
+    await waitFor(() => expect(server.experts![0].mcpServers![0].httpHeaders).toEqual({ authorization: 'Bearer' }))
+    const headers = screen.getByRole('textbox', { name: 'settings.mcp_headers' })
+    expect(headers).toHaveValue('Authorization=Bearer ')
+    await waitFor(() => expect(headers).toHaveFocus())
+    expect((headers as HTMLTextAreaElement).selectionStart).toBe('Authorization=Bearer '.length)
+    const id = screen.getByRole('textbox', { name: 'resource.id' })
+    fireEvent.change(id, { target: { value: 'renamed' } }); fireEvent.blur(id)
+    await waitFor(() => expect(server.experts![0].mcpServers![0].id).toBe('renamed'))
+    expect(headers).toHaveValue('Authorization=Bearer ')
+    const user = userEvent.setup()
+    await user.click(headers)
+    await user.keyboard('{Control>}{End}{/Control}')
+    await user.paste('test-token')
+    await user.tab()
+    await waitFor(() => expect(server.experts![0].mcpServers![0].httpHeaders).toEqual({ authorization: 'Bearer test-token' }))
+  })
+
+  it('loads the selected and refreshed MCP header values instead of reviving a previous raw draft', async () => {
+    setupMcp()
+    server.experts![0].mcpServers = validateExpertMcpServers([
+      { id: 'alpha', name: 'Alpha', type: 'http', url: 'https://example.com/mcp' },
+      { id: 'beta', name: 'Beta', type: 'http', httpHeaders: { authorization: 'Basic beta' } }
+    ])
+    render(<Harness />)
+    await openGroup()
+    await userEvent.click(screen.getByRole('button', { name: 'Alpha', pressed: false }))
+    await userEvent.click(screen.getByRole('button', { name: 'settings.mcp_add_header' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Authorization' }))
+    await waitFor(() => expect(server.experts![0].mcpServers![0].httpHeaders).toEqual({ authorization: 'Bearer' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Beta', pressed: false }))
+    expect(screen.getByRole('textbox', { name: 'settings.mcp_headers' })).toHaveValue('authorization=Basic beta')
+    await userEvent.click(screen.getByRole('button', { name: 'Alpha', pressed: false }))
+    expect(screen.getByRole('textbox', { name: 'settings.mcp_headers' })).toHaveValue('authorization=Bearer')
+    server.experts![0].mcpServers![0].httpHeaders = { authorization: 'Bearer external-token' }
+    await userEvent.click(screen.getByRole('button', { name: 'common.refresh' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'settings.mcp_headers' })).toHaveValue('authorization=Bearer external-token'))
+  })
+
   it('refreshes the selected service details together with the tree', async () => {
     setupMcp()
     server.experts![0].directory = 'D:/experts/reader'
@@ -1420,6 +1466,24 @@ describe('expert package MCP tree', () => {
     await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'common.delete' }))
     await waitFor(() => expect(notice.error).toHaveBeenCalledWith(expect.stringContaining('Cannot stop MCP'), expect.anything()))
     expect(server.experts![0].mcpServers).toHaveLength(1)
+  })
+
+  it('saves removal of a missing disabled tool in the expert package without starting MCP', async () => {
+    setupMcp()
+    server.experts![0].mcpServers = validateExpertMcpServers([{ id: 'alpha', name: 'Alpha', command: 'node', tools: [], disabledTools: ['removed', 'other-platform'] }])
+    vi.mocked(window.gale.experts.mcpStatus).mockImplementation(async () => ({
+      servers: [{ id: 'alpha', index: 0, name: 'Alpha', type: 'stdio', state: 'stopped', toolCount: 0, toolNames: [],
+        disabledTools: server.experts![0].mcpServers![0].disabledTools.map(name => `mcp__alpha__${name}`) }],
+      loaded: [{ id: 'alpha', index: 0, name: 'Alpha', toolCount: 0, toolNames: [] }], errors: [], tools: [], toolNames: []
+    }))
+    render(<Harness />)
+    await openGroup()
+    await userEvent.click(screen.getByRole('button', { name: 'Alpha', pressed: false }))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'removed' }))
+    await waitFor(() => expect(server.experts![0].mcpServers![0].disabledTools).toEqual(['other-platform']))
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'removed' })).not.toBeInTheDocument())
+    expect(screen.getByRole('checkbox', { name: 'other-platform' })).not.toBeChecked()
+    expect(window.gale.experts.setMcpRunning).not.toHaveBeenCalled()
   })
 
 })

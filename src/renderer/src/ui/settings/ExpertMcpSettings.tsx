@@ -2,23 +2,32 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { Expert } from '@shared/expert'
 import { serializeExpertMcpServers, validateExpertMcpServers, type ExpertMcpServer } from '@shared/expertMcp'
-import type { McpToolStatus } from '@shared/types'
+import type { McpServerConfigDetail, McpToolStatus } from '@shared/types'
 import { McpEditor } from '../mcp/McpEditor'
 import { buildMcpPayload, mcpDetailToDraft, validateMcpDraftForEnable, type McpDraft } from '../mcp/mcpDraft'
 import { notice } from '../notice'
 import { resizeAutosizeTextarea } from '../autosizeTextarea'
+
+function draftSource(expert: Expert, server: McpServerConfigDetail | undefined) {
+  return JSON.stringify([expert.key ?? expert.id, server?.key ?? server?.id,
+    server && { ...mcpDetailToDraft(server), index: undefined }])
+}
 
 export function ExpertMcpSettings({ expert, serverId, disabled, revision, onChange, onSelect, onFlush }: {
   expert: Expert; serverId: string; disabled: boolean; revision: number; onChange(servers: ExpertMcpServer[]): void; onSelect(id: string): void; onFlush(): Promise<void>
 }) {
   const { t } = useTranslation()
   const [status, setStatus] = useState<McpToolStatus>()
+  const [editing, setEditing] = useState<{ source: string; draft: McpDraft }>()
   const request = useRef({ version: 0 })
   const servers = expert.mcpServers ?? []
   const details = servers.map((server, index) => ({ ...server, index }))
   const index = servers.findIndex(server => server.id === serverId)
   const selected = details[index]
-  const draft = selected && mcpDetailToDraft(selected)
+  const source = draftSource(expert, selected)
+  if (editing && editing.source !== source) setEditing(undefined)
+  const draft = selected && (editing?.source === source
+    ? { ...editing.draft, index, originalId: selected.id } : mcpDetailToDraft(selected))
   const definition = JSON.stringify(serializeExpertMcpServers(servers))
   const report = (error: unknown) => notice.error(t('expert.operation_failed'), { description: String(error) })
   const refresh = useEffectEvent(async () => {
@@ -44,7 +53,10 @@ export function ExpertMcpSettings({ expert, serverId, disabled, revision, onChan
         if (error) throw new Error(error)
       }
       const payload = buildMcpPayload(next)
-      onChange(validateExpertMcpServers(servers.map((server, position) => position === index ? { ...server, ...payload } : server)))
+      const updated = validateExpertMcpServers(servers.map((server, position) => position === index ? { ...server, ...payload } : server))
+      onChange(updated)
+      // Preserve editable text across our normalized save; selection and external edits reset it.
+      setEditing({ source: draftSource(expert, { ...updated[index], index }), draft: next })
       if (payload.id !== selected.id) onSelect(payload.id)
     } catch (error) { report(error) }
   }

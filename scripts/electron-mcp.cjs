@@ -98,6 +98,55 @@ async function verifyMcp(launchApplication) {
     await headersInput.press('Tab')
     await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].httpHeaders)
       .toEqual({ authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' })
+    const currentPlatform = await page.evaluate(() => globalThis.gale.app.getResourcePlatform())
+    const localUrl = `http://127.0.0.1:${server.address().port}/mcp`
+    await page.getByRole('button', { name: 'Platform values: URL', exact: true }).click()
+    const platformDialog = page.getByRole('dialog', { name: 'Platform values: URL', exact: true })
+    const platformUrls = { default: localUrl }
+    for (const [key, label] of [['darwin-arm64', 'macOS · Apple Silicon'], ['darwin-x64', 'macOS · Intel'], ['win32-x64', 'Windows · x64'], ['win32-arm64', 'Windows · ARM64']]) {
+      await platformDialog.getByRole('button', { name: 'Add platform', exact: true }).click()
+      await page.getByRole('menuitem', { name: label, exact: true }).click()
+      platformUrls[key] = key === `${currentPlatform.platform}-${currentPlatform.arch}` ? localUrl : `https://${key}.example.invalid/mcp`
+      await platformDialog.getByRole('textbox', { name: label, exact: true }).fill(platformUrls[key])
+    }
+    await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-platform-editor.png') })
+    await platformDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(platformDialog).toHaveCount(0)
+    await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].url)
+      .toEqual({ $platform: platformUrls })
+    await expect(page.getByRole('textbox', { name: 'URL', exact: true })).toHaveValue(localUrl)
+    await expect(page.getByRole('textbox', { name: 'URL', exact: true })).toBeDisabled()
+    const platformButton = page.getByRole('button', { name: 'Platform values: URL', exact: true })
+    await expect(platformButton.locator('..').locator('..').locator('.ui-field-hint')).toContainText(`${currentPlatform.platform}-${currentPlatform.arch}`)
+    await page.getByRole('button', { name: 'Platform values: URL', exact: true }).click()
+    await platformDialog.getByRole('textbox', { name: 'macOS · Intel', exact: true }).fill('https://cancelled.example.invalid/mcp')
+    await platformDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    assert.deepEqual((await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].url, { $platform: platformUrls })
+    await page.getByRole('button', { name: 'Platform values: Headers', exact: true }).click()
+    const headersDialog = page.getByRole('dialog', { name: 'Platform values: Headers', exact: true })
+    await headersDialog.getByRole('button', { name: 'Add platform', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'macOS · All architectures', exact: true }).click()
+    const macHeaders = headersDialog.getByRole('textbox', { name: 'macOS · All architectures', exact: true })
+    await macHeaders.locator('..').getByRole('button', { name: 'Add common header', exact: true }).click()
+    await page.getByRole('menuitem', { name: 'X-Tenant-ID', exact: true }).click()
+    await expect(macHeaders).toHaveValue(/X-Tenant-ID=$/)
+    await macHeaders.fill('Authorization=Basic local-fixture==\nX-Api-Key=key=value==\nX-Tenant-ID=mac-tenant')
+    await headersDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].httpHeaders)
+      .toEqual({ $platform: { default: { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' },
+        darwin: { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==', 'x-tenant-id': 'mac-tenant' } } })
+    await expect(headersInput).toBeDisabled()
+    for (const name of ['URL', 'Headers']) {
+      const bounds = await page.getByRole('button', { name: `Platform values: ${name}`, exact: true }).evaluate(button => {
+        const input = button.parentElement.querySelector('input, textarea'), field = input.getBoundingClientRect(), icon = button.getBoundingClientRect()
+        return { inside: icon.left >= field.left && icon.right <= field.right && icon.top >= field.top && icon.bottom <= field.bottom,
+          atEnd: icon.left > field.left + field.width / 2, padding: Number.parseFloat(globalThis.getComputedStyle(input).paddingInlineEnd), width: icon.width }
+      })
+      assert.equal(bounds.inside, true, `${name}: edit button must be inside the input`)
+      assert.equal(bounds.atEnd, true, `${name}: edit button must be at the trailing edge`)
+      assert.ok(bounds.padding >= bounds.width, `${name}: text must leave room for the edit button`)
+    }
+    await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-platform-display.png') })
     await expect(page.locator('.settings-page-header .ui-field-hint')).toHaveCount(0)
     assert.deepEqual(await page.locator('.ui-list-pane-header:visible button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))),
       ['Refresh', 'New MCP server', 'Move up', 'Move down', 'Delete MCP server'])
@@ -110,6 +159,7 @@ async function verifyMcp(launchApplication) {
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeDisabled()
     await page.getByRole('button', { name: 'Start', exact: true }).click()
     await expect(page.getByRole('checkbox', { name: 'lookup', exact: true })).toBeChecked()
+    await expect(page.locator('.ui-capability-list .ui-resource-unavailable')).toHaveCount(0)
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeEnabled()
     await expect(page.getByText('settings.tools', { exact: true })).toHaveCount(0)
     assert.equal(starts, 1)
@@ -139,6 +189,17 @@ async function verifyMcp(launchApplication) {
     await expect.poll(async () => (await previewTools()).includes('mcp__fixture__lookup')).toBe(true)
     assert.equal((await status()).servers[0].state, 'ready')
     assert.equal(starts, 1, 'Enabling a manually started server must reuse its connection.')
+    await platformButton.click()
+    const foreignLabel = currentPlatform.platform === 'darwin' ? 'Windows · x64' : 'macOS · Intel'
+    await platformDialog.getByRole('textbox', { name: foreignLabel, exact: true }).fill('https://changed-foreign.example.invalid/mcp')
+    await platformDialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(platformDialog).toHaveCount(0)
+    platformUrls[currentPlatform.platform === 'darwin' ? 'win32-x64' : 'darwin-x64'] = 'https://changed-foreign.example.invalid/mcp'
+    await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].url)
+      .toEqual({ $platform: platformUrls })
+    await expect.poll(async () => (await previewTools()).includes('mcp__fixture__lookup')).toBe(true)
+    assert.equal((await status()).servers[0].state, 'ready', 'A foreign-platform edit must preserve the local connection and catalog.')
+    assert.equal(starts, 1)
     await page.getByRole('button', { name: 'Stop', exact: true }).click()
     await expect.poll(async () => (await status()).servers[0].state).toBe('stopped')
     await expect(page.getByRole('checkbox', { name: 'lookup', exact: true })).toBeChecked()
@@ -146,7 +207,10 @@ async function verifyMcp(launchApplication) {
     assert.equal(saved.version, 0)
     assert.equal(saved.mcp_servers[0].tool_catalog.tools.length, 2)
     assert.deepEqual(saved.mcp_servers[0].disabled_tools, ['read'])
-    assert.deepEqual(saved.mcp_servers[0].http_headers, { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' })
+    assert.deepEqual(saved.mcp_servers[0].http_headers, { $platform: {
+      default: { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==' },
+      darwin: { authorization: 'Basic local-fixture==', 'x-api-key': 'key=value==', 'x-tenant-id': 'mac-tenant' }
+    } })
     await expect(page.getByRole('button', { name: 'lookup', exact: true })).toHaveCount(0)
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-settings.png') })
@@ -204,6 +268,21 @@ async function verifyMcp(launchApplication) {
     await expect(page.getByRole('checkbox', { name: 'Enabled', exact: true })).toBeDisabled()
     await expect.poll(async () => (await page.evaluate(() => globalThis.gale.config.get())).mcpServers[0].enabled).toBe(false)
     await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-empty-disabled.png') })
+    const missingTool = page.getByRole('checkbox', { name: 'read', exact: true })
+    const missingHint = 'Not in the current tool list. Click to remove this disabled-tool setting.'
+    await expect(missingTool).not.toBeChecked()
+    await expectWarningColor(page.locator('.ui-capability-list code').filter({ hasText: /^read$/ }))
+    await expect(page.getByText(missingHint, { exact: true })).not.toBeVisible()
+    await missingTool.hover()
+    await expect(page.getByRole('tooltip')).toContainText(missingHint)
+    await page.screenshot({ path: resolve(__dirname, '../tmp/mcp-missing-disabled-tooltip.png') })
+    const startsBeforeRemoval = starts, listsBeforeRemoval = lists
+    await missingTool.click()
+    await expect(missingTool).toHaveCount(0)
+    await expect.poll(async () => (await status()).servers[0].disabledTools).toEqual([])
+    assert.deepEqual(JSON.parse(await readFile(join(home, 'config/mcps.json'), 'utf8')).mcp_servers[0].disabled_tools, [])
+    assert.equal(starts, startsBeforeRemoval, 'Removing a missing disabled tool must not start the server.')
+    assert.equal(lists, listsBeforeRemoval, 'Removing a missing disabled tool must not discover tools.')
     await page.getByRole('button', { name: 'New MCP server', exact: true }).click()
     await expect(page.getByRole('textbox', { name: 'Headers', exact: true })).toHaveCount(0)
     const argumentsInput = page.getByRole('textbox', { name: 'Arguments', exact: true })

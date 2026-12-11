@@ -18,7 +18,8 @@ import type { CodeReviewSnapshot } from '@shared/codeReview'
 import { type AppConfigSnapshot, type AppSettings, type Project, type ResolvedModelConfig } from '@shared/types'
 import { capabilityFeatures, defaultCapabilities, mcpToolAllowed, resolvePluginCapabilities, resolveSkillSelection, toolAllowed, type AgentCapabilities, type ResolvedAgentCapabilities, type RunConfiguration } from '@shared/agentCapabilities'
 import { builtinToolCatalog, enabledBuiltinFileToolNames, sortToolDefinitions } from '@shared/toolRegistry'
-import { customToolCapabilityIssue } from '@shared/customTools'
+import { customToolCapabilityIssue, resolveCustomTool } from '@shared/customTools'
+import { resourcePlatform } from '../resourcePlatform'
 import { resolveToolSelection } from '@shared/toolPackages'
 import { defaultSubagentSelection, selectedSubagents } from '@shared/subagentSelection'
 import type { ToolDefinition } from '../../runtime/toolDefinition'
@@ -260,7 +261,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
       projectSkillSources: structuredClone(projectSkillSources),
       ...(expert?.mcpServers?.length ? { expertMcpSources: freezeExpertMcp(expert) } : {}),
       ...(expertSources.length ? { expertSkillSources: structuredClone(expertSources).map(source => ({ ...source, frozen: true })) } : {}),
-      customTools: structuredClone(toolCatalog.tools.filter(tool => capabilities.customTools.entries.includes(tool.id)).map(tool => tool.definition!)),
+      customTools: structuredClone(toolCatalog.tools.filter(tool => capabilities.customTools.entries.includes(tool.id)).map(tool => resolveCustomTool(tool.definition!, resourcePlatform()))),
       ...(activeSubagent ? { subagentSelectionLimit: structuredClone(rootSelection) } : {}),
       ...(!activeSubagent && project.compressionPrompt
         ? { compressionPrompt: project.compressionPrompt } : {}),

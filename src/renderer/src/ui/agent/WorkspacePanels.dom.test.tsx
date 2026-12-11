@@ -38,7 +38,7 @@ function Harness({ narrow = false }: { narrow?: boolean }) {
     <button ref={toggleRef} onClick={() => controller.toggle(scope)}>Toggle panels</button>
     <textarea ref={inputRef} aria-label="Message" />
     <div hidden={settings}><WorkspacePanels controller={controller} scope={scope} activities={[]} narrow={narrow}
-      width={480} minWidth={320} maxWidth={700} toggleRef={toggleRef} inputRef={inputRef} onWidthCommit={vi.fn()} /></div>
+      width={480} minWidth={320} maxWidth={700} toggleRef={toggleRef} inputRef={inputRef} onWidthCommit={vi.fn()} onOpenSettings={() => setSettings(true)} /></div>
   </>
 }
 beforeEach(() => {

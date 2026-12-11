@@ -143,6 +143,19 @@ async function startRuntime(harness: Harness) {
 }
 
 describe('MCP runtime lifecycle', () => {
+  it('displays a shared catalog on an unavailable platform without exposing executable tools', async () => {
+    const { service, setConfig, createClient } = await loadHarness()
+    const toolNames = ['mcp__alpha__ping'], error = 'No value configured for win32-arm64: command.'
+    const catalog = { id: 'alpha', index: 0, name: 'Alpha', toolCount: 1, toolNames }
+    setConfig({ enabled: true, servers: [], errors: [{ ...catalog, type: 'stdio', state: 'failed', lastError: error }], unavailableCatalogs: [catalog] })
+    const status = await service.loadMcpRuntimeForCurrentConfig()
+    expect(status.loaded).toEqual([catalog])
+    expect(status.errors[0].error).toBe(error)
+    expect((await service.getCachedMcpRuntime()).tools).toEqual([])
+    await expect(service.setMcpServerRunning('alpha', true)).rejects.toThrow(error)
+    expect(createClient).not.toHaveBeenCalled()
+  })
+
   it.each([404, 204, 200])('reconnects a terminal SSE stream response %s only on the next call without replay', async status => {
     let stream: ServerResponse | undefined, session = '', starts = 0, unavailable = false, expireNextCall = false
     const methods: string[] = []

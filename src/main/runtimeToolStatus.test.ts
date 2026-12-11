@@ -92,7 +92,7 @@ describe('agent tool status', () => {
     expect(status.tools.find((tool) => tool.name === 'write_call')?.parameters.map((parameter) => parameter.name))
       .toEqual(['summary', 'call_id', 'terminal_id', 'action'])
     expect(status.tools.find((tool) => tool.name === 'update_config')).toMatchObject({
-      description: expect.stringContaining('settings'),
+      description: expect.stringContaining('application setting'),
       parameters: expect.arrayContaining([
         expect.objectContaining({ name: 'config' }),
         expect.objectContaining({ name: 'key' }),

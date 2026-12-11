@@ -24,7 +24,7 @@ import { serializeCapabilities } from '@shared/agentCapabilities'
 import { packageFileByteLimit, validatePackageJsonSize } from './packageFiles'
 import { registerExpertMcp, expertMcpRuntimeServer, expertMcpsPath, readExpertMcpsFile } from './expertMcpConfiguration'
 import { parseExpertMcps, parseExpertMcpDocument, expertMcpsDocument } from '@shared/expertMcp'
-import { mcpConfigKey } from './config/mcpServerConfigMapper'
+import { mcpConfigKey, mcpConnectionUnchanged } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
 import { parsePackageEntries, parsePackagePart, type PackageIssueReporter } from '@shared/packageErrors'
 import { expertExternalReferences } from '@shared/expertResources'
@@ -715,7 +715,7 @@ async function writePackagesExclusive(experts: Expert[], expected: readonly Expe
     expert.mcpServers = expert.mcpServers?.map(server => {
       const current = old?.mcpServers?.find(item => item.key === server.key)
       if (!current) return server
-      const unchanged = mcpConfigKey(expertMcpRuntimeServer(current, 0)) === mcpConfigKey(expertMcpRuntimeServer(server, 0))
+      const unchanged = mcpConnectionUnchanged({ ...current, index: 0 }, { ...server, index: 0 })
       return { ...server, tools: unchanged ? current.tools : undefined }
     })
     expert.mcpServers = registerExpertMcp({ ...expert, directory: renamedDirectory ?? target }, registration, true)
@@ -797,12 +797,16 @@ export function saveExpertMcpCatalog(expertKey: string, serverKey: string, value
     const { experts } = await readCatalogExclusive(getDataDir())
     const expert = experts.find(item => item.key === expertKey)
     const server = expert?.mcpServers?.find(item => item.key === serverKey)
-    if (!expert || !server || mcpConfigKey(expertMcpRuntimeServer(server, 0, expert.directory)) !== catalog.connection_key) return false
+    if (!expert || !server) return false
+    try { if (mcpConfigKey(expertMcpRuntimeServer(server, 0, expert.directory)) !== catalog.connection_key) return false }
+    catch { return false }
     const path = expertMcpsPath(expert.directory!), before = await readExpertMcpsFile(expert.directory!)
     if (before === null) return false
     const { document, entries } = parseExpertMcpDocument(before, () => {})
     const entry = entries.find(item => item.server.id === server.id), current = entry?.server
-    if (!current || mcpConfigKey(expertMcpRuntimeServer(current, 0, expert.directory)) !== catalog.connection_key) return false
+    if (!current) return false
+    try { if (mcpConfigKey(expertMcpRuntimeServer(current, 0, expert.directory)) !== catalog.connection_key) return false }
+    catch { return false }
     const prefix = `mcp__${server.id}__`
     const tools = catalog.tools.map(tool => {
       if (!tool.name.startsWith(prefix)) throw new Error('MCP tool does not belong to its service.')

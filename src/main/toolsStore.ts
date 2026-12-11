@@ -9,7 +9,8 @@ import { constants } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { listPackageFiles, readPackageFile, savePackageFile, createPackageFile, packageFileExists, validatePackageFileUpdate } from './packageFiles'
 import { customToolsConfigFileName, getBundledConfigFile, getBundledDataDir, getConfigFile, getDataDir } from './config/dataDir'
-import { parseToolManifest, serializeToolManifest, validateCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
+import { parseToolManifest, serializeToolManifest, validateCustomTool, resolveCustomTool, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
+import { resourcePlatform } from './resourcePlatform'
 import { normalizeToolSettings, serializeToolSettings, type ToolCatalogInput, type ToolImportError, type ToolLoadError, type ToolPackage, type ToolRoot, type ToolSnapshot, type ToolSettings } from '@shared/toolPackages'
 import type { ExpertToolSource } from '@shared/expert'
 import { assertUserResourceDirectory } from './bundledDirectories'
@@ -202,7 +203,11 @@ async function scan(root: ToolRoot, config: ToolSettings): Promise<ToolPackage[]
         const key = registered?.found[0].key ?? root.entries?.find(item => item.relativePath === entry.name)?.key
         if (!key) continue
         const id = `${root.id}:${key}`
+        let error: ToolLoadError | undefined
+        try { resolveCustomTool(definition, resourcePlatform()) }
+        catch (reason) { error = toToolLoadError(reason, join(directory, manifestName), 'invalid_definition') }
         tools.push({ ...base, id, name: definition.name, description: definition.description,
+          ...(error ? { error } : {}),
           definition: { ...definition, id, directory: await realpath(directory) } })
       } catch (reason) {
         const known = config.sources.find(source => source.key === root.id)?.entries.find(item => item.relativePath === entry.name)

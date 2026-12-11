@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect } from 'react'
 import { resizeAutosizeTextarea, resizeAutosizeTextareasIn } from './autosizeTextarea'
 import { scrollListToBottom } from './chat/scrollUtils'
+import type { PlatformValue } from '@shared/platformValue'
 
 type MutableRef<T> = {
   current: T
@@ -12,8 +13,8 @@ type AppLayoutEffectsOptions = {
   input: string
   mcpListRef: MutableRef<HTMLDivElement | null>
   mcpServerCount: number | undefined
-  mcpArgsText: string
-  mcpEnvText: string
+  mcpArgsText: PlatformValue<string>
+  mcpEnvText: PlatformValue<string>
   settingsContentRef: MutableRef<HTMLDivElement | null>
   settingsOpen: boolean
   settingsTab: string

@@ -4,6 +4,7 @@ import { requireResourceKey } from './resourceTree'
 import { mcpTimeoutSeconds } from './mcpTimeout'
 import type { McpServerConfigDetail } from './types'
 import { parsePackageEntries, type PackageIssueReporter } from './packageErrors'
+import { parsePlatformValue, platformText, platformArguments, platformStringRecord, isPlatformValue } from './platformValue'
 
 /** Packages carry connection settings and local tool names; only registration keys belong to the host. */
 export interface ExpertMcpServer extends Omit<McpServerConfigDetail, 'index'> {
@@ -12,7 +13,7 @@ export interface ExpertMcpServer extends Omit<McpServerConfigDetail, 'index'> {
   disabledTools: string[]
   tools?: McpCatalogTool[]
 }
-export interface ExpertMcpSource { key: string; servers: ExpertMcpServer[] }
+export interface ExpertMcpSource { key: string; servers: Array<ExpertMcpServer & { resolutionError?: string }> }
 export interface ExpertMcpRegistration { key: string; id: string }
 export interface ExpertMcpDiscovery { expertKey: string; serverKey: string; tools?: McpCatalogTool[]; error?: string }
 
@@ -88,13 +89,12 @@ export function validateExpertMcpServers(value: unknown, stored = false): Expert
     if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) throw new Error('Invalid MCP server ID.')
     if (raw.type !== undefined && !['stdio', 'http', 'sse'].includes(raw.type)) throw new Error('Invalid MCP transport.')
     if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw new Error('Invalid MCP enabled setting.')
-    if (raw.args !== undefined && (!Array.isArray(raw.args) || raw.args.some((arg: unknown) => typeof arg !== 'string' || arg.includes('\0')))) throw new Error('Invalid MCP arguments.')
-    if (raw.env !== undefined && (!raw.env || typeof raw.env !== 'object' || Array.isArray(raw.env)
-      || Object.entries(raw.env).some(([key, value]) => !key || typeof value !== 'string' || key.includes('\0') || value.includes('\0')))) throw new Error('Invalid MCP environment.')
+    const field = (key: string) => parsePlatformValue(raw[key] === undefined ? '' : raw[key], value => platformText(value).trim(), key)
     return { id, name: text('name', id), enabled: raw.enabled ?? false, type: raw.type ?? 'stdio',
-      url: text('url'), command: text('command'), args: raw.args ?? [], env: raw.env ?? {},
-      workingDir: text(stored ? 'working_dir' : 'workingDir'),
-      httpHeaders: normalizeMcpHttpHeaders(raw[stored ? 'http_headers' : 'httpHeaders']),
+      url: field('url'), command: field('command'),
+      args: parsePlatformValue(raw.args === undefined ? [] : raw.args, platformArguments, 'args'), env: parsePlatformValue(raw.env === undefined ? {} : raw.env, platformStringRecord, 'env'),
+      workingDir: field(stored ? 'working_dir' : 'workingDir'),
+      httpHeaders: parsePlatformValue(raw[stored ? 'http_headers' : 'httpHeaders'], normalizeMcpHttpHeaders, 'http_headers'),
       startupTimeoutSec: mcpTimeoutSeconds(raw[stored ? 'startup_timeout_sec' : 'startupTimeoutSec'], 'startup_timeout_sec'),
       toolTimeoutSec: mcpTimeoutSeconds(raw[stored ? 'tool_timeout_sec' : 'toolTimeoutSec'], 'tool_timeout_sec'),
       disabledTools: parseMcpDisabledTools(raw[stored ? 'disabled_tools' : 'disabledTools']),
@@ -120,7 +120,12 @@ export function serializeExpertMcpServers(value: ExpertMcpServer[], host = false
 export function validateExpertMcpSources(value: unknown, stored = false): ExpertMcpSource[] {
   if (!Array.isArray(value) || value.length > 100) throw new Error('Invalid Expert MCP sources.')
   const result = value.map(source => ({ key: requireResourceKey(source?.key), servers: validateExpertMcpServers(source?.servers, stored)
-    .map(server => ({ ...server, key: requireResourceKey(server.key) })) }))
+    .map((server, index) => {
+      const resolutionError = source.servers[index][stored ? 'resolution_error' : 'resolutionError']
+      if (resolutionError !== undefined && (typeof resolutionError !== 'string' || !resolutionError)) throw new Error('Invalid MCP resolution error.')
+      if (!resolutionError && [server.command, server.args, server.workingDir, server.env, server.url, server.httpHeaders].some(isPlatformValue)) throw new Error('Run MCP settings must contain resolved platform values.')
+      return { ...server, key: requireResourceKey(server.key), ...(resolutionError === undefined ? {} : { resolutionError }) }
+    }) }))
   if (new Set(result.map(source => source.key)).size !== result.length) throw new Error('Duplicate Expert MCP sources.')
   return result
 }

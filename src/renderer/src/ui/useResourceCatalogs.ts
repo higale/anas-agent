@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { errorDetail } from '@shared/recovery'
 
 interface Owner { id: string; scope: string; key: string }
 interface Catalog<T> { scope: string; key: string; value?: T; pending: boolean; error?: string }
@@ -29,7 +30,7 @@ export function useResourceCatalogs<T>(owners: readonly Owner[], load: (id: stri
       }
       void (async () => {
         try { publish({ value: await read(owner.id) }) }
-        catch (error) { publish({ error: String(error) }) }
+        catch (error) { publish({ error: errorDetail(error) }) }
       })()
     }
   }, [signature])

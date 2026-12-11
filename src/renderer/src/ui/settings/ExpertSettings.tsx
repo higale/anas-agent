@@ -39,6 +39,8 @@ import { ToolParameters } from './ToolParameters'
 import { ExpertExternalReferenceEditor } from './ExpertExternalReferenceEditor'
 import { serializeToolManifest, type CustomToolDefinition } from '@shared/customTools'
 import { buildMcpPayload, emptyMcpDraft, nextMcpServerId } from '../mcp/mcpDraft'
+import { PlatformValueDisplay } from '../PlatformValueEditor'
+import { errorDetail } from '@shared/recovery'
 import { PackageLoadErrors, UnavailablePackageItems, packageRelativePath } from './PackageLoadErrors'
 
 type Selection = { kind: 'unavailable'; path: string } | { kind: 'plugins'; id: string; pluginId?: string } | { kind: 'all' } | { kind: 'expert' | 'root'; id: string } | { kind: 'file'; id: string; file: PackageFileNode } | { kind: 'mcp'; id: string; serverId?: string } | { kind: 'resources'; id: string; resourceKind: 'skill' | 'tool'; entry?: string } | { kind: 'reference'; id: string; index: number } | { kind: 'files'; id: string }
@@ -70,7 +72,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, state }: {
       if (!current()) return
       setPrivatePlugins(current => ({ ...current, [id]: plugins }))
       setPluginErrors(current => ({ ...current, [id]: undefined }))
-    } catch (reason) { if (current()) setPluginErrors(current => ({ ...current, [id]: String(reason) })) }
+    } catch (reason) { if (current()) setPluginErrors(current => ({ ...current, [id]: errorDetail(reason) })) }
   }
   const refreshVisiblePlugins = useEffectEvent(() => {
     for (const expert of saved) if (expert.directory) void refreshPlugins(expert.id)
@@ -306,7 +308,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, state }: {
       if (fileRequest.current === request) setPreview(file)
     } catch (reason) {
       if (fileRequest.current === request) {
-        setResourceReadError(String(reason))
+        setResourceReadError(errorDetail(reason))
         if (resourceKind === 'skill') setSkillCatalogRevision(value => value + 1)
         else setToolCatalogRevision(value => value + 1)
       }
@@ -525,7 +527,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, state }: {
                 onClick={() => setEditingResource({ id: resourceExpert.id, kind: 'tool', entry: resourceSelection.entry, preview, tool: selectedTool?.definition })}><Pencil size={14} /></button></div>
             <p>{selectedTool?.description}</p>
             {selectedTool?.error && <p role="alert" className="ui-note ui-note-danger">{t(`custom_tools.load_error_${selectedTool.error.code}`)} {selectedTool.error.detail}</p>}
-            {selectedTool?.definition && <><code>{selectedTool.definition.command}</code><ToolParameters value={JSON.stringify(selectedTool.definition.inputSchema, null, 2)}
+            {selectedTool?.definition && <><PlatformValueDisplay value={selectedTool.definition.command} /><ToolParameters value={JSON.stringify(selectedTool.definition.inputSchema, null, 2)}
               onEdit={() => setEditingResource({ id: resourceExpert.id, kind: 'tool', entry: resourceSelection.entry, preview, tool: selectedTool.definition })} /></>}</>}
           </> : <>
             {preview && skillIssue && <p role="alert" className="ui-note ui-note-danger">{skillIssueText} {skillIssue.detail}</p>}

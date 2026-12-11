@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { validateExpertMcpServers, type ExpertMcpSource } from '@shared/expertMcp'
 import { defineContentTool } from '../runtime/toolDefinition'
+import { freezeExpertMcp } from './expertMcpConfiguration'
+import { emptyExpertCapabilities } from '@shared/expert'
+import { parseRunConfiguration, serializeRunConfiguration } from '@shared/agentCapabilities'
 
 const save = vi.hoisted(() => vi.fn(async (_scope: string, _key: string, _catalog: import('@shared/mcpCatalog').McpToolCatalog) => true))
 const available = vi.hoisted(() => vi.fn(async () => true))
@@ -33,6 +36,49 @@ it('reads expert status and previews without opening a connection or adding glob
   expect(service.getExpertMcpTools([source()])).toHaveLength(1)
   expect(create).not.toHaveBeenCalled()
   expect((await service.getCachedMcpRuntime()).tools).toEqual([])
+})
+
+it.each(['darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64'])('freezes %s values, shares the catalog and restores the same command', async target => {
+  const [platform, arch] = target.split('-')
+  const packaged = source()
+  const command = { $platform: { 'darwin-arm64': './native/mac-arm/server', 'darwin-x64': './native/mac-intel/server',
+    'win32-x64': './native/win-x64/server.exe', 'win32-arm64': './native/win-arm/server.exe' } }
+  packaged.servers[0].command = command
+  packaged.servers[0].args = { $platform: { darwin: ['--mac', 'a b'], win32: ['--win', ''] } }
+  const [frozen] = freezeExpertMcp({ key: packaged.key, id: 'expert', name: 'Expert', description: '', enabled: true,
+    directory: platform === 'win32' ? 'C:/experts/portable' : '/experts/portable', capabilities: emptyExpertCapabilities(), mcpServers: packaged.servers }, false, { platform, arch })
+  const configuration = { codingMode: false, customTools: [], capabilities: emptyExpertCapabilities(), expertMcpSources: [frozen] }
+  const restored = parseRunConfiguration(serializeRunConfiguration(configuration)).expertMcpSources![0]
+  expect(restored).toEqual(frozen)
+  expect(restored.servers[0].command).toBe(command.$platform[target as keyof typeof command.$platform])
+  expect(restored.servers[0].args).toEqual(platform === 'win32' ? ['--win', ''] : ['--mac', 'a b'])
+  const lease = service.createExpertMcpLease()
+  await lease.load([restored])
+  expect(create).not.toHaveBeenCalled()
+  await lease.tools([restored])[0].execute({}, {})
+  expect(create.mock.calls[0][0].command).toBe(restored.servers[0].command)
+  expect(packaged.servers[0].command).toEqual(command)
+  await lease.close()
+})
+
+it('keeps an unconfigured MCP service editable and reports its frozen error without blocking other services', async () => {
+  const unsupported = source(), working = source('cccccccccccc')
+  unsupported.servers[0].command = { $platform: { darwin: 'mac-only' } }
+  const [frozen] = freezeExpertMcp({ key: unsupported.key, id: 'expert', name: 'Expert', description: '', enabled: true,
+    capabilities: emptyExpertCapabilities(), mcpServers: unsupported.servers }, false, { platform: 'win32', arch: 'arm64' })
+  const restored = parseRunConfiguration(serializeRunConfiguration({ codingMode: false, customTools: [], capabilities: emptyExpertCapabilities(), expertMcpSources: [frozen] })).expertMcpSources![0]
+  const status = await service.getExpertMcpStatus(restored)
+  expect(status.errors[0].error).toContain('win32-arm64: command')
+  expect(status.servers[0]).toMatchObject({ id: 'local', state: 'failed', toolCount: 1 })
+  expect(status.loaded[0].toolNames).toEqual(['mcp__local__ping'])
+  const lease = service.createExpertMcpLease()
+  const results = await lease.load([restored, working])
+  expect(results[0].error).toContain('win32-arm64: command')
+  expect(results[1].tools).toHaveLength(1)
+  expect(lease.tools([restored, working])).toHaveLength(1)
+  await lease.reconcile([restored])
+  expect(create).not.toHaveBeenCalled()
+  await lease.close()
 })
 
 it('discovers only missing lists when loading and keeps packaged empty lists without starting', async () => {

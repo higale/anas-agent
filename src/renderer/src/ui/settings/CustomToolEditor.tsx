@@ -4,7 +4,8 @@ import { Check, CircleHelp, X } from 'lucide-react'
 import { ToolsIcon } from '../ToolsIcon'
 import { useId, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
-import { customToolDefaults, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
+import { customToolDefaults, parseCustomToolCommand, type CustomToolDefinition, type CustomToolSave } from '@shared/customTools'
+import { PlatformTextField } from '../PlatformValueEditor'
 import { maxCommandTimeoutSeconds } from '@shared/commandShell'
 import { CommitNumberInput } from '../CommitNumberInput'
 import { CommitTextarea } from '../CommitTextField'
@@ -24,7 +25,6 @@ export function CustomToolEditor({ tool, initialSection = 'information', onClose
   onSave(tool: CustomToolDraft): Promise<void>
 }) {
   const { t } = useTranslation()
-  const commandId = useId()
   const timeoutId = useId()
   const [initial] = useState<CustomToolDraft>(() => tool ? { name: tool.name, description: tool.description, command: tool.command,
     inputSchema: tool.inputSchema, timeoutSeconds: tool.timeoutSeconds, interactive: tool.interactive, originalId: tool.id } : {
@@ -88,15 +88,10 @@ export function CustomToolEditor({ tool, initialSection = 'information', onClose
                   <CommitTextarea className="ui-textarea ui-autosize-textarea" rows={3} data-min-rows={3} data-max-rows={5} value={draft.description}
                     onCommit={(description) => update({ description })} onDraftChange={(description) => update({ description })} />
                 </label>
-                <div className="ui-field-stack">
-                  <div className="ui-toolbar ui-toolbar-between">
-                    <label className="ui-field-label" htmlFor={commandId}>{t('custom_tools.command')}</label>
-                    <button className="ui-icon-button" type="button" aria-label={t('custom_tools.command_help')}
-                      data-tooltip={t('custom_tools.protocol_hint', { args: '{{args}}', tool_dir: '{{tool_dir}}' })}><CircleHelp size={14} /></button>
-                  </div>
-                  <CommitTextarea id={commandId} className="ui-textarea ui-code-textarea ui-autosize-textarea" rows={3} data-min-rows={3} data-max-rows={5} value={draft.command}
-                    onCommit={(command) => update({ command })} onDraftChange={(command) => update({ command })} />
-                </div>
+                <PlatformTextField label={t('custom_tools.command')} value={draft.command} onCommit={command => update({ command })}
+                  disabled={pending} multiline live validate={parseCustomToolCommand}
+                  actions={<button className="ui-icon-button" type="button" aria-label={t('custom_tools.command_help')}
+                    data-tooltip={t('custom_tools.protocol_hint', { args: '{{args}}', tool_dir: '{{tool_dir}}' })}><CircleHelp size={14} /></button>} />
                 <div className="ui-grid-auto ui-grid-centered" style={{ '--ui-grid-min-width': '19em' } as CSSProperties}>
                   <div className="ui-row" data-tooltip={t('custom_tools.timeout_hint')}><label className="ui-field-label" htmlFor={timeoutId}>{t('custom_tools.timeout')}</label>
                     <CommitNumberInput id={timeoutId} className="ui-input-short" min={0} max={maxCommandTimeoutSeconds} step={1} disabled={pending}

@@ -7,7 +7,7 @@ import { requireResourceKey } from '@shared/resourceTree'
 import { requireDataVersion } from '@shared/dataVersion'
 import { getBundledConfigFile, getConfigFile, mcpServersConfigFileName } from './dataDir'
 import type { RawMcpServer } from './rawAppConfig'
-import { normalizeMcpServer } from './mcpServerConfigMapper'
+import { normalizeMcpDefinition } from './mcpServerConfigMapper'
 
 interface McpDocument { version: 0; mcp_servers: RawMcpServer[] }
 export const mcpServerWriter = createResourceConfigWriter<McpDocument>({
@@ -26,7 +26,7 @@ export const mcpServerWriter = createResourceConfigWriter<McpDocument>({
     const ids = new Set<string>()
     for (const [index, server] of raw.mcp_servers.entries()) {
       if (!server || typeof server !== 'object' || Array.isArray(server)) throw new Error('Invalid MCP server.')
-      const normalized = normalizeMcpServer(server, index)
+      const normalized = normalizeMcpDefinition(server, index)
       if (ids.has(normalized.id)) throw new Error('Duplicate MCP server ID.')
       ids.add(normalized.id)
       if (server.key !== undefined) {

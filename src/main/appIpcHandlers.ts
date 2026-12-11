@@ -93,6 +93,7 @@ async function clearElectronCache(): Promise<void> {
 }
 
 export function registerAppIpcHandlers(): void {
+  handleMainIpc('app:getResourcePlatform', () => ({ platform: process.platform, arch: process.arch }))
   // The runtime service owns the data lifecycle boundary, as it does at startup.
   handleMainIpc('app:getBuildInfo', (): AppBuildInfo => {
     return createAppBuildInfo(app.getVersion(), app.isPackaged, {

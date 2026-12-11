@@ -1311,6 +1311,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           deletingSkill={deletingSkill}
           onSaveSkillFile={saveSkillFile}
           onToggleSidebar={toggleSidebar}
+          onBack={() => closeSettings(ensureModelDraftCanLeave)}
           onUpdateEnvDraft={updateEnvDraft}
           onFlushMcpDraft={flushMcpDraft}
           onUpdateMcpDraft={updateMcpDraft}
@@ -1396,6 +1397,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         onLoadEarlierMessages={({ threadId, signal }) => agent.loadEarlierMessages(threadId, signal)}
         onLoadEarlierError={agent.setThreadError}
         onOpenModelSettings={openModelSettings}
+        onOpenSettings={openSettingsFromMenu}
         onConvertAttachmentToPath={convertAttachmentToPath}
         onRemoveAttachment={removeAttachment}
         onRemoveQueuedMessage={agent.removeQueuedMessage}

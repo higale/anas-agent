@@ -1,5 +1,5 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { parseMcpHttpHeaders } from '@shared/mcpHeaders'
 import { CommitTextarea } from '../CommitTextField'
@@ -15,16 +15,21 @@ const templates = [
   { name: 'X-Tenant-ID', value: '', description: 'settings.mcp_header_tenant' }
 ] as const
 
-export function McpHeadersField({ value, onCommit, onAutosizeInput, disabled }: {
+export function McpHeadersField({ value, onCommit, onAutosizeInput, disabled, label, labelIcon, labelActions, inputActions }: {
   value: string
   onCommit(value: string): void
   onAutosizeInput(event: FormEvent<HTMLTextAreaElement>): void
   disabled?: boolean
+  label?: string
+  labelIcon?: ReactNode
+  labelActions?: ReactNode
+  inputActions?: ReactNode
 }) {
   const { t } = useTranslation()
   const inputId = useId()
   const [draft, setDraft] = useState(value)
   const [open, setOpen] = useState(false)
+  const focusAdded = useRef(false)
   useEffect(() => setDraft(value), [value])
   let headers: Record<string, string> | undefined
   if (open) {
@@ -39,12 +44,26 @@ export function McpHeadersField({ value, onCommit, onAutosizeInput, disabled }: 
     const next = `${draft}${draft && !draft.endsWith('\n') ? '\n' : ''}${template.name}=${template.value}`
     setDraft(next)
     onCommit(next)
+    focusAdded.current = true
   }
+
+  const input = <CommitTextarea id={inputId} aria-label={label ?? t('settings.mcp_headers')} className="ui-autosize-textarea ui-code-textarea"
+    data-max-height="none" value={value} onDraftChange={setDraft} onInput={onAutosizeInput} onCommit={onCommit}
+    placeholder="Authorization=Bearer xxx" rows={UI_TEXTAREA_ROWS_COMPACT} disabled={disabled} />
 
   return <div className="ui-field-stack">
     <div className="ui-row">
-      <label className="ui-field-label" htmlFor={inputId}>{t('settings.mcp_headers')}</label>
-      <FieldTemplateMenu label={t('settings.mcp_add_header')} open={open} onOpenChange={setOpen} disabled={disabled}>
+      <label className="ui-field-label ui-row" htmlFor={inputId}>{labelIcon}{label ?? t('settings.mcp_headers')}</label>
+      <FieldTemplateMenu label={t('settings.mcp_add_header')} open={open} onOpenChange={setOpen} disabled={disabled} onCloseAutoFocus={event => {
+        if (!focusAdded.current) return
+        focusAdded.current = false
+        const input = document.getElementById(inputId) as HTMLTextAreaElement | null
+        if (!input || input.disabled) return
+        event.preventDefault()
+        input.focus()
+        input.setSelectionRange(input.value.length, input.value.length)
+        input.scrollTop = input.scrollHeight
+      }}>
         {!headers && <div className="ui-menu-description ui-status-danger" role="alert">{t('settings.mcp_headers_invalid')}</div>}
         {templates.map(template => {
           const present = headers && Object.hasOwn(headers, template.name.toLowerCase())
@@ -62,9 +81,8 @@ export function McpHeadersField({ value, onCommit, onAutosizeInput, disabled }: 
           </DropdownMenu.Item>
         })}
       </FieldTemplateMenu>
+      {labelActions}
     </div>
-    <CommitTextarea id={inputId} aria-label={t('settings.mcp_headers')} className="ui-autosize-textarea ui-code-textarea"
-      data-max-height="none" value={value} onDraftChange={setDraft} onInput={onAutosizeInput} onCommit={onCommit}
-      placeholder="Authorization=Bearer xxx" rows={UI_TEXTAREA_ROWS_COMPACT} disabled={disabled} />
+    {inputActions ? <div className="ui-input-action">{input}{inputActions}</div> : input}
   </div>
 }

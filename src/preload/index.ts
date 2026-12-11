@@ -340,6 +340,7 @@ const api: GaleApi = {
       ipcRenderer.invoke('speech:logWarning', kind, diagnostics)
   },
   app: {
+    getResourcePlatform: () => ipcRenderer.invoke('app:getResourcePlatform'),
     getBuildInfo: (): Promise<AppBuildInfo> => ipcRenderer.invoke('app:getBuildInfo'),
     toggleDevTools: (): Promise<void> => ipcRenderer.invoke('app:toggleDevTools'),
     restartInConsole: (): Promise<void> => ipcRenderer.invoke('app:restartInConsole'),

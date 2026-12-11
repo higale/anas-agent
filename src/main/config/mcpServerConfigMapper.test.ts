@@ -1,7 +1,63 @@
 import { describe, expect, it } from 'vitest'
-import { mcpConfigKey, normalizeMcpServer, rawMcpServerFromSave } from './mcpServerConfigMapper'
+import { mcpConfigKey, mcpConnectionUnchanged, mcpServerConfigDetail, normalizeMcpDefinition, normalizeMcpServer, rawMcpServerFromSave } from './mcpServerConfigMapper'
 
 describe('MCP server configuration', () => {
+  it('preserves the shared catalog when saving only another platform and invalidates changed local connections', () => {
+    const other = process.platform === 'win32' ? 'darwin' : 'win32'
+    const definition = { id: 'portable', type: 'stdio', command: { $platform: { default: 'node', [other]: 'foreign-node' } } }
+    const tools = [{ name: 'mcp__portable__read', description: 'Read', input_schema: {} }]
+    const raw = { ...definition, tool_catalog: { connection_key: mcpConfigKey(normalizeMcpDefinition(definition, 0)), tools } }
+    const saved = rawMcpServerFromSave({ ...mcpServerConfigDetail(raw, 0), command: { $platform: { default: 'node', [other]: 'changed-foreign-node' } } }, raw)
+    expect(normalizeMcpServer(saved, 0).toolCatalog?.tools).toEqual(tools)
+    expect(saved).toHaveProperty('tool_catalog.connection_key', mcpConfigKey(normalizeMcpDefinition(saved, 0)))
+    const changed = rawMcpServerFromSave({ ...mcpServerConfigDetail(saved, 0), command: 'changed-local-node' }, saved)
+    expect(normalizeMcpServer(changed, 0).toolCatalog).toBeUndefined()
+  })
+
+  it('keeps one shared catalog across platform branches and binds runtime connections to their selected values', () => {
+    const raw = { id: 'portable', type: 'stdio', command: { $platform: { darwin: './mac', win32: './windows.exe' } },
+      args: { $platform: { darwin: ['--mac'], win32: ['--windows', 'a b', ''] } },
+      env: { $platform: { darwin: { MAC: '1' }, win32: { WIN: '1' } } }, disabled_tools: ['disabled'] }
+    const catalog = { connection_key: mcpConfigKey(normalizeMcpDefinition(raw, 0)), tools: [{ name: 'mcp__portable__read', description: 'Read', input_schema: {} }] }
+    const mac = normalizeMcpServer({ ...raw, tool_catalog: catalog }, 0, { platform: 'darwin', arch: 'arm64' })
+    const windows = normalizeMcpServer({ ...raw, tool_catalog: catalog }, 0, { platform: 'win32', arch: 'arm64' })
+    expect(mac).toMatchObject({ command: './mac', args: ['--mac'], env: { MAC: '1' }, disabledTools: ['mcp__portable__disabled'] })
+    expect(windows).toMatchObject({ command: './windows.exe', args: ['--windows', 'a b', ''], env: { WIN: '1' } })
+    expect(mcpConfigKey(mac)).not.toBe(mcpConfigKey(windows))
+    expect(mac.toolCatalog).toEqual({ ...catalog, connection_key: mcpConfigKey(mac) })
+    expect(windows.toolCatalog).toEqual({ ...catalog, connection_key: mcpConfigKey(windows) })
+    expect(raw.command.$platform).toEqual({ darwin: './mac', win32: './windows.exe' })
+  })
+
+  it('does not revive a stale definition catalog when its selected connection happens to match', () => {
+    const raw = { id: 'portable', type: 'stdio', command: 'node' }
+    const catalog = { connection_key: mcpConfigKey(normalizeMcpDefinition(raw, 0)), tools: [] }
+    const changed = { ...raw, command: { $platform: { win32: 'node', darwin: './other' } }, tool_catalog: catalog }
+    const runtime = normalizeMcpServer(changed, 0, { platform: 'win32', arch: 'x64' })
+    expect(mcpConfigKey(runtime)).toBe(catalog.connection_key)
+    expect(runtime.toolCatalog).toBeUndefined()
+    const saved = rawMcpServerFromSave({ ...mcpServerConfigDetail(changed, 0), name: 'Renamed' }, changed)
+    expect(normalizeMcpServer(saved, 0, { platform: 'win32', arch: 'x64' }).toolCatalog).toBeUndefined()
+  })
+
+  it.each(['darwin', 'win32'])('compares selected connections on %s without accepting unavailable targets', platform => {
+    const before = normalizeMcpDefinition({ id: 'portable', command: { $platform: { [platform]: 'node' } } }, 0)
+    const after = { ...before, command: { $platform: { [platform]: 'node', default: 'foreign-node' } } }
+    for (const arch of ['arm64', 'x64']) {
+      expect(mcpConnectionUnchanged(before, after, { platform, arch })).toBe(true)
+      expect(mcpConnectionUnchanged(before, { ...after, command: 'changed' }, { platform, arch })).toBe(false)
+      expect(mcpConnectionUnchanged(before, after, { platform: platform === 'darwin' ? 'win32' : 'darwin', arch })).toBe(false)
+      expect(mcpConnectionUnchanged(before, before, { platform: 'unavailable', arch })).toBe(true)
+    }
+  })
+
+  it('selects HTTP connection fields without resolving inapplicable stdio branches', () => {
+    const server = normalizeMcpServer({ id: 'remote', type: 'http', command: { $platform: { darwin: 'unused' } },
+      url: { $platform: { win32: 'https://win.example/mcp', darwin: 'https://mac.example/mcp' } },
+      http_headers: { $platform: { win32: { Authorization: 'Windows key' }, darwin: { Authorization: 'Mac key' } } } }, 0, { platform: 'win32', arch: 'x64' })
+    expect(server).toMatchObject({ url: 'https://win.example/mcp', httpHeaders: { authorization: 'Windows key' } })
+    expect(server.command).toBeUndefined()
+  })
   it('defaults headers without reading the retired API key and preserves complete values through saves', () => {
     const raw = { id: 'search', type: 'http', url: 'https://example.test/mcp', api_key: 'retired-secret' }
     const server = normalizeMcpServer(raw, 0)

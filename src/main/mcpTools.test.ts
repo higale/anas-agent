@@ -106,7 +106,7 @@ describe('MCP connection snapshots', () => {
     const snapshot = mcpConnectionSnapshotForServer(server)
     const explicitHome = mcpConnectionSnapshotForServer({ ...server, workingDir: homedir() })
 
-    expect(raw.working_dir?.trim()).toBe('')
+    expect(typeof raw.working_dir === 'string' ? raw.working_dir.trim() : raw.working_dir).toBe('')
     expect(mcpServerConfigDetail(raw, 0).workingDir).toBe('')
     expect(snapshot?.connection).toMatchObject({ transport: 'stdio', cwd: homedir() })
     expect(snapshot?.identity.endpoint).toMatchObject({ workingDirectory: homedir() })

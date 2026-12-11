@@ -7,9 +7,8 @@ import { notice } from '../notice'
 import { CheckboxField } from '../CheckboxField'
 
 export type McpRuntimeActions = Pick<GaleApi['mcp'], 'setRunning' | 'setToolsEnabled'>
-export function McpRuntimeControls({ id, enabled, status, onFlushDraft, actions = window.gale.mcp }: {
+export function McpRuntimeControls({ id, status, onFlushDraft, actions = window.gale.mcp }: {
   id: string
-  enabled: boolean
   status?: McpToolStatus
   onFlushDraft(): Promise<string>
   actions?: McpRuntimeActions
@@ -23,6 +22,8 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft, actions 
   const actionPending = useRef(false)
   const disabledTools = pendingDisabledTools ?? runtime?.disabledTools ?? []
   const names = catalog?.toolNames ?? []
+  const missingNames = (runtime?.disabledTools ?? []).filter(name => !names.includes(name))
+  const displayedNames = [...names, ...missingNames]
   const starting = runtime?.state === 'starting'
   const running = runtime?.state === 'ready'
   async function setRunning(value: boolean) {
@@ -61,16 +62,17 @@ export function McpRuntimeControls({ id, enabled, status, onFlushDraft, actions 
       <div className="ui-row">
         <strong>{t('settings.tools_page')}</strong>
         {catalog && <span className="ui-muted">{names.filter(name => !disabledTools.includes(name)).length}/{names.length}</span>}
-        {names.length > 0 && <CapabilityGroupActions allSelected={names.every(name => !disabledTools.includes(name))}
-          busy={Boolean(pendingDisabledTools)} onChange={enabled => void setTools(names, enabled)} />}
+        {displayedNames.length > 0 && <CapabilityGroupActions allSelected={displayedNames.every(name => !disabledTools.includes(name))}
+          busy={Boolean(pendingDisabledTools)} onChange={enabled => void setTools(enabled ? displayedNames : names, enabled)} />}
       </div>
-      {names.length > 0 ? <div className="ui-capability-list ui-grid-auto">
-        {names.map(name => <CheckboxField key={name}
+      {names.length === 0 && <div className="ui-muted">{t(catalog ? 'settings.mcp_empty_catalog' : 'settings.mcp_no_catalog')}</div>}
+      {displayedNames.length > 0 && <div className="ui-capability-list ui-grid-auto">
+        {displayedNames.map(name => <CheckboxField key={name}
           label={<code className="ui-tool-name">{name.replace(`mcp__${id}__`, '')}</code>}
           checked={!disabledTools.includes(name)} aria-disabled={Boolean(pendingDisabledTools) || undefined} aria-busy={Boolean(pendingDisabledTools) || undefined}
-          inactiveReason={!enabled ? t('capabilities.globally_disabled') : undefined}
+          inactiveReason={missingNames.includes(name) ? t('settings.mcp_missing_disabled_tool') : undefined}
           onChange={value => void setTools([name], value)} />)}
-      </div> : <div className="ui-muted">{t(catalog ? 'settings.mcp_empty_catalog' : 'settings.mcp_no_catalog')}</div>}
+      </div>}
     </div>
   </>
 }

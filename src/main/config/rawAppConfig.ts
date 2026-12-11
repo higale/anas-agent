@@ -159,13 +159,13 @@ export interface RawMcpServer {
   startup_timeout_sec?: number
   tool_timeout_sec?: number
   type?: string
-  url?: string
+  url?: import('@shared/platformValue').PlatformValue<string>
   http_headers?: unknown
   id?: string
-  command?: string
-  args?: unknown[]
-  working_dir?: string
-  env?: Record<string, unknown>
+  command?: import('@shared/platformValue').PlatformValue<string>
+  args?: import('@shared/platformValue').PlatformValue<unknown[]>
+  working_dir?: import('@shared/platformValue').PlatformValue<string>
+  env?: import('@shared/platformValue').PlatformValue<Record<string, unknown>>
 }
 
 type RawSettingsConfigFile = RawAppSettings & { version: 0 }

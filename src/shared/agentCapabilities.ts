@@ -319,6 +319,8 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
       || e.loadMode !== undefined && !['always', 'retain', 'release'].includes(e.loadMode)
       || e.additionalPrompt !== undefined && (typeof e.additionalPrompt !== 'string' || e.additionalPrompt.length > 1024 * 1024 || e.additionalPrompt.includes('\0'))))) throw new Error("Invalid run expert catalog.")
   if (typeof raw.codingMode !== 'boolean') throw new Error('Invalid run coding mode.')
+  const customTools = validateCustomTools(raw.customTools)
+  if (customTools.some(tool => typeof tool.command !== 'string')) throw new Error('Run tool commands must contain resolved platform values.')
   const compressionPrompt = normalizeCompressionPrompt(raw.compressionPrompt)
   return { ...(expert ? { expert: expert.map(e => ({ key: requireResourceKey(e.key), id: e.id, name: e.name, description: e.description,
     ...(e.loadMode === undefined ? {} : { loadMode: e.loadMode }),
@@ -330,7 +332,7 @@ export function validateRunConfiguration(value: unknown): RunConfiguration {
     ...(raw.expertMcpSources === undefined ? {} : { expertMcpSources: validateExpertMcpSources(raw.expertMcpSources) }),
     ...(expertSkillSources ? { expertSkillSources: expertSkillSources.map(source => ({ id: source.id, ...(source.frozen === undefined ? {} : { frozen: source.frozen }), directories: normalizeResourceDirectories(source.directories),
       ...(source.packageSource === undefined ? {} : { packageSource: normalizeResourceDirectories([source.packageSource])[0] }) })) } : {}),
-    ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools: validateCustomTools(raw.customTools),
+    ...(compressionPrompt ? { compressionPrompt } : {}), codingMode: raw.codingMode, capabilities, customTools,
     ...(raw.subagentSelectionLimit === undefined ? {} : { subagentSelectionLimit: validateSubagentSelection(raw.subagentSelectionLimit) }) }
 }
 
@@ -351,7 +353,8 @@ export function serializeRunConfiguration(value: RunConfiguration): StoredRunCon
   return {
     ...(config.expertPluginSources === undefined ? {} : { expert_plugin_sources: config.expertPluginSources }),
     ...(config.projectSkillSources === undefined ? {} : { project_skill_sources: serializeResourceSources(config.projectSkillSources.map(sourceFromDirectory)) }),
-    ...(config.expertMcpSources === undefined ? {} : { expert_mcp_sources: config.expertMcpSources.map(source => ({ key: source.key, servers: serializeExpertMcpServers(source.servers, true) })) }),
+    ...(config.expertMcpSources === undefined ? {} : { expert_mcp_sources: config.expertMcpSources.map(source => ({ key: source.key, servers: serializeExpertMcpServers(source.servers, true)
+      .map((server, index) => ({ ...server, ...(source.servers[index].resolutionError === undefined ? {} : { resolution_error: source.servers[index].resolutionError }) })) })) }),
     ...(config.expert ? { expert: config.expert.map(({ additionalPrompt, externalSources, loadErrors, loadMode, ...e }) => ({ ...e,
       ...(loadMode === undefined ? {} : { load_mode: loadMode }),
       ...(loadErrors === undefined ? {} : { load_errors: loadErrors }),

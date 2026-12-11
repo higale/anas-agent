@@ -556,6 +556,8 @@ class McpRuntimeManager {
   private expertRuntimes = new Map<string, ExpertMcpRuntimeEntry>()
   private deletedExperts = new Set<string>()
   private cachedStatus?: McpToolStatus
+  private configurationErrors: McpToolStatus['servers'] = []
+  private unavailableCatalogs: McpToolStatus['loaded'] = []
   private mutationTail: Promise<void> = Promise.resolve()
   private lifecycle: McpManagerLifecycle = 'open'
   private lifecycleGeneration = 0
@@ -621,7 +623,7 @@ class McpRuntimeManager {
       await this.applyCurrentConfig()
       const config = await getMcpRuntimeConfigSnapshot()
       const server = config.servers.find(item => item.id === id)
-      if (!server) throw new Error(`MCP server does not exist: ${id}`)
+      if (!server) throw new Error(config.errors?.find(item => item.id === id)?.lastError ?? `MCP server does not exist: ${id}`)
       const runtime = this.runtimes.get(id)
       if (!runtime) throw new Error('MCP runtime is unavailable.')
       if (running) {
@@ -637,7 +639,7 @@ class McpRuntimeManager {
 
   /** Frozen tools reacquire their own connection on demand, even after an idle version was retired. */
   expertTools(sources: readonly ExpertMcpSource[], owner?: ExpertMcpOwner, discoveries: readonly ExpertMcpDiscovery[] = []): ToolDefinition[] {
-    return sources.flatMap(source => source.servers.filter(server => server.enabled).flatMap((definition, index) => {
+    return sources.flatMap(source => source.servers.filter(server => server.enabled && !server.resolutionError).flatMap((definition, index) => {
       const discovered = discoveries.find(item => item.expertKey === source.key && item.serverKey === definition.key)
       const server = expertMcpRuntimeServer(discovered?.tools === undefined ? definition : { ...definition, tools: discovered.tools }, index)
       if (server.toolCatalog?.connection_key !== runtimeKey(server)) return []
@@ -670,6 +672,7 @@ class McpRuntimeManager {
 
   expertDiscoveries(sources: readonly ExpertMcpSource[], previous: readonly ExpertMcpDiscovery[] = []): ExpertMcpDiscovery[] {
     return sources.flatMap(source => source.servers.filter(server => server.enabled).flatMap((server, index) => {
+      if (server.resolutionError) return [{ expertKey: source.key, serverKey: server.key!, error: server.resolutionError }]
       const runtime = this.expertRuntimes.get(this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index)))?.runtime
       const catalog = runtime?.isReady ? runtime.catalogSnapshot() : undefined
       if (catalog) return [{ expertKey: source.key, serverKey: server.key!, tools: catalog.tools.map(tool => ({ ...tool, name: tool.name.slice(`mcp__${server.id}__`.length) })) }]
@@ -683,6 +686,7 @@ class McpRuntimeManager {
     return Promise.all(sources.flatMap(source => source.servers.filter(server => server.enabled).map(async (definition, index) => {
       signal?.throwIfAborted()
       const identity = { expertKey: source.key, serverKey: definition.key! }
+      if (definition.resolutionError) return { ...identity, error: definition.resolutionError }
       const server = expertMcpRuntimeServer(definition, index)
       let entry: ExpertMcpRuntimeEntry | undefined
       try {
@@ -761,7 +765,7 @@ class McpRuntimeManager {
   }
 
   async reconcileExpertConnections(owner: ExpertMcpOwner, sources: readonly ExpertMcpSource[]): Promise<void> {
-    const keep = new Set(sources.flatMap(source => source.servers.filter(server => server.enabled)
+    const keep = new Set(sources.flatMap(source => source.servers.filter(server => server.enabled && !server.resolutionError)
       .map((server, index) => this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index)))))
     await this.enqueueMutation(async () => {
       for (const key of owner.connections) if (owner.closed || !keep.has(key)) this.expertRuntimes.get(key)?.owners.delete(owner)
@@ -805,7 +809,7 @@ class McpRuntimeManager {
   async expertStatus(source: ExpertMcpSource, running?: { id: string; value: boolean }): Promise<McpToolStatus> {
     this.assertOpen()
     await this.enqueueMutation(async () => {
-      const current = new Set(source.servers.map((server, index) => this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index))))
+      const current = new Set(source.servers.filter(server => !server.resolutionError).map((server, index) => this.expertRuntimeKey(source.key, expertMcpRuntimeServer(server, index))))
       for (const [key, entry] of this.expertRuntimes) if (entry.scope === source.key && !current.has(key) && !entry.owners.size && !entry.calls) {
         await entry.runtime.stop('config_changed')
         this.expertRuntimes.delete(key)
@@ -815,20 +819,28 @@ class McpRuntimeManager {
       const server = source.servers.find(item => item.id === running.id)
       if (!server) throw new Error('Expert MCP server does not exist.')
       if (running.value) {
+        if (server.resolutionError) throw new Error(server.resolutionError)
         const runtime = await this.expertRuntime(source.key, expertMcpRuntimeServer(server, source.servers.indexOf(server)))
         void runtime.start('manual_start'); await runtime.waitForCurrentOperation()
       } else await this.enqueueMutation(async () => {
         for (const entry of this.expertRuntimes.values()) if (entry.scope === source.key && entry.server.key === server.key) await entry.runtime.stop('manual')
       })
     }
-    const runtimes = source.servers.map((server, index) => {
+    const runtimes = source.servers.flatMap((server, index) => {
+      if (server.resolutionError) return []
       const config = expertMcpRuntimeServer(server, index)
-      return this.expertRuntimes.get(this.expertRuntimeKey(source.key, config))?.runtime
-        ?? new McpServerRuntime(config, () => {}, () => false)
+      return [this.expertRuntimes.get(this.expertRuntimeKey(source.key, config))?.runtime
+        ?? new McpServerRuntime(config, () => {}, () => false)]
     })
     const status = this.statusFor(runtimes)
-    status.servers = status.servers.map((server, index) => ({ ...server, index,
-      disabledTools: source.servers[index].disabledTools.map(name => `mcp__${server.id}__${name}`) }))
+    status.servers = source.servers.map((server, index) => ({ ...(status.servers.find(item => item.id === server.id)
+      ?? { id: server.id, name: server.name, type: server.type, state: 'failed' as const, toolCount: server.tools?.length ?? 0,
+        toolNames: server.tools?.map(tool => `mcp__${server.id}__${tool.name}`) ?? [], lastError: server.resolutionError }), index,
+      disabledTools: server.disabledTools.map(name => `mcp__${server.id}__${name}`) }))
+    status.errors.push(...source.servers.flatMap((server, index) => server.resolutionError ? [{ id: server.id, name: server.name, index, error: server.resolutionError }] : []))
+    status.loaded.push(...source.servers.flatMap((server, index) => server.resolutionError && server.tools !== undefined
+      ? [{ id: server.id, name: server.name, index, toolCount: server.tools.length, toolNames: server.tools.map(tool => `mcp__${server.id}__${tool.name}`) }] : []))
+    status.loaded.sort((a, b) => a.index - b.index)
     return status
   }
 
@@ -859,6 +871,8 @@ class McpRuntimeManager {
 
   private async applyCurrentConfig(): Promise<McpToolStatus> {
     const config = await getMcpRuntimeConfigSnapshot()
+    this.configurationErrors = config.errors ?? []
+    this.unavailableCatalogs = config.unavailableCatalogs ?? []
     if (!config.enabled) {
       await this.stopAll('disabled')
       return this.broadcast()
@@ -897,7 +911,7 @@ class McpRuntimeManager {
     return asMcpToolLoadResult(
       results.flatMap((result) => result.tools),
       results.flatMap((result) => result.loaded),
-      results.flatMap((result) => result.errors)
+      [...results.flatMap((result) => result.errors), ...this.configurationErrors.map(server => ({ id: server.id, name: server.name, index: server.index, error: server.lastError! }))]
     )
   }
 
@@ -935,8 +949,8 @@ class McpRuntimeManager {
   private currentStatus(): McpToolStatus {
     const result = this.aggregate()
     return {
-      servers: Array.from(this.runtimes.values()).map((runtime) => runtime.status()),
-      loaded: result.loaded,
+      servers: [...Array.from(this.runtimes.values()).map((runtime) => runtime.status()), ...this.configurationErrors].sort((a, b) => a.index - b.index),
+      loaded: [...result.loaded, ...this.unavailableCatalogs].sort((a, b) => a.index - b.index),
       errors: result.errors,
       tools: Array.from(this.runtimes.values()).flatMap(runtime => runtime.catalogDefinitions().map(serializeToolDefinition)),
       toolNames: Array.from(this.runtimes.values()).flatMap(runtime => runtime.status().toolNames)

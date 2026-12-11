@@ -4,10 +4,11 @@ import type { ReactNode } from 'react'
 import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuTrigger } from './DropdownMenuShell'
 import { UI_ICON_SIZE_SMALL } from './uiConstants'
 
-export function FieldTemplateMenu({ label, open, onOpenChange, portalContainer, disabled, children }: {
+export function FieldTemplateMenu({ label, open, onOpenChange, onCloseAutoFocus, portalContainer, disabled, children }: {
   label: string
   open: boolean
   onOpenChange(open: boolean): void
+  onCloseAutoFocus?(event: Event): void
   portalContainer?: HTMLElement | null
   disabled?: boolean
   children: ReactNode
@@ -19,7 +20,7 @@ export function FieldTemplateMenu({ label, open, onOpenChange, portalContainer, 
       </button>
     </DropdownMenuTrigger>
     <DropdownMenu.Portal container={portalContainer ?? undefined}>
-      <DropdownMenuContent className="ui-menu ui-menu-list ui-menu-detailed" align="start" collisionPadding={10} sideOffset={5}>
+      <DropdownMenuContent className="ui-menu ui-menu-list ui-menu-detailed" align="start" collisionPadding={10} sideOffset={5} onCloseAutoFocus={onCloseAutoFocus}>
         {children}
       </DropdownMenuContent>
     </DropdownMenu.Portal>

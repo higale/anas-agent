@@ -14,13 +14,12 @@ import { discoverExpertExternalResources, resolveExpertExternalSources } from '.
 import type { ExpertExternalReference, ExpertResourceRemoval } from '@shared/expertResources'
 import { panelPages } from './panels/panelRegistry'
 import { getExpertMcpStatus, stopExpertMcp } from './mcpRuntimeService'
-import { expertMcpRuntimeServer } from './expertMcpConfiguration'
+import { freezeExpertMcp } from './expertMcpConfiguration'
 import { reconcileExpertSessions } from './agent/agentIpcHandlers'
 
 async function mcpSource(id: string) {
   const expert = await findExpertPackage(id)
-  return { key: expert.key!, servers: (expert.mcpServers ?? []).map((server, index) => ({ ...server,
-    workingDir: expertMcpRuntimeServer(server, index, expert.directory).workingDir ?? '' })) }
+  return freezeExpertMcp(expert, true)[0] ?? { key: expert.key!, servers: [] }
 }
 
 export function registerExpertIpc() {

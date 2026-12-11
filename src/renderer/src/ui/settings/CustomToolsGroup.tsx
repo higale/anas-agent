@@ -10,6 +10,7 @@ import type { AppConfigSnapshot } from '@shared/types'
 import type { ToolLoadError, ToolPackage, ToolRoot, ToolSnapshot } from '@shared/toolPackages'
 import type { PackageFileNode, PackageFilePreview } from '@shared/packageFiles'
 import { getCustomToolCommandFile, type CustomToolSave } from '@shared/customTools'
+import { PlatformValueDisplay } from '../PlatformValueEditor'
 import { CustomToolEditor, type CustomToolEditorSection } from './CustomToolEditor'
 import { ToolParameters } from './ToolParameters'
 import { CheckboxButton } from '../CheckboxButton'
@@ -55,7 +56,6 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
   const detailRef = useScrollReset(showingCatalog ? `catalog:${catalogKey}` : JSON.stringify([
     selection?.kind, selection && 'id' in selection ? selection.id : undefined, selection?.kind === 'file' ? selection.file.relativePath : undefined]))
   const selected = selection && 'id' in selection ? snapshot?.tools.find(tool => tool.id === selection.id) : undefined
-  const commandFile = selected?.definition ? getCustomToolCommandFile(selected.definition.command) : undefined
   const root = selection?.kind === 'root' ? snapshot?.roots.find(root => root.id === selection.id) : undefined
   const groupTools = selection?.kind === 'all' ? snapshot?.tools ?? []
     : root ? snapshot?.tools.filter(tool => tool.rootId === root.id) ?? [] : undefined
@@ -396,11 +396,14 @@ export function CustomToolsGroup({ actionsTarget = null, tools, onConfigChange, 
             <dt>{t('custom_tools.path')}</dt><dd><button className="ui-link-button" type="button" data-tooltip={t('chat.show_in_folder')}
               onClick={() => void showItemInFolder(selected.directory)}>{selected.directory}</button></dd>
             {selected.definition && <>
-              <dt>{t('custom_tools.command')}</dt><dd><code>{commandFile ? <>
-                {selected.definition.command.slice(0, commandFile.start)}<button className="ui-link-button settings-tool-command-link" type="button" disabled={busy}
-                  data-tooltip={t('custom_tools.command_file_locate')} onClick={() => void locateCommandFile(selected, commandFile.relativePath)}>
-                  {selected.definition.command.slice(commandFile.start, commandFile.end)}</button>{selected.definition.command.slice(commandFile.end)}
-              </> : selected.definition.command}</code></dd>
+              <dt>{t('custom_tools.command')}</dt><dd><PlatformValueDisplay value={selected.definition.command}>{command => {
+                const commandFile = getCustomToolCommandFile(command)
+                return <code>{commandFile ? <>
+                  {command.slice(0, commandFile.start)}<button className="ui-link-button settings-tool-command-link" type="button" disabled={busy}
+                    data-tooltip={t('custom_tools.command_file_locate')} onClick={() => void locateCommandFile(selected, commandFile.relativePath)}>
+                    {command.slice(commandFile.start, commandFile.end)}</button>{command.slice(commandFile.end)}
+                </> : command}</code>
+              }}</PlatformValueDisplay></dd>
               <dt>{t('custom_tools.timeout')}</dt><dd>{selected.definition.timeoutSeconds || t('settings.max_model_calls_unlimited')}</dd>
               <dt>{t('custom_tools.interactive')}</dt><dd>{t(selected.definition.interactive ? 'settings.enabled' : 'settings.disabled')}</dd>
             </>}

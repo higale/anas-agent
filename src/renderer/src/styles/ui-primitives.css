@@ -1668,7 +1668,7 @@ fieldset.ui-form-section {
   min-width: 0;
 }
 
-.ui-input-action > .ui-input {
+.ui-input-action > :is(.ui-input, textarea) {
   padding-inline-end: var(--control-height);
 }
 
@@ -1677,6 +1677,11 @@ fieldset.ui-form-section {
   inset-block: 3px;
   inset-inline-end: 3px;
   width: calc(var(--control-height) - 6px);
+}
+
+.ui-input-action:has(> textarea) > .ui-tool-button {
+  inset-block-end: auto;
+  height: calc(var(--control-height) - 6px);
 }
 
 .ui-number-input {

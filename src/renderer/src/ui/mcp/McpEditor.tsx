@@ -2,9 +2,11 @@ import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AppConfigSnapshot, McpServerType, McpToolStatus } from '@shared/types'
 import { CheckboxButton } from '../CheckboxButton'
-import { CommitTextInput, CommitTextarea } from '../CommitTextField'
+import { CommitTextInput } from '../CommitTextField'
 import { SegmentedControl } from '../SegmentedControl'
-import { UI_TEXTAREA_ROWS_COMPACT } from '../uiConstants'
+import { PlatformTextField, PlatformValueEditor } from '../PlatformValueEditor'
+import { literalCommandTokens } from '@shared/commandArguments'
+import { parseMcpHttpHeaders } from '@shared/mcpHeaders'
 import { McpRuntimeControls, type McpRuntimeActions } from './McpRuntimeControls'
 import { McpHeadersField } from './McpHeadersField'
 import { mcpDraftHasTools, type McpDraft } from './mcpDraft'
@@ -73,55 +75,27 @@ export function McpEditor({
       </div>
       {mcpDraft.type === 'stdio' ? (
         <>
-          <label className="ui-field-stack">
-            <span>{t('settings.command')}</span>
-            <CommitTextInput value={mcpDraft.command} onCommit={(command) => onUpdateDraft({ command })} placeholder="npx" disabled={disabled} />
-          </label>
-          <label className="ui-field-stack">
-            <span>{t('settings.arguments')}</span>
-            <CommitTextInput
-              value={mcpDraft.argsText}
-              onCommit={(argsText) => onUpdateDraft({ argsText })}
-              placeholder={'-y @modelcontextprotocol/server-filesystem "C:\\Users\\user\\My Files"'}
-              disabled={disabled}
-            />
-          </label>
-          <label className="ui-field-stack">
-            <span>{t('settings.working_directory')}</span>
-            <CommitTextInput
-              value={mcpDraft.workingDir}
-              onCommit={(workingDir) => onUpdateDraft({ workingDir })}
-              placeholder={workingDirectoryPlaceholder ?? t('settings.mcp_working_directory_placeholder')}
-              disabled={disabled}
-            />
-          </label>
-          <label className="ui-field-stack">
-            <span>{t('settings.environment')}</span>
-            <CommitTextarea
-              className="ui-autosize-textarea ui-code-textarea"
-              data-max-height="none"
-              value={mcpDraft.envText}
-              onInput={onAutosizeInput}
-              onCommit={(envText) => onUpdateDraft({ envText })}
-              placeholder="KEY=value"
-              rows={UI_TEXTAREA_ROWS_COMPACT}
-              disabled={disabled}
-            />
-          </label>
+          <PlatformTextField label={t('settings.command')} value={mcpDraft.command} onCommit={command => onUpdateDraft({ command })} placeholder="npx" disabled={disabled} />
+          <PlatformTextField label={t('settings.arguments')} value={mcpDraft.argsText} onCommit={argsText => onUpdateDraft({ argsText })}
+            placeholder={'-y @modelcontextprotocol/server-filesystem "C:\\Users\\user\\My Files"'} disabled={disabled} validate={literalCommandTokens} />
+          <PlatformTextField label={t('settings.working_directory')} value={mcpDraft.workingDir} onCommit={workingDir => onUpdateDraft({ workingDir })}
+            placeholder={workingDirectoryPlaceholder ?? t('settings.mcp_working_directory_placeholder')} disabled={disabled} />
+          <PlatformTextField label={t('settings.environment')} value={mcpDraft.envText} onCommit={envText => onUpdateDraft({ envText })}
+            placeholder="KEY=value" disabled={disabled} multiline />
         </>
       ) : (
         <>
-          <label className="ui-field-stack">
-            <span>{t('settings.url')}</span>
-            <CommitTextInput value={mcpDraft.url} onCommit={(url) => onUpdateDraft({ url })} placeholder={mcpDraft.type === 'sse' ? 'https://example.com/sse' : 'https://example.com/mcp'} disabled={disabled} />
-          </label>
-          <McpHeadersField value={mcpDraft.headersText} onAutosizeInput={onAutosizeInput}
-            onCommit={(headersText) => onUpdateDraft({ headersText })} disabled={disabled} />
+          <PlatformTextField label={t('settings.url')} value={mcpDraft.url} onCommit={url => onUpdateDraft({ url })}
+            placeholder={mcpDraft.type === 'sse' ? 'https://example.com/sse' : 'https://example.com/mcp'} disabled={disabled} />
+          <PlatformValueEditor label={t('settings.mcp_headers')} value={mcpDraft.headersText} emptyValue="" disabled={disabled}
+            onChange={headersText => onUpdateDraft({ headersText })} validate={parseMcpHttpHeaders}
+            renderField={({ label, labelIcon, value, onChange, disabled, actions, inputActions }) => <McpHeadersField label={label} labelIcon={labelIcon} value={value} labelActions={actions} inputActions={inputActions}
+              onAutosizeInput={onAutosizeInput} onCommit={onChange} disabled={disabled} />} />
         </>
       )}
 
       {selectedServer && <McpRuntimeControls key={selectedServer.id} id={selectedServer.id}
-        enabled={mcpDraft.enabled} status={status} onFlushDraft={onFlushDraft} actions={runtimeActions} />}
+        status={status} onFlushDraft={onFlushDraft} actions={runtimeActions} />}
     </div>
   )
 }

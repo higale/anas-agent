@@ -18,6 +18,7 @@ import { workspacePanelGroup, type WorkspacePanelsController } from './useWorksp
 import { notice } from '../notice'
 import { panelError } from '../panels/panelError'
 import { usePanelTabDrag } from './usePanelTabDrag'
+import { SettingsNavigationButton } from '../SettingsNavigationButton'
 
 interface WorkspacePanelsProps {
   controller: WorkspacePanelsController
@@ -25,6 +26,7 @@ interface WorkspacePanelsProps {
   activities: AgentRunActivity[]
   sidebarVisible?: boolean
   onToggleSidebar?(): void | Promise<void>
+  onOpenSettings(): void
   narrow: boolean
   width: number
   minWidth: number
@@ -36,7 +38,7 @@ interface WorkspacePanelsProps {
 }
 
 export function WorkspacePanels({ controller, scope, activities, narrow, width, minWidth, maxWidth,
-  toggleRef, inputRef, onWidthCommit, sidebarVisible, onToggleSidebar }: WorkspacePanelsProps) {
+  toggleRef, inputRef, onWidthCommit, sidebarVisible, onToggleSidebar, onOpenSettings }: WorkspacePanelsProps) {
   const { t } = useTranslation()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -104,8 +106,11 @@ export function WorkspacePanels({ controller, scope, activities, narrow, width, 
     onValueChange={(id) => controller.select(scope, id)}>
     <div className="ui-tab-workspace-header workspace-panels-titlebar">
       <div className="ui-tab-workspace-tabs">
-        {group.maximized && sidebarVisible === false && <button type="button" className="ui-tool-button ui-tool-button-square"
-          aria-label={t('chat.show_sidebar')} data-tooltip={t('chat.show_sidebar')} onClick={() => void onToggleSidebar?.()}><PanelLeftOpen size={16} /></button>}
+        {group.maximized && sidebarVisible === false && <>
+          <SettingsNavigationButton onClick={onOpenSettings} />
+          <button type="button" className="ui-tool-button ui-tool-button-square"
+            aria-label={t('chat.show_sidebar')} data-tooltip={t('chat.show_sidebar')} onClick={() => void onToggleSidebar?.()}><PanelLeftOpen size={16} /></button>
+        </>}
         <Tabs.List ref={listRef} className="ui-tab-list ui-tab-list-adaptive" aria-label={t('agent.workspace_panels')}
           data-dragging={!!drag.preview} onPointerDown={drag.onPointerDown} onDragStart={event => event.preventDefault()}>
           {group.tabs.map((tab) => {

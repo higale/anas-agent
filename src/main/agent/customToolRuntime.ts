@@ -25,6 +25,7 @@ export function customToolDefinitions(definitions: readonly CustomToolDefinition
       if (options.preview) throw new Error('Custom tool execution is unavailable in a preview.')
       const json = serializeToolInput(args, maxCustomToolInputBytes)
       return withToolPackageDirectory(definition, async directory => {
+        if (typeof definition.command !== 'string') throw new Error('Custom tool platform values must be resolved before execution.')
         const command = parseCustomToolCommand(definition.command)
         const packagePath = (value: string) => value.replaceAll('{{tool_dir}}', directory)
         let invocation = { executable: packagePath(command.executable), args: command.args.map((arg) => arg === '{{args}}' ? json : packagePath(arg)), windowsHide: true }

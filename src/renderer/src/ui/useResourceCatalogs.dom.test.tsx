@@ -18,7 +18,7 @@ it('publishes healthy owners immediately and retries only the failed owner', asy
   await waitFor(() => expect(result.current.get('healthy')).toMatchObject({ value: 'healthy', stale: false }))
   expect(result.current.get('slow').pending).toBe(true)
   await act(async () => broken.reject(new Error('offline')))
-  expect(result.current.get('broken')).toMatchObject({ failed: true, error: 'Error: offline' })
+  expect(result.current.get('broken')).toMatchObject({ failed: true, error: 'offline' })
   load.mockImplementation(async id => id === 'broken' ? 'recovered' : slow.promise)
   act(() => result.current.get('broken').retry())
   await waitFor(() => expect(result.current.get('broken')).toMatchObject({ value: 'recovered', stale: false }))

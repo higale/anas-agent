@@ -1,7 +1,7 @@
 import { mcpDefinitionKey, mcpSaveConflict } from '@shared/mcpConfigIdentity'
 import { mcpServerWriter } from './mcpServerStore'
 import { newResourceKey } from '../resourceRegistration'
-import type { AppConfigChange, McpServerConfigDetail } from '@shared/types'
+import type { AppConfigChange, McpServerConfigDetail, McpToolStatus } from '@shared/types'
 import { parseMcpToolCatalog, type McpToolCatalog } from '@shared/mcpCatalog'
 import { mcpConfigKey } from './mcpServerConfigMapper'
 // Skill settings keep their domain store and serialized mutation queue.
@@ -14,7 +14,7 @@ import { listToolSnapshot, saveToolPackage, deleteToolPackage, moveToolPackage }
 import { clampSpeechReplySpeed, defaultSpeechReplyVoice } from '@shared/speechText'
 import type { AppConfigSnapshot, AppProfile, AppProfileUpdate, AppSettings, AppSettingsUpdate, AttachmentTextOverflowMode, ChatContentWidth, McpServerConfigSave, McpServerUpdate, ModelProviderConfig, ModelProviderConfigSave, ProviderModelConfigSave, ResolvedModelConfig, RuntimeLogLevel, SidebarCollapsedSections, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { normalizeSidebarWidth, normalizeUiFontSize, normalizeWorkspacePanelWidth } from '@shared/uiPreferences'
-import { mcpServerConfigDetail, normalizeMcpServer, rawMcpServerFromSave, type McpServerConfig } from './mcpServerConfigMapper'
+import { mcpServerConfigDetail, normalizeMcpDefinition, normalizeMcpServer, resolveMcpDefinition, rawMcpServerFromSave, type McpServerConfig } from './mcpServerConfigMapper'
 import { usageFromRaw, usageToRaw } from './modelConfigMapper'
 import { modelProviderConfigDetail, normalizeModelProvider, normalizeProviderModel, rawModelProviderFromSave, rawProviderModelFromSave, resolveModelConfig } from './modelConfigMapper'
 import {
@@ -43,6 +43,8 @@ export type { McpServerConfig } from './mcpServerConfigMapper'
 export interface McpRuntimeConfigSnapshot {
   enabled: boolean
   servers: McpServerConfig[]
+  errors?: McpToolStatus['servers']
+  unavailableCatalogs?: McpToolStatus['loaded']
 }
 
 let configMutationTail: Promise<void> = Promise.resolve()
@@ -105,7 +107,7 @@ export async function initializeAppProfile(): Promise<void> {
 function assertUniqueMcpServerIds(servers: unknown[]): void {
   const seen = new Map<string, number>()
   servers.forEach((server, index) => {
-    const id = normalizeMcpServer(server, index).id
+    const id = normalizeMcpDefinition(server, index).id
     const existingIndex = seen.get(id)
     if (existingIndex !== undefined) {
       throw new Error(`MCP server ID "${id}" is already used by server ${existingIndex + 1}.`)
@@ -479,10 +481,21 @@ export async function getModelProviderConfig(providerId: string): Promise<ModelP
 
 export async function getMcpRuntimeConfigSnapshot(): Promise<McpRuntimeConfigSnapshot> {
   const raw = await readRawConfig()
-  return {
-    enabled: true,
-    servers: (raw.mcp_servers ?? []).map(normalizeMcpServer)
-  }
+  const errors: McpToolStatus['servers'] = []
+  const unavailableCatalogs: McpToolStatus['loaded'] = []
+  const servers = (raw.mcp_servers ?? []).flatMap((value, index) => {
+    const definition = normalizeMcpDefinition(value, index)
+    try { return [resolveMcpDefinition(definition)] }
+    catch (error) {
+      const catalog = definition.toolCatalog?.connection_key === mcpConfigKey(definition) ? definition.toolCatalog : undefined
+      const toolNames = catalog?.tools.map(tool => tool.name) ?? []
+      if (catalog) unavailableCatalogs.push({ id: definition.id, name: definition.name, index, toolNames, toolCount: toolNames.length })
+      errors.push({ id: definition.id, name: definition.name, type: definition.type, index, state: 'failed', toolNames, toolCount: toolNames.length,
+        disabledTools: definition.disabledTools, lastError: error instanceof Error ? error.message : String(error) })
+      return []
+    }
+  })
+  return { enabled: true, servers, ...(errors.length ? { errors } : {}), ...(unavailableCatalogs.length ? { unavailableCatalogs } : {}) }
 }
 
 export async function getBackupDirectory(): Promise<string> {
@@ -1051,7 +1064,7 @@ function assertMcpEnablingHasTools(previous: unknown, next: RawMcpServer, index:
 }
 
 function mcpServerIndex(servers: unknown[], id: string): number {
-  const index = servers.findIndex((server, index) => normalizeMcpServer(server, index).id === id)
+  const index = servers.findIndex((server, index) => normalizeMcpDefinition(server, index).id === id)
   if (index < 0) throw new Error(mcpSaveConflict)
   return index
 }
@@ -1124,7 +1137,7 @@ export async function moveMcpServer(id: string, direction: -1 | 1): Promise<stri
       raw.mcp_servers = servers
       await writeRawMcpServersConfig(raw)
     }
-    return servers.map((server, index) => normalizeMcpServer(server, index).id)
+    return servers.map((server, index) => normalizeMcpDefinition(server, index).id)
   })
 }
 
@@ -1132,9 +1145,11 @@ export async function saveMcpToolCatalog(id: string, catalog: McpToolCatalog): P
   return serializeMcpMutation(async () => {
     const raw = await readRawConfig()
     const servers = raw.mcp_servers ?? []
-    const index = servers.findIndex((server, index) => normalizeMcpServer(server, index).id === id)
-    if (index < 0 || mcpConfigKey(normalizeMcpServer(servers[index], index)) !== catalog.connection_key) return false
-    servers[index] = { ...asRecord(servers[index]), tool_catalog: parseMcpToolCatalog(catalog) }
+    const index = servers.findIndex((server, index) => normalizeMcpDefinition(server, index).id === id)
+    if (index < 0) return false
+    try { if (mcpConfigKey(normalizeMcpServer(servers[index], index)) !== catalog.connection_key) return false }
+    catch { return false }
+    servers[index] = { ...asRecord(servers[index]), tool_catalog: { ...parseMcpToolCatalog(catalog)!, connection_key: mcpConfigKey(normalizeMcpDefinition(servers[index], index)) } }
     await writeRawMcpServersConfig(raw)
     return true
   })
@@ -1145,11 +1160,13 @@ export async function setMcpToolEnabled(id: string, names: string[], enabled: bo
     if (typeof enabled !== 'boolean' || !Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string')) throw new Error('Invalid MCP tool selection.')
     const raw = await readRawConfig()
     const servers = raw.mcp_servers ?? []
-    const index = servers.findIndex((server, index) => normalizeMcpServer(server, index).id === id)
+    const index = servers.findIndex((server, index) => normalizeMcpDefinition(server, index).id === id)
     if (index < 0) throw new Error('MCP server no longer exists.')
-    const server = normalizeMcpServer(servers[index], index)
-    if (server.toolCatalog?.connection_key !== mcpConfigKey(server) || names.some(name => !server.toolCatalog?.tools.some(tool => tool.name === name))) throw new Error('MCP tool no longer exists.')
+    const server = normalizeMcpDefinition(servers[index], index)
     const prefix = `mcp__${server.id}__`
+    const catalogNames = new Set(server.toolCatalog?.connection_key === mcpConfigKey(server) ? server.toolCatalog.tools.map(tool => tool.name) : [])
+    if (names.some(name => !name.startsWith(prefix) || name.length === prefix.length
+      || !catalogNames.has(name) && !(enabled && server.disabledTools?.includes(name)))) throw new Error('MCP tool no longer exists.')
     const disabledTools = new Set(server.disabledTools?.map(name => name.slice(prefix.length)))
     for (const name of names) {
       const localName = name.slice(prefix.length)

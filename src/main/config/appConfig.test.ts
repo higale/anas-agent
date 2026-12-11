@@ -571,6 +571,29 @@ describe('MCP runtime configuration snapshot', () => {
     expect(raw.mcp_servers?.[0]).toMatchObject({ disabled_tools: [] })
   })
 
+  it.each(['missing', 'empty', 'stale'])('clears an existing disabled name with a %s catalog while rejecting unknown names', async state => {
+    const raw = rawConfig(), { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
+    const { mcpConfigKey } = await import('./mcpServerConfigMapper')
+    const server = (await appConfig.getMcpRuntimeConfigSnapshot()).servers[0]
+    if (state !== 'missing') raw.mcp_servers[0].tool_catalog = {
+      connection_key: state === 'empty' ? mcpConfigKey(server) : '0'.repeat(64),
+      tools: state === 'empty' ? [] : [{ name: 'mcp__enabled__removed', description: '', input_schema: {} }]
+    }
+    raw.mcp_servers[0].disabled_tools = ['removed', 'other-platform']
+    const before = structuredClone(raw.mcp_servers[0])
+    for (const [names, enabled] of [
+      [['mcp__enabled__removed'], false],
+      [['mcp__enabled__removed', 'mcp__enabled__unknown'], true],
+      [['mcp__disabled__removed'], true]
+    ] as const) await expect(appConfig.setMcpToolEnabled(server.id, [...names], enabled)).rejects.toThrow('no longer exists')
+    expect(writeRawMcpServersConfig).not.toHaveBeenCalled()
+    expect(raw.mcp_servers[0]).toEqual(before)
+    await appConfig.setMcpToolEnabled(server.id, ['mcp__enabled__removed'], true)
+    expect(raw.mcp_servers[0]).toEqual({ ...before, disabled_tools: ['other-platform'] })
+    await appConfig.setMcpToolEnabled(server.id, ['mcp__enabled__other-platform'], true)
+    expect(raw.mcp_servers[0]).toEqual({ ...before, disabled_tools: [] })
+  })
+
   it('rejects stale discovery after changing connection settings and preserves newer configuration', async () => {
     const raw = rawConfig()
     const { appConfig, writeRawMcpServersConfig } = await loadAppConfig(raw)
@@ -592,6 +615,26 @@ describe('MCP runtime configuration snapshot', () => {
       servers: [{ index: 0, name: 'Enabled', enabled: true }, { index: 1, name: 'Disabled', enabled: false }]
     })
     expect(readRawConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains foreign-platform definitions for editing while isolating their runtime errors', async () => {
+    const raw = rawConfig(), { appConfig } = await loadAppConfig(raw)
+    const command = { $platform: process.platform === 'win32' ? { darwin: 'mac-only' } : { win32: 'windows-only' } }
+    raw.mcp_servers[0].command = command
+    raw.mcp_servers[0].disabled_tools = ['missing']
+    const { mcpConfigKey, normalizeMcpDefinition } = await import('./mcpServerConfigMapper')
+    raw.mcp_servers[0].tool_catalog = { connection_key: mcpConfigKey(normalizeMcpDefinition(raw.mcp_servers[0], 0)),
+      tools: [{ name: 'mcp__enabled__read', description: 'Read', input_schema: {} }] }
+    const snapshot = await appConfig.getMcpRuntimeConfigSnapshot()
+    expect(snapshot.servers.map(server => server.id)).toEqual(['disabled'])
+    expect(snapshot.errors).toMatchObject([{ id: 'enabled', state: 'failed', disabledTools: ['mcp__enabled__missing'] }])
+    expect(snapshot.unavailableCatalogs?.[0].toolNames).toEqual(['mcp__enabled__read'])
+    const detail = (await appConfig.getAppConfigSnapshot()).mcpServers[0]
+    expect(detail.command).toEqual(command)
+    await appConfig.saveMcpServer({ ...detail, name: 'Edited' }, detail)
+    await appConfig.setMcpToolEnabled('enabled', ['mcp__enabled__read'], false)
+    await appConfig.setMcpToolEnabled('enabled', ['mcp__enabled__missing'], true)
+    expect(raw.mcp_servers[0]).toMatchObject({ command, name: 'Edited', disabled_tools: ['read'] })
   })
 })
 

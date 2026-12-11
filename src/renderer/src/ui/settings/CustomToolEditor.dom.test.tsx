@@ -14,6 +14,25 @@ const section = (name: string) => userEvent.click(within(screen.getByRole('radio
 const change = (name: string, value: string) => fireEvent.change(screen.getByRole('textbox', { name }), { target: { value } })
 
 describe('custom tool editor sections', () => {
+  it('keeps the shared platform editor inside the tool draft and only persists on the outer save', async () => {
+    vi.stubGlobal('gale', { tools: { validateSchema }, app: { getResourcePlatform: async () => ({ platform: 'win32', arch: 'arm64' }) } })
+    const onSave = vi.fn().mockResolvedValue(undefined), onClose = vi.fn()
+    const command = { $platform: { win32: 'windows.exe {{args}}', darwin: './mac {{args}}' } }
+    render(<CustomToolEditor tool={{ ...tool, command }} onSave={onSave} onClose={onClose} />)
+    await screen.findByDisplayValue(command.$platform.win32)
+    await userEvent.click(screen.getByRole('button', { name: 'platform_value.edit_field' }))
+    change('platform_value.darwin', './changed-mac {{args}}')
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'platform_value.edit_field' })).getByRole('button', { name: 'common.cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'platform_value.edit_field' }))
+    expect(screen.getByRole('textbox', { name: 'platform_value.darwin' })).toHaveValue(command.$platform.darwin)
+    change('platform_value.darwin', './changed-mac {{args}}')
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'platform_value.edit_field' })).getByRole('button', { name: 'common.save' }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    expect(onSave).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: { $platform: { ...command.$platform, darwin: './changed-mac {{args}}' } } }))
+  })
+
   it('keeps information and invalid source drafts across sections and saves the corrected values together', async () => {
     const onSave = vi.fn().mockResolvedValue(undefined)
     render(<CustomToolEditor tool={tool} onSave={onSave} onClose={vi.fn()} />)

@@ -20,6 +20,18 @@ function draft(update: Partial<McpDraft> = {}): McpDraft {
   }
 }
 
+it('round trips every platform argument array and environment without interpreting the template as a command line', () => {
+  const server = { ...buildMcpPayload(draft()), index: 0, url: '', command: { $platform: { darwin: './mac', win32: './win.exe' } }, workingDir: '', httpHeaders: {},
+    args: { $platform: { darwin: ['--path', '/mac/a b', ''], win32: ['--path', 'C:\\a b\\'] } },
+    env: { $platform: { darwin: { MAC: 'a=b' }, win32: { WIN: 'c=d' } } } }
+  const editor = mcpDetailToDraft(server)
+  expect(validateMcpDraftArguments(editor, t)).toBeUndefined()
+  expect(buildMcpPayload(editor)).toMatchObject({ command: server.command, args: server.args, env: server.env })
+  const headers = { $platform: { win32: 'Authorization=Windows==', darwin: 'Authorization=Mac==' } }
+  expect(buildMcpPayload(draft({ type: 'http', headersText: headers })).httpHeaders)
+    .toEqual({ $platform: { win32: { authorization: 'Windows==' }, darwin: { authorization: 'Mac==' } } })
+})
+
 describe('MCP draft validation', () => {
   it('allows package services to be enabled before discovery while validating their connection fields', () => {
     expect(validateMcpDraftForEnable(draft(), t, undefined, true)).toBeUndefined()

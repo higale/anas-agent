@@ -6,6 +6,7 @@ import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
 import { mcpTimeoutSeconds } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
 import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
+import { parsePlatformValue, isPlatformValue, platformKeys, type PlatformKey } from '@shared/platformValue'
 import { compressionPromptError } from '@shared/summaryPrompt'
 import { requireDataVersion } from '@shared/dataVersion'
 import { UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN } from '@shared/uiPreferences'
@@ -366,15 +367,21 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
           try { mcpTimeoutSeconds(server[field], field) }
           catch { repair.replace(server, field, mcpTimeoutSeconds(undefined, field), `${path}.${field}`) }
         }
-        try { normalizeMcpHttpHeaders(server.http_headers) } catch {
-          const headers = new Map<string, string>()
-          for (const [name, value] of Object.entries(isObject(server.http_headers) ? server.http_headers : {})) {
-            try {
-              const [entry] = Object.entries(normalizeMcpHttpHeaders({ [name]: value }))
-              if (!headers.has(entry[0])) headers.set(...entry)
-            } catch { /* Preserve invalid entries in the recovery copy. */ }
+        try { parsePlatformValue(server.http_headers, normalizeMcpHttpHeaders, 'http_headers') } catch {
+          const salvage = (raw: unknown) => {
+            const headers = new Map<string, string>()
+            for (const [name, value] of Object.entries(isObject(raw) ? raw : {})) {
+              try {
+                const [entry] = Object.entries(normalizeMcpHttpHeaders({ [name]: value }))
+                if (!headers.has(entry[0])) headers.set(...entry)
+              } catch { /* Preserve invalid entries in the recovery copy. */ }
+            }
+            return Object.fromEntries(headers)
           }
-          repair.replace(server, 'http_headers', Object.fromEntries(headers), `${path}.http_headers`)
+          const branches = isPlatformValue(server.http_headers) && isObject(server.http_headers.$platform)
+            ? Object.entries(server.http_headers.$platform).filter(([key]) => platformKeys.includes(key as PlatformKey)) : undefined
+          const next = branches?.length ? { $platform: Object.fromEntries(branches.map(([key, value]) => [key, salvage(value)])) } : salvage(server.http_headers)
+          repair.replace(server, 'http_headers', next, `${path}.http_headers`)
         }
         try { parseMcpToolCatalog(server.tool_catalog) } catch {
           const raw = isObject(server.tool_catalog) ? server.tool_catalog : {}

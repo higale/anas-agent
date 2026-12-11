@@ -22,7 +22,7 @@ it('groups missing resources by owner without exposing their registration keys',
   const expected = [items[0], items[2]].map(item => ({ ...item, name: 'capabilities.deleted' }))
   expect(changed).toHaveBeenCalledWith(expected, false)
   await userEvent.click(first.getByRole('button', { name: 'capabilities.remove_missing_group' }))
-  expect(removed).toHaveBeenCalledExactlyOnceWith(expected)
+  expect(removed).toHaveBeenCalledExactlyOnceWith(expected, 'expert:111111111111:skill:222222222222')
 })
 
 it('uses retained display metadata and disables removal during loading', () => {
@@ -42,5 +42,5 @@ it('removes only confirmed missing entries when catalog metadata is incomplete',
     renderItem={item => <span key={item.id}>{item.name}</span>} />)
   expect(within(screen.getAllByRole('region', { name: 'Other skills' })[1]).queryByRole('button')).toBeNull()
   await userEvent.click(screen.getByRole('button', { name: 'capabilities.remove_missing_group' }))
-  expect(removed).toHaveBeenCalledExactlyOnceWith([{ id: '111111111111:333333333333', name: 'capabilities.deleted', missing: true }])
+  expect(removed).toHaveBeenCalledExactlyOnceWith([{ id: '111111111111:333333333333', name: 'capabilities.deleted', missing: true }], '111111111111')
 })

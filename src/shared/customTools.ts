@@ -1,5 +1,6 @@
 import { isResourceId } from './resourceIdentity'
 import { literalCommandTokens } from './commandArguments'
+import { parsePlatformValue, platformText, resolvePlatformValue, type PlatformValue, type ResourcePlatform } from './platformValue'
 import { requireDataVersion } from './dataVersion'
 import Ajv, { type AnySchema } from 'ajv/dist/2019'
 import { isCommandShellToolName, maxCommandTimeoutSeconds } from './commandShell'
@@ -13,7 +14,7 @@ export interface CustomToolDefinition {
   description: string
   inputSchema: Record<string, unknown>
   /** A fixed executable and arguments; {{args}} is replaced after tokenization. */
-  command: string
+  command: PlatformValue<string>
   timeoutSeconds: number
   interactive: boolean
   /** Frozen scoped package directory; global packages are located by ID at invocation. */
@@ -104,14 +105,21 @@ export function validateCustomTool(value: unknown): CustomToolDefinition {
   if (!isResourceId(name) || !/^[A-Za-z_]/.test(name) || reservedNames.has(name.toLowerCase()) || isCommandShellToolName(name) || /^(mcp_|__|anas_|code_review)/i.test(name)) {
     throw new Error('Tool name must start with a letter or underscore, use letters, digits, underscores or hyphens, and not use a reserved name.')
   }
-  const command = text('command', 16384)
-  parseCustomToolCommand(command)
+  const command = parsePlatformValue(raw.command, value => {
+    const command = platformText(value).trim()
+    parseCustomToolCommand(command)
+    return command
+  }, 'command')
   if (!Number.isInteger(raw.timeoutSeconds) || Number(raw.timeoutSeconds) < 0 || Number(raw.timeoutSeconds) > maxCommandTimeoutSeconds) throw new Error(`Timeout must be an integer from 0 to ${maxCommandTimeoutSeconds} seconds; 0 means no time limit.`)
   if (raw.interactive !== undefined && typeof raw.interactive !== 'boolean') throw new Error('Interactive terminal must be a boolean.')
   if (raw.directory !== undefined && (typeof raw.directory !== 'string' || !raw.directory || raw.directory.includes('\0'))) throw new Error('Invalid tool directory.')
   return { ...(raw.directory === undefined ? {} : { directory: raw.directory as string }), id, name, description: text('description', 8192),
     inputSchema: validateCustomToolSchema(raw.inputSchema), command, timeoutSeconds: Number(raw.timeoutSeconds),
     interactive: raw.interactive ?? customToolDefaults.interactive }
+}
+
+export function resolveCustomTool(tool: CustomToolDefinition, target: ResourcePlatform): CustomToolDefinition & { command: string } {
+  return { ...tool, command: resolvePlatformValue(tool.command, target, 'command') }
 }
 
 export function validateCustomTools(value: unknown): CustomToolDefinition[] {

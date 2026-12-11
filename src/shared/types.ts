@@ -1,4 +1,5 @@
 import type { IconFields } from './iconAppearance'
+import type { PlatformConnectionFields } from './platformValue'
 import type { PackageFilePreview } from './packageFiles'
 import type { HelpDocumentId } from './helpDocuments'
 import type { ProjectOperationResult } from './projectOperation'
@@ -250,19 +251,13 @@ export interface SubagentConfigSave extends ProjectModelSelection {
   capabilities: AgentCapabilities
 }
 
-export interface McpServerConfigDetail {
+export interface McpServerConfigDetail extends PlatformConnectionFields {
   key?: string
   index: number
   name: string
   enabled: boolean
   type: McpServerType
-  url: string
   id: string
-  command: string
-  args: string[]
-  workingDir: string
-  httpHeaders: Record<string, string>
-  env: Record<string, string>
 }
 
 export type McpServerType = 'stdio' | 'http' | 'sse'
@@ -271,13 +266,13 @@ export interface McpServerConfigSave {
   name: string
   enabled: boolean
   type: McpServerType
-  url?: string
-  httpHeaders?: Record<string, string>
+  url?: import('./platformValue').PlatformValue<string>
+  httpHeaders?: import('./platformValue').PlatformValue<Record<string, string>>
   id: string
-  command?: string
-  args: string[]
-  workingDir?: string
-  env: Record<string, string>
+  command?: import('./platformValue').PlatformValue<string>
+  args: import('./platformValue').PlatformValue<string[]>
+  workingDir?: import('./platformValue').PlatformValue<string>
+  env: import('./platformValue').PlatformValue<Record<string, string>>
 }
 
 export interface McpServerUpdate {
@@ -885,6 +880,7 @@ export interface GaleApi {
     logWarning(kind: SpeechRendererWarningKind, diagnostics: SpeechRendererDiagnostics): Promise<void>
   }
   app: {
+    getResourcePlatform(): Promise<import('./platformValue').ResourcePlatform>
     getBuildInfo(): Promise<AppBuildInfo>
     toggleDevTools(): Promise<void>
     restartInConsole(): Promise<void>

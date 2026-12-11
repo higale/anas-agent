@@ -48,6 +48,25 @@ A `.py` entry uses a working system Python 3. Explicit interpreter commands run 
 
 Tools inherit the process environment. Application `.env` variables are additionally supplied only when that Agent's `.env` capability is enabled. Use environment variables for credentials; do not put their values in manifests, scripts, example arguments, or output.
 
+## Platform-Specific Commands
+
+The `command` field may also be a platform value, for example:
+
+```json
+{
+  "command": {
+    "$platform": {
+      "darwin-arm64": "\"{{tool_dir}}/native/darwin-arm64/run\" {{args}}",
+      "darwin-x64": "\"{{tool_dir}}/native/darwin-x64/run\" {{args}}",
+      "win32-x64": "\"{{tool_dir}}/native/win32-x64/run.exe\" {{args}}",
+      "win32-arm64": "\"{{tool_dir}}/native/win32-arm64/run.exe\" {{args}}"
+    }
+  }
+}
+```
+
+Keys `darwin`, `win32` and `default` provide less specific values. Anas chooses the exact OS and running application architecture first, then the OS, then `default`. It selects one complete command before literal tokenization and argument substitution; each branch must independently contain exactly one `{{args}}`. There are no nested conditions or automatic attempts with another architecture. The original branches remain in the manifest; each run freezes its selected command. Missing platform values make only that tool unavailable. Supply the corresponding executable files and dependencies yourself.
+
 ## Results and Long-Running Operations
 
 Successful stdout is returned as text, including JSON if the script chooses that format. Anas does not interpret business fields such as `ok` to determine success. Exit nonzero for failure and put diagnostics on stderr. Validate inputs before performing mutations; report any partial effects accurately.

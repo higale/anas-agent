@@ -128,18 +128,18 @@ describe('tool catalog', () => {
     expect(screen.queryByRole('button', { name: /^run_shell:/ })).not.toBeInTheDocument()
   })
 
-  it('retains empty MCP server groups and page import actions when returning to the catalogs', async () => {
+  it('retains empty MCP server groups and shows import only for a writable source', async () => {
     vi.stubGlobal('gale', { tools: { get: vi.fn(async () => ({ roots: [{ id: 'user', name: 'User', source: 'user', path: '/tools' }], tools: [] })) } })
     const view = render(<ToolsSettings {...props} />)
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: /^settings.skill_group_user/ }))
     expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /^settings\.mcp\s*0$/ }))
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^settings.skill_group_user/ }))
     expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: /^custom_tools.builtin/ }))
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /^settings\.mcp\s*0$/ }))
     expect(screen.getByRole('button', { name: /^custom_tools\.all\s*0$/ })).toBeVisible()
     expect(screen.getByText('settings.tools_mcp_empty')).toBeVisible()
@@ -182,7 +182,7 @@ describe('tool catalog', () => {
     expect(within(second).getByText('plugin__second__lookup')).toHaveClass('ui-resource-unavailable')
     expect(within(second).queryByText('settings.disabled')).toBeNull()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'custom_tools.import' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'custom_tools.import' })).not.toBeInTheDocument()
     await user.click(within(second).getByRole('button', { name: /^plugin__second__lookup:/ }))
     const dialog = screen.getByRole('dialog')
     const expected = { name: 'plugin__second__lookup', description: 'Look up with second.', parameters: inputSchema }

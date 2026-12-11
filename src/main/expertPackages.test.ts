@@ -150,6 +150,30 @@ it('saves discovered MCP tools in the package and preserves them across stale se
   expect(await packages.saveExpertMcpCatalog(expert.key!, key!, catalog)).toBe(false)
 })
 
+it('preserves package MCP tools when editing only another platform', async () => {
+  const other = process.platform === 'win32' ? 'darwin' : 'win32'
+  const tools = [{ name: 'ping', description: 'Ping', input_schema: {} }]
+  const expert = await packages.saveExpertPackage({ ...definition('platform-catalog'), mcpServers: validateExpertMcpServers([
+    { id: 'local', command: { $platform: { default: 'node', [other]: 'foreign-node' } }, tools }
+  ]) }, null, userSource())
+  const saved = await packages.saveExpertPackage({ ...expert, mcpServers: [{ ...expert.mcpServers![0],
+    command: { $platform: { default: 'node', [other]: 'changed-foreign-node' } } }] }, expert)
+  expect(saved.mcpServers![0].tools).toEqual(tools)
+  const changed = await packages.saveExpertPackage({ ...saved, mcpServers: [{ ...saved.mcpServers![0], command: 'changed-local-node' }] }, saved)
+  expect(changed.mcpServers![0].tools).toBeUndefined()
+})
+
+it('discards a pending MCP catalog if its package becomes unavailable on this platform', async () => {
+  const expert = await packages.saveExpertPackage({ ...definition('platform-mcp'), mcpServers: validateExpertMcpServers([{ id: 'local', command: 'node' }]) }, null, userSource())
+  const server = expert.mcpServers![0]
+  const catalog = { connection_key: mcpConfigKey(expertMcpRuntimeServer(server, 0, expert.directory)), tools: [] }
+  const command = { $platform: { [process.platform === 'win32' ? 'darwin' : 'win32']: 'other-node' } }
+  await packages.saveExpertPackage({ ...expert, mcpServers: [{ ...server, command }] }, expert)
+  const path = join(expert.directory!, 'mcps/mcps.json'), before = await readFile(path, 'utf8')
+  expect(await packages.saveExpertMcpCatalog(expert.key!, server.key!, catalog)).toBe(false)
+  expect(await readFile(path, 'utf8')).toBe(before)
+})
+
 it('imports independent MCP definitions and resolves the working directory against the imported package', async () => {
   const incoming = join(root, 'incoming-mcp')
   await mkdir(incoming)
@@ -2498,6 +2522,11 @@ it('discovers external resources only when loaded, freezes the result and report
     expect(resolveExpertExternalSources([{ ...homeRefs[0], path }], 'win32', 'C:\\Users\\Another')[0].path).toBe('C:\\Users\\Another\\.bailian\\skills')
   }
   expect(resolveExpertExternalSources(homeRefs, 'darwin', '/Users/another')[0].path).toBe('/Users/another/.bailian/skills')
+  const portable = { ...homeRefs[0], path: { $platform: { darwin: '~/folder\\name/skills', win32: '~\\.bailian\\skills' } } }
+  expect(resolveExpertExternalSources([portable], 'darwin', '/Users/another', 'arm64')[0].path).toBe('/Users/another/folder\\name/skills')
+  expect(resolveExpertExternalSources([portable], 'win32', 'C:\\Users\\Another', 'arm64')[0].path).toBe('C:\\Users\\Another\\.bailian\\skills')
+  const unsupported = resolveExpertExternalSources([{ ...homeRefs[0], path: { $platform: { 'darwin-x64': '~/mac-only' } } }], 'win32', 'C:\\Users\\Another', 'arm64')[0]
+  expect(unsupported.error).toContain('win32-arm64: path')
   expect(resolveExpertExternalSources([{ ...homeRefs[0], path: '~/folder\\name/skills' }], 'darwin', '/Users/another')[0].path).toBe('/Users/another/folder\\name/skills')
   expect(resolveExpertExternalSources([{ ...homeRefs[0], path: '/Users/another/folder\\name/skills' }], 'darwin', '/Users/another')[0].path).toBe('/Users/another/folder\\name/skills')
   expect(resolveExpertExternalSources([{ ...homeRefs[0], path: '' }], 'win32')[0].path).toBe('')

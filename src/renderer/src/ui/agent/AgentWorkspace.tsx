@@ -10,6 +10,7 @@ import { ChatComposer } from '../chat/ChatComposer'
 import { MarkdownWorkspaceProjectProvider } from '../chat/MarkdownText'
 import type { ComposerSuggestion } from '../chat/composerTypes'
 import { NoFocusButton } from '../NoFocusButton'
+import { SettingsNavigationButton } from '../SettingsNavigationButton'
 import { AgentApprovalPanel } from './AgentApprovalPanel'
 import { DiffPreferences, type DiffViewSettings } from '../diff/DiffView'
 import { WorkspacePanels } from './WorkspacePanels'
@@ -99,6 +100,7 @@ interface AgentWorkspaceProps {
   onLoadEarlierMessages(request: { threadId: string; signal: AbortSignal }): void | Promise<void>
   onLoadEarlierError(threadId: string, error: string): void
   onOpenModelSettings(): void | Promise<void>
+  onOpenSettings(): void
   onConvertAttachmentToPath(path: string): Promise<void>
   onRemoveAttachment(path: string): void
   onRemoveQueuedMessage(message: QueuedAgentMessage): void | Promise<unknown>
@@ -200,6 +202,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
       <header className="topbar ui-main">
         {!props.sidebarVisible && (
           <>
+            <SettingsNavigationButton onClick={props.onOpenSettings} />
             <NoFocusButton
               className="topbar-sidebar-toggle ui-tool-button ui-tool-button-square"
               type="button"
@@ -349,6 +352,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
       </div>
       <WorkspacePanels controller={props.panels} scope={scope} activities={visibleActivities}
         sidebarVisible={props.sidebarVisible} onToggleSidebar={props.onToggleSidebar}
+        onOpenSettings={props.onOpenSettings}
         narrow={narrow} width={panelWidth} minWidth={Math.min(panelMinWidth, panelMaxWidth)} maxWidth={panelMaxWidth}
         toggleRef={panelToggleRef} inputRef={props.composerInputRef} onWidthCommit={props.onPanelWidthCommit} />
       </div>

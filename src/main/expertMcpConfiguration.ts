@@ -1,4 +1,4 @@
-import { join, resolve } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { lstat, readFile, realpath } from 'node:fs/promises'
 import type { Expert } from '@shared/expert'
 import { expertMcpRegistrations, type ExpertMcpRegistration, type ExpertMcpServer, type ExpertMcpSource } from '@shared/expertMcp'
@@ -6,6 +6,8 @@ import type { ResourcePackage } from '@shared/resourceTree'
 import { newResourceKey } from './resourceRegistration'
 import { mcpConfigKey, type McpServerConfig } from './config/mcpServerConfigMapper'
 import { packageFileByteLimit } from './packageFiles'
+import { resolvePlatformConnection, type ResourcePlatform } from '@shared/platformValue'
+import { resourcePlatform } from './resourcePlatform'
 
 export const expertMcpsPath = (directory: string) => join(directory, 'mcps', 'mcps.json')
 
@@ -38,18 +40,25 @@ export function registerExpertMcp(expert: Expert, registration: ResourcePackage,
   return servers
 }
 
-export function expertMcpRuntimeServer(server: ExpertMcpServer, index: number, directory?: string): McpServerConfig {
-  const config: McpServerConfig = { ...server, index, workingDir: directory ? resolve(directory, server.workingDir || '.') : server.workingDir || undefined,
+export function expertMcpRuntimeServer(definition: ExpertMcpServer, index: number, directory?: string, target: ResourcePlatform = resourcePlatform()): McpServerConfig {
+  const server = resolvePlatformConnection(definition, target)
+  const paths = target.platform === 'win32' ? win32 : posix
+  const config: McpServerConfig = { ...server, index, workingDir: directory ? paths.resolve(directory, server.workingDir || '.') : server.workingDir || undefined,
     disabledTools: server.disabledTools.map(name => `mcp__${server.id}__${name}`) }
   if (server.tools !== undefined) config.toolCatalog = { connection_key: mcpConfigKey(config),
     tools: server.tools.map(tool => ({ ...tool, name: `mcp__${server.id}__${tool.name}` })) }
   return config
 }
 
-export function freezeExpertMcp(expert: Expert): ExpertMcpSource[] {
-  const servers = (expert.mcpServers ?? []).filter(server => server.enabled).map((server, index) => {
-    const runtime = expertMcpRuntimeServer(server, index, expert.directory)
-    return { ...structuredClone(server), workingDir: runtime.workingDir ?? '' }
+export function freezeExpertMcp(expert: Expert, includeDisabled = false, target: ResourcePlatform = resourcePlatform()): ExpertMcpSource[] {
+  const servers = (expert.mcpServers ?? []).filter(server => includeDisabled || server.enabled).map((server, index) => {
+    try {
+      const resolved = resolvePlatformConnection(server, target)
+      const runtime = expertMcpRuntimeServer(resolved, index, expert.directory, target)
+      return { ...structuredClone(resolved), workingDir: runtime.workingDir ?? '' }
+    } catch (error) {
+      return { ...structuredClone(server), resolutionError: error instanceof Error ? error.message : String(error) }
+    }
   })
   return servers.length ? [{ key: expert.key!, servers }] : []
 }

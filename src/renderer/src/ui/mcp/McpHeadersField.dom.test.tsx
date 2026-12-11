@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -24,6 +24,10 @@ describe('MCP header insertion', () => {
     expect(within(menu).getByRole('menuitem', { name: 'Authorization' })).toHaveAttribute('aria-disabled', 'true')
     await user.click(within(menu).getByRole('menuitem', { name: 'X-API-Key' }))
     expect(input).toHaveValue(`${original}X-API-Key=`)
+    await waitFor(() => expect(input).toHaveFocus())
+    expect((input as HTMLTextAreaElement).selectionStart).toBe(`${original}X-API-Key=`.length)
+    await user.paste('new-token')
+    expect(input).toHaveValue(`${original}X-API-Key=new-token`)
     await user.click(screen.getByRole('button', { name: 'settings.mcp_add_header' }))
     expect(screen.getByRole('menuitem', { name: 'X-API-Key' })).toHaveAttribute('aria-disabled', 'true')
   })
@@ -36,6 +40,9 @@ describe('MCP header insertion', () => {
     await user.click(screen.getByRole('button', { name: 'settings.mcp_add_header' }))
     await user.click(screen.getByRole('menuitem', { name: 'Authorization' }))
     expect(screen.getByRole('textbox')).toHaveValue('Authorization=Bearer ')
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+    await user.paste('test-token')
+    expect(screen.getByRole('textbox')).toHaveValue('Authorization=Bearer test-token')
   })
 
   it.each(['X-Key=a\nx-key=b', 'unfinished header'])('preserves invalid text and blocks inserting into %j', async initial => {

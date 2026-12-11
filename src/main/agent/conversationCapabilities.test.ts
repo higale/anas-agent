@@ -85,6 +85,9 @@ describe('native capability snapshots', () => {
     const snapshot = previewConfig()
     snapshot.subagents.push({ ...snapshot.subagents[0], id: 'outside', key: fixtureKey('outside'), name: 'outside' })
     snapshot.experts = [{ id: 'reader', key: fixtureKey('reader'), name: 'reader', description: 'Frozen reader description', enabled: true,
+      directory: join(testPaths.root, 'experts/reader'),
+      packageSkillSource: { id: fixtureKey('reader-skills'), name: 'skills', path: join(testPaths.root, 'experts/reader/skills'), entries: [] },
+      packageToolSource: { id: fixtureKey('reader-tools'), name: 'tools', path: join(testPaths.root, 'experts/reader/tools'), entries: [] },
       capabilities: { ...emptyExpertCapabilities(), tools: ['read_file'], subagents: { mode: 'default', ids: [] } } }]
     const project = { ...defaultWorkspaceProject(), expert: { mode: 'off', ids: [] }, capabilities: { ...emptyExpertCapabilities(),
       tools: ['list_directory'], subagents: { mode: 'custom', ids: [fixtureKey('general-purpose')] } } }
@@ -504,7 +507,7 @@ describe('native capability snapshots', () => {
       })
       const selection = resolved.mock.lastCall![0].capabilities.skills
       expect(selection).toMatchObject({ project: false, entries: [{ id: 'current-project:search', model: true, shortcut: false }] })
-      expect(catalog).toHaveBeenCalledWith({ projectId: owner.projectId, skillDirectories: [], expertSources: [] })
+      expect(catalog).toHaveBeenCalledWith({ projectId: owner.projectId, skillDirectories: [] })
       expect(prompt).toHaveBeenCalledWith({ agent: { kind: 'subagent', id: fixtureKey('general-purpose') }, projectId: owner.projectId, selection,
         modelOrder: ['current-project:search'],
         skillDirectories: [], expertSources: [] })

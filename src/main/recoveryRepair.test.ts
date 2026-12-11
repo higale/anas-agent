@@ -288,6 +288,19 @@ describe('field-level recovery', () => {
     expect((noIdentity.value.mcp_servers as Record<string, unknown>[])[0]).toMatchObject({ id: 'alpha', url: server.url, enabled: true })
   })
 
+  it('preserves complete platform values during MCP repair and isolates invalid header branches', () => {
+    const original = { version: 0, mcp_servers: [{ id: 'portable', type: 'http', enabled: true, args: [], env: {},
+      url: { $platform: { darwin: 'https://mac.example/mcp', win32: 'https://win.example/mcp' } },
+      http_headers: { $platform: { darwin: { authorization: 'Mac value' }, win32: { authorization: 'Win value' } } } }] }
+    expect(repairDocument('mcps.json', original)).toMatchObject({ value: original, fields: [] })
+    const broken = structuredClone(original)
+    Object.assign(broken.mcp_servers[0].http_headers.$platform.win32, { 'bad name': 'bad' })
+    const repaired = repairDocument('mcps.json', broken)
+    expect(repaired.value).toEqual(original)
+    expect(repaired.fields).toEqual(['mcps.json: mcp_servers[0].http_headers'])
+    expect(broken.mcp_servers[0].http_headers.$platform.win32).toHaveProperty('bad name')
+  })
+
   it('repairs invalid MCP deadlines independently and leaves missing optional fields absent', () => {
     const server = { id: 'alpha', type: 'stdio', command: 'node', enabled: false, args: [], env: {} }
     const missing = { version: 0, mcp_servers: [server] }

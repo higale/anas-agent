@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { formatCommandArguments, literalCommandTokens } from '@shared/commandArguments'
 import { parseMcpHttpHeaders } from '@shared/mcpHeaders'
 import type { McpServerConfigDetail, McpServerConfigSave, McpServerType, McpToolStatus } from '@shared/types'
+import { mapPlatformValue, type PlatformValue } from '@shared/platformValue'
 
 export interface McpDraft {
   index?: number
@@ -9,13 +10,13 @@ export interface McpDraft {
   name: string
   enabled: boolean
   type: McpServerType
-  url: string
-  headersText: string
+  url: PlatformValue<string>
+  headersText: PlatformValue<string>
   id: string
-  command: string
-  argsText: string
-  workingDir: string
-  envText: string
+  command: PlatformValue<string>
+  argsText: PlatformValue<string>
+  workingDir: PlatformValue<string>
+  envText: PlatformValue<string>
 }
 
 export function emptyMcpDraft(t: TFunction): McpDraft {
@@ -41,12 +42,12 @@ export function mcpDetailToDraft(server: McpServerConfigDetail): McpDraft {
     enabled: server.enabled,
     type: server.type,
     url: server.url,
-    headersText: Object.entries(server.httpHeaders).map(([key, value]) => `${key}=${value}`).join('\n'),
+    headersText: mapPlatformValue(server.httpHeaders, headers => Object.entries(headers).map(([key, value]) => `${key}=${value}`).join('\n')),
     id: server.id,
     command: server.command,
-    argsText: formatCommandArguments(server.args),
+    argsText: mapPlatformValue(server.args, formatCommandArguments),
     workingDir: server.workingDir,
-    envText: Object.entries(server.env).map(([key, value]) => `${key}=${value}`).join('\n')
+    envText: mapPlatformValue(server.env, env => Object.entries(env).map(([key, value]) => `${key}=${value}`).join('\n'))
   }
 }
 
@@ -69,12 +70,12 @@ export function buildMcpPayload(draft: McpDraft): McpServerConfigSave {
     enabled: draft.enabled,
     type: draft.type,
     url: draft.url,
-    httpHeaders: draft.type === 'stdio' ? {} : parseMcpHttpHeaders(draft.headersText),
+    httpHeaders: draft.type === 'stdio' ? {} : mapPlatformValue(draft.headersText, parseMcpHttpHeaders),
     id: draft.id,
     command: draft.command,
-    args: draft.type === 'stdio' ? literalCommandTokens(draft.argsText).map(token => token.value) : [],
+    args: draft.type === 'stdio' ? mapPlatformValue(draft.argsText, args => literalCommandTokens(args).map(token => token.value)) : [],
     workingDir: draft.workingDir,
-    env: parseMcpEnv(draft.envText)
+    env: mapPlatformValue(draft.envText, parseMcpEnv)
   }
 }
 
@@ -84,14 +85,14 @@ export function mcpDraftHasTools(draft: McpDraft, status: McpToolStatus | undefi
 
 export function validateMcpDraftArguments(draft: McpDraft, t: TFunction): string | undefined {
   if (draft.type !== 'stdio') return undefined
-  try { literalCommandTokens(draft.argsText) }
+  try { mapPlatformValue(draft.argsText, literalCommandTokens) }
   catch { return t('settings.mcp_arguments_invalid') }
   return undefined
 }
 
 export function validateMcpDraftHeaders(draft: McpDraft, t: TFunction): string | undefined {
   if (draft.type === 'stdio') return undefined
-  try { parseMcpHttpHeaders(draft.headersText) }
+  try { mapPlatformValue(draft.headersText, parseMcpHttpHeaders) }
   catch { return t('settings.mcp_headers_invalid') }
   return undefined
 }
@@ -99,8 +100,9 @@ export function validateMcpDraftHeaders(draft: McpDraft, t: TFunction): string |
 export function validateMcpDraftForEnable(draft: McpDraft, t: TFunction, status: McpToolStatus | undefined, allowUndiscoveredTools = false): string | undefined {
   if (!draft.name.trim()) return t('settings.name_required_enable')
   if (!draft.id.trim()) return t('settings.mcp_server_id_required_enable')
-  if (draft.type === 'stdio' && !draft.command.trim()) return t('settings.command_required_enable')
-  if (draft.type !== 'stdio' && !draft.url.trim()) return t('settings.url_required_enable')
+  let empty = false
+  mapPlatformValue(draft.type === 'stdio' ? draft.command : draft.url, value => { if (!value.trim()) empty = true })
+  if (empty) return t(draft.type === 'stdio' ? 'settings.command_required_enable' : 'settings.url_required_enable')
   if (!allowUndiscoveredTools && !mcpDraftHasTools(draft, status)) return t('settings.mcp_tools_required_enable')
   return undefined
 }
