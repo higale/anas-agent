@@ -620,6 +620,8 @@
     "start_in_console": "Start in console",
     "start_in_console_hint": "Restart the application with runtime output in a system terminal.",
     "failed_restart_in_console": "Could not restart in a console.",
+    "electron_data_directory": "Electron data directory",
+    "failed_open_electron_data_dir": "Failed to open Electron data directory.",
     "developer_diagnostics": "Developer diagnostics",
     "developer_http_trace": "Raw model HTTP data",
     "developer_http_trace_hint": "For exceptional diagnostics in the current app session only; it automatically turns off after restart. When enabled, records model requests and raw JSON/SSE responses, including conversation data and API keys. It adds no model-call overhead while disabled.",

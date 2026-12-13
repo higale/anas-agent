@@ -556,7 +556,7 @@ Anas uses `~/.anas/` in both development and packaged builds; renaming the appli
 
 Do not copy old settings or `db/`. Previous tasks and old-format full backups are not migrated. Resource packages can be imported again if they match current definitions, creating new host references. Current formats are catalog v2, conversations v4, and separate memory v1, with current-format backup and repair supported.
 
-You can also specify a directory at launch, for example `Anas.exe "D:\Anas Data\Research"` or `--data-dir <path>`. Relative paths use the launch directory; filesystem roots are not allowed.
+You can also specify a directory at launch, for example `Anas.exe "D:\Anas Data\Research"` or `--data-dir <path>`. Specifying `~/.anas` or a link to it has the same effect as omitting the directory. Other relative paths use the launch directory. Filesystem roots are not allowed. Only one instance can open a given data directory at a time. To run multiple instances, choose a separate data directory for each.
 
 ZIP backups default to `Anas/backups/` under the current system user's Documents folder; a previously selected backup folder is preserved. Backups include user tools and skills. Back up project source folders and externally referenced skill and tool files separately. Backups exclude runtime logs, temporary files, developer request traces, application caches, interface caches and sign-in state, and obsolete layout residues.
 
@@ -582,7 +582,8 @@ Deleting an entire conversation from its menu does not require repairing a missi
 | `plugins/`, `db/plugins/` | Installed plugins and independent data; uninstalling retains data unless deletion is selected |
 | `lang/` | User language packs; built-in English and Chinese are read from the application package |
 | `config/settings.json` | General settings and assistant avatar (image data or emoji/icon selection) |
-| `log/`, `cache/`, `tmp/`, `electron/` | Logs, cache, temporary files, and Electron profile |
+| `log/`, `cache/`, `tmp/` | Logs, cache, and temporary files |
+| `electron/` | Created only in separate data directories to store the Electron profile, cache, and single-instance lock. With `~/.anas/`, these go in the `Anas/` folder under the system's application data directory by default |
 
 Built-in skills, subagents, examples, help and languages are read directly from `data/` in the application package, without copying them into user data. Old `_system`, example, help and built-in language copies are preserved but no longer used as built-in sources. Settings, resource selections and imported packages remain independently stored; backups need not include built-in copies.
 

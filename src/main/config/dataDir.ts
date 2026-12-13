@@ -1,9 +1,10 @@
 import { app } from 'electron'
-import { mkdirSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path, { join, resolve } from 'node:path'
 import { applicationName } from '@shared/appMetadata'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
+import { samePath } from '../pathContainment'
 
 export const configDirName = 'config'
 export const settingsConfigFileName = 'settings.json'
@@ -67,6 +68,7 @@ export function resolveProgramName(
 
 let cachedProgramName: string | undefined
 let configuredDataDir: string | undefined
+let explicitDataDir: string | undefined
 
 const dataDirArgument = '--data-dir'
 
@@ -145,6 +147,9 @@ export function resolveDataDirArgument(
   }
 
   if (value === undefined) return undefined
+  // Launchers may pass the default directory without expanding the tilde.
+  const argument = process.platform === 'win32' ? value.replaceAll('\\', '/') : value
+  if (argument === '~/.anas' || argument === '~/.anas/') return undefined
   const resolved = resolve(cwd, value)
   if (resolved === path.parse(resolved).root) {
     throw new Error(`${dataDirArgument} cannot target a filesystem root.`)
@@ -162,8 +167,24 @@ export function getDefaultWorkspaceDir(): string {
   return electronApp.getPath('documents')
 }
 
+export function getExplicitDataDir(): string | undefined {
+  return explicitDataDir
+}
+
 export function getElectronUserDataDir(): string {
-  return join(getDataDir(), 'electron')
+  const electronApp = app as typeof app | undefined
+  if (!electronApp) throw new Error('Electron app runtime is unavailable.')
+  return electronApp.getPath('userData')
+}
+
+function isDefaultDataDirectory(canonicalSelectedDir: string): boolean {
+  const defaultDataDir = getDefaultDataDir()
+  if (!existsSync(defaultDataDir)) return false
+  try {
+    return samePath(canonicalSelectedDir, realpathSync.native(defaultDataDir))
+  } catch {
+    return false
+  }
 }
 
 export function configureDataRuntime(argv: readonly string[] = process.argv, cwd = process.cwd()): void {
@@ -172,15 +193,36 @@ export function configureDataRuntime(argv: readonly string[] = process.argv, cwd
   const requestedDataDir = resolveDataDirArgument(argv, cwd, electronApp.isPackaged ? 1 : 2)
   const selectedDataDir = requestedDataDir ?? getDefaultDataDir()
   mkdirSync(selectedDataDir, { recursive: true })
-  configuredDataDir = requestedDataDir ? realpathSync.native(selectedDataDir) : selectedDataDir
-  mkdirSync(getElectronUserDataDir(), { recursive: true })
-  electronApp.setPath('userData', getElectronUserDataDir())
+  configuredDataDir = realpathSync.native(selectedDataDir)
+  explicitDataDir = requestedDataDir && !isDefaultDataDirectory(configuredDataDir)
+    ? configuredDataDir
+    : undefined
+  if (explicitDataDir) {
+    const userDataDir = join(explicitDataDir, 'electron')
+    mkdirSync(userDataDir, { recursive: true })
+    electronApp.setPath('userData', userDataDir)
+  }
 }
 
 export function acquireRuntimeLock(): boolean {
   const electronApp = app as typeof app | undefined
   if (!electronApp) throw new Error('Electron app runtime is unavailable.')
-  return electronApp.requestSingleInstanceLock()
+  if (explicitDataDir) return electronApp.requestSingleInstanceLock()
+
+  const profile = getElectronUserDataDir()
+  const lockDir = join(electronApp.getPath('appData'), applicationName)
+  if (profile === lockDir) return electronApp.requestSingleInstanceLock()
+
+  // Electron captures userData synchronously when creating the singleton.
+  // Keep the shared lock location even when --user-data-dir changes the profile.
+  mkdirSync(lockDir, { recursive: true })
+  mkdirSync(profile, { recursive: true })
+  electronApp.setPath('userData', lockDir)
+  try {
+    return electronApp.requestSingleInstanceLock()
+  } finally {
+    electronApp.setPath('userData', profile)
+  }
 }
 
 export function releaseRuntimeLock(): void {

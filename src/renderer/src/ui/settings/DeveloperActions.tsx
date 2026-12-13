@@ -26,6 +26,14 @@ export function DeveloperActions() {
     }
   }
 
+  async function openElectronUserDataDir(): Promise<void> {
+    try {
+      await window.gale.app.openElectronUserDataDir()
+    } catch (error) {
+      notice.error(agentActionError(t('settings.failed_open_electron_data_dir'), error))
+    }
+  }
+
   return (
     <div className="ui-toolbar">
       <button className="ui-button ui-button-compact" type="button" onClick={() => void toggleDevTools()}>
@@ -39,6 +47,13 @@ export function DeveloperActions() {
         onClick={() => void restartInConsole()}
       >
         {t('settings.start_in_console')}
+      </button>
+      <button
+        className="ui-button ui-button-compact"
+        type="button"
+        onClick={() => void openElectronUserDataDir()}
+      >
+        {t('settings.electron_data_directory')}
       </button>
     </div>
   )

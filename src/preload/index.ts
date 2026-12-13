@@ -365,6 +365,7 @@ const api: GaleApi = {
       return () => ipcRenderer.removeListener('app:helpRequested', handler)
     },
     openDataDir: (): Promise<string> => ipcRenderer.invoke('app:openDataDir'),
+    openElectronUserDataDir: (): Promise<string> => ipcRenderer.invoke('app:openElectronUserDataDir'),
     openPath: (path: string): Promise<string> => ipcRenderer.invoke('app:openPath', path),
     showItemInFolder: (path: string): Promise<string> => ipcRenderer.invoke('app:showItemInFolder', path),
     openLogDir: (): Promise<string> => ipcRenderer.invoke('app:openLogDir'),

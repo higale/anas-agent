@@ -36,6 +36,7 @@ const applicationDataIpcChannels = new Set([
   'app:getLanguageResources',
   'app:getRuntimeTools',
   'app:openDataDir',
+  'app:openElectronUserDataDir',
   'app:openDeveloperHttpTraceDir',
   'app:readHelp',
   'app:openLogDir',

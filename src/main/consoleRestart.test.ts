@@ -9,7 +9,7 @@ const electron = vi.hoisted(() => ({
   isPackaged: false, getAppPath: vi.fn(), relaunch: vi.fn(), quit: vi.fn()
 }))
 vi.mock('electron', () => ({ app: electron }))
-vi.mock('./config/dataDir', () => ({ getDataDir: () => '/tmp/anas console profile' }))
+vi.mock('./config/dataDir', () => ({ getExplicitDataDir: () => '/tmp/anas console profile' }))
 
 const temporaryDirectories: string[] = []
 const plans: ConsoleRestartPlan[] = []
@@ -169,5 +169,23 @@ describe('Windows console restart', () => {
     expect(script).toContain(process.execPath.replaceAll("'", "''"))
     expect(script).toContain(dataDir.replaceAll("'", "''"))
     expect(script).not.toContain('RedirectStandard')
+  })
+
+  it('omits --data-dir and -ArgumentList when restarting a packaged app in default data-dir mode', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'anas-console-default-'))
+    temporaryDirectories.push(directory)
+    const systemRoot = join(directory, 'Windows')
+    const powerShellDirectory = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0')
+    await mkdir(powerShellDirectory, { recursive: true })
+    await writeFile(join(powerShellDirectory, 'powershell.exe'), '', { mode: 0o700 })
+    const plan = await prepareConsoleRestart({
+      platform: 'win32', executable: process.execPath, appPath: process.cwd(),
+      cwd: directory, packaged: true,
+      env: { ...process.env, SystemRoot: systemRoot }
+    })
+    plans.push(plan)
+    const script = await readFile(plan.args.at(-1)!, 'utf8')
+    expect(script).not.toContain('--data-dir')
+    expect(script).not.toContain('-ArgumentList')
   })
 })

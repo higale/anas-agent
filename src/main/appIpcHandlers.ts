@@ -4,7 +4,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { AppBuildInfo, AppDataStorageUsageSnapshot, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, LanguageResourcesSnapshot, RuntimeToolStatus, SpeechRendererDiagnostics, SpeechRendererWarningKind, SystemEnvironmentDetection } from '@shared/types'
 import { getAppConfigSnapshot, getBackupDirectory, updateBackupDirectory } from './config/appConfig'
-import { getDataDir, getDeveloperHttpTraceDir } from './config/dataDir'
+import { getDataDir, getDeveloperHttpTraceDir, getElectronUserDataDir } from './config/dataDir'
 import { listApiKeyEnvironmentVariables, readDataEnvFile, writeDataEnvFile } from './config/apiKeys'
 import { backupDialogDefaultPath, createDataBackupZip, restoreDataBackupZip } from './backupService'
 import { cleanupData } from './dataCleanupService'
@@ -127,6 +127,13 @@ export function registerAppIpcHandlers(): void {
     const dataDir = getDataDir()
     await shell.openPath(dataDir)
     return dataDir
+  })
+  handleMainIpc('app:openElectronUserDataDir', async (): Promise<string> => {
+    const userDataDir = getElectronUserDataDir()
+    await mkdir(userDataDir, { recursive: true })
+    const error = await shell.openPath(userDataDir)
+    if (error) throw new Error(error)
+    return userDataDir
   })
   handleMainIpc('app:openPath', async (_event, targetPath: string): Promise<string> => {
     const target = resolveDataPath(targetPath)

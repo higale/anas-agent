@@ -1,4 +1,4 @@
-# UI 依赖补丁
+# 依赖补丁
 
 补丁位于 [patches/](../patches)，修改锁文件指定版本的发布代码，ESM 与 CommonJS 同时覆盖。
 
@@ -6,7 +6,12 @@
 
 | 依赖版本 | 修复范围 | 回归入口 |
 | --- | --- | --- |
+| `@modelcontextprotocol/sdk@1.32.2` | stdio 分块接收大响应时阻塞主进程 | [缓冲区测试](../src/mcp/stdioBuffer.test.ts)、[会话测试](../src/mcp/session.test.ts) |
 | `@radix-ui/react-dismissable-layer@1.2.1` | 嵌套弹层的 Escape 分发 | [项目预览 E2E](../scripts/electron-project-previews.cjs) |
+
+### MCP stdio 分块接收
+
+SDK 的 `ReadBuffer` 每收到一块就拼接此前的所有字节，再从头查找换行符。补丁按块保存未读数据，合并零碎写入，只扫描新增字节。跨块消息在收到换行符后一次拼接并解码，保留 UTF-8、CRLF、多条消息及解析失败后的读取行为。未读字节仍受[原有接收上限](RESOURCE_CONFIGURATION.md#mcp-配置与连接)约束。
 
 ### 嵌套弹层的 Escape
 
@@ -21,6 +26,7 @@ Radix 原实现按渲染时的最高层状态管理 Escape 监听，嵌套弹层
 升级相关依赖时，先用未应用补丁的目标版本运行对应回归，确认哪些修复已进入上游。删除已不需要的补丁；仍需修复的部分按目标版本重新生成并检查，不能忽略补丁失败或强行套用旧差异。当前本地生成命令：
 
 ```sh
+npx patch-package @modelcontextprotocol/sdk
 npx patch-package @radix-ui/react-dismissable-layer
 ```
 

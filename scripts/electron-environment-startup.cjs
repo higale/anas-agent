@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict')
-const { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } = require('node:fs/promises')
+const { execFile } = require('node:child_process')
+const { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
+const { promisify } = require('node:util')
 const { _electron: electron } = require('playwright')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
@@ -10,12 +12,16 @@ const { verifyWindowDrag } = require('./electron-window-drag.cjs')
 // Run the built main process with a supervised probe held until the real
 // renderer is interactive. No product test mode or timed sleep is needed.
 async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
-  const root = await mkdtemp(join(tmpdir(), 'anas-startup-e2e-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'anas-startup-e2e-')))
   let application
   try {
     const documents = join(root, 'documents')
     await mkdir(documents)
-    const traceDirectory = join(root, 'profile', 'dev', 'model-http')
+    const appData = join(root, 'appData')
+    await mkdir(appData)
+    const profile = join(root, '.anas')
+    const userData = join(root, 'chromium')
+    const traceDirectory = join(profile, 'dev', 'model-http')
     await mkdir(traceDirectory, { recursive: true })
     await writeFile(join(traceDirectory, 'fixture.txt'), '1234567')
     await symlink(join(repositoryRoot, 'data'), join(root, 'data'), 'junction')
@@ -43,6 +49,8 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
       finish()
     `)
     await writeFile(join(root, 'main.cjs'), `
+      require('node:os').homedir = () => __dirname
+      require('electron').app.setPath('appData', ${JSON.stringify(appData)})
       require('electron').app.setPath('documents', ${JSON.stringify(documents)})
       const { ipcMain } = require('electron')
       let releaseTrace
@@ -89,20 +97,23 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
       }
       require(${JSON.stringify(join(repositoryRoot, 'out/main/index.js'))})
     `)
-    const env = { ...process.env }
+    const env = { ...process.env, HOME: root, USERPROFILE: root }
     delete env.ELECTRON_RUN_AS_NODE
     delete env.ELECTRON_RENDERER_URL
+    const flags = typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : []
     application = await electron.launch({
       executablePath,
-      args: [root, '--data-dir', join(root, 'profile'),
-        ...(typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [])],
+      args: [root, `--user-data-dir=${userData}`, ...flags],
       cwd: repositoryRoot,
       env,
       timeout: 45_000
     })
     const page = await application.firstWindow({ timeout: 10_000 })
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible({ timeout: 10_000 })
-    const profile = join(root, 'profile')
+    const profilePaths = await application.evaluate(({ app, session }) => ({
+      userData: app.getPath('userData'), storage: session.defaultSession.getStoragePath()
+    }))
+    assert.deepEqual(profilePaths, { userData, storage: userData })
     assert.ok(!(await readdir(profile)).includes('runtimes'), 'Startup must not extract Python into user data.')
     for (const path of ['skills/_system', 'subagents/_system', 'plugins/_system', 'examples', 'help']) {
       await assert.rejects(readdir(join(profile, path)), { code: 'ENOENT' })
@@ -170,6 +181,22 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
       'Reopening Dev must reuse the pending trace measurement and leave general storage alone.')
     await application.evaluate(() => globalThis.__anasDevStorageProbe.release())
     await expect(page.getByText('7 B', { exact: true })).toBeVisible()
+    // A second process with a different Chromium profile must activate this
+    // window and exit before startup cleanup can discard an in-progress edit.
+    const editDir = join(profile, 'tmp', 'conversations', 'example', 'message_edit')
+    await mkdir(editDir, { recursive: true })
+    const draft = join(editDir, 'draft.txt')
+    await writeFile(draft, 'pending edit')
+    await application.evaluate(({ app }) => {
+      app.once('second-instance', () => { globalThis.__anasSecondInstance = true })
+    })
+    await promisify(execFile)(executablePath, [
+      root, '--data-dir', profile, `--user-data-dir=${join(root, 'other-chromium')}`, ...flags
+    ], { cwd: repositoryRoot, env, windowsHide: true, timeout: 15_000 })
+    await expect.poll(() => application.evaluate(() => globalThis.__anasSecondInstance)).toBe(true)
+    assert.equal(await readFile(draft, 'utf8'), 'pending edit')
+    await assert.rejects(readdir(join(profile, 'electron')), { code: 'ENOENT' })
+    console.log('Single-instance E2E passed: independent Chromium profiles share the data lock and preserve pending edits.')
     await page.screenshot({ path: join(tmpdir(), 'anas-dev-settings.png') })
     console.log('Dev settings E2E passed: controls and tab switching stay interactive during trace measurement; only General requests full data and database storage scans.')
     console.log('Startup E2E passed: skill/tool examples exist before import; window and settings are interactive before detection completes; the saved result arrives without reloading.')

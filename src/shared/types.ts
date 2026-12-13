@@ -893,6 +893,7 @@ export interface GaleApi {
     readHelp(documentId: HelpDocumentId): Promise<string>
     onHelpRequested(listener: () => void): () => void
     openDataDir(): Promise<string>
+    openElectronUserDataDir(): Promise<string>
     openPath(path: string): Promise<string>
     showItemInFolder(path: string): Promise<string>
     openLogDir(): Promise<string>

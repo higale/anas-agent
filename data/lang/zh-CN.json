@@ -602,6 +602,8 @@
     "start_in_console": "控制台方式启动",
     "start_in_console_hint": "重新启动应用，在系统终端中显示运行输出。",
     "failed_restart_in_console": "无法以控制台方式重新启动。",
+    "electron_data_directory": "Electron 数据目录",
+    "failed_open_electron_data_dir": "打开 Electron 数据目录失败。",
     "developer_diagnostics": "开发诊断",
     "developer_http_trace": "模型 HTTP 原始数据",
     "developer_http_trace_hint": "仅用于当前应用会话的特殊开发诊断，重启后自动关闭。开启后记录模型请求与原始 JSON/SSE 响应，其中包含会话数据和 API Key；关闭时不增加模型调用开销。",

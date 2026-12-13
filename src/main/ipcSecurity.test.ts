@@ -214,6 +214,7 @@ describe('IPC sender security', () => {
       'app:getLanguageResources',
       'app:getRuntimeTools',
       'app:openDataDir',
+      'app:openElectronUserDataDir',
       'app:openDeveloperHttpTraceDir',
       'app:readHelp',
       'app:openLogDir',

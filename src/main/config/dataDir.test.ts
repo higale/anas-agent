@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, parse } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,20 +24,27 @@ async function loadDataDir({
   documentsPath,
   executablePath = '/Applications/Anas.app/Contents/MacOS/Anas',
   isPackaged = true,
-  platform = 'darwin',
+  platform = process.platform,
   portableExecutablePath
 }: LoadDataDirOptions = {}) {
   vi.resetModules()
   const home = await realpath(await mkdtemp(join(tmpdir(), 'anas-data-dir-')))
   const documents = documentsPath ?? join(home, 'Documents')
+  const defaultUserData = join(home, 'AppData', 'Anas')
+  let userData = defaultUserData
   const appMock = {
     isPackaged,
     getAppPath: () => '/app',
     getPath: vi.fn((name: string) => {
-      if (name !== 'documents') throw new Error(`Unexpected Electron path: ${name}`)
-      return documents
+      if (name === 'documents') return documents
+      if (name === 'appData') return join(home, 'AppData')
+      if (name === 'userData') return userData
+      throw new Error(`Unexpected Electron path: ${name}`)
     }),
-    setPath: vi.fn(),
+    setPath: vi.fn((name: string, value: string) => {
+      if (name !== 'userData') throw new Error(`Unexpected Electron path: ${name}`)
+      userData = value
+    }),
     requestSingleInstanceLock: vi.fn(() => true),
     releaseSingleInstanceLock: vi.fn()
   }
@@ -55,6 +62,7 @@ async function loadDataDir({
   return {
     appMock,
     dataDir: await import('./dataDir'),
+    defaultUserData,
     documents,
     home
   }
@@ -130,7 +138,9 @@ describe('application data directory', () => {
     }
     dataDir.configureDataRuntime(['Anas'])
     expect(dataDir.getDataDir()).toBe(join(home, '.anas'))
-    expect(appMock.setPath).toHaveBeenCalledWith('userData', join(home, '.anas', 'electron'))
+    expect(dataDir.getExplicitDataDir()).toBeUndefined()
+    expect(appMock.setPath).not.toHaveBeenCalled()
+    expect(existsSync(join(home, '.anas', 'electron'))).toBe(false)
     expect(existsSync(dataDir.getConfigFile('models.json'))).toBe(false)
     for (const name of originalRoots) {
       expect(await readFile(join(home, name, 'config', 'models.json'), 'utf8')).toBe('old configuration sentinel')
@@ -152,8 +162,8 @@ describe('application data directory', () => {
     expect(existsSync(selected)).toBe(false)
   })
 
-  it('keeps packaged app data under .anas even when the program is renamed', async () => {
-    const { appMock, dataDir, home } = await loadDataDir({
+  it('keeps packaged app data under .anas and uses the OS default Electron userData even when the program is renamed', async () => {
+    const { appMock, dataDir, defaultUserData, home } = await loadDataDir({
       executablePath: '/Applications/Anas Work.app/Contents/MacOS/Anas'
     })
 
@@ -170,8 +180,10 @@ describe('application data directory', () => {
     dataDir.configureDataRuntime(['Anas'])
 
     expect(existsSync(dataDir.getDataDir())).toBe(true)
-    expect(existsSync(join(dataDir.getDataDir(), 'electron'))).toBe(true)
-    expect(appMock.setPath).toHaveBeenCalledWith('userData', join(home, '.anas', 'electron'))
+    expect(existsSync(join(dataDir.getDataDir(), 'electron'))).toBe(false)
+    expect(dataDir.getExplicitDataDir()).toBeUndefined()
+    expect(dataDir.getElectronUserDataDir()).toBe(defaultUserData)
+    expect(appMock.setPath).not.toHaveBeenCalled()
   })
 
   it('uses the same isolated data directory during development', async () => {
@@ -197,9 +209,100 @@ describe('application data directory', () => {
     dataDir.configureDataRuntime(['Anas', '--data-dir', customDataDir])
 
     expect(dataDir.getDataDir()).toBe(customDataDir)
+    expect(dataDir.getExplicitDataDir()).toBe(customDataDir)
+    expect(dataDir.getElectronUserDataDir()).toBe(join(customDataDir, 'electron'))
     expect(dataDir.getConfigFile()).toBe(join(customDataDir, 'config', 'settings.json'))
     expect(existsSync(customDataDir)).toBe(true)
+    expect(existsSync(join(customDataDir, 'electron'))).toBe(true)
     expect(appMock.setPath).toHaveBeenCalledWith('userData', join(customDataDir, 'electron'))
+  })
+
+  it.each(['absolute', 'tilde', 'positional'] as const)('treats the default data directory as no argument (%s)', async mode => {
+    const { appMock, dataDir, defaultUserData, home } = await loadDataDir()
+    const explicitDefault = join(home, '.anas')
+    const args = mode === 'positional' ? [explicitDefault] : ['--data-dir', mode === 'tilde' ? '~/.anas' : explicitDefault]
+
+    dataDir.configureDataRuntime(['Anas', ...args], join(home, 'launcher'))
+
+    expect(dataDir.acquireRuntimeLock()).toBe(true)
+    expect(dataDir.getDataDir()).toBe(explicitDefault)
+    expect(dataDir.getExplicitDataDir()).toBeUndefined()
+    expect(dataDir.getElectronUserDataDir()).toBe(defaultUserData)
+    expect(existsSync(join(explicitDefault, 'electron'))).toBe(false)
+    expect(appMock.setPath).not.toHaveBeenCalled()
+  })
+
+  it('keeps the OS default Electron userData when --data-dir is a link to the default .anas directory', async () => {
+    const { appMock, dataDir, defaultUserData, home } = await loadDataDir()
+    const defaultDir = join(home, '.anas')
+    const linkDir = join(home, 'anas-default-link')
+    await mkdir(defaultDir, { recursive: true })
+    await symlink(defaultDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+
+    dataDir.configureDataRuntime(['Anas', '--data-dir', linkDir])
+
+    expect(dataDir.acquireRuntimeLock()).toBe(true)
+    expect(dataDir.getDataDir()).toBe(defaultDir)
+    expect(dataDir.getExplicitDataDir()).toBeUndefined()
+    expect(dataDir.getElectronUserDataDir()).toBe(defaultUserData)
+    expect(existsSync(join(defaultDir, 'electron'))).toBe(false)
+    expect(appMock.setPath).not.toHaveBeenCalled()
+  })
+
+  it('normalizes a linked custom --data-dir to the same Electron userData directory', async () => {
+    const { appMock, dataDir, home } = await loadDataDir()
+    const customDataDir = join(home, 'Anas profiles', 'shared')
+    const linkDir = join(home, 'shared-link')
+    await mkdir(customDataDir, { recursive: true })
+    await symlink(customDataDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+
+    dataDir.configureDataRuntime(['Anas', '--data-dir', linkDir])
+
+    expect(dataDir.getDataDir()).toBe(customDataDir)
+    expect(dataDir.getExplicitDataDir()).toBe(customDataDir)
+    expect(dataDir.getElectronUserDataDir()).toBe(join(customDataDir, 'electron'))
+    expect(appMock.setPath).toHaveBeenCalledWith('userData', join(customDataDir, 'electron'))
+  })
+
+  it('uses the same lock for a linked default root and its real path, independently of the Electron profile', async () => {
+    const { appMock, dataDir, defaultUserData, home } = await loadDataDir()
+    const target = join(home, 'physical')
+    await mkdir(target)
+    await symlink(target, join(home, '.anas'), process.platform === 'win32' ? 'junction' : 'dir')
+    const locks = new Set<string>()
+    appMock.requestSingleInstanceLock.mockImplementation(() => {
+      const path = appMock.getPath('userData')
+      if (locks.has(path)) return false
+      locks.add(path)
+      return true
+    })
+
+    dataDir.configureDataRuntime(['Anas'])
+    expect(dataDir.acquireRuntimeLock()).toBe(true)
+    expect(appMock.getPath('userData')).toBe(defaultUserData)
+
+    const alternate = join(home, 'alternate')
+    appMock.setPath('userData', alternate)
+    dataDir.configureDataRuntime(['Anas', '--data-dir', target])
+    expect(dataDir.acquireRuntimeLock()).toBe(false)
+    expect(locks.has(defaultUserData)).toBe(true)
+    expect(existsSync(join(target, 'electron'))).toBe(false)
+    expect(appMock.getPath('userData')).toBe(alternate)
+
+    const independent = join(home, 'independent')
+    dataDir.configureDataRuntime(['Anas', independent])
+    expect(dataDir.acquireRuntimeLock()).toBe(true)
+    expect(appMock.getPath('userData')).toBe(join(independent, 'electron'))
+  })
+
+  it('restores the configured Electron profile when acquiring the lock throws', async () => {
+    const { appMock, dataDir, home } = await loadDataDir()
+    dataDir.configureDataRuntime(['Anas'])
+    const alternate = join(home, 'alternate')
+    appMock.setPath('userData', alternate)
+    appMock.requestSingleInstanceLock.mockImplementation(() => { throw new Error('Lock failed') })
+    expect(() => dataDir.acquireRuntimeLock()).toThrow('Lock failed')
+    expect(appMock.getPath('userData')).toBe(alternate)
   })
 
   it('resolves an equals-form relative custom data directory from the launch directory', async () => {

@@ -3,13 +3,13 @@ import { constants } from 'node:fs'
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { getDataDir } from './config/dataDir'
+import { getExplicitDataDir } from './config/dataDir'
 
 interface ConsoleRestartOptions {
   platform: NodeJS.Platform
   executable: string
   appPath: string
-  dataDir: string
+  dataDir?: string
   cwd: string
   packaged: boolean
   env: NodeJS.ProcessEnv
@@ -81,7 +81,8 @@ export async function prepareConsoleRestart(options: ConsoleRestartOptions): Pro
   const directory = await mkdtemp(join(tmpdir(), 'anas-console-'))
   const dispose = (): Promise<void> => rm(directory, { recursive: true, force: true })
   try {
-    let args = [...(packaged ? [] : [appPath]), '--data-dir', dataDir]
+    const dataDirArgs = dataDir ? ['--data-dir', dataDir] : []
+    let args = [...(packaged ? [] : [appPath]), ...dataDirArgs]
     if (liveDevelopment) {
       const bootstrap = join(directory, 'dev.cjs')
       // Restart the Vite owner as well: its server exits with the old Electron child.
@@ -91,7 +92,9 @@ export async function prepareConsoleRestart(options: ConsoleRestartOptions): Pro
         'fs.rmdirSync(__dirname)',
         'delete process.env.ELECTRON_RUN_AS_NODE',
         'delete process.env.ELECTRON_RENDERER_URL',
-        `process.env.ELECTRON_CLI_ARGS = ${JSON.stringify(JSON.stringify(['--data-dir', dataDir]))}`,
+        ...(dataDirArgs.length > 0
+          ? [`process.env.ELECTRON_CLI_ARGS = ${JSON.stringify(JSON.stringify(dataDirArgs))}`]
+          : ['delete process.env.ELECTRON_CLI_ARGS']),
         `const fromApp = require('node:module').createRequire(${JSON.stringify(join(appPath, 'package.json'))})`,
         "import(require('node:url').pathToFileURL(fromApp.resolve('electron-vite')).href)",
         `  .then(vite => vite.createServer({ root: ${JSON.stringify(appPath)} }, {}))`,
@@ -102,6 +105,9 @@ export async function prepareConsoleRestart(options: ConsoleRestartOptions): Pro
     }
 
     const scriptPath = join(directory, platform === 'win32' ? 'console.ps1' : 'console.command')
+    const windowsArgumentList = args.length > 0
+      ? ` -ArgumentList ${powerShellLiteral(args.map(windowsArgument).join(' '))}`
+      : ''
     const script = platform === 'win32'
       ? [
           "$ErrorActionPreference = 'Stop'",
@@ -113,7 +119,7 @@ export async function prepareConsoleRestart(options: ConsoleRestartOptions): Pro
             ? "$env:ELECTRON_RUN_AS_NODE = '1'"
             : "Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue",
           'Remove-Item Env:ELECTRON_NO_ATTACH_CONSOLE -ErrorAction SilentlyContinue',
-          `Start-Process -FilePath ${powerShellLiteral(executable)} -ArgumentList ${powerShellLiteral(args.map(windowsArgument).join(' '))} -NoNewWindow -Wait`,
+          `Start-Process -FilePath ${powerShellLiteral(executable)}${windowsArgumentList} -NoNewWindow -Wait`,
           ''
         ].join('\n')
       : [
@@ -147,7 +153,7 @@ export async function restartInConsole(): Promise<void> {
       platform: process.platform,
       executable: process.execPath,
       appPath: app.getAppPath(),
-      dataDir: getDataDir(),
+      dataDir: getExplicitDataDir(),
       cwd: process.cwd(),
       packaged: app.isPackaged,
       env: process.env
