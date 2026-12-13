@@ -45,6 +45,13 @@ export default tseslint.config(
     }
   },
   {
+    files: ['src/{runtime,providers,preload}/**/*.{ts,tsx}'],
+    ignores: ['**/*.test.*', '**/*.eval.*', '**/*.live.*'],
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error'
+    }
+  },
+  {
     files: ['src/renderer/**/*.tsx'],
     ...jsxA11y.flatConfigs.recommended,
     languageOptions: {

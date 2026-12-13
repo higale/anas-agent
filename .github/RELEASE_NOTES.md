@@ -1,11 +1,11 @@
-## Anas v6.0.10
+## Anas v6.0.11
 
 ### 中文
 
-- 修复自定义工具参数源码编辑框高度不足、下方留出大片空白的问题。编辑框填满弹窗剩余空间，长内容在框内滚动，保存和取消按钮保持可见。
-- 保留参数表单和基本信息页的原有布局，切换页面保留编辑草稿；适配不同窗口尺寸与字号。
+- 修复新建自定义子 Agent 时 MCP 能力分组默认显示为“定制”的问题，现与专家、自定义工具、插件、子 Agent、技能等其余分组一致默认关闭；切换为“定制”后仍默认不勾选任何服务。
+- 补齐内置用量解析的类型定义并收紧核心运行时的类型检查，不改变现有配置和数据格式。
 
 ### English
 
-- Fix the custom-tool parameter source editor leaving a large unused area below a short text box. The editor now fills the available dialog space, scrolls long content internally, and keeps Save and Cancel visible.
-- Preserve the parameter form and information layouts and keep drafts when switching tabs, with support for different window sizes and font sizes.
+- Fix newly created custom subagents defaulting the MCP capability group to Custom instead of Off; MCP now starts Off like the other capability groups and keeps all servers unchecked when switched to Custom.
+- Tighten core runtime type checks and complete built-in usage parser types without changing configuration or data formats.

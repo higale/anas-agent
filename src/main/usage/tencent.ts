@@ -3,15 +3,15 @@ import { createHash, createHmac } from 'node:crypto';
 // https://cloud.tencent.com/document/api/555/20253
 // https://cloud.tencent.com/document/api/1823/132340
 // https://cloud.tencent.com/document/api/1823/140967
-const personalProducts: any = ['personal', 'personal-hunyuan'];
-function monthStart(now: any = Date.now()): any {
+const personalProducts = ['personal', 'personal-hunyuan'];
+function monthStart(now = Date.now()): string {
     // Request calendar months in China Standard Time in both regions.
     return new Date(now + 8 * 3600000).toISOString().slice(0, 7) + '-01T00:00:00+08:00';
 }
-function usageWindows(start: any, end: any): any {
-    const today: any = new Date(Date.parse(end) + 8 * 3600000).toISOString().slice(0, 10) + 'T00:00:00+08:00';
-    const days: any = (Date.parse(today) - Date.parse(start)) / 86400000;
-    const windows: any = [];
+function usageWindows(start: string, end: string) {
+    const today = new Date(Date.parse(end) + 8 * 3600000).toISOString().slice(0, 10) + 'T00:00:00+08:00';
+    const days = (Date.parse(today) - Date.parse(start)) / 86400000;
+    const windows: { StartTime: string; EndTime: string; Period: number }[] = [];
     // Coarse aggregates can omit the current day. Never query today's usage through
     // the monthly/day-level rollup, even when it returns a successful zero response.
     if (days > 0)
@@ -20,20 +20,20 @@ function usageWindows(start: any, end: any): any {
         windows.push({ StartTime: today, EndTime: end, Period: 60 });
     return windows;
 }
-function signedRequest(service: any, version: any, action: any, params: any, auth: any, region: any, now: any = Date.now()): any {
-    const host: any = `${service}.tencentcloudapi.com`;
-    const timestamp: any = Math.floor(now / 1000);
-    const date: any = new Date(timestamp * 1000).toISOString().slice(0, 10);
-    const body: any = JSON.stringify(params);
-    const hash: any = (value: any) => createHash('sha256').update(value).digest('hex');
-    const hmac: any = (key: any, value: any) => createHmac('sha256', key).update(value).digest();
-    const signedHeaders: any = 'content-type;host;x-tc-action';
-    const canonicalHeaders: any = `content-type:application/json; charset=utf-8\nhost:${host}\nx-tc-action:${action.toLowerCase()}\n`;
-    const canonicalRequest: any = ['POST', '/', '', canonicalHeaders, signedHeaders, hash(body)].join('\n');
-    const scope: any = `${date}/${service}/tc3_request`;
-    const stringToSign: any = ['TC3-HMAC-SHA256', timestamp, scope, hash(canonicalRequest)].join('\n');
-    const signingKey: any = hmac(hmac(hmac(`TC3${auth.key}`, date), service), 'tc3_request');
-    const signature: any = hmac(signingKey, stringToSign).toString('hex');
+function signedRequest(service: string, version: string, action: string, params: Record<string, unknown>, auth: { id: string; key: string }, region: string | undefined, now = Date.now()) {
+    const host = `${service}.tencentcloudapi.com`;
+    const timestamp = Math.floor(now / 1000);
+    const date = new Date(timestamp * 1000).toISOString().slice(0, 10);
+    const body = JSON.stringify(params);
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const hmac = (key: string | Buffer, value: string) => createHmac('sha256', key).update(value).digest();
+    const signedHeaders = 'content-type;host;x-tc-action';
+    const canonicalHeaders = `content-type:application/json; charset=utf-8\nhost:${host}\nx-tc-action:${action.toLowerCase()}\n`;
+    const canonicalRequest = ['POST', '/', '', canonicalHeaders, signedHeaders, hash(body)].join('\n');
+    const scope = `${date}/${service}/tc3_request`;
+    const stringToSign = ['TC3-HMAC-SHA256', timestamp, scope, hash(canonicalRequest)].join('\n');
+    const signingKey = hmac(hmac(hmac(`TC3${auth.key}`, date), service), 'tc3_request');
+    const signature = hmac(signingKey, stringToSign).toString('hex');
     return { url: `https://${host}/`, options: { method: 'POST', body, headers: {
                 'Content-Type': 'application/json; charset=utf-8', 'X-TC-Action': action, 'X-TC-Version': version,
                 'X-TC-Timestamp': String(timestamp), ...(region ? { 'X-TC-Region': region } : {}),
@@ -82,25 +82,25 @@ function validUsage(data: any): any {
     }
     return result;
 }
-function planDate(value: any): any {
+function planDate(value: unknown) {
     if (typeof value !== 'string')
         throw new Error('response');
     // Date-only cycle ends have no reset time. Preserve their precision; timezone-
     // less timestamps returned by the Guangzhou API are China Standard Time.
-    const dateOnly: any = /^\d{4}-\d{2}-\d{2}$/.test(value);
-    const normalized: any = value.replace(' ', 'T');
-    const local: any = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(normalized);
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+    const normalized = value.replace(' ', 'T');
+    const local = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(normalized);
     if (!dateOnly && !local && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(normalized))
         throw new Error('response');
     if (!dateOnly && (Number(normalized.slice(11, 13)) > 23 || Number(normalized.slice(14, 16)) > 59 || Number(normalized.slice(17, 19)) > 59))
         throw new Error('response');
-    const time: any = Date.parse(dateOnly ? value + 'T00:00:00+08:00' : local ? normalized + '+08:00' : normalized);
-    const calendarDay: any = Date.parse(value.slice(0, 10) + 'T00:00:00Z');
+    const time = Date.parse(dateOnly ? value + 'T00:00:00+08:00' : local ? normalized + '+08:00' : normalized);
+    const calendarDay = Date.parse(value.slice(0, 10) + 'T00:00:00Z');
     if (!Number.isFinite(time) || !Number.isFinite(calendarDay) || new Date(calendarDay).toISOString().slice(0, 10) !== value.slice(0, 10))
         throw new Error('response');
     return { value: dateOnly ? value : new Date(time).toISOString(), time, dateOnly };
 }
-function validPlan(data: any, product: any): any {
+function validPlan(data: any, product: string): any {
     const status: any = typeof data.PackageStatus === 'string' ? data.PackageStatus.toLowerCase() : '';
     if (data.ProductType !== product || !['active', 'processing', 'failed', 'isolated', 'destroyed', 'used_up', 'stopped', 'unpurchased'].includes(status))
         throw new Error('response');
@@ -137,7 +137,7 @@ function validPlan(data: any, product: any): any {
     return result;
 }
 async function query(provider: any, auth: any, requestJson: any, signal: any): Promise<any> {
-    const now: any = Date.now(), start: any = monthStart(now), end: any = new Date(Math.floor(now / 60000) * 60000).toISOString();
+    const now = Date.now(), start = monthStart(now), end = new Date(Math.floor(now / 60000) * 60000).toISOString();
     const read: any = async (service: any, version: any, action: any, params: any, region: any) => {
         const request: any = signedRequest(service, version, action, params, auth, region, now);
         return response(await requestJson(request.url, { ...request.options, signal, redirect: 'error' }));
@@ -184,7 +184,7 @@ async function query(provider: any, auth: any, requestJson: any, signal: any): P
         throw new Error(results[0][1].error);
     return { ...data, personalPlans: provider.personalPlans === true, region: provider.region, start, end };
 }
-const errors: any = {
+const errors: Record<'zh' | 'en', Record<string, string>> = {
     zh: { tencent_config: '请在用量仪表的模型设置中填写腾讯 SecretId 和 SecretKey。',
         tencent_auth: '请检查模型设置中的腾讯 SecretId 和 SecretKey。',
         tencent_pending: '当月用量统计尚未生成，请稍后刷新。',
@@ -196,11 +196,11 @@ const errors: any = {
         tencent_permission: 'The Tencent credentials lack permission for this query.', rate: 'Rate limited. Try again later.',
         response: 'Unrecognized Tencent response.', network: 'Tencent query failed. Try again later.' }
 };
-function parse(data: any, language: any, now: any = Date.now()): any {
-    const zh: any = language.startsWith('zh'), lines: any = [], detailGroups: any = [], failures: any = [];
-    const format: any = (value: any) => new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value);
-    const money: any = (value: any) => new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value / 100);
-    const accountLabel: any = zh ? '云账户可用余额' : 'Cloud account available balance';
+function parse(data: any, language: string, now = Date.now()): any {
+    const zh = language.startsWith('zh'), lines: any = [], detailGroups: any = [], failures: string[] = [];
+    const format = (value: number) => new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value);
+    const money = (value: number) => new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value / 100);
+    const accountLabel = zh ? '云账户可用余额' : 'Cloud account available balance';
     if (data.balance?.data) {
         const balance: any = validBalance(data.balance.data);
         lines.push({ label: accountLabel, compactLabel: 'CNY', value: money(balance.RealBalance), breakdown: [
@@ -210,7 +210,7 @@ function parse(data: any, language: any, now: any = Date.now()): any {
     }
     else if (data.balance?.error)
         failures.push(`${accountLabel}: ${errors[zh ? 'zh' : 'en'][data.balance.error]}`);
-    const usageLabel: any = zh ? '本月用量' : 'Usage this month';
+    const usageLabel = zh ? '本月用量' : 'Usage this month';
     if (data.usage?.data) {
         const usage: any = validUsage({ TotalStats: data.usage.data });
         lines.push({ label: usageLabel, compactLabel: zh ? '本月' : 'Month', value: `${format(usage.TotalToken)} tokens`, breakdown: [
@@ -226,7 +226,7 @@ function parse(data: any, language: any, now: any = Date.now()): any {
         failures.push(`${usageLabel}: ${errors[zh ? 'zh' : 'en'][data.usage.error]}`);
     if (data.personalPlans)
         for (const product of personalProducts) {
-            const label: any = product === 'personal' ? (zh ? '通用 Token Plan' : 'General Token Plan') : 'Hy Token Plan';
+            const label = product === 'personal' ? (zh ? '通用 Token Plan' : 'General Token Plan') : 'Hy Token Plan';
             const item: any = data[product];
             if (item?.error) {
                 failures.push(`${label}: ${errors[zh ? 'zh' : 'en'][item.error]}`);
@@ -235,25 +235,25 @@ function parse(data: any, language: any, now: any = Date.now()): any {
             const plan: any = item?.data;
             if (!plan)
                 continue;
-            const states: any = zh
+            const states: Record<string, string> = zh
                 ? { active: '生效中', processing: '处理中', failed: '创建失败', isolated: '已隔离／欠费', destroyed: '已销毁', used_up: '额度用尽', stopped: '已停止', unpurchased: '未购买' }
                 : { active: 'Active', processing: 'Processing', failed: 'Creation failed', isolated: 'Isolated / overdue', destroyed: 'Destroyed', used_up: 'Quota exhausted', stopped: 'Stopped', unpurchased: 'Not purchased' };
-            const date: any = (value: any) => value.dateOnly ? value.value : new Date(value.time).toLocaleString(language);
-            const today: any = new Date(now + 8 * 3600000).toISOString().slice(0, 10);
-            const past: any = (value: any) => value && (value.dateOnly ? value.value < today : value.time <= now);
-            const ended: any = past(plan.ExpireTime), cycleEnded: any = past(plan.PeriodEndDate);
-            const state: any = ended ? (zh ? '已到期，请刷新' : 'Expired; refresh to check') : states[plan.status];
+            const date = (value: ReturnType<typeof planDate>) => value.dateOnly ? value.value : new Date(value.time).toLocaleString(language);
+            const today = new Date(now + 8 * 3600000).toISOString().slice(0, 10);
+            const past = (value: ReturnType<typeof planDate> | undefined) => value && (value.dateOnly ? value.value < today : value.time <= now);
+            const ended = past(plan.ExpireTime), cycleEnded = past(plan.PeriodEndDate);
+            const state = ended ? (zh ? '已到期，请刷新' : 'Expired; refresh to check') : states[plan.status];
             if (plan.status === 'unpurchased') {
                 detailGroups.push({ summary: label, text: `${zh ? '状态' : 'Status'}: ${state}` });
                 continue;
             }
             const remaining: any = plan.TotalCredits !== undefined && plan.TotalUsed !== undefined ? Math.max(0, plan.TotalCredits - plan.TotalUsed) : undefined;
-            const available: any = plan.status === 'active' && !ended && !cycleEnded;
-            const progress: any = available && plan.TotalCredits > 0 ? remaining / plan.TotalCredits : undefined;
-            const credits: any = (value: any) => `${format(value)} ${zh ? '积分' : 'Credits'}`;
-            const breakdown: any = [
+            const available = plan.status === 'active' && !ended && !cycleEnded;
+            const progress = available && plan.TotalCredits > 0 ? remaining / plan.TotalCredits : undefined;
+            const credits = (value: number) => `${format(value)} ${zh ? '积分' : 'Credits'}`;
+            const breakdown = [
                 ['TotalCredits', zh ? '总额度' : 'Total quota'], ['TotalUsed', zh ? '已用' : 'Used']
-            ].filter(([key]: any) => plan[key] !== undefined).map(([key, name]: any) => ({ label: name, value: credits(plan[key]) }));
+            ].filter(([key]) => plan[key] !== undefined).map(([key, name]) => ({ label: name, value: credits(plan[key]) }));
             if (remaining !== undefined)
                 breakdown.push({ label: zh ? '剩余额度' : 'Remaining credits', value: credits(remaining) });
             for (const [key, name] of [['InputToken', zh ? '输入' : 'Input'], ['OutputToken', zh ? '输出' : 'Output'], ['CacheToken', zh ? '缓存命中' : 'Cache reads']]) {
@@ -278,7 +278,7 @@ function parse(data: any, language: any, now: any = Date.now()): any {
                     : cycleEnded && !ended && plan.status === 'active' ? (zh ? '周期已结束，请刷新' : 'Period ended; refresh to check') : state,
                 description: plan.PeriodEndDate ? `${zh ? '周期结束' : 'Period ends'}: ${date(plan.PeriodEndDate)}` : undefined });
         }
-    if (data.personalPlans && personalProducts.every((product: any) => data[product]?.data?.status === 'active'))
+    if (data.personalPlans && personalProducts.every((product) => data[product]?.data?.status === 'active'))
         detailGroups.push({
             summary: zh ? '套餐抵扣顺序' : 'Plan deduction order',
             text: zh ? '同一模型被两种套餐支持时，腾讯优先抵扣本计费周期内较早到期的套餐包。'

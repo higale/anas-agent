@@ -7,7 +7,7 @@ import type { TFunction } from 'i18next'
 import type { AppConfigSnapshot, SubagentConfigSave } from '@shared/types'
 import { SubagentEditor } from './SubagentEditor'
 import { SubagentSettings } from './SubagentSettings'
-import { subagentSavePayload, type SubagentDraft } from './subagentDraft'
+import { createSubagentDraft, subagentSavePayload, type SubagentDraft } from './subagentDraft'
 import { useSubagentSettingsState } from './useSubagentSettingsState'
 import { notice } from '../notice'
 
@@ -329,4 +329,33 @@ it('tracks a rename back to the original ID after a later queued edit failed', a
   await act(async () => finishRevert())
   await waitFor(() => expect(result.current.identityPending).toBe(false))
   expect(saved.subagents[0]).toMatchObject({ id: 'reader', description: 'Retained purpose' })
+})
+
+it('starts a newly created subagent draft with every capability section off, including MCP', async () => {
+  vi.stubGlobal('gale', { config: { subagentResources: vi.fn(async () => ({ skills: { roots: [], skills: [] }, tools: [] })) } })
+  const t = ((key: string) => key) as TFunction
+  const mcpServer = { id: 'docs', key: 'aaaaaaaaaaaa', index: 0, name: 'Docs', enabled: true, type: 'stdio' as const, command: 'node', args: [], env: {}, workingDir: '', httpHeaders: {}, url: '' }
+  const customTool = { id: 'user:lint', rootId: 'user', rootName: 'User', source: 'user' as const, name: 'lint', description: 'Lint code', directory: '/tools/lint',
+    definition: { id: 'lint', name: 'lint', description: 'Lint code', command: 'node lint.js', inputSchema: {}, timeoutSeconds: 15, interactive: false } }
+  const saved = vi.fn()
+  function Editor() {
+    const [draft, setDraft] = useState(() => createSubagentDraft(config, t))
+    return <SubagentEditor draft={draft} config={config} customTools={[customTool]} mcpServers={[mcpServer]}
+      subagents={[{ ...initial, index: 0, id: 'helper', key: 'bbbbbbbbbbbb', name: 'Helper', enabled: true }]}
+      mcpStatus={undefined}
+      runtimeToolStatus={undefined} skills={{ roots: [], skills: [] }}
+      onAutosizeInput={vi.fn()} onUpdate={update => { const next = { ...draft, ...update }; setDraft(next); saved(subagentSavePayload(next)) }} />
+  }
+  render(<Editor />)
+  for (const label of ['expert.title', 'custom_tools.title', 'settings.capability_mcp', 'settings.capability_subagents', 'settings.capability_skills']) {
+    expect(within(screen.getByRole('radiogroup', { name: label })).getByRole('radio', { name: 'capabilities.off' })).toBeChecked()
+  }
+  const user = userEvent.setup()
+  await user.click(within(screen.getByRole('radiogroup', { name: 'settings.capability_mcp' })).getByRole('radio', { name: 'capabilities.custom' }))
+  await user.click(screen.getByRole('button', { name: 'settings.capability_mcp' }))
+  const docs = screen.getByRole('checkbox', { name: 'Docs' })
+  expect(docs).toBeEnabled()
+  expect(docs).not.toBeChecked()
+  await user.click(docs)
+  expect(saved.mock.lastCall![0].capabilities.mcp).toEqual({ mode: 'custom', defaultMode: 'selected', servers: [{ id: 'aaaaaaaaaaaa', mode: 'all', tools: [] }] })
 })

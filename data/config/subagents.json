@@ -23,6 +23,7 @@
       "workspace": false,
       "memory": false,
       "mcp": {
+        "mode": "off",
         "default_mode": "selected",
         "servers": []
       },

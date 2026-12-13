@@ -24,11 +24,10 @@
 
 ## 主线与发布基点
 
-- 原生实现来自 Anas Next `553fded16ee7ac1205e9283a37f3fa80e932da12`，保留 Anas 的 UI、设置和插件操作。Next 保留重构历史，后续开发以本仓库为准。
-- 旧框架快照 `codex/legacy-framework-4.0.9` 固定在 `460f58de4f3d914456e3ca64b6e628e845769ecb`，长期保留。
-- 本次同步版本为 `5.2.37`，发布范围以本轮中英文 Release 说明为准。已确认发布源码由 `refs/anas/github/v<版本>` 记录；发布成功并核对源码后更新对应基点。开发差异由 Git 自动生成，日常开发不修改正式版本号。
+- 原生实现来自 Anas Next `553fded16ee7ac1205e9283a37f3fa80e932da12`，保留 Anas 的 UI、设置和插件操作。Next 的模型协议、执行与事务实现按模块评估复用，不整体引入其 UI、配置与应用服务。Next 保留重构历史，后续开发以本仓库为准。
+- 应用版本以 [package.json](../package.json) 为准，发布范围以对应版本的中英文 Release 说明为准。已确认发布源码由 `refs/anas/github/v<版本>` 记录；发布成功并核对源码后更新对应基点。开发差异由 Git 自动生成，日常开发不修改正式版本号。
 - 源码同步和安装包分别以 [GitHub 源码](https://github.com/higale/anas-agent)与 [Release](https://github.com/higale/anas-agent/releases)为准。独立源码快照、版本递增及发布基点更新遵循[发布流程](SOURCE_PUBLISHING.md)。
-- 普通需求在 `main` 开发；复杂需求使用临时 `codex/` 分支，验证后合回并删除，旧框架快照分支除外。
+- 普通需求在 `main` 开发；复杂需求使用临时 `codex/` 分支，验证后合回并删除。
 
 ## 当前执行与数据
 
@@ -38,7 +37,7 @@
 
 资源写入目标沿用 Tools 的来源选择流程：专家、子 Agent 从当前目录列表选择可用来源，保留来源 ID、类型和路径直到事务完成，不再根据规范化后的路径反推归属。外部根目录或其父目录改为链接、导致原路径重定向时，该来源不可用，新建、默认命名和导入均拒绝；新建前检查目录容量，上述检查失败不产生事务。Skills 保留原有链接支持与逐项导入行为。共享文件编辑器在创建模型前显式注册查找、折叠和基础文本操作；JSON 同时注册本地语言编辑规则和语法着色，保留括号、引号补全、缩进与注释操作，不依赖语言服务延迟加载顺带注册编辑功能。查找栏打开时优先处理 Esc，避免同时关闭文件编辑弹窗。
 
-- 普通聊天、简单聊天、审核、压缩、子任务、历史编辑和恢复共用原生协调器、`NativeRunHost` 与一份执行状态。LangChain、LangGraph、Deep Agents 及旧执行器、图存储、middleware 和适配依赖已移除。支持 OpenAI Chat Completions、Responses 和 Anthropic 协议。
+- 项目统一为一种结构，已取消简易对话入口和执行分支。聊天、审核、压缩、子任务、历史编辑和恢复共用原生协调器、`NativeRunHost` 与一份执行状态。支持 OpenAI Chat Completions、Responses 和 Anthropic 协议。
 - 默认数据目录为 `~/.anas`，开发与打包一致，保留 `--data-dir`。不自动发现、导入或清理 `.galeAnas`、`.anas-next`。测试使用隔离目录。
 - 当前 catalog 为 **v2**，会话库为 **v4**，独立记忆库为 **v1**。**6.0.0 已正式发布**，不兼容此前的数据，全部升级代码已删除。当前格式、备份和修复边界见[数据兼容规则](DATA_MIGRATIONS.md)；使用方式见[6.0.0 数据说明](../data/help/UPGRADE_TO_6.zh-CN.md)及[英文版](../data/help/UPGRADE_TO_6.en.md)。
 - 项目定义保存于 `db/projects/<项目ID>/project.json`，跨项目界面状态保存于 `db/projects/state.json`，对话资源位于各项目的 `conversations/` 中，创建后归属固定。旧 `db/projects.json`／`db/conversations/` 不读取、不迁移、不自动清理，也不恢复其备份。
