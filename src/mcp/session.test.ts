@@ -12,6 +12,26 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { McpSession, listMcpTools } from './session'
 
 describe('native MCP sessions', () => {
+  it('receives base64 image responses larger than 10 MiB and keeps the stdio session usable', async () => {
+    const onError = vi.fn(), onClose = vi.fn()
+    const session = new McpSession({ transport: 'stdio', command: process.execPath,
+      args: [fileURLToPath(new URL('./stdioFixture.mjs', import.meta.url))], cwd: process.cwd(),
+      env: { ELECTRON_RUN_AS_NODE: '1' } }, { onError, onClose })
+    try {
+      await session.connect()
+      await listMcpTools(session.client)
+      const result = await session.client.callTool({ name: 'context', arguments: { largeImage: true } })
+      expect(result.content).toEqual([{ type: 'image', mimeType: 'image/png', data: expect.any(String) }])
+      const image = (result.content as Array<{ data: string }>)[0].data
+      expect(image.length).toBe(12 * 1024 * 1024)
+      expect(Buffer.from(image, 'base64').equals(Buffer.alloc(9 * 1024 * 1024))).toBe(true)
+      const next = await session.client.callTool({ name: 'context', arguments: {} })
+      expect(next.content).toEqual([{ type: 'text', text: expect.any(String) }])
+      expect(onError).not.toHaveBeenCalled()
+      expect(onClose).not.toHaveBeenCalled()
+    } finally { await session.close() }
+  })
+
   it('loads every tools page and rejects a repeated cursor without looping forever', async () => {
     const listTools = vi.fn().mockResolvedValueOnce({ tools: [{ name: 'first' }], nextCursor: 'next' })
       .mockResolvedValueOnce({ tools: [{ name: 'second' }] })

@@ -5,6 +5,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { LoggingMessageNotificationSchema, ToolListChangedNotificationSchema, type LoggingMessageNotification, type Tool } from '@modelcontextprotocol/sdk/types.js'
 
+// Desktop screenshots and other base64 media can exceed the SDK's 10 MiB default.
+// Keep a finite transport budget, including JSON and base64 overhead.
+const stdioMaxBufferBytes = 64 * 1024 * 1024
+
 export type McpConnection = {
   transport: 'stdio'
   command: string
@@ -35,7 +39,7 @@ export class McpSession {
 
   constructor(connection: McpConnection, events: McpSessionEvents = {}) {
     this.transport = connection.transport === 'stdio'
-      ? new StdioClientTransport({ ...connection, stderr: 'inherit' })
+      ? new StdioClientTransport({ ...connection, stderr: 'inherit', maxBufferSize: stdioMaxBufferBytes })
       : connection.transport === 'sse'
         ? new SSEClientTransport(new URL(connection.url), { requestInit: { headers: connection.headers } })
         : new StreamableHTTPClientTransport(new URL(connection.url), { requestInit: { headers: connection.headers } })
