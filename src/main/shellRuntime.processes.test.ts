@@ -168,7 +168,7 @@ describe('model Shell process ownership', () => {
   it('returns native Shell UTF-8 output while retaining root identity internally', async () => {
     let outcome: ShellRunResult | undefined
     const windows = process.platform === 'win32'
-    const result = await runShellCommand({ command: windows ? 'Write-Output "hello 中文"' : "printf 'hello 中文\\n'",
+    const result = await runShellCommand({ command: windows ? 'Write-Output "hello 中文"; Start-Sleep -Milliseconds 500' : "printf 'hello 中文\\n'; sleep 1",
       workingDir: process.cwd(), timeoutSec: 0 }, windows
       ? { executable: 'pwsh.exe', name: 'PowerShell', family: 'powershell' }
       : { executable: process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh', name: 'Shell', family: 'posix' },
