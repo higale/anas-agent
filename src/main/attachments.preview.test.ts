@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -263,6 +263,51 @@ describe('bounded attachment previews', () => {
   })
 })
 
+it.each(['tmp', 'tmp/conversations', 'tmp/conversations/thread/message_edit/draft'])(
+  'refuses to retain or discard an edited attachment through a link at %s', async parent => {
+    const root = await mkdtemp(join(tmpdir(), 'anas-linked-draft-'))
+    const data = join(root, 'data'), outside = join(root, 'outside')
+    const name = 'tmp/conversations/thread/message_edit/draft/0000/text.txt'
+    const file = join(data, name), original = join(outside, name.slice(parent.length))
+    const mocks = [vi.spyOn(dataDir, 'getDataDir').mockReturnValue(data), vi.spyOn(dataDir, 'getTempDir').mockReturnValue(join(data, 'tmp'))]
+    try {
+      await mkdir(join(original, '..'), { recursive: true })
+      await writeFile(original, 'untouched')
+      await mkdir(join(data, parent, '..'), { recursive: true })
+      await mkdir(dataDir.getAgentAttachmentsDir('thread', data, 'project'), { recursive: true })
+      await symlink(outside, join(data, parent), process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(releaseTemporaryAttachments([file])).rejects.toThrow()
+      expect(await readFile(original, 'utf8')).toBe('untouched')
+      await expect(retainTemporaryAttachment(file, 'project')).rejects.toThrow()
+    } finally {
+      for (const mock of mocks) mock.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+it('refuses a linked retention directory and can retry with the same draft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'anas-linked-retain-'))
+  const data = join(root, 'data'), outside = join(root, 'outside')
+  const file = join(data, 'tmp/conversations/thread/message_edit/draft/0000/text.txt')
+  const attachments = dataDir.getAgentAttachmentsDir('thread', data, 'project')
+  const target = join(attachments, '_paths')
+  const mocks = [vi.spyOn(dataDir, 'getDataDir').mockReturnValue(data), vi.spyOn(dataDir, 'getTempDir').mockReturnValue(join(data, 'tmp'))]
+  try {
+    await mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, 'keep draft')
+    await mkdir(attachments, { recursive: true })
+    await mkdir(outside)
+    await symlink(outside, target, process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(retainTemporaryAttachment(file, 'project')).rejects.toThrow()
+    expect(await readdir(outside)).toEqual([])
+    await unlink(target)
+    expect(await readFile(await retainTemporaryAttachment(file, 'project'), 'utf8')).toBe('keep draft')
+  } finally {
+    for (const mock of mocks) mock.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('releases only the selected edited attachment, preserving its siblings, other drafts and persistent files', async () => {
   const root = await mkdtemp(join(tmpdir(), 'anas-release-draft-'))
   const temporary = join(root, 'tmp')
@@ -272,12 +317,13 @@ it('releases only the selected edited attachment, preserving its siblings, other
     join(root, 'db', 'conversations', 'one', 'attachments', 'file.txt'),
     join(temporary, 'conversations', 'one', 'message_edit', 'draft', '1', 'sibling.txt')]
   const mockedRoot = vi.spyOn(dataDir, 'getTempDir').mockReturnValue(temporary)
+  const mockedData = vi.spyOn(dataDir, 'getDataDir').mockReturnValue(root)
   try {
     for (const path of paths) { await mkdir(join(path, '..'), { recursive: true }); await writeFile(path, 'keep') }
     await releaseTemporaryAttachments([paths[0], paths[2], paths[3]])
     await expect(stat(paths[0])).rejects.toMatchObject({ code: 'ENOENT' })
     for (const path of paths.slice(1)) expect(await readFile(path, 'utf8')).toBe('keep')
-  } finally { mockedRoot.mockRestore(); await rm(root, { recursive: true, force: true }) }
+  } finally { mockedData.mockRestore(); mockedRoot.mockRestore(); await rm(root, { recursive: true, force: true }) }
 })
 
 it('retains an edited attachment outside temporary cleanup, without recreating a deleted conversation', async () => {

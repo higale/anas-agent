@@ -4,10 +4,11 @@ import { initializeSubagentPackages, readSubagentPackages, writeSubagentPackages
 import { requireDataVersion } from '@shared/dataVersion'
 import { writeJsonFileAtomic } from '../atomicJson'
 import { access, copyFile, mkdir, readFile } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { basename, join } from 'node:path'
 import type { RuntimeLogLevel } from '@shared/types'
 import { mcpServerWriter, readMcpServerDocument } from './mcpServerStore'
 import {
+  configDirName,
   configFileNames,
   getBundledConfigFile,
   getBundledDataDir,
@@ -218,6 +219,14 @@ async function ensureConfigFiles(): Promise<void> {
   }
 }
 
+export class ConfigDocumentError extends Error {
+  readonly relativePath: string
+  constructor(path: string, cause: unknown) {
+    super(`Could not read configuration file: ${path}\n${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    this.relativePath = `${configDirName}/${basename(path)}`
+  }
+}
+
 async function readJsonFile<T>(path: string): Promise<T> {
   const content = await readFile(path, 'utf8')
   try {
@@ -225,14 +234,17 @@ async function readJsonFile<T>(path: string): Promise<T> {
     requireDataVersion(value, 0, path)
     return value as T
   } catch (cause) {
-    throw new Error(`Could not read configuration file: ${path}\n${cause instanceof Error ? cause.message : String(cause)}`, { cause })
+    throw new ConfigDocumentError(path, cause)
   }
 }
 
 async function readConfigFilesFrom(path: (fileName: typeof configFileNames[number]) => string, managed = false): Promise<RawConfigFiles> {
-  await readFile(path('plugins.json'), 'utf8').then(text => parsePluginConfiguration(JSON.parse(text))).catch(error => {
-    if (error.code !== 'ENOENT') throw error
-  })
+  const plugins = path('plugins.json')
+  const document = await readFile(plugins, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (document !== undefined) {
+    try { parsePluginConfiguration(JSON.parse(document)) }
+    catch (cause) { throw new ConfigDocumentError(plugins, cause) }
+  }
   const [settings, models, mcpServers] = await Promise.all([
     readJsonFile<RawSettingsConfigFile>(path(settingsConfigFileName)),
     readJsonFile<RawModelsConfigFile>(path(modelsConfigFileName)),
@@ -245,35 +257,46 @@ async function readConfigFiles(bundled: boolean): Promise<RawConfigFiles> {
   return readConfigFilesFrom(bundled ? getBundledConfigFile : getConfigFile, !bundled)
 }
 
-function mergeRawConfig(bundled: RawConfigFiles, parsed: RawConfigFiles): RawAppConfig {
-  const settings = {
-    ...bundled.settings,
-    ...parsed.settings,
+function mergeSettings(bundled: RawSettingsConfigFile, parsed: RawSettingsConfigFile): RawAppSettings {
+  return {
+    ...bundled,
+    ...parsed,
     profile: {
       assistant: {
-        ...asRecord(bundled.settings.profile?.assistant),
-        ...asRecord(parsed.settings.profile?.assistant)
+        ...asRecord(bundled.profile?.assistant),
+        ...asRecord(parsed.profile?.assistant)
       },
       user: {
-        ...asRecord(bundled.settings.profile?.user),
-        ...asRecord(parsed.settings.profile?.user)
+        ...asRecord(bundled.profile?.user),
+        ...asRecord(parsed.profile?.user)
       }
     },
     speech_reply: {
-      ...asRecord(bundled.settings.speech_reply),
-      ...asRecord(parsed.settings.speech_reply)
+      ...asRecord(bundled.speech_reply),
+      ...asRecord(parsed.speech_reply)
     },
     environment_context: {
-      ...bundled.settings.environment_context,
-      ...parsed.settings.environment_context
+      ...bundled.environment_context,
+      ...parsed.environment_context
     },
     sidebar_collapsed_sections: {
-      ...bundled.settings.sidebar_collapsed_sections,
-      ...parsed.settings.sidebar_collapsed_sections
+      ...bundled.sidebar_collapsed_sections,
+      ...parsed.sidebar_collapsed_sections
     }
-  } as RawAppConfig['settings']
+  } as RawAppSettings
+}
+
+export async function readSettingsDocument(configDir = getConfigDir()): Promise<RawAppSettings> {
+  const [bundled, parsed] = await Promise.all([
+    readJsonFile<RawSettingsConfigFile>(getBundledConfigFile(settingsConfigFileName)),
+    readJsonFile<RawSettingsConfigFile>(join(configDir, settingsConfigFileName))
+  ])
+  return mergeSettings(bundled, parsed)
+}
+
+function mergeRawConfig(bundled: RawConfigFiles, parsed: RawConfigFiles): RawAppConfig {
   return {
-    settings,
+    settings: mergeSettings(bundled.settings, parsed.settings),
     providers: Array.isArray(parsed.models.providers) ? parsed.models.providers : bundled.models.providers,
     mcp_servers: Array.isArray(parsed.mcpServers.mcp_servers)
       ? parsed.mcpServers.mcp_servers
@@ -290,12 +313,12 @@ export async function readRawConfig(): Promise<RawAppConfig> {
   return { ...mergeRawConfig(bundled, parsed), experts: await readExpertPackages(getDataDir()), subagents: await readSubagentPackages(getDataDir()) }
 }
 
-export async function readRawConfigFromDirectory(configDir: string): Promise<RawAppConfig> {
+export async function readConfigDocuments(configDir: string): Promise<RawAppConfig> {
   const [bundled, parsed] = await Promise.all([
     readConfigFiles(true),
     readConfigFilesFrom((fileName) => join(configDir, fileName))
   ])
-  return { ...mergeRawConfig(bundled, parsed), experts: await readExpertPackages(dirname(configDir)), subagents: await readSubagentPackages(dirname(configDir)) }
+  return mergeRawConfig(bundled, parsed)
 }
 
 export async function readBundledRawConfig(): Promise<RawAppConfig> {

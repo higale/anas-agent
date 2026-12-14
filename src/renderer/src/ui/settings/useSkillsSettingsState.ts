@@ -36,13 +36,13 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
   const deletingSkillRef = useRef(false)
   const snapshotRevision = useRef(0)
   const noticeId = 'settings-skill-status'
-  const edits = useQueuedResourceSave<SkillAvailabilityUpdate, Required<SkillAvailabilityUpdate>>({
-    merge: (previous, update) => ({ ...previous, ...update }),
+  const edits = useQueuedResourceSave<SkillAvailabilityUpdate, SkillAvailabilityUpdate>({
+    merge: (_previous, update) => update,
     persist: (id, availability) => window.gale.skills.updateAvailability(undefined, id, availability),
     onSaved: (id, availability) => {
       snapshotRevision.current++
       setSavedSkills(current => current ? { ...current, skills: current.skills.map(skill => skill.id !== id ? skill
-        : skill.configuredAvailability ? { ...skill, configuredAvailability: availability } : { ...skill, ...availability }) } : current)
+        : skill.configuredEnabled !== undefined ? { ...skill, configuredEnabled: availability.enabled } : { ...skill, enabled: availability.enabled }) } : current)
     },
     onSettled: (remaining, retry) => {
       if (remaining) notice.error(t('settings.failed_save_skill'), {
@@ -54,9 +54,11 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
   })
   const skills = savedSkills && edits.draft ? {
     ...savedSkills,
-    skills: savedSkills.skills.map(skill => skill.configuredAvailability
-      ? { ...skill, configuredAvailability: { ...skill.configuredAvailability, ...edits.draft?.[skill.id] } }
-      : { ...skill, ...edits.draft?.[skill.id] })
+    skills: savedSkills.skills.map(skill => {
+      const update = edits.draft?.[skill.id]
+      if (!update) return skill
+      return skill.configuredEnabled !== undefined ? { ...skill, configuredEnabled: update.enabled } : { ...skill, enabled: update.enabled }
+    })
   } : savedSkills
   const readSkills = useCallback(async (): Promise<SkillSnapshot | undefined> => {
     await edits.waitForIdle()
@@ -251,6 +253,7 @@ export function useSkillsSettingsState({ openConfirmDialog, settingsOpen, settin
     refreshSkills,
     removeDirectory,
     saveFile,
+    savedSkills,
     skills,
     updateDirectory,
     updateAvailability

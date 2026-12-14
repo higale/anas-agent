@@ -25,11 +25,19 @@ async function scoped(key: string, directory = join(data, 'experts', key)) {
   return new PluginStore(data, {}, { key, directory })
 }
 
-it.each(['skills', 'values', 'capability_choices'])('rejects an explicit null %s without publishing a package', async field => {
+it.each(['values', 'capability_choices'])('rejects an explicit null %s without publishing a package', async field => {
   await writeFile(join(source, 'settings.json'), JSON.stringify({ version: 0, [field]: null }))
   const store = await scoped('aaaaaaaaaaaa')
   await expect(store.install(source)).rejects.toThrow('settings')
   expect(await store.list()).toEqual([])
+})
+
+it('ignores legacy dual-switch skills field in settings.json without error', async () => {
+  await writeFile(join(source, 'settings.json'), JSON.stringify({ version: 0, skills: { guide: { model_available: false, user_available: true } } }))
+  const store = await scoped('aaaaaaaaaaaa')
+  const installed = await store.install(source)
+  expect(installed.error).toBeUndefined()
+  expect(installed.loadErrors).toBeUndefined()
 })
 
 it('retains registered contribution identities when settings JSON cannot be parsed', async () => {
@@ -47,15 +55,15 @@ it.each(['global', 'expert'])('reports invalid %s package setting entries withou
   const store = scope === 'global' ? new PluginStore(data) : await scoped('aaaaaaaaaaaa')
   await store.install(source)
   const path = join(await store.packageDirectory(manifest.id), 'settings.json')
-  const content = JSON.stringify({ version: 0, capability_choices: { tool: { read_value: 'invalid' } },
-    skills: { guide: { model_available: true, user_available: 'invalid' } }, values: { label: { invalid: true } } })
+  const content = JSON.stringify({ version: 0, capability_choices: { tool: { read_value: 'invalid' }, skill: { guide: 'invalid' } },
+    values: { label: { invalid: true } } })
   await writeFile(path, content)
   const plugin = await store.read(manifest.id)
   expect(plugin.enabled).toBe(true)
   expect(plugin.error).toBeUndefined()
   expect(plugin.loadErrors).toHaveLength(3)
   expect(plugin.capabilityChoices?.tool?.read_value).toBe(false)
-  expect(plugin.skillUses?.guide).toEqual({ modelAvailable: true, userAvailable: false })
+  expect(plugin.capabilityChoices?.skill?.guide).toBe(false)
   expect(plugin.manifest?.skills?.map(item => item.id)).toEqual(['guide'])
   await expect(store.settings(manifest.id)).rejects.toThrow('setting')
   expect(await readFile(path, 'utf8')).toBe(content)
@@ -71,7 +79,7 @@ it('preserves a manual settings edit that arrives while a package switch is bein
     if (target === path) await writeFile(path, external)
     await write(target, value, check)
   })
-  await expect(store.setSkillUse(manifest.id, 'guide', { modelAvailable: false })).rejects.toThrow('changed')
+  await expect(store.setCapabilityEnabled(manifest.id, 'skill', ['guide'], false)).rejects.toThrow('changed')
   expect(await readFile(path, 'utf8')).toBe(external)
 })
 
@@ -79,13 +87,13 @@ it('keeps global and two experts with the same plugin ID independent, including 
   const global = new PluginStore(data), first = await scoped('aaaaaaaaaaaa'), second = await scoped('bbbbbbbbbbbb')
   await Promise.all([global, first, second].map(store => store.exclusive(() => store.install(source))))
   await first.setEnabled(manifest.id, false)
-  await first.setSkillUse(manifest.id, 'guide', { modelAvailable: false })
+  await first.setCapabilityEnabled(manifest.id, 'skill', ['guide'], false)
   await second.setCapabilityEnabled(manifest.id, 'tool', ['read_value'], false)
   const items = await Promise.all([global, first, second].map(store => store.read(manifest.id)))
   expect(new Set(items.map(item => item.key)).size).toBe(3)
   expect(items.map(item => item.enabled)).toEqual([true, false, true])
-  expect(items[0].skillUses?.guide.modelAvailable).toBe(true)
-  expect(items[1].skillUses?.guide.modelAvailable).toBe(false)
+  expect(items[0].capabilityChoices?.skill?.guide ?? true).toBe(true)
+  expect(items[1].capabilityChoices?.skill?.guide).toBe(false)
   expect(items[2].capabilityChoices?.tool?.read_value).toBe(false)
   expect(await global.resolveTools([pluginResourceRef(items[0], 'tool', 'read_value')])).toHaveLength(1)
   await expect(global.resolveTools([pluginResourceRef(items[2], 'tool', 'read_value')])).rejects.toThrow('unavailable')
@@ -117,7 +125,7 @@ it('distributes portable settings by copying the expert directory without host r
   const first = await scoped('aaaaaaaaaaaa')
   await first.install(source)
   await first.setCapabilityEnabled(manifest.id, 'tool', ['read_value'], false)
-  await first.setSkillUse(manifest.id, 'guide', { userAvailable: false })
+  await first.setCapabilityEnabled(manifest.id, 'skill', ['guide'], false)
   const initial = await first.settings(manifest.id)
   await first.settings(manifest.id, { revision: initial.revision, values: { label: 'Portable', token: 'local-secret' } })
   await first.data(manifest.id, 'state', true, 'first machine')
@@ -127,7 +135,7 @@ it('distributes portable settings by copying the expert directory without host r
   const copied = await second.read(manifest.id)
   expect(copied.key).not.toBe((await first.read(manifest.id)).key)
   expect(copied.capabilityChoices?.tool?.read_value).toBe(false)
-  expect(copied.skillUses?.guide).toEqual({ modelAvailable: true, userAvailable: false })
+  expect(copied.capabilityChoices?.skill?.guide).toBe(false)
   expect((await second.settings(manifest.id)).values).toEqual({ label: 'Portable', token: '' })
   expect(await second.data(manifest.id, 'state')).toBeNull()
   const settings = await readFile(join(copiedDirectory, 'plugins/shared-plugin/settings.json'), 'utf8')
@@ -140,12 +148,12 @@ it('preserves private settings on replacement and rejects malformed incoming set
   const store = await scoped('aaaaaaaaaaaa')
   await store.install(source)
   await store.setEnabled(manifest.id, false)
-  await store.setSkillUse(manifest.id, 'guide', { modelAvailable: false })
+  await store.setCapabilityEnabled(manifest.id, 'skill', ['guide'], false)
   await store.finishInstall((await store.prepareInstall(source)).token, { replace: true })
-  expect(await store.read(manifest.id)).toMatchObject({ enabled: false, skillUses: { guide: { modelAvailable: false } } })
-  await writeFile(join(source, 'settings.json'), JSON.stringify({ version: 0, skills: { guide: { model_available: 'bad' } } }))
+  expect(await store.read(manifest.id)).toMatchObject({ enabled: false, capabilityChoices: { skill: { guide: false } } })
+  await writeFile(join(source, 'settings.json'), JSON.stringify({ version: 0, capability_choices: { skill: { guide: 'bad' } } }))
   await expect(store.prepareInstall(source)).rejects.toThrow('switch')
-  expect(await store.read(manifest.id)).toMatchObject({ enabled: false, skillUses: { guide: { modelAvailable: false } } })
+  expect(await store.read(manifest.id)).toMatchObject({ enabled: false, capabilityChoices: { skill: { guide: false } } })
 })
 
 it.each(['global', 'expert'])('rejects incompatible preserved settings before replacing a %s package', async scope => {

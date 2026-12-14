@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { readdir } from 'node:fs/promises'
 import { validateBundledDirectories } from './bundledDirectories'
-import { getBundledExamplesDir, getTempDir } from './config/dataDir'
+import { getBundledExamplesDir } from './config/dataDir'
 import { validateBundledPluginZip } from './plugins/pluginStore'
 import { validateBundledSkill } from './skillsStore'
 import { validateBundledTool } from './toolsStore'
@@ -22,7 +22,7 @@ export function validateBundledExamples(): Promise<void> {
         for (const entry of await readdir(directory, { withFileTypes: true })) {
           const path = join(directory, entry.name)
           if (!entry.isFile()) throw new Error(`Plugin example must be a ZIP file: ${path}`)
-          if (/\.zip$/i.test(entry.name)) await validateBundledPluginZip(path, getTempDir())
+          if (/\.zip$/i.test(entry.name)) await validateBundledPluginZip(path)
           else if (!/\.md$/i.test(entry.name)) throw new Error(`Unexpected plugin example resource: ${path}`)
         }
       }

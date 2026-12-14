@@ -34,7 +34,7 @@ it('validates packaged examples in place without releasing or overwriting user d
   expect(await readdir(join(state.bundled, 'examples/plugins'))).toEqual(expect.arrayContaining([
     'notepad.zip', 'backend-demo.zip', 'text-tools.zip', 'writing-helper.zip'
   ]))
-  expect(await readdir(join(state.root, 'data/tmp'))).toEqual([])
+  await expect(readdir(join(state.root, 'data/tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it.each(['skills/weather/SKILL.md', 'tools/read_text_raw/TOOL.json', 'plugins/notepad.zip', 'subagents/web-researcher/AGENT.json'])(
@@ -45,5 +45,5 @@ it.each(['skills/weather/SKILL.md', 'tools/read_text_raw/TOOL.json', 'plugins/no
     await writeFile(manifest, original)
     await expect(validate()).resolves.toBeUndefined()
     await expect(readdir(join(state.root, 'data/examples'))).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await readdir(join(state.root, 'data/tmp'))).toEqual([])
+    await expect(readdir(join(state.root, 'data/tmp'))).rejects.toMatchObject({ code: 'ENOENT' })
   })

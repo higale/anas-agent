@@ -65,7 +65,7 @@ export async function freezeExpertPlugins(expert: Expert): Promise<ExpertPluginS
       if (!plugin.enabled || !plugin.manifest) continue
       source.tools.push(...plugin.manifest.tools.filter(item => pluginCapabilityEnabled(plugin.capabilityChoices, 'tool', item.id)).map(item => pluginResourceRef(plugin, 'tool', item.id)))
       source.prompts.push(...(plugin.manifest.prompts ?? []).filter(item => pluginCapabilityEnabled(plugin.capabilityChoices, 'prompt', item.id)).map(item => pluginResourceRef(plugin, 'prompt', item.id)))
-      source.skills.push(...(plugin.manifest.skills ?? []).filter(item => plugin.skillUses?.[item.id]?.modelAvailable !== false).map(item => pluginResourceRef(plugin, 'skill', item.id)))
+      source.skills.push(...(plugin.manifest.skills ?? []).filter(item => pluginCapabilityEnabled(plugin.capabilityChoices, 'skill', item.id)).map(item => pluginResourceRef(plugin, 'skill', item.id)))
     }
   }) } catch (error) { source.errors.push({ plugin: '', error: String(error instanceof Error ? error.message : error) }) }
   return source.tools.length || source.prompts.length || source.skills.length || source.errors.length ? [source] : []

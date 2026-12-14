@@ -370,7 +370,7 @@ async function verifySkillSourceLayout(electronApplication) {
     }))
     const skills = roots.map((root) => ({
       id: `${root.id}:search`, rootId: root.id, name: `${root.id}-search`, description: 'Search skill',
-      modelAvailable: true, userAvailable: true, linked: false, dirPath: `${root.path}/search`,
+      enabled: true, linked: false, dirPath: `${root.path}/search`,
       relativePath: 'search', source: root.kind, rootName: root.name
     }))
     ipcMain.removeHandler('skills:get')

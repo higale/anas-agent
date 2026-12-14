@@ -18,7 +18,7 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
 Object.assign(plugin, fixturePluginKeys(plugin.manifest!))
 const skills: SkillSnapshot = { roots: [], skills: [{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('review')}`, name: 'review', description: 'Review', rootId: 'plugin:example',
   rootName: 'Example', source: 'plugin',  dirPath: '/example/review', relativePath: 'review', linked: false,
-  modelAvailable: true, userAvailable: true }] }
+  enabled: true }] }
 function Harness({ initial = defaultCapabilities, plugins = [plugin], changed = vi.fn() }: {
   initial?: AgentCapabilities; plugins?: PluginSummary[]; changed?: (value: AgentCapabilities) => void
 }) {

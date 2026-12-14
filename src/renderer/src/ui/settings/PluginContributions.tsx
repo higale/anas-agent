@@ -6,13 +6,10 @@ import { notice } from '../notice'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { PluginPromptPreview, PluginSummary } from '@shared/plugins'
-import { pluginResourceRef } from '@shared/pluginTools'
 import { errorDetail } from '@shared/recovery'
 import { ContentPreviewDialog } from './ContentPreviewDialog'
 import { PackageMarkdownPreview } from './PackageTree'
 import { SegmentedControl } from '../SegmentedControl'
-import { SegmentedMultiSelect } from '../SegmentedMultiSelect'
-import type { SkillAvailabilityUpdate, SkillSnapshot } from '@shared/types'
 import { CheckboxField } from '../CheckboxField'
 
 function PromptDetails({ plugin, id, onClose }: { plugin: PluginSummary; id: string; onClose(): void }) {
@@ -55,11 +52,9 @@ function PromptDetails({ plugin, id, onClose }: { plugin: PluginSummary; id: str
   </ContentPreviewDialog>
 }
 
-export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailability, onRefresh }: {
+export function PluginContributions({ plugin, busy, onRefresh }: {
   plugin: PluginSummary
   busy?: boolean
-  skills?: SkillSnapshot
-  onUpdateSkillAvailability(skillIds: string | string[], update: SkillAvailabilityUpdate): void | Promise<void>
   onRefresh(): Promise<void>
 }) {
   const api = usePluginApi()
@@ -102,37 +97,6 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
   const selectedPromptExists = selectedPrompt && manifest.prompts?.some(item => item.id === selectedPrompt)
   return <>
     {groups.filter(group => group.items.length).map(group => {
-      if (group.kind === 'skill') {
-        const items = group.items.map(item => {
-          const skillId = plugin.key && plugin.resourceKeys?.skill[item.id] ? pluginResourceRef(plugin, 'skill', item.id) : undefined
-          const skill = skills?.skills.find(skill => skill.id === skillId)
-          return { ...item, skillId, availability: skillId ? plugin.expertKey ? plugin.skillUses?.[item.id] : skill?.configuredAvailability ?? skill ?? plugin.skillUses?.[item.id] : undefined }
-        })
-        return <details open className="settings-contribution-group ui-form-section-divided" key={group.kind} aria-label={group.label}>
-        <summary><span className="settings-contribution-heading"><strong>{group.label}</strong><small>{items.length}</small>
-          <CapabilityGroupActions allSelected={items.every(({ availability }) => availability?.modelAvailable && (plugin.expertKey || availability.userAvailable))}
-            disabled={busy || Boolean(plugin.error) || items.some(item => !item.availability)}
-            onChange={checked => void onUpdateSkillAvailability(items.flatMap(item => item.skillId ? [item.skillId] : []), { ...(plugin.expertKey ? {} : { userAvailable: checked }), modelAvailable: checked })} />
-        </span></summary>
-        <div className="ui-form-section">
-          {items.map(item => {
-            const { skillId, availability } = item
-            const reason = !plugin.enabled ? t('plugins.disabled') : undefined
-            return <div key={item.id} className="ui-form-row ui-form-row-fit-control">
-              <code className={`settings-tool-catalog-name ui-tool-name${reason ? ' ui-resource-unavailable' : ''}`}
-                data-tooltip={reason}>{item.name}</code>
-              <SegmentedMultiSelect<'userAvailable' | 'modelAvailable'> ariaLabel={item.name}
-                disabled={busy || Boolean(plugin.error) || !availability}
-                options={[
-                  ...(!plugin.expertKey ? [{ value: 'userAvailable' as const, label: t('settings.skill_user_available'), checked: availability?.userAvailable ?? false }] : []),
-                  { value: 'modelAvailable', label: t('settings.skill_model_available'), checked: availability?.modelAvailable ?? false }
-                ]}
-                onChange={(field, checked) => { if (skillId) void onUpdateSkillAvailability(skillId, { [field]: checked }) }} />
-            </div>
-          })}
-        </div>
-      </details>
-      }
       return <details open className="settings-contribution-group ui-form-section-divided" key={group.kind} aria-label={group.label}>
         <summary><span className="settings-contribution-heading"><strong>{group.label}</strong><small>{group.items.filter(item => enabled(group.kind, item.id)).length}/{group.items.length}</small>
           <CapabilityGroupActions allSelected={group.items.every(item => enabled(group.kind, item.id))} disabled={busy || Boolean(plugin.error)}
@@ -140,11 +104,11 @@ export function PluginContributions({ plugin, busy, skills, onUpdateSkillAvailab
         </span></summary>
       <div className="settings-tool-catalog">
         {group.items.map(item => {
-          if (group.kind === 'tool') return <CheckboxField key={item.id} aria-label={item.name}
+          if (group.kind === 'tool' || group.kind === 'skill') return <CheckboxField key={item.id} aria-label={item.name}
             label={<code className="ui-tool-name">{item.name}</code>}
-            checked={enabled('tool', item.id)} disabled={busy || Boolean(plugin.error)}
+            checked={enabled(group.kind, item.id)} disabled={busy || Boolean(plugin.error)}
             aria-disabled={saving || undefined} aria-busy={saving || undefined}
-            onChange={checked => void save('tool', [item.id], checked)} />
+            onChange={checked => void save(group.kind, [item.id], checked)} />
           return <CapabilityPreviewItem key={item.id} name={item.name} checked={enabled(group.kind, item.id)}
             disabled={busy || Boolean(plugin.error)} busy={saving}
             onChange={checked => void save(group.kind, [item.id], checked)}

@@ -27,29 +27,29 @@ afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
 describe('autosave page boundaries', () => {
   it('saves an independent Skill after another package becomes unavailable and retries only the failed draft', async () => {
     const first: SkillSummary = { id: 'user:first', rootId: 'user', source: 'user', name: 'first', description: '',
-      dirPath: '/skills/first', linked: false, relativePath: 'first', rootName: 'User', modelAvailable: true, userAvailable: true }
+      dirPath: '/skills/first', linked: false, relativePath: 'first', rootName: 'User', enabled: true }
     const second = { ...first, id: 'user:second', name: 'second', dirPath: '/skills/second' }
     const original: SkillSnapshot = { roots: [userSkillRoot], skills: [first, second] }
     let restored = false
     const updateAvailability = vi.fn(async (_project, id: string, patch) => {
       if (id === first.id && !restored) throw new Error('Skill not found')
-      return { modelAvailable: true, userAvailable: true, ...patch }
+      return { enabled: true, ...patch }
     })
     const get = vi.fn().mockResolvedValueOnce(original).mockRejectedValue(new Error('Catalog unavailable'))
     vi.stubGlobal('gale', { plugins: { onChanged: () => () => {} }, skills: { get, updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toEqual(original))
-    await act(async () => result.current.updateAvailability(first.id, { modelAvailable: false }))
-    await act(async () => result.current.updateAvailability(second.id, { modelAvailable: false }))
-    expect(updateAvailability).toHaveBeenCalledWith(undefined, second.id, { modelAvailable: false })
-    expect(result.current.skills?.skills.map(skill => skill.modelAvailable)).toEqual([false, false])
+    await act(async () => result.current.updateAvailability(first.id, { enabled: false }))
+    await act(async () => result.current.updateAvailability(second.id, { enabled: false }))
+    expect(updateAvailability).toHaveBeenCalledWith(undefined, second.id, { enabled: false })
+    expect(result.current.skills?.skills.map(skill => skill.enabled)).toEqual([false, false])
     expect(notice.dismiss).not.toHaveBeenCalledWith('settings-skill-status')
     const retry = vi.mocked(notice.error).mock.calls.filter(([, options]) => options?.id === 'settings-skill-status').at(-1)![1]!.action as unknown as { onClick(): void }
     restored = true
     await act(async () => retry.onClick())
     expect(updateAvailability.mock.calls.filter(([, id]) => id === second.id)).toHaveLength(1)
-    expect(updateAvailability.mock.lastCall).toEqual([undefined, first.id, { modelAvailable: false }])
-    expect(result.current.skills?.skills.map(skill => skill.modelAvailable)).toEqual([false, false])
+    expect(updateAvailability.mock.lastCall).toEqual([undefined, first.id, { enabled: false }])
+    expect(result.current.skills?.skills.map(skill => skill.enabled)).toEqual([false, false])
     expect(notice.dismiss).toHaveBeenCalledWith('settings-skill-status')
   })
 
@@ -80,7 +80,7 @@ describe('autosave page boundaries', () => {
   })
 
   it.each([false, true])('discards renamed Skill usage drafts while retaining other failed edits=%s', async keepOther => {
-    const skill = { id: 'user:guide', source: 'user', modelAvailable: true, userAvailable: true } as SkillSummary
+    const skill = { id: 'user:guide', source: 'user', enabled: true } as SkillSummary
     const survivor = { ...skill, id: 'user:survivor' }
     let snapshot: SkillSnapshot = { roots: [], skills: [skill, ...(keepOther ? [survivor] : [])] }
     const preview = { skillId: skill.id, rootPath: '/skills', relativePath: 'SKILL.md', path: '/guide/SKILL.md', resolvedPath: '/guide/SKILL.md', revision: 'old', content: 'old' } as import('@shared/types').SkillFilePreview
@@ -91,7 +91,7 @@ describe('autosave page boundaries', () => {
       await pending.promise
       if (usageFailing) throw new Error('Usage write failed')
       snapshot = { ...snapshot, skills: snapshot.skills.map(item => item.id === _id ? { ...item, ...update } : item) }
-      return { modelAvailable: false, userAvailable: true }
+      return { enabled: false }
     })
     const saveFile = vi.fn(async () => {
       snapshot = { ...snapshot, skills: snapshot.skills.map(item => item.id === skill.id ? { ...skill, id: renamed.skillId } : item) }
@@ -100,26 +100,26 @@ describe('autosave page boundaries', () => {
     vi.stubGlobal('gale', { plugins: { onChanged: vi.fn(() => () => {}) }, skills: { get: vi.fn(async () => snapshot), saveFile, updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    act(() => { void result.current.updateAvailability(keepOther ? [skill.id, survivor.id] : skill.id, { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability(keepOther ? [skill.id, survivor.id] : skill.id, { enabled: false }) })
     let saving!: Promise<unknown>
     act(() => { saving = result.current.saveFile(preview, { content: 'new', revision: 'old', resolvedPath: preview.resolvedPath }) })
     expect(saveFile).not.toHaveBeenCalled()
     await act(async () => { pending.resolve(); await saving })
     expect(saveFile).toHaveBeenCalledExactlyOnceWith(undefined, skill.id, 'SKILL.md', { content: 'new', revision: 'old', resolvedPath: preview.resolvedPath, rootPath: preview.rootPath })
-    expect(result.current.skills?.skills).toEqual([{ ...skill, id: renamed.skillId }, ...(keepOther ? [{ ...survivor, modelAvailable: false }] : [])])
+    expect(result.current.skills?.skills).toEqual([{ ...skill, id: renamed.skillId }, ...(keepOther ? [{ ...survivor, enabled: false }] : [])])
     if (keepOther) expect(notice.dismiss).not.toHaveBeenCalled()
     else expect(notice.dismiss).toHaveBeenCalledWith('settings-skill-status')
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     usageFailing = false
     await act(async () => retry.onClick())
     expect(updateAvailability).toHaveBeenCalledTimes(keepOther ? 3 : 1)
-    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { modelAvailable: false })
+    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { enabled: false })
     expect(updateAvailability.mock.calls.every(([, id]) => id !== renamed.skillId)).toBe(true)
   })
 
   it.each(['success', 'failure'] as const)('keeps a committed directory ID after an obsolete %s and a failed newer read', async obsoleteResult => {
     const root: SkillRootSummary = { id: 'shared', name: 'Shared', kind: 'external', path: '/shared', available: true, removable: true }
-    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', modelAvailable: true, userAvailable: true } as SkillSummary
+    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', enabled: true } as SkillSummary
     const initial: SkillSnapshot = { roots: [root], skills: [skill] }
     const first = deferred<SkillSnapshot>()
     const second = deferred<SkillSnapshot>()
@@ -177,7 +177,7 @@ describe('autosave page boundaries', () => {
     const keepOther = otherState !== 'none'
     const root: SkillRootSummary = { id: 'shared', kind: 'external', name: 'Shared', path: '/shared', removable: true, available: true }
     const otherRoot = { ...root, id: 'other', name: 'Other', path: '/other' }
-    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', modelAvailable: true, userAvailable: true } as SkillSummary
+    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', enabled: true } as SkillSummary
     const survivor = { ...skill, id: 'other:guide', rootId: 'other' }
     let snapshot: SkillSnapshot = { roots: [root, ...(keepOther ? [otherRoot] : [])], skills: [skill, ...(keepOther ? [survivor] : [])] }
     const pending = deferred<void>()
@@ -186,7 +186,7 @@ describe('autosave page boundaries', () => {
       await pending.promise
       if (usageFailing) throw new Error('Usage write failed')
       snapshot = { ...snapshot, skills: snapshot.skills.map(item => item.id === id ? { ...item, ...update } : item) }
-      return { modelAvailable: false, userAvailable: true }
+      return { enabled: false }
     })
     const updateDirectory = vi.fn(async () => {
       snapshot = { roots: [{ ...root, id: 'renamed' }, ...(keepOther ? [{ ...otherRoot, available: otherState !== 'offline' }] : [])],
@@ -197,14 +197,14 @@ describe('autosave page boundaries', () => {
       skills: { get: vi.fn(async () => snapshot), updateDirectory, updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    act(() => { void result.current.updateAvailability(keepOther ? [skill.id, survivor.id] : skill.id, { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability(keepOther ? [skill.id, survivor.id] : skill.id, { enabled: false }) })
     let saving!: Promise<void>
     act(() => { saving = result.current.updateDirectory(root.id, { id: 'renamed', name: 'Shared' }) })
     expect(updateDirectory).not.toHaveBeenCalled()
     await act(async () => { pending.resolve(); await saving })
     expect(updateDirectory).toHaveBeenCalledExactlyOnceWith('shared', { id: 'renamed', name: 'Shared' })
     expect(result.current.skills?.skills).toEqual([{ ...skill, id: 'renamed:guide', rootId: 'renamed' },
-      ...(otherState === 'available' ? [{ ...survivor, modelAvailable: false }] : [])])
+      ...(otherState === 'available' ? [{ ...survivor, enabled: false }] : [])])
     if (keepOther) expect(notice.dismiss).not.toHaveBeenCalled()
     else expect(notice.dismiss).toHaveBeenCalledWith('settings-skill-status')
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
@@ -212,12 +212,12 @@ describe('autosave page boundaries', () => {
     usageFailing = false
     await act(async () => retry.onClick())
     expect(updateAvailability).toHaveBeenCalledTimes(keepOther ? 3 : 1)
-    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { modelAvailable: false })
+    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { enabled: false })
   })
 
   it('confirms Skill deletion, waits for usage saves, and discards only deleted Skill drafts', async () => {
     const skill: SkillSummary = { id: 'user:guide', rootId: 'user', source: 'user', name: 'guide', description: '',
-      dirPath: '/skills/guide', linked: false, relativePath: 'guide', rootName: 'User',  modelAvailable: true, userAvailable: true }
+      dirPath: '/skills/guide', linked: false, relativePath: 'guide', rootName: 'User', enabled: true }
     const survivor = { ...skill, id: 'user:survivor', name: 'survivor' }
     const initial: SkillSnapshot = { roots: [userSkillRoot], skills: [skill, survivor] }
     const pending = deferred<void>()
@@ -230,7 +230,7 @@ describe('autosave page boundaries', () => {
       openConfirmDialog: request => { confirmation = request }, settingsOpen: false, settingsTab: 'skills', t
     }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    act(() => { void result.current.updateAvailability([skill.id, survivor.id], { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability([skill.id, survivor.id], { enabled: false }) })
     act(() => result.current.deleteSkill(skill))
     expect(confirmation).toMatchObject({ title: 'settings.delete_skill_title', description: 'settings.delete_skill_description', variant: 'danger' })
     expect(deleteSkill).not.toHaveBeenCalled()
@@ -241,19 +241,19 @@ describe('autosave page boundaries', () => {
     await act(async () => { pending.resolve(); await deleting })
     expect(deleteSkill).toHaveBeenCalledExactlyOnceWith(skill.id, { dirPath: skill.dirPath, linked: false, linkTarget: undefined, resolvedDirPath: undefined, rootPath: userSkillRoot.resolvedPath })
     expect(result.current.deletingSkill).toBe(false)
-    expect(result.current.skills?.skills).toEqual([{ ...survivor, modelAvailable: false }])
+    expect(result.current.skills?.skills).toEqual([{ ...survivor, enabled: false }])
     updateAvailability.mockImplementationOnce(async () => {
-      snapshot = { ...snapshot, skills: [{ ...survivor, modelAvailable: false }] }
-      return { modelAvailable: false, userAvailable: true } as never
+      snapshot = { ...snapshot, skills: [{ ...survivor, enabled: false }] }
+      return { enabled: false } as never
     })
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     await act(async () => retry.onClick())
     expect(updateAvailability).toHaveBeenCalledTimes(3)
-    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { modelAvailable: false })
+    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { enabled: false })
   })
 
   it('keeps an unrelated failed Skill usage retry when deletion commits but the catalog refresh fails', async () => {
-    const removed = { id: 'user:remove', rootId: 'user', source: 'user', name: 'remove', dirPath: '/skills/remove', linked: false, modelAvailable: true, userAvailable: true } as SkillSummary
+    const removed = { id: 'user:remove', rootId: 'user', source: 'user', name: 'remove', dirPath: '/skills/remove', linked: false, enabled: true } as SkillSummary
     const survivor = { ...removed, id: 'other:guide', name: 'guide', dirPath: '/other/guide' }
     let snapshot: SkillSnapshot = { roots: [userSkillRoot], skills: [removed, survivor] }
     const get = vi.fn(async () => snapshot)
@@ -261,20 +261,20 @@ describe('autosave page boundaries', () => {
     const updateAvailability = vi.fn(async (_project, id, patch) => {
       if (usageFailing) throw new Error('Usage write failed')
       snapshot = { ...snapshot, skills: snapshot.skills.map(skill => skill.id === id ? { ...skill, ...patch } : skill) }
-      return { modelAvailable: false, userAvailable: true }
+      return { enabled: false }
     })
     const remove = vi.fn(async () => { snapshot = { roots: [], skills: [survivor] } })
     let confirmation: ConfirmDialogRequest | undefined
     vi.stubGlobal('gale', { plugins: { onChanged: vi.fn(() => () => {}) }, skills: { get, updateAvailability, delete: remove } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: request => { confirmation = request }, settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => result.current.updateAvailability([removed.id, survivor.id], { modelAvailable: false }))
+    await act(async () => result.current.updateAvailability([removed.id, survivor.id], { enabled: false }))
     const failure = vi.mocked(notice.error).mock.calls.at(-1)!
     expect(failure[1]?.action).toBeDefined()
     act(() => result.current.deleteSkill(removed))
     get.mockRejectedValueOnce(new Error('Catalog unavailable'))
     await act(async () => confirmation!.onConfirm())
-    expect(result.current.skills?.skills).toEqual([{ ...survivor, modelAvailable: false }])
+    expect(result.current.skills?.skills).toEqual([{ ...survivor, enabled: false }])
     expect(result.current.deletingSkill).toBe(false)
     expect(notice.error).toHaveBeenLastCalledWith('chat.failed_load_skill', expect.objectContaining({ id: expect.any(String) }))
     const usageNotice = vi.mocked(notice.error).mock.calls.filter(([, options]) => options?.id === failure[1]?.id).at(-1)!
@@ -283,7 +283,7 @@ describe('autosave page boundaries', () => {
     usageFailing = false
     await act(async () => retry.onClick())
     expect(updateAvailability).toHaveBeenCalledTimes(3)
-    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { modelAvailable: false })
+    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, survivor.id, { enabled: false })
     expect(remove).toHaveBeenCalledTimes(1)
     expect(notice.dismiss).toHaveBeenCalledWith(failure[1]?.id)
   })
@@ -294,7 +294,7 @@ describe('autosave page boundaries', () => {
   ] as const)('removes only $action usage drafts and retains unrelated offline edits=$keepOther', async ({ action, keepOther }) => {
     const root: SkillRootSummary = { id: 'shared', kind: 'external', name: 'Shared', path: '/shared', removable: true, available: true }
     const otherRoot = { ...root, id: 'other', name: 'Other', path: '/other' }
-    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', name: 'guide', modelAvailable: true, userAvailable: true } as SkillSummary
+    const skill = { id: 'shared:guide', rootId: root.id, source: 'external', name: 'guide', enabled: true } as SkillSummary
     const other = { ...skill, id: 'other:guide', rootId: otherRoot.id }
     let snapshot: SkillSnapshot = { roots: [root, ...(keepOther ? [otherRoot] : [])], skills: [skill, ...(keepOther ? [other] : [])] }
     let confirmation: ConfirmDialogRequest | undefined
@@ -302,7 +302,7 @@ describe('autosave page boundaries', () => {
     const updateAvailability = vi.fn(async (_project, id, patch) => {
       if (usageFailing) throw new Error('Usage write failed')
       snapshot = { ...snapshot, skills: snapshot.skills.map(item => item.id === id ? { ...item, ...patch } : item) }
-      return { modelAvailable: false, userAvailable: true }
+      return { enabled: false }
     })
     const remove = vi.fn(async () => {
       snapshot = { roots: keepOther ? [{ ...otherRoot, available: false }] : [], skills: [] }
@@ -314,7 +314,7 @@ describe('autosave page boundaries', () => {
       openConfirmDialog: request => { confirmation = request }, settingsOpen: false, settingsTab: 'skills', t
     }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => result.current.updateAvailability(keepOther ? [skill.id, other.id] : skill.id, { modelAvailable: false }))
+    await act(async () => result.current.updateAvailability(keepOther ? [skill.id, other.id] : skill.id, { enabled: false }))
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick(): void }
     act(() => { if (action === 'skill') result.current.deleteSkill(skill); else result.current.removeDirectory(root) })
     await act(async () => { await confirmation!.onConfirm() })
@@ -326,7 +326,7 @@ describe('autosave page boundaries', () => {
     usageFailing = false
     await act(async () => retry.onClick())
     expect(updateAvailability).toHaveBeenCalledTimes(keepOther ? 3 : 1)
-    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, other.id, { modelAvailable: false })
+    if (keepOther) expect(updateAvailability).toHaveBeenLastCalledWith(undefined, other.id, { enabled: false })
   })
 
   it('binds Skill deletion to the source shown before confirmation and retains a replacement on conflict', async () => {
@@ -413,40 +413,39 @@ describe('autosave page boundaries', () => {
     expect(result.current.skills?.skills).toEqual([])
   })
 
-  it('keeps disabled plugin skill usage edits selected before and after persistence and refresh', async () => {
+  it('keeps disabled plugin skill enabled edits selected before and after persistence and refresh', async () => {
     const skill = { id: 'plugin:skill:guide', rootId: 'plugin:example', source: 'plugin', name: 'guide', description: '',
       dirPath: '', linked: false, relativePath: 'guide', rootName: 'Example',
-      modelAvailable: false, userAvailable: false, configuredAvailability: { modelAvailable: false, userAvailable: false } } as const
+      enabled: false, configuredEnabled: false } as const
     let saved: SkillSnapshot = { roots: [], skills: [skill, { ...skill, id: 'plugin:skill:second' }] }
     const pending = deferred<void>()
     const updateAvailability = vi.fn(async (_project, _id, update) => {
       await pending.promise
       saved = { ...saved, skills: saved.skills.map(item => item.id === _id
-        ? { ...item, configuredAvailability: { ...item.configuredAvailability!, ...update } } : item) }
-      return saved.skills.find(item => item.id === _id)!.configuredAvailability
+        ? { ...item, configuredEnabled: update.enabled } : item) }
+      return { enabled: saved.skills.find(item => item.id === _id)!.configuredEnabled }
     })
     vi.stubGlobal('gale', { plugins: { onChanged: vi.fn(() => () => {}) }, skills: { get: vi.fn(async () => saved), updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    act(() => { void result.current.updateAvailability(skill.id, { userAvailable: true }) })
+    act(() => { void result.current.updateAvailability(skill.id, { enabled: true }) })
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledOnce())
-    act(() => { void result.current.updateAvailability(skill.id, { modelAvailable: true }) })
-    const expected = { modelAvailable: false, userAvailable: false, configuredAvailability: { modelAvailable: true, userAvailable: true } }
+    const expected = { enabled: false, configuredEnabled: true }
     expect(result.current.skills?.skills[0]).toMatchObject(expected)
     await act(async () => pending.resolve())
-    await waitFor(() => expect(updateAvailability).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(updateAvailability).toHaveBeenCalledTimes(1))
     await act(async () => result.current.refreshSkills())
     expect(result.current.skills?.skills[0]).toMatchObject(expected)
     expect(saved.skills[0]).toMatchObject(expected)
-    await act(async () => result.current.updateAvailability([skill.id, 'plugin:skill:second'], { userAvailable: true, modelAvailable: true }))
-    expect(updateAvailability).toHaveBeenCalledTimes(4)
-    expect(saved.skills.every(item => item.configuredAvailability?.userAvailable && item.configuredAvailability.modelAvailable)).toBe(true)
+    await act(async () => result.current.updateAvailability([skill.id, 'plugin:skill:second'], { enabled: true }))
+    expect(updateAvailability).toHaveBeenCalledTimes(3)
+    expect(saved.skills.every(item => item.configuredEnabled)).toBe(true)
   })
 
   it.each(['completes', 'fails'])('keeps the newer catalog without selecting a stale import result when a superseded refresh %s', async outcome => {
     const initial = { roots: [], skills: [] } satisfies SkillSnapshot
     const skill = { id: 'user:z-first', name: 'z-first', source: 'user', rootId: 'user', description: '',
-      modelAvailable: true, userAvailable: true, dirPath: '', linked: false,
+      enabled: true, dirPath: '', linked: false,
       relativePath: 'z-first', rootName: 'User',  } as const
     const imported = { ...initial, skills: [
       { ...skill, id: 'external:z-first', source: 'external' as const },
@@ -494,7 +493,7 @@ describe('autosave page boundaries', () => {
     await i18n.init({ lng: 'en', resources: { en: { translation: en } }, interpolation: { escapeValue: false } })
     const initial: SkillSnapshot = { roots: [], skills: [] }
     const restored = { id: 'user:0123456789ab', name: 'restored', source: 'user', rootId: 'user', description: '',
-      modelAvailable: true, userAvailable: true, dirPath: paths[0], linked: false,
+      enabled: true, dirPath: paths[0], linked: false,
       relativePath: 'restored', rootName: 'User',  } as const
     const refreshed: SkillSnapshot = { roots: [], skills: [restored] }
     vi.stubGlobal('gale', { plugins: { onChanged: () => () => {} }, skills: {
@@ -612,7 +611,7 @@ describe('autosave page boundaries', () => {
       openConfirmDialog: (request) => { confirmation = request }, settingsOpen: false, settingsTab: 'skills', t
     }))
     await waitFor(() => expect(result.current.skills).toBeDefined())
-    await act(async () => result.current.updateAvailability('root:removed-skill', { modelAvailable: false }))
+    await act(async () => result.current.updateAvailability('root:removed-skill', { enabled: false }))
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     act(() => result.current.removeDirectory(root))
     await act(async () => { await confirmation!.onConfirm() })
@@ -716,23 +715,23 @@ describe('autosave page boundaries', () => {
 
   it.each(['manual', 'plugin'] as const)('waits for a successful usage save before a %s Skill refresh', async trigger => {
     const skill: SkillSummary = { id: 'shared:guide', rootId: 'shared', source: 'external', name: 'guide', description: '',
-      dirPath: '/first/guide', linked: false, relativePath: 'guide', rootName: 'Shared', modelAvailable: true, userAvailable: true }
+      dirPath: '/first/guide', linked: false, relativePath: 'guide', rootName: 'Shared', enabled: true }
     const original: SkillSnapshot = { roots: [{ ...userSkillRoot, id: 'shared', kind: 'external', path: '/first', resolvedPath: '/first' }], skills: [skill] }
-    const acknowledged = { ...original, skills: [{ ...skill, modelAvailable: false }] }
+    const acknowledged = { ...original, skills: [{ ...skill, enabled: false }] }
     const latest: SkillSnapshot = { roots: [{ ...original.roots[0], path: '/second', resolvedPath: '/second' }],
       skills: [{ ...acknowledged.skills[0], dirPath: '/second/guide' }] }
-    const save = deferred<{ modelAvailable: boolean; userAvailable: boolean }>()
+    const save = deferred<{ enabled: boolean }>()
     const get = vi.fn().mockResolvedValueOnce(original).mockResolvedValue(latest)
     const updateAvailability = vi.fn().mockReturnValue(save.promise)
     let pluginChanged!: () => void
     vi.stubGlobal('gale', { plugins: { onChanged: (notify: () => void) => { pluginChanged = notify; return () => {} } }, skills: { get, updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toEqual(original))
-    act(() => { void result.current.updateAvailability(skill.id, { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability(skill.id, { enabled: false }) })
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledOnce())
     await act(async () => { if (trigger === 'plugin') pluginChanged(); else void result.current.refreshSkills() })
     expect(get).toHaveBeenCalledOnce()
-    await act(async () => save.resolve({ modelAvailable: false, userAvailable: true }))
+    await act(async () => save.resolve({ enabled: false }))
     await waitFor(() => expect(result.current.skills).toEqual(latest))
     expect(get).toHaveBeenCalledTimes(3)
     expect(notice.error).not.toHaveBeenCalled()
@@ -740,38 +739,38 @@ describe('autosave page boundaries', () => {
 
   it('refreshes after a failed Skill usage save without dropping its draft or Retry action', async () => {
     const skill: SkillSummary = { id: 'user:guide', rootId: 'user', source: 'user', name: 'guide', description: '',
-      dirPath: '/skills/guide', linked: false, relativePath: 'guide', rootName: 'User', modelAvailable: true, userAvailable: true }
+      dirPath: '/skills/guide', linked: false, relativePath: 'guide', rootName: 'User', enabled: true }
     const original: SkillSnapshot = { roots: [userSkillRoot], skills: [skill] }
     const latest = { ...original, skills: [{ ...skill, description: 'Updated on disk' }] }
-    const save = deferred<{ modelAvailable: boolean; userAvailable: boolean }>()
+    const save = deferred<{ enabled: boolean }>()
     const get = vi.fn().mockResolvedValueOnce(original).mockResolvedValue(latest)
     const updateAvailability = vi.fn().mockReturnValueOnce(save.promise)
       .mockImplementation(async () => {
-        get.mockResolvedValue({ ...latest, skills: [{ ...latest.skills[0], modelAvailable: false }] })
-        return { modelAvailable: false, userAvailable: true }
+        get.mockResolvedValue({ ...latest, skills: [{ ...latest.skills[0], enabled: false }] })
+        return { enabled: false }
       })
     vi.stubGlobal('gale', { plugins: { onChanged: () => () => {} }, skills: { get, updateAvailability } })
     const { result } = renderHook(() => useSkillsSettingsState({ openConfirmDialog: vi.fn(), settingsOpen: false, settingsTab: 'skills', t }))
     await waitFor(() => expect(result.current.skills).toEqual(original))
-    act(() => { void result.current.updateAvailability(skill.id, { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability(skill.id, { enabled: false }) })
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledOnce())
     await act(async () => { void result.current.refreshSkills() })
     expect(get).toHaveBeenCalledOnce()
     await act(async () => save.reject(new Error('Usage write failed')))
-    await waitFor(() => expect(result.current.skills?.skills[0]).toMatchObject({ description: 'Updated on disk', modelAvailable: false }))
+    await waitFor(() => expect(result.current.skills?.skills[0]).toMatchObject({ description: 'Updated on disk', enabled: false }))
     expect(get).toHaveBeenCalledTimes(3)
     expect(notice.error).toHaveBeenCalledWith('settings.failed_save_skill', expect.objectContaining({ id: 'settings-skill-status' }))
     expect(notice.dismiss).not.toHaveBeenCalledWith('settings-skill-status')
     const retry = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     await act(async () => retry.onClick())
-    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, skill.id, { modelAvailable: false })
-    expect(result.current.skills?.skills[0]).toMatchObject({ description: 'Updated on disk', modelAvailable: false })
+    expect(updateAvailability).toHaveBeenLastCalledWith(undefined, skill.id, { enabled: false })
+    expect(result.current.skills?.skills[0]).toMatchObject({ description: 'Updated on disk', enabled: false })
     expect(notice.dismiss).toHaveBeenCalledWith('settings-skill-status')
   })
 
   it('shows skill toggles immediately and ignores a stale refresh after a save', async () => {
     const snapshot = { roots: [], skills: [
-      { id: 'skill', modelAvailable: true, userAvailable: true,
+      { id: 'skill', enabled: true,
         rootId: 'root', name: 'skill', description: '', dirPath: '', linked: false,
         relativePath: 'skill', source: 'user', rootName: 'root',  }
     ] } satisfies SkillSnapshot
@@ -782,7 +781,7 @@ describe('autosave page boundaries', () => {
       if (updateAvailability.mock.calls.length === 1) await first.promise
       persisted = { ...persisted, skills: persisted.skills.map((skill) => skill.id === id ? { ...skill, ...patch } : skill) }
       const saved = persisted.skills.find(skill => skill.id === id)!
-      return { modelAvailable: saved.modelAvailable, userAvailable: saved.userAvailable }
+      return { enabled: saved.enabled }
     })
     const get = vi.fn().mockResolvedValueOnce(snapshot).mockReturnValueOnce(reload.promise).mockImplementation(async () => persisted)
     vi.stubGlobal('gale', { plugins: { onChanged: vi.fn(() => () => {}) }, skills: { get, updateAvailability } })
@@ -790,16 +789,16 @@ describe('autosave page boundaries', () => {
     await waitFor(() => expect(result.current.skills).toBeDefined())
     await act(async () => { void result.current.refreshSkills() })
     expect(get).toHaveBeenCalledTimes(2)
-    act(() => { void result.current.updateAvailability('skill', { modelAvailable: false }) })
+    act(() => { void result.current.updateAvailability('skill', { enabled: false }) })
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledOnce())
-    act(() => { void result.current.updateAvailability('skill', { userAvailable: false }) })
-    expect(result.current.skills?.skills[0]).toMatchObject({ modelAvailable: false, userAvailable: false })
+    act(() => { void result.current.updateAvailability('skill', { enabled: true }) })
+    expect(result.current.skills?.skills[0]).toMatchObject({ enabled: true })
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledTimes(1))
     await act(async () => first.resolve(snapshot))
     await waitFor(() => expect(updateAvailability).toHaveBeenCalledTimes(2))
     await act(async () => reload.resolve(snapshot))
-    expect(result.current.skills?.skills[0]).toMatchObject({ modelAvailable: false, userAvailable: false })
-    expect(persisted.skills[0]).toMatchObject({ modelAvailable: false, userAvailable: false })
+    expect(result.current.skills?.skills[0]).toMatchObject({ enabled: true })
+    expect(persisted.skills[0]).toMatchObject({ enabled: true })
   })
 
   it('keeps edits during MCP creation attached to the one created server', async () => {

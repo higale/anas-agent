@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ListTree, Wand2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { SkillAvailabilityUpdate, SkillFileNode, SkillFilePreview, SkillRootSummary, SkillRootUpdate, SkillSnapshot, SkillSummary } from '@shared/types'
-import { SegmentedMultiSelect } from '../SegmentedMultiSelect'
+import { CheckboxButton } from '../CheckboxButton'
 import { notice } from '../notice'
 import { SkillDescriptionWarning } from '../SkillDescriptionWarning'
 import { PackageActions } from './PackageActions'
@@ -21,6 +21,7 @@ interface Props {
   onImport(rootId: string, expectedDirectory: string): void | Promise<void>
   sectionClass: string
   skills?: SkillSnapshot
+  composerSkills?: SkillSnapshot
   disabled?: boolean
   revealSkillId?: string
   onSkillRevealed?: () => void
@@ -46,6 +47,7 @@ export function SkillsSettings({
   onImport,
   sectionClass,
   skills,
+  composerSkills,
   disabled = false,
   revealSkillId,
   onSkillRevealed,
@@ -93,9 +95,10 @@ export function SkillsSettings({
   const groupSkills = selection?.kind === 'all' ? sortedSkills
     : selectedRoot ? sortedSkills.filter(skill => skill.rootId === selectedRoot.id) : undefined
   const selectedSkill = selection?.kind === 'skill' || selection?.kind === 'file' ? skillById.get(selection.skillId) : undefined
+  const projectSkill = selectedSkill && composerSkills?.skills.find(skill => skill.id === selectedSkill.id)
   const actionSource = selectedRoot ?? (selectedSkill ? rootById.get(selectedSkill.rootId) : undefined)
   const actionRoot = actionSource?.available && (actionSource.kind === 'user' || actionSource.kind === 'external') ? actionSource : undefined
-  const selectedAvailability = selectedSkill?.configuredAvailability ?? selectedSkill
+  const selectedEnabled = selectedSkill ? (selectedSkill.configuredEnabled ?? selectedSkill.enabled) : false
   const selectedSkillIssue = selectedSkill?.loadError
   const selectedSkillIssueText = selectedSkillIssue
     ? t(`settings.skill_issue_${selectedSkillIssue.code}`, {
@@ -250,7 +253,7 @@ export function SkillsSettings({
       buttonRef={!showSource && selection?.kind === 'skill' && selection.skillId === skill.id ? selectedSkillButtonRef : undefined}
       expanded={isExpanded} selected={selection?.kind === 'skill' && selection.skillId === skill.id}
       linked={skill.linked}
-      status={<><SettingsAvailabilityBadge disabled={!skill.modelAvailable && !skill.userAvailable} error={Boolean(skill.loadError)} /><SkillDescriptionWarning description={skill.description} /></>}
+      status={<><SettingsAvailabilityBadge disabled={!skill.enabled} error={Boolean(skill.loadError)} /><SkillDescriptionWarning description={skill.description} /></>}
       expandLabel={t(isExpanded ? 'settings.skill_collapse' : 'settings.skill_expand', { name: skill.name })}
       onExpand={() => void expandFiles(skill.id)} onSelect={() => selectSkill(skill.id)}>
       <PackageFileTree packageId={skill.id} depth={depth + 1} childrenByKey={children} expanded={expanded}
@@ -353,7 +356,7 @@ export function SkillsSettings({
           items={groupSkills.map(skill => ({
             id: skill.id, name: skill.name, description: skill.description,
             detail: selection?.kind === 'all' ? `${rootLabel(rootById.get(skill.rootId)!)} · ${skill.dirPath}` : undefined,
-            status: <><SettingsAvailabilityBadge disabled={!skill.modelAvailable && !skill.userAvailable} error={Boolean(skill.loadError)} /><SkillDescriptionWarning description={skill.description} /></>
+            status: <><SettingsAvailabilityBadge disabled={!skill.enabled} error={Boolean(skill.loadError)} /><SkillDescriptionWarning description={skill.description} /></>
           }))} />}
 
         {selectedSkill && !preview && selection?.kind === 'skill' && <>
@@ -361,17 +364,12 @@ export function SkillsSettings({
             <div><span className="ui-row"><button className="ui-link-button" type="button" disabled={selectedSkill.linked && !selectedSkill.resolvedDirPath}
               data-tooltip={t('chat.show_in_folder')} onClick={() => void showItemInFolder(selectedSkill.dirPath)}>{selectedSkill.name}</button><SkillDescriptionWarning description={selectedSkill.description} /></span></div>
             {selectedSkill.source === 'plugin' ? <div className="ui-row">
-              {selectedAvailability?.userAvailable && <span className="ui-field-hint">{t('settings.skill_user_available')}</span>}
-              {selectedAvailability?.modelAvailable && <span className="ui-field-hint">{t('settings.skill_model_available')}</span>}
+              <span className="ui-field-hint">{t(selectedEnabled ? 'settings.enabled' : 'settings.disabled')}</span>
               {onOpenPluginSettings && <button type="button" className="ui-button"
                 onClick={() => onOpenPluginSettings(selectedSkill.rootId.slice('plugin:'.length))}>{t('plugins.manage')}</button>}
-            </div> : <SegmentedMultiSelect<'modelAvailable' | 'userAvailable'> ariaLabel={selectedSkill.name}
-              options={[
-                { value: 'userAvailable', label: t('settings.skill_user_available'), checked: selectedAvailability!.userAvailable },
-                { value: 'modelAvailable', label: t('settings.skill_model_available'), checked: selectedAvailability!.modelAvailable },
-              ]}
-              onChange={(value, checked) => {
-                void onUpdateAvailability(selectedSkill.id, { [value]: checked })
+            </div> : <CheckboxButton label={t('settings.enabled')} checked={selectedEnabled}
+              onChange={enabled => {
+                void onUpdateAvailability(selectedSkill.id, { enabled })
               }} />}
           </div>
           {selectedSkillIssue && <div className="ui-note ui-note-danger">{selectedSkillIssueText}{selectedSkillIssue.detail ? ` ${selectedSkillIssue.detail}` : ''}</div>}
@@ -381,10 +379,9 @@ export function SkillsSettings({
             <dt>{t('settings.skill_path')}</dt><dd><button className="ui-link-button" type="button"
               disabled={selectedSkill.linked && !selectedSkill.resolvedDirPath}
               onClick={() => void showItemInFolder(selectedSkill.dirPath)}>{selectedSkill.dirPath}</button></dd>
-            <dt>{t('settings.skill_shortcut')}</dt><dd>{selectedSkill.shortcut ?? t('settings.skill_shortcut_unavailable')}</dd>
+            <dt>{t('settings.skill_project_shortcut')}</dt><dd>{projectSkill?.shortcut ?? projectSkill?.manualShortcut ?? t('settings.skill_shortcut_unavailable')}</dd>
             {selectedSkill.linked && <><dt>{t('settings.skill_link_target')}</dt><dd>{selectedSkill.linkTarget}</dd><dt>{t('settings.skill_resolved_path')}</dt><dd>{selectedSkill.resolvedDirPath ?? t('settings.skill_link_unavailable')}</dd></>}
-            {selectedSkill.modelShadowedBy && <><dt>{t('settings.skill_model_shadowed')}</dt><dd>{selectedSkill.modelShadowedBy}</dd></>}
-            {selectedSkill.userShadowedBy && <><dt>{t('settings.skill_user_shadowed')}</dt><dd>{selectedSkill.userShadowedBy}</dd></>}
+            {selectedSkill.shadowedBy && <><dt>{t('settings.skill_shadowed')}</dt><dd>{selectedSkill.shadowedBy}</dd></>}
           </dl>
         </>}
 

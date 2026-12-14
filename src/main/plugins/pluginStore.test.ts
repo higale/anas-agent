@@ -94,12 +94,13 @@ describe('plugin installation and data', () => {
     const settings = { version: 0, values: null, ...(damage === 'tool-switch' ? { capability_choices: { tool: { echo: 'bad', other: 'also bad' } } }
       : damage === 'tool-group' ? { capability_choices: { tool: null } }
       : damage === 'capabilities' ? { capability_choices: null }
-      : damage === 'skill-switch' ? { skills: { guide: { model_available: 'bad', user_available: false } } }
-      : damage === 'skill-group' ? { skills: null } : { enabled: 'bad' }) }
+      : damage === 'skill-switch' ? { capability_choices: { skill: { guide: 'bad' } } }
+      : damage === 'skill-group' ? { capability_choices: { skill: null } } : { enabled: 'bad' }) }
     await writeFile(path, JSON.stringify(settings))
     expect((await expertStore.read(manifest.id)).loadErrors?.length).toBeGreaterThan(1)
     if (damage.startsWith('skill')) {
-      expect(await expertStore.setSkillUse(manifest.id, 'guide', { modelAvailable: true })).toEqual({ modelAvailable: true, userAvailable: false })
+      const choices = await expertStore.setCapabilityEnabled(manifest.id, 'skill', ['guide'], true)
+      expect(choices.skill).toEqual({ guide: true })
     } else if (damage === 'enabled') {
       await expertStore.setEnabled(manifest.id, true)
       expect((await expertStore.read(manifest.id)).enabled).toBe(true)
@@ -114,7 +115,7 @@ describe('plugin installation and data', () => {
     await expect(expertStore.packageSettings(manifest.id)).rejects.toThrow()
   })
 
-  it.each(['tool', 'prompt', 'skills', 'values', 'capability_choices'] as const)('isolates a malformed %s settings group and preserves the file', async group => {
+  it.each(['tool', 'prompt', 'skill', 'values', 'capability_choices'] as const)('isolates a malformed %s settings group and preserves the file', async group => {
     await mkdir(join(source, 'skills/guide'), { recursive: true })
     await writeFile(join(source, 'skills/guide/SKILL.md'), '---\nname: guide\ndescription: Guide\n---\nGuide body')
     await writeFile(join(source, 'tone.md'), 'Healthy prompt')
@@ -123,7 +124,7 @@ describe('plugin installation and data', () => {
       tools: [{ id: 'echo', handler: 'echo', description: 'Echo', effect: 'read', input_schema: { type: 'object' } }],
       skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }], prompts: [{ id: 'tone', path: 'tone.md', description: 'Tone' }] }))
     await store.install(source)
-    const settings = { version: 0, ...(group === 'tool' || group === 'prompt'
+    const settings = { version: 0, ...(group === 'tool' || group === 'prompt' || group === 'skill'
       ? { capability_choices: { [group]: null } } : { [group]: null }) }
     const content = JSON.stringify(settings), path = join(await store.packageDirectory(manifest.id), 'settings.json')
     await writeFile(path, content)
@@ -132,7 +133,7 @@ describe('plugin installation and data', () => {
     expect(plugin.loadErrors).toHaveLength(1)
     expect(plugin.capabilityChoices?.tool?.echo ?? true).toBe(!['tool', 'capability_choices'].includes(group))
     expect(plugin.capabilityChoices?.prompt?.tone ?? true).toBe(!['prompt', 'capability_choices'].includes(group))
-    expect(plugin.skillUses?.guide).toEqual({ modelAvailable: group !== 'skills', userAvailable: group !== 'skills' })
+    expect(plugin.capabilityChoices?.skill?.guide ?? true).toBe(!['skill', 'capability_choices'].includes(group))
     if (!['prompt', 'capability_choices'].includes(group)) expect(await store.promptText(manifest.id, 'tone.md')).toBe('Healthy prompt')
     if (!['tool', 'capability_choices'].includes(group)) expect(await store.resolveTools([pluginResourceRef(plugin, 'tool', 'echo')])).toHaveLength(1)
     else await expect(store.resolveTools([pluginResourceRef(plugin, 'tool', 'echo')])).rejects.toThrow('unavailable')
@@ -815,7 +816,7 @@ describe('plugin package selection', () => {
       { name: 'PLUGIN.json', text: padded }, { name: 'index.html', text: '<p>Large manifest</p>' },
       { name: 'backend.cjs', text: 'module.exports = {}' }
     ])
-    await expect(validateBundledPluginZip(archive, join(root, 'bundled-check'))).resolves.toBeUndefined()
+    await expect(validateBundledPluginZip(archive)).resolves.toBeUndefined()
     const selected = kind === 'directory' ? source : kind === 'manifest' ? join(source, 'PLUGIN.json') : archive
     expect(await store.install(selected)).toMatchObject({ error: undefined, manifest: { name: large.name, apiVersion: 2 } })
     const restarted = new PluginStore(join(root, 'data'))
@@ -836,7 +837,7 @@ describe('plugin package selection', () => {
       await expect(store.prepareInstall(selected)).rejects.toThrow('oversized plugin JSON')
       expect((await store.read(manifest.id)).error).toBeUndefined()
     }
-    await expect(validateBundledPluginZip(archive, join(root, 'bundled-check'))).rejects.toThrow('oversized plugin JSON')
+    await expect(validateBundledPluginZip(archive)).rejects.toThrow('oversized plugin JSON')
     await writeFile(await store.packageFile(manifest.id, 'PLUGIN.json'), oversized)
     expect((await new PluginStore(join(root, 'data')).read(manifest.id)).error).toContain('oversized plugin JSON')
   })
@@ -1019,6 +1020,34 @@ describe('confirmed plugin replacement', () => {
     expect(await store.data(manifest.id, 'draft')).toBe('keep')
     expect(await readdir(join(root, 'data/tmp'))).toEqual([])
     await expect(store.finishInstall(preview.token, { replace: true })).rejects.toThrow('no longer pending')
+  })
+
+  it.each(['cancel', 'confirm', 'shutdown'])('does not remove or install a replaced preview directory on %s', async operation => {
+    await store.install(source)
+    await store.data(manifest.id, 'draft', true, 'keep')
+    const preview = await replacement()
+    const temp = join(root, 'data/tmp')
+    const [name] = await readdir(temp)
+    const stage = join(temp, name)
+    const target = operation === 'cancel' ? stage : join(stage, 'incoming')
+    const moved = join(root, 'original')
+    const swap = async () => {
+      await rename(target, moved)
+      await cp(moved, target, { recursive: true })
+      await writeFile(join(target, 'index.html'), 'unrelated')
+    }
+    if (operation !== 'shutdown') await swap()
+    const stop = vi.fn(operation === 'shutdown' ? swap : async () => {})
+    const result = operation === 'cancel' ? store.cancelInstall(preview.token)
+      : store.finishInstall(preview.token, { replace: true, deleteData: true }, stop)
+    await expect(result).rejects.toThrow(/directory changed/i)
+    expect(stop).toHaveBeenCalledTimes(operation === 'shutdown' ? 1 : 0)
+    expect(await installedHtml()).toBe('<p>Hello</p>')
+    expect(await store.data(manifest.id, 'draft')).toBe('keep')
+    expect(await readFile(join(target, 'index.html'), 'utf8')).toBe('unrelated')
+    const next = await replacement()
+    await store.finishInstall(next.token, { replace: true })
+    expect(await installedHtml()).toBe('<p>New</p>')
   })
 
   it('installs the approved snapshot and preserves enabled state and all data by default', async () => {
@@ -1270,11 +1299,11 @@ it('persists portable capability switches across toggles, restart and replacemen
   const path = join(root, 'data/config/plugins.json')
   const before = await readFile(path, 'utf8')
   const pluginBefore = await readFile(await store.packageFile(manifest.id, 'PLUGIN.json'), 'utf8')
-  expect((await store.read(manifest.id)).capabilityChoices).toEqual({ tool: {}, prompt: {} })
+  expect((await store.read(manifest.id)).capabilityChoices).toEqual({ tool: {}, prompt: {}, skill: {} })
   expect(await readFile(path, 'utf8')).toBe(before)
   await store.setCapabilityEnabled(manifest.id, 'tool', ['echo', 'second'], false)
   await store.setCapabilityEnabled(manifest.id, 'prompt', ['tone'], false)
-  const choices = { tool: { echo: false, second: false }, prompt: { tone: false } }
+  const choices = { tool: { echo: false, second: false }, prompt: { tone: false }, skill: {} }
   await store.setEnabled(manifest.id, false)
   await store.setShowInTitlebar(manifest.id, true)
   await store.setEnabled(manifest.id, true)

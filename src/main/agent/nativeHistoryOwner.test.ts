@@ -164,27 +164,47 @@ describe('native product history revisions', () => {
     } finally { h.dispose() }
   })
 
+  it('can edit and regenerate ordinary slash text with a stored queue label without looking up a Skill', async () => {
+    const h = fixture()
+    try {
+      const text = '/Notes Draft A'
+      await h.complete('plain', { message: { content: text, context: { displayText: text } } })
+      h.reopen()
+      const target = { threadId: h.thread.id, messageId: 'plain:input' }
+      expect(h.history().prepare({ ...target, kind: 'truncate', forEdit: true }).editSkillPath).toBeUndefined()
+      const revision = h.history().prepare({ ...target, kind: 'regenerate', runId: 'replacement' })
+      expect(revision.replacement?.message.value.content).toBe(text)
+    } finally { h.dispose() }
+  })
+
   it('regenerates the selected skill input without losing media, metadata or original archived attachments', async () => {
     const h = fixture()
     try {
       await h.complete('first', { summary: true })
       const archived = await h.attachment('second'), later = await h.attachment('third')
-      const content = [{ type: 'text', text: 'Old skill instructions' }, { type: 'image', data: new Uint8Array([0, 255]), mimeType: 'image/png' }, { type: 'text', text: 'Keep later text' }]
-      await h.complete('second', { attachments: archived, message: { content, context: { displayText: '/review changes' },
+      const command = '/!review@2 changes'
+      const prompt = (source: string, body: string) =>
+        `${command}\n\n<skill>\n<name>review</name>\n<path>/${source}/review/SKILL.md</path>\n${body}\n</skill>`
+      const refreshed = prompt('user', 'Current instructions')
+      const content = [{ type: 'text', text: prompt('user', 'Old instructions') }, { type: 'image', data: new Uint8Array([0, 255]), mimeType: 'image/png' }, { type: 'text', text: 'Keep later text' }]
+      await h.complete('second', { attachments: archived, message: { content, context: { displayText: command },
         artifact: new Map([['saved', new Uint8Array([2, 4])]]), source: { metadata: { zero: 0 }, extras: { disabled: false } } } })
       await h.complete('third', { attachments: later })
       const request = { threadId: h.thread.id, messageId: 'second:input', kind: 'regenerate' as const, runId: 'replacement' }
       expect(() => h.history().prepare(request)).toThrow('Skill instructions must be refreshed')
       const beforePreparation = h.owner.store.readHistory(h.thread.id)
-      const revision = h.history().prepare({ ...request, skillPromptText: 'Current skill instructions' })
+      expect(() => h.history().prepare({ ...request, skillPromptText: prompt('other', 'Wrong instructions') })).toThrow('skill source has changed')
+      expect(h.owner.store.readHistory(h.thread.id)).toEqual(beforePreparation)
+      expect(h.product.resourceCleanup.listAttachmentFileCleanup()).toEqual([])
+      const revision = h.history().prepare({ ...request, skillPromptText: refreshed })
       expect(h.owner.store.readHistory(h.thread.id)).toEqual(beforePreparation)
       expect(h.product.readModel.getRun('replacement')).toBeNull()
-      expect(revision.replacement?.message.value.content).toEqual([{ type: 'text', text: 'Current skill instructions' }, ...content.slice(1)])
+      expect(revision.replacement?.message.value.content).toEqual([{ type: 'text', text: refreshed }, ...content.slice(1)])
       const { run } = h.history().commit(revision)
       expect(run).toMatchObject({ id: 'replacement', status: 'running' })
       expect(h.owner.store.readHistory(h.thread.id)?.messages.map(message => message.id)).toEqual(['first:input', 'first:answer'])
       expect(h.reader().window(h.thread.id).messages.map(message => message.id)).toEqual(['first:input', 'first:answer', 'second:input'])
-      expect(h.reader().submittedUserMessage('replacement')?.skillInvocation?.promptText).toBe('Current skill instructions')
+      expect(h.reader().submittedUserMessage('replacement')?.skillInvocation?.promptText).toBe(refreshed)
       expect(h.product.resources.listAttachmentsForMessages(h.thread.id, ['second:input'])).toMatchObject([{ id: archived[0].artifact.id, runId: 'replacement', path: archived[0].artifact.path }])
       expect(h.product.resourceCleanup.listAttachmentFileCleanup().map(item => item.id)).toEqual([later[0].artifact.id])
       h.reopen(); await h.owner.enter('continue', { threadId: h.thread.id, runId: 'replacement' })

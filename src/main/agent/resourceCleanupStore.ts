@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3'
 import { resolve } from 'node:path'
+import type { AttachmentStorage } from './agentAttachmentStore'
 import type { AgentAttachmentArtifact } from '../../shared/agentTypes'
 import type { FileChangeLedger } from './fileChangeLedger'
 import { assertCleanupStorageIntegrity } from './conversationResources'
@@ -10,7 +11,7 @@ function requireNonEmptyText(value: string, label: string): void {
 
 /** Durable deletion handoff shared by the product and native conversation owner. */
 export class ResourceCleanupStore {
-  constructor(private readonly database: Database.Database, readonly attachmentRoot: string,
+  constructor(private readonly database: Database.Database, readonly storage: AttachmentStorage,
     readonly fileChanges: FileChangeLedger) {}
 
   hasFileEditCleanup(runId: string): boolean {
@@ -48,7 +49,7 @@ export class ResourceCleanupStore {
     assertCleanupStorageIntegrity(this.database)
     const rows = this.database.prepare('SELECT attachment_id, storage_path FROM agent_attachment_file_cleanup_outbox ORDER BY rowid')
       .all() as Array<{ attachment_id: string; storage_path: string }>
-    return rows.map((row) => ({ id: row.attachment_id, path: resolve(this.attachmentRoot, row.storage_path) }))
+    return rows.map((row) => ({ id: row.attachment_id, path: resolve(this.storage.attachmentRoot, row.storage_path) }))
   }
 
   acknowledgeAttachmentFileCleanup(attachmentId: string): void {

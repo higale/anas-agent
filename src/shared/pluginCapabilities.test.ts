@@ -4,15 +4,13 @@ import { parsePluginCapabilityChoices, pluginCapabilityEnabled } from './pluginC
 it('defaults missing choices on and preserves explicit false and stale IDs', () => {
   expect(parsePluginCapabilityChoices(undefined)).toEqual({})
   expect(pluginCapabilityEnabled(undefined, 'tool', 'echo')).toBe(true)
-  const choices = parsePluginCapabilityChoices({ tool: { echo: false, retired: true }, skill: {} })
+  expect(pluginCapabilityEnabled(undefined, 'skill', 'guide')).toBe(true)
+  const choices = parsePluginCapabilityChoices({ tool: { echo: false, retired: true }, skill: { guide: false } })
   expect(pluginCapabilityEnabled(choices, 'tool', 'echo')).toBe(false)
-  expect(choices).toEqual({ tool: { echo: false, retired: true } })
+  expect(pluginCapabilityEnabled(choices, 'skill', 'guide')).toBe(false)
+  expect(choices).toEqual({ tool: { echo: false, retired: true }, skill: { guide: false } })
   expect(choices.tool?.retired).toBe(true)
 })
-it.each([null, [], { unknown: {} }, { tool: [] }, { tool: { 'bad-id': true } }, { prompt: { '../bad': false } }])('rejects invalid choices: %j', value => {
+it.each([null, [], { unknown: {} }, { tool: [] }, { tool: { 'bad-id': true } }, { prompt: { '../bad': false } }, { skill: { '../bad': false } }, { skill: { guide: 'invalid' } }])('rejects invalid choices: %j', value => {
   expect(() => parsePluginCapabilityChoices(value)).toThrow()
-})
-
-it.each([false, { guide: false }, { guide: 'invalid' }])('ignores retired skill choices without rejecting the file: %j', skill => {
-  expect(parsePluginCapabilityChoices({ skill, tool: { echo: false } })).toEqual({ tool: { echo: false } })
 })

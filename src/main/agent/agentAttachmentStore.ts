@@ -1,23 +1,54 @@
 import { randomUUID } from 'node:crypto'
+import { lstatSync } from 'node:fs'
 import { copyFile, mkdir, rename, rm, stat } from 'node:fs/promises'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {
   AgentAttachmentArtifact,
   AgentAttachmentInput
 } from '@shared/agentTypes'
 import { withApplicationDataMutation } from '../applicationDataSnapshot'
+import { assertStorageDirectory } from '../projectStorageEntries'
 
 export interface ArchivedAgentAttachment {
   artifact: AgentAttachmentArtifact
   storagePath: string
 }
 
+export interface AttachmentStorage {
+  readonly dataDir: string
+  readonly attachmentRoot: string
+}
+
+/** A missing copy keeps its managed path. Never expose a redirected copy to
+ * the renderer or use its contents when assembling model input. */
+export function archivedAttachmentLocation({ dataDir, attachmentRoot }: AttachmentStorage, storagePath: string) {
+  const path = resolve(attachmentRoot, storagePath)
+  if (path.startsWith(`${attachmentRoot}${sep}`)) {
+    try {
+      assertStorageDirectory(dataDir, dirname(path))
+      const file = lstatSync(path, { throwIfNoEntry: false })
+      if (!file || file.isFile()) return { path, available: !!file }
+    } catch {
+      // An inaccessible attachment must not prevent opening the conversation.
+    }
+  }
+  return { path: '', available: false }
+}
+
 function normalizedStoragePath(root: string, path: string): string {
   const rel = relative(resolve(root), resolve(path))
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`)) {
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) {
     throw new Error('Attachment storage path escaped the managed attachment directory.')
   }
   return rel.split(sep).join('/')
+}
+
+function attachmentThreadDirectory(root: string, threadId: string): string {
+  const directory = resolve(root, threadId)
+  if (!threadId || basename(directory) !== threadId || dirname(directory) !== resolve(root)) {
+    throw new Error(`Thread ${threadId} has an invalid managed attachment path.`)
+  }
+  return directory
 }
 
 function storedFileName(sourcePath: string): string {
@@ -30,23 +61,28 @@ function storedFileName(sourcePath: string): string {
 async function archiveOne(
   input: AgentAttachmentInput,
   context: { threadId: string; runId: string; messageId: string },
-  root: string
+  root: string, dataDir: string
 ): Promise<ArchivedAgentAttachment> {
   const sourcePath = resolve(input.path)
   const sourceInfo = await stat(sourcePath)
   if (!sourceInfo.isFile()) throw new Error(`Attachment "${input.name}" is not a file.`)
   const id = randomUUID()
-  const threadRoot = join(root, context.threadId)
+  const threadRoot = attachmentThreadDirectory(root, context.threadId)
   const temporaryDirectory = join(threadRoot, `.tmp-${id}`)
   const artifactDirectory = join(threadRoot, id)
   const fileName = storedFileName(sourcePath)
   const temporaryPath = join(temporaryDirectory, fileName)
   const finalPath = join(artifactDirectory, fileName)
-  await mkdir(temporaryDirectory, { recursive: true })
+  assertStorageDirectory(dataDir, threadRoot)
+  await mkdir(threadRoot, { recursive: true })
+  assertStorageDirectory(dataDir, threadRoot)
+  await mkdir(temporaryDirectory)
   try {
     await copyFile(sourcePath, temporaryPath)
+    assertStorageDirectory(dataDir, temporaryDirectory)
     await rename(temporaryDirectory, artifactDirectory)
   } catch (reason) {
+    assertStorageDirectory(dataDir, threadRoot)
     await rm(temporaryDirectory, { recursive: true, force: true }).catch(() => undefined)
     throw reason
   }
@@ -75,20 +111,19 @@ async function archiveOne(
 export async function archiveAgentAttachments(
   inputs: AgentAttachmentInput[],
   context: { threadId: string; runId: string; messageId: string },
-  root: string
+  root: string, dataDir = dirname(root)
 ): Promise<ArchivedAgentAttachment[]> {
   if (inputs.length === 0) return []
-  await mkdir(join(root, context.threadId), { recursive: true })
   const archived: ArchivedAgentAttachment[] = []
   try {
     for (const input of inputs) {
-      archived.push(await archiveOne(input, context, root))
+      archived.push(await archiveOne(input, context, root, dataDir))
     }
     return archived
   } catch (reason) {
     await deleteArchivedAgentAttachments(
       archived.map((item) => item.artifact),
-      root
+      root, dataDir
     )
     throw reason
   }
@@ -96,7 +131,7 @@ export async function archiveAgentAttachments(
 
 export async function deleteArchivedAgentAttachments(
   attachments: Array<Pick<AgentAttachmentArtifact, 'id' | 'path'>>,
-  root: string
+  root: string, dataDir = dirname(root)
 ): Promise<void> {
   return withApplicationDataMutation(async () => {
     const managedRoot = resolve(root)
@@ -109,6 +144,7 @@ export async function deleteArchivedAgentAttachments(
       ) {
         throw new Error(`Attachment ${attachment.id} has an invalid managed path.`)
       }
+      assertStorageDirectory(dataDir, artifactDirectory)
       await rm(artifactDirectory, { recursive: true, force: true })
     }))
   })
@@ -116,19 +152,11 @@ export async function deleteArchivedAgentAttachments(
 
 export async function deleteArchivedAgentThreadAttachments(
   threadId: string,
-  root: string
+  root: string, dataDir = dirname(root)
 ): Promise<void> {
   return withApplicationDataMutation(async () => {
-    const managedRoot = resolve(root)
-    const threadRoot = resolve(managedRoot, threadId)
-    if (
-      !threadId
-      || threadRoot === managedRoot
-      || !threadRoot.startsWith(`${managedRoot}${sep}`)
-      || relative(managedRoot, threadRoot).split(sep).length !== 1
-    ) {
-      throw new Error(`Thread ${threadId} has an invalid managed attachment path.`)
-    }
+    const threadRoot = attachmentThreadDirectory(root, threadId)
+    assertStorageDirectory(dataDir, threadRoot)
     await rm(threadRoot, { recursive: true, force: true })
   })
 }

@@ -11,7 +11,7 @@ import { SqliteMemoryStore } from '../test/legacyMemoryFixture'
 import { readThreadRecord } from './agent/conversationThreads'
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -72,6 +72,72 @@ it.each([
   expect(repaired.prompt).toBe(project.prompt)
   const storage = AgentStorage.openNative(data)
   try { expect(storage.listThreads().map(value => value.id)).toContain(thread.id) } finally { storage.close() }
+})
+
+it('isolates a malformed memory sidecar without discarding a healthy database or its cursor', async () => {
+  const { root, data, thread } = await fixture(0)
+  const memory = new PreferenceMemoryStore(data)
+  memory.writeForeground({ kind: 'global' }, 'Keep memory', thread.id, 'saved-cursor')
+  const generation = memory.generation()
+  const sidecar = 'db/memory.sqlite-shm'
+  await mkdir(join(data, sidecar))
+  await writeFile(join(data, sidecar, 'notes'), 'retain me')
+  const result = await repairRecoveryData(data, 'projects.json', () => preserveRecoveryData(data, root))
+  expect(result.readyToRestart).toBe(true)
+  expect(await readFile(join(result.preservationPath!, 'data', sidecar, 'notes'), 'utf8')).toBe('retain me')
+  const reopened = new PreferenceMemoryStore(data)
+  expect(reopened.generation()).toBe(generation)
+  expect(reopened.cursor(thread.id)).toBe('saved-cursor')
+  expect(result.unresolved).toEqual([])
+})
+
+it('does not change a linked memory database during explicit repair', async ({ skip }) => {
+  const { root, data } = await fixture(0)
+  const outside = join(root, 'outside.sqlite')
+  const db = new Database(outside)
+  try { db.pragma('user_version = 67') } finally { db.close() }
+  const original = await readFile(outside)
+  const file = join(data, 'db/memory.sqlite')
+  await rm(file, { force: true })
+  try { await symlink(outside, file, 'file') } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return skip('File symlink privilege unavailable')
+    throw error
+  }
+  await expect(repairRecoveryData(data, 'projects.json', async () => { throw new Error('Copy failed') })).rejects.toThrow('Copy failed')
+  expect((await readFile(outside)).equals(original)).toBe(true)
+  expect((await lstat(file)).isSymbolicLink()).toBe(true)
+  const result = await repairRecoveryData(data, 'projects.json', () => preserveRecoveryData(data, root))
+  expect((await readFile(outside)).equals(original)).toBe(true)
+  expect((await lstat(join(result.preservationPath!, 'data/db/memory.sqlite'))).isSymbolicLink()).toBe(true)
+  expect((await lstat(file)).isFile()).toBe(true)
+  expect(result.readyToRestart).toBe(true)
+})
+
+it.each([DEFAULT_WORKSPACE_PROJECT_ID, 'pending'])('isolates linked project %s with missing UI state without disturbing the target', async id => {
+  const { root, data, projects } = await fixture(0)
+  const project = join(data, 'db/projects', id)
+  const outside = join(root, 'outside')
+  await rm(join(data, 'db/projects/state.json'))
+  if (id === DEFAULT_WORKSPACE_PROJECT_ID) await rename(project, outside)
+  else {
+    const next = { version: 0, projects: [...projects.projects, { ...projects.projects[0], id, name: 'Pending project' }] }
+    await writeFile(join(data, 'db/project-write.json'), JSON.stringify({ version: 0, next, removed: [] }))
+    await mkdir(outside)
+    await writeFile(join(outside, 'project.json'), 'Do not overwrite')
+  }
+  const original = await readFile(join(outside, 'project.json'))
+  await symlink(outside, project, process.platform === 'win32' ? 'junction' : 'dir')
+  await expect(repairRecoveryData(data, 'projects.json', async () => { throw new Error('Copy failed') })).rejects.toThrow('Copy failed')
+  expect(await readFile(join(outside, 'project.json'))).toEqual(original)
+  expect((await lstat(project)).isSymbolicLink()).toBe(true)
+  const result = await repairRecoveryData(data, 'projects.json', () => preserveRecoveryData(data, root))
+  expect(await readFile(join(outside, 'project.json'))).toEqual(original)
+  expect((await lstat(join(result.preservationPath!, 'data/db/projects', id))).isSymbolicLink()).toBe(true)
+  expect((await lstat(project)).isDirectory()).toBe(true)
+  const definition = JSON.parse(await readFile(join(project, 'project.json'), 'utf8')).project
+  expect(definition.id).toBe(id)
+  if (id === 'pending') expect(definition.name).toBe('Pending project')
+  expect(result.readyToRestart).toBe(true)
 })
 
 it('detects and repairs a missing memory initialization field without losing the cursor or pending publication', async () => {

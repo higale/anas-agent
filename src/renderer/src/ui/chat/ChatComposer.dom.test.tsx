@@ -2,6 +2,8 @@ import { createRef, useState, type ComponentProps } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import type { TFunction } from 'i18next'
+import { useComposerSuggestions } from './useComposerSuggestions'
 import { ChatComposer } from './ChatComposer'
 import { useComposerKeyDown } from './useComposerKeyDown'
 import { defaultModelConfig, resolveProviderModelConfig } from '@shared/modelConfig'
@@ -70,6 +72,40 @@ describe('composer draft locking', () => {
     await user.click(screen.getByRole('option', { name: 'duckduckgo' }))
     expect(input).toHaveValue('duckduckgo')
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['regular', 'manual'])('requires a new keyboard selection when a %s shortcut changes source', async mode => {
+    const props = composerProps()
+    const user = userEvent.setup()
+    const prefix = mode === 'manual' ? '/!' : '/'
+    const input = `${prefix}rev`
+    const command = `${prefix}review`
+    const select = vi.fn()
+    function Harness({ source }: { source?: string }) {
+      const skill = {
+        id: source ?? '', rootId: 'root', name: 'review', description: 'Review skill', relativePath: 'review',
+        dirPath: '/review', linked: false, source: 'user' as const, rootName: source ?? '',
+        ...(mode === 'manual' ? { enabled: false, manualShortcut: command } : { enabled: true, shortcut: command })
+      }
+      const suggestions = useComposerSuggestions({
+        input, setInput: select, skills: source ? { roots: [], skills: [skill] } : undefined,
+        skillShortcutsEnabled: true, inputHistory: { items: [], maxHistory: 50 }, t: ((key: string) => key) as TFunction
+      })
+      return <ChatComposer {...props} input={input} suggestions={suggestions.composerSuggestions}
+        showSuggestions={suggestions.showComposerSuggestions} onApplySuggestion={suggestions.applyComposerSuggestion} />
+    }
+    const view = render(<Harness source="first" />)
+    await user.click(screen.getByRole('textbox'))
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'true')
+    view.rerender(<Harness />)
+    view.rerender(<Harness source="second" />)
+    expect(screen.getByRole('option')).toHaveAttribute('aria-selected', 'false')
+    await user.keyboard('{Enter>3/}')
+    expect(select).not.toHaveBeenCalled()
+    expect(props.onKeyDown).not.toHaveBeenCalled()
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(select).toHaveBeenCalledExactlyOnceWith(`${command} `, { id: 'second' })
   })
 
   it('selects suggestions with arrows while retaining native text focus', async () => {

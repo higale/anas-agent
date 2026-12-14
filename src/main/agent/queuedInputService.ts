@@ -1,14 +1,14 @@
 import type { AgentQueuedInput, AgentQueuedInputCreate } from '../../shared/agentTypes'
 import type { QueuedInputStore } from './queuedInputStore'
 import { normalizeAgentRunSubmissionId } from './agentRunInput'
-import { archiveAgentAttachments, deleteArchivedAgentAttachments, validatedAttachmentInputs } from './agentAttachmentStore'
+import { archiveAgentAttachments, deleteArchivedAgentAttachments, validatedAttachmentInputs, type AttachmentStorage } from './agentAttachmentStore'
 
 /** Shared product queue operations. Archival never starts execution; selecting
  * a queued item for an active run belongs to that run's durable owner. */
 export class QueuedInputService {
   private readonly pending = new Map<string, Promise<AgentQueuedInput>>()
   private readonly tasks = new Set<Promise<unknown>>()
-  constructor(private readonly store: Pick<QueuedInputStore, keyof QueuedInputStore>, private readonly attachmentRoot: string,
+  constructor(private readonly store: Pick<QueuedInputStore, keyof QueuedInputStore>, private readonly storage: AttachmentStorage,
     private readonly threadExists: (id: string) => boolean, private readonly cleanup: () => Promise<void>,
     private readonly onTask: (task: Promise<unknown>) => void = () => {}) {}
 
@@ -35,10 +35,11 @@ export class QueuedInputService {
     if (pending) return pending
     const attachments = validatedAttachmentInputs(input.attachments, 'Queued input')
     const task = (async () => {
-      const archived = await archiveAgentAttachments(attachments, { threadId: input.threadId, runId: id, messageId: id }, this.attachmentRoot)
+      const { attachmentRoot, dataDir } = this.storage
+      const archived = await archiveAgentAttachments(attachments, { threadId: input.threadId, runId: id, messageId: id }, attachmentRoot, dataDir)
       try { return this.store.createQueuedInput({ id, threadId: input.threadId, text, ...(displayText === text ? {} : { displayText }) }, archived) }
       catch (reason) {
-        await deleteArchivedAgentAttachments(archived.map(item => item.artifact), this.attachmentRoot)
+        await deleteArchivedAgentAttachments(archived.map(item => item.artifact), attachmentRoot, dataDir)
         throw reason
       }
     })()

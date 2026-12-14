@@ -17,6 +17,7 @@ describe('native message presentation', () => {
   it('does not invent Skill context from identical display text and preserves empty input', () => {
     const source = { id: 'input', runId: 'run', createdAt: 'created', text: '/guide request', displayText: '/guide request' }
     expect(presentUserInput(source).skillInvocation).toBeUndefined()
+    expect(presentMessage({ ...source, role: 'user', blocks: [{ type: 'text', text: source.text }] }, 'input').skillInvocation).toBeUndefined()
     expect(presentUserInput({ ...source, text: '', displayText: '' }).content).toEqual([])
     expect(presentUserInput({ ...source, text: 'review prompt' }, {}).content).toEqual([{ type: 'text', text: 'review prompt' }])
   })

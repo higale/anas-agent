@@ -1,10 +1,14 @@
 import { parse as parseYaml } from 'yaml'
 import type { SkillLoadIssue } from '@shared/types'
 
-interface ParsedSkill { name: string; description: string; compatibility?: string; body: string }
+interface ParsedSkill { name: string; description: string; compatibility?: string }
 const skillNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-export function inspectSkillText(content: string, expectedName?: string): ParsedSkill | SkillLoadIssue {
+export function skillDraftText(name: string, description: string): string {
+  return `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n\nDescribe the steps to follow for this skill.\n`
+}
+
+export function inspectSkillText(content: string, expectedName?: string, check: 'complete' | 'metadata' = 'complete'): ParsedSkill | SkillLoadIssue {
   const lines = content.replace(/\r\n?/g, '\n').split('\n')
   if (lines[0]?.trim() !== '---') return { code: 'missing_frontmatter' }
   const end = lines.findIndex((line, index) => index > 0 && line.trim() === '---')
@@ -27,10 +31,10 @@ export function inspectSkillText(content: string, expectedName?: string): Parsed
   if (compatibility !== undefined && (typeof compatibility !== 'string' || !compatibility.trim() || compatibility.length > 500)) {
     return { code: 'invalid_frontmatter_field', name: 'compatibility' }
   }
+  if (check === 'complete' && !lines.slice(end + 1).some(line => line.trim())) return { code: 'empty_instructions' }
   return {
     name,
     description,
-    ...(typeof compatibility === 'string' ? { compatibility: compatibility.trim() } : {}),
-    body: lines.slice(end + 1).join('\n').replace(/^\n+|\n+$/g, '')
+    ...(typeof compatibility === 'string' ? { compatibility: compatibility.trim() } : {})
   }
 }

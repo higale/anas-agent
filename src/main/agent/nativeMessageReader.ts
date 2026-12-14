@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3'
 import type { AgentContextStatus, AgentRunActivity } from '../../shared/agentTypes'
 import { NativeExecutionStore } from './nativeExecutionStore'
+import { directionBatch } from './directionBatch'
 import { presentConversationMessage } from './conversationPresentation'
 import type { ExecutionMessageRecord } from '../../runtime/executionState'
 import { rootActivityEvidence } from '../../runtime/runActivities'
@@ -22,17 +23,6 @@ export class NativeMessageReader {
     const row = this.database.prepare('SELECT input_json FROM agent_run_input_intents WHERE run_id=?').get(runId) as { input_json: string } | undefined
     const message = row ? decodeExecutionInput(row.input_json) : undefined
     return message ? presentConversationMessage(message.value, message.id) : undefined
-  }
-
-  /** The input intent is consumed by the first commit. Its original body stays
-   * owned by the run even when compression removes it from visible history. */
-  runInputMessage(threadId: string, runId: string) {
-    if (this.activities.getRun(runId)?.threadId !== threadId) throw new Error('Activity run belongs to another conversation.')
-    const row = this.database.prepare(`SELECT message_id FROM agent_message_payloads
-      WHERE thread_id=? AND run_id=? ORDER BY body_sequence LIMIT 1`).get(threadId, runId) as { message_id: string } | undefined
-    if (!row) return this.submittedUserMessage(runId)
-    const record = this.payloadRecord(threadId, row.message_id, runId)
-    return record?.value.kind === 'user' ? this.present(threadId, record) : undefined
   }
 
   committedDirections(threadId: string, runId: string, messageIds?: readonly string[]) {
@@ -84,8 +74,11 @@ export class NativeMessageReader {
   displayMessageDetail(threadId: string, runId: string, id: string) {
     if (this.activities.getRun(runId)?.threadId !== threadId) throw new Error('Activity run belongs to another conversation.')
     const record = this.payloadRecord(threadId, id, runId)
-    if (!record) throw new Error('Activity message was not found.')
-    return { message: this.present(threadId, record) }
+    // The first user input lives in the intent until committed. Every committed
+    // input, including later queue directions, owns a separate activity body.
+    const message = record ? this.present(threadId, record) : this.submittedUserMessage(runId)
+    if (!message || message.id !== id) throw new Error('Activity message was not found.')
+    return { message }
   }
 
   private payloadRecord(threadId: string, messageId: string, runId?: string) {
@@ -164,18 +157,9 @@ export class NativeMessageReader {
     const result = message.kind === 'tool' ? this.database.prepare(
       'SELECT call_id FROM agent_tool_messages WHERE thread_id=? AND tool_message_id=?'
     ).get(threadId, record.id) as { call_id: string } | undefined : undefined
-    // Direction placement follows the owning batch's native identities, even
-    // when a v1 body recorded the provider IDs used in that batch.
-    let directionIds: string[] | undefined
-    if (message.kind === 'user' && Array.isArray(message.context?.directionAfterCallIds)
-      && message.context.directionAfterCallIds.length) {
-      const batch = this.database.prepare(`SELECT response.record_id FROM execution_messages response
-        JOIN execution_messages direction ON direction.thread_id=response.thread_id
-        WHERE direction.thread_id=? AND direction.record_id=? AND response.position<direction.position
-          AND EXISTS (SELECT 1 FROM execution_model_calls call WHERE call.thread_id=response.thread_id AND call.record_id=response.record_id)
-        ORDER BY response.position DESC LIMIT 1`).get(threadId, record.recordId) as { record_id: string } | undefined
-      if (batch) directionIds = this.store.readModelCallIds(threadId, batch.record_id)
-    }
+    const directionIds = message.kind === 'user' && typeof message.context?.runId === 'string'
+      && Array.isArray(message.context.directionAfterCallIds) && message.context.directionAfterCallIds.length
+      ? directionBatch(this.database, threadId, message.context.runId, record.id)?.callIds : undefined
     const model = message.kind === 'assistant' ? this.database.prepare(`SELECT model.model_id AS id FROM agent_model_activities model
       JOIN agent_model_messages link ON link.run_id=model.run_id AND link.model_id=model.model_id
       JOIN agent_runs run ON run.id=model.run_id WHERE run.thread_id=? AND model.subagent_id IS NULL AND link.message_id=?`)

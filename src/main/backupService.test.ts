@@ -71,7 +71,7 @@ async function writeZip(path: string, entries: Array<{ name: string; data?: stri
 
 async function loadBackupService(
   dataRoot: string,
-  validateRestoredDataDirectory: (root: string) => Promise<void> = async () => undefined,
+  validation: 'real' | ((root: string) => Promise<void>) = async () => undefined,
   failRename?: (source: string, target: string) => boolean | string
 ) {
   vi.resetModules()
@@ -81,19 +81,23 @@ async function loadBackupService(
     ...await original<typeof import('./config/dataDir')>(),
     configDirName: 'config',
     customToolsConfigFileName: 'tools.json',
-    configFileNames,
+    ...(validation !== 'real' && { configFileNames }),
     getDataDir: () => dataRoot,
     getTempDir: () => join(dataRoot, 'tmp'),
     getFileEditRecordsDir: (ownerThreadId: string) => join(dataRoot, 'db', 'projects', 'default-workspace', 'conversations', ownerThreadId, 'file_edits'),
     getProgramName: () => 'Anas'
   }))
-  vi.doMock('./config/rawAppConfig', () => ({
-    readRawConfig: async () => ({})
-  }))
-  vi.doMock('./config/profileConfig', () => ({
-    normalizeAppProfile: () => ({ assistant: { name: 'Test Assistant' } })
-  }))
-  vi.doMock('./dataRestoreValidation', () => ({ validateRestoredDataDirectory }))
+  if (validation !== 'real') {
+    vi.doMock('./config/rawAppConfig', () => ({ readSettingsDocument: async () => ({}) }))
+    vi.doMock('./config/profileConfig', () => ({
+      normalizeAppProfile: () => ({ assistant: { name: 'Test Assistant' } })
+    }))
+    vi.doMock('./dataRestoreValidation', async original => ({
+      ...await original<typeof import('./dataRestoreValidation')>(),
+      validateRestoredDataDirectory: validation,
+      validateBackupPreview: vi.fn()
+    }))
+  }
   return import('./backupService')
 }
 
@@ -209,6 +213,38 @@ describe('data backup restore', () => {
     const { extractBackupArchive } = await import('./backupArchive')
     await extractBackupArchive(result.path, join(root, 'inspect'))
     expect(await readFile(join(root, 'inspect/marker'), 'utf8')).toBe('saved')
+  })
+
+  it('refuses a linked application tmp before writing a backup and allows retry after repair', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'backup.zip')
+    const outside = join(root, 'synced'), temp = join(dataRoot, 'tmp')
+    await writeText(join(dataRoot, 'marker'), 'saved')
+    await writeText(join(outside, 'keep'), 'original')
+    await symlink(outside, temp, process.platform === 'win32' ? 'junction' : 'dir')
+    const service = await loadBackupService(dataRoot)
+    await expect(service.createDataBackupZip(target)).rejects.toThrow(/real directory/)
+    await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(outside)).toEqual(['keep'])
+    await rm(temp)
+    await expect(service.createDataBackupZip(target)).resolves.toMatchObject({ path: target })
+    expect(await readFile(join(outside, 'keep'), 'utf8')).toBe('original')
+  })
+
+  it('does not remove a replacement staging directory after a failed backup publication', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data'), target = join(root, 'backup.zip')
+    await writeText(join(dataRoot, 'marker'), 'saved')
+    let replacement = ''
+    const service = await loadBackupService(dataRoot, undefined, (source, to) => {
+      if (to !== target) return false
+      const staging = dirname(source)
+      nativeFs.renameSync(staging, join(root, 'original'))
+      nativeFs.mkdirSync(staging)
+      replacement = join(staging, 'keep')
+      nativeFs.writeFileSync(replacement, 'new directory')
+      return 'EIO'
+    })
+    await expect(service.createDataBackupZip(target)).rejects.toMatchObject({ code: 'EIO' })
+    expect(await readFile(replacement, 'utf8')).toBe('new directory')
   })
 
   it.each([false, true])('builds and validates under application tmp, publishing only the final ZIP (cross volume=%s)', async crossVolume => {
@@ -451,8 +487,7 @@ describe('data backup restore', () => {
 
   it('rejects a legacy execution backup without replacing current data or rewriting the archive', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
+    const service = await loadBackupService(dataRoot, 'real')
     const { AgentStorage } = await import('./agent/agentStorage')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const catalog = readFrozenStorage<{ thread: { id: string } }>('legacy-catalog')
@@ -476,8 +511,7 @@ describe('data backup restore', () => {
 
   it.each([true, false])('restores current queued records without requiring attachment files (available=%s)', async available => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
+    const service = await loadBackupService(dataRoot, 'real')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const { AgentStorage } = await import('./agent/agentStorage')
     const { archiveAgentAttachments } = await import('./agent/agentAttachmentStore')
@@ -504,10 +538,252 @@ describe('data backup restore', () => {
     } finally { restored.close() }
   })
 
+  it.each([
+    ['config/skills.json', '{invalid'],
+    ['config/skills.json', '{"version":0}'],
+    ['config/tools.json', '{"version":0}'],
+    ['config/plugins.json', '{"version":42}'],
+    ['config/models.json', '{invalid'],
+    ['config/mcps.json', '{invalid'],
+    ['config/settings.json', '{invalid'],
+    ['config/subagents.json', '{"version":42}'],
+    ['config/experts.json', '{"version":42}'],
+    ['db/input_history.json', '{"items":false}'],
+    ['db/projects/state.json', '{}'],
+    ['db/projects/sample/project.json', '{}']
+  ])('protects an existing backup from invalid %s (%s) without blocking recovery', async (path, damage) => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    await writeText(join(dataRoot, path), damage)
+    const relativePath = path.startsWith('db/projects/') ? 'db/projects' : path
+    await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath })
+    expect((await readFile(archive)).equals(good)).toBe(true)
+    expect(await readFile(join(dataRoot, path), 'utf8')).toBe(damage)
+    expect(await readdir(join(dataRoot, 'tmp'))).toEqual([])
+    const restored = await service.restoreDataBackupZip(archive)
+    const { extractBackupArchive } = await import('./backupArchive')
+    const copy = join(root, 'preserved')
+    await extractBackupArchive(restored.preRestoreBackupPath, copy)
+    expect(await readFile(join(copy, path), 'utf8')).toBe(damage)
+  })
+
+  it.each(['file', 'conversation'] as const)('catches a missing project definition identified by a %s before replacing the ZIP', async kind => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const projects = join(dataRoot, 'db/projects')
+    const state = join(projects, 'state.json')
+    await writeProjectFixture(dataRoot, { version: 0, projects: [{ ...projectDefaults, capabilities,
+      id: DEFAULT_WORKSPACE_PROJECT_ID, name: 'Default', pinned: false, collapsed: false, sourceFolders: [],
+      restrict_subagents: false, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z' }] })
+    await writeText(join(projects, 'notes'), 'This file is unrelated.')
+    await writeText(join(projects, 'extra/conversations/draft/notes.txt'), 'No conversation here.')
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    if (kind === 'file') {
+      const current = JSON.parse(await readFile(state, 'utf8'))
+      current.projects.push({ id: 'notes' })
+      await writeText(state, JSON.stringify(current))
+    } else await writeText(join(projects, 'extra/conversations/draft/conversation.sqlite'), 'unregistered material')
+    await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath: 'db/projects' })
+    expect((await readFile(archive)).equals(good)).toBe(true)
+    const restored = await service.restoreDataBackupZip(archive)
+    expect(await readFile(join(projects, 'notes'), 'utf8')).toBe('This file is unrelated.')
+    const { extractBackupArchive } = await import('./backupArchive')
+    const copy = join(root, 'preserved')
+    await extractBackupArchive(restored.preRestoreBackupPath, copy)
+    if (kind === 'conversation') {
+      expect(await readFile(join(copy, 'db/projects/extra/conversations/draft/conversation.sqlite'), 'utf8')).toBe('unregistered material')
+    } else expect(JSON.parse(await readFile(join(copy, 'db/projects/state.json'), 'utf8')).projects).toContainEqual({ id: 'notes' })
+  })
+
+  it.each([
+    ['db/projects/default-workspace/conversations', 'file'],
+    ['db/projects', 'link'],
+    ['db', 'link'],
+    ['db', 'external link'],
+    ['db/projects', 'dangling link'],
+    ['db/projects/default-workspace/conversations', 'external link'],
+    ['db/projects/default-workspace/conversations', 'excluded link'],
+    ['db/catalog.sqlite', 'external link'],
+    ['db/memory.sqlite', 'dangling link'],
+    ['tools', 'external link'],
+    ['db/catalog.sqlite', 'directory'],
+    ['db/memory.sqlite', 'directory']
+  ])('keeps the good ZIP when %s has been replaced with a %s', async (path, kind) => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    const entry = join(dataRoot, path)
+    if (kind === 'directory') await mkdir(entry, { recursive: true })
+    else if (kind.endsWith('link')) {
+      const alternate = join(kind === 'link' ? dataRoot : kind === 'excluded link' ? join(dataRoot, 'tmp') : root, 'alternate')
+      await mkdir(dirname(entry), { recursive: true })
+      await mkdir(alternate)
+      await symlink(alternate, entry, process.platform === 'win32' ? 'junction' : 'dir')
+      if (kind === 'dangling link') await rm(alternate, { recursive: true })
+    } else await writeText(entry, 'not a directory')
+    await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath: path })
+    expect((await readFile(archive)).equals(good)).toBe(true)
+    expect(await readdir(join(dataRoot, 'tmp'))).toEqual(kind === 'excluded link' ? ['alternate'] : [])
+    const { validateRestoredDataDirectory } = await import('./dataRestoreValidation')
+    await expect(validateRestoredDataDirectory(dataRoot)).rejects.toMatchObject({ relativePath: path })
+  })
+
+  it('protects a registered project without following unrelated links or blocking a restore', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    await writeProjectFixture(dataRoot, { version: 0, projects: [DEFAULT_WORKSPACE_PROJECT_ID, 'work'].map(id => ({
+      ...projectDefaults, capabilities, id, name: id, pinned: false, collapsed: false, sourceFolders: [],
+      restrict_subagents: false, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z'
+    })) })
+    const projects = join(dataRoot, 'db/projects'), outside = join(root, 'outside')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    await writeText(join(outside, 'notes.txt'), 'outside the backup')
+    await symlink(outside, join(projects, 'unrelated'), linkType)
+    await mkdir(join(dataRoot, 'tools/example'), { recursive: true })
+    await symlink(outside, join(dataRoot, 'tools/example/resources'), linkType)
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    nativeFs.renameSync(join(projects, 'work'), join(outside, 'work'))
+    await symlink(join(outside, 'work'), join(projects, 'work'), linkType)
+    await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath: 'db/projects' })
+    expect((await readFile(archive)).equals(good)).toBe(true)
+    await service.restoreDataBackupZip(archive)
+    expect((await lstat(join(projects, 'work'))).isDirectory()).toBe(true)
+    await expect(lstat(join(projects, 'unrelated'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(join(dataRoot, 'tools/example/resources'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(join(outside, 'notes.txt'), 'utf8')).toBe('outside the backup')
+    expect(await readFile(join(outside, 'work/project.json'))).toEqual(await readFile(join(projects, 'work/project.json')))
+  })
+
+  it.for(['db/input_history.json', 'db/projects/state.json', 'db/projects/example/project.json',
+    'db/projects/default-workspace/conversations/one/conversation.sqlite', 'config/plugins.json', 'config/experts.json'])(
+    'distinguishes a missing file from an omitted link at %s', async (path, { skip }) => {
+      const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+      const service = await loadBackupService(dataRoot, 'real')
+      await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+      const target = join(root, 'external.json'), entry = join(dataRoot, path)
+      await rm(entry, { force: true })
+      await mkdir(dirname(entry), { recursive: true })
+      await writeText(target, 'external data')
+      const archive = join(root, 'good.zip')
+      await service.createDataBackupZip(archive)
+      const good = await readFile(archive)
+      try { await symlink(target, entry, 'file') } catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return skip('File symlink privilege unavailable')
+        throw error
+      }
+      await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath: path })
+      expect((await readFile(archive)).equals(good)).toBe(true)
+      expect((await lstat(entry)).isSymbolicLink()).toBe(true)
+      expect(await readFile(target, 'utf8')).toBe('external data')
+    })
+
+  it('rejects an export missing a required file and accepts absent optional registrations', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    for (const file of ['experts.json', 'plugins.json']) await rm(join(dataRoot, 'config', file), { force: true })
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    await rm(join(dataRoot, 'config/subagents.json'))
+    await expect(service.createDataBackupZip(archive)).rejects.toThrow('missing config/subagents.json')
+    expect((await readFile(archive)).equals(good)).toBe(true)
+  })
+
+  it.each(['missing', 'mismatched', 'unterminated'] as const)('keeps the previous ZIP when a user skill definition is %s and still preserves damaged data before restore', async damage => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const file = join(dataRoot, 'skills', 'guide', 'SKILL.md')
+    const valid = '---\nname: guide\ndescription: Guide\n---\nDo the work.'
+    await writeText(file, valid)
+    const { path } = await service.createDataBackupZip(join(root, 'backup.zip'))
+    const original = await readFile(path)
+    const damaged = damage === 'unterminated'
+      ? '---\nname: guide\ndescription: '.padEnd(1024 * 1024 - 4, 'x') + '\n---not-a-delimiter'
+      : valid.replace('name: guide', 'name: other')
+    if (damage === 'missing') await rm(file)
+    else await writeText(file, damaged)
+    const notes = join(dataRoot, 'skills', 'guide', 'notes.txt')
+    await writeText(notes, 'Keep this work')
+    await expect(service.createDataBackupZip(path)).rejects.toThrow(/guide/)
+    expect(await readFile(path)).toEqual(original)
+    expect(await readdir(join(dataRoot, 'tmp'))).toEqual([])
+    const restored = await service.restoreDataBackupZip(path)
+    expect(await readFile(file, 'utf8')).toBe(valid)
+    const { extractBackupArchive } = await import('./backupArchive')
+    const copy = join(root, 'preserved')
+    await extractBackupArchive(restored.preRestoreBackupPath, copy)
+    expect(await readFile(join(copy, 'skills/guide/notes.txt'), 'utf8')).toBe('Keep this work')
+    const preserved = join(copy, 'skills/guide/SKILL.md')
+    if (damage === 'missing') await expect(stat(preserved)).rejects.toMatchObject({ code: 'ENOENT' })
+    else expect(await readFile(preserved, 'utf8')).toBe(damaged)
+  })
+
+  it('checks the skill file actually included in the archive when a link points outside the backup', async ({ skip }) => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const file = join(dataRoot, 'skills/guide/SKILL.md'), target = join(root, 'guide.md')
+    const archive = join(root, 'backup.zip')
+    await writeText(target, '---\nname: guide\ndescription: Guide\n---\nInstructions')
+    await mkdir(dirname(file), { recursive: true })
+    try { await symlink(target, file, 'file') } catch (error) {
+      if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return skip('File symlink privilege unavailable')
+      throw error
+    }
+    await expect(service.createDataBackupZip(archive)).rejects.toThrow(/guide/)
+    await expect(stat(archive)).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(file)
+    // The linked document needs its contents even in a location normally checked only for presence.
+    const internal = join(dataRoot, 'db/projects/guide')
+    await cp(target, internal)
+    await symlink(internal, file, 'file')
+    await expect(service.createDataBackupZip(archive)).resolves.toMatchObject({ path: archive })
+  })
+
+  it('round-trips empty and oversized skill bodies verbatim in ordinary and pre-restore backups', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const file = join(dataRoot, 'skills', 'draft', 'SKILL.md')
+    const header = '---\r\nname: draft\r\ndescription: Work in progress\r\n---\r\n'
+    const incomplete = header + '\r\n  \t\r\n'
+    const readme = join(dataRoot, 'skills/README.md')
+    const large = join(dataRoot, 'skills/large/SKILL.md')
+    const oversized = header.replace('name: draft', 'name: large') + 'x'.repeat(1024 * 1024)
+    await writeText(large, oversized)
+    await writeText(readme, 'Notes for contributors')
+    await writeText(file, incomplete)
+    const backup = await service.createDataBackupZip(join(root, 'draft.zip'))
+    await rm(readme)
+    await writeText(large, oversized + 'edited')
+    await writeText(file, header)
+    const restored = await service.restoreDataBackupZip(backup.path)
+    expect(await readFile(readme, 'utf8')).toBe('Notes for contributors')
+    expect(await readFile(large, 'utf8')).toBe(oversized)
+    expect(await readFile(file, 'utf8')).toBe(incomplete)
+    await service.restoreDataBackupZip(restored.preRestoreBackupPath)
+    expect(await readFile(large, 'utf8')).toBe(oversized + 'edited')
+    expect(await readFile(file, 'utf8')).toBe(header)
+  })
+
   it('rejects a v3 archive before stopping runtime or changing live data and preserves the archive', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
+    const service = await loadBackupService(dataRoot, 'real')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const { AgentStorage } = await import('./agent/agentStorage')
     const { getAgentConversationDatabaseFile } = await import('./config/dataDir')
@@ -532,10 +808,107 @@ describe('data backup restore', () => {
     expect(await Promise.all(files.map(file => readFile(file)))).toEqual(before)
   })
 
+  it('uses the archived catalog WAL to locate conversations without changing live database files', async () => {
+    const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+    const service = await loadBackupService(dataRoot, 'real')
+    const { AgentStorage } = await import('./agent/agentStorage')
+    const Database = (await import('better-sqlite3')).default
+    await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+    const storage = AgentStorage.openNative(dataRoot)
+    const thread = storage.createThread()
+    storage.close()
+    const archive = join(root, 'good.zip')
+    await service.createDataBackupZip(archive)
+    const good = await readFile(archive)
+    const file = join(dataRoot, 'db/catalog.sqlite')
+    const db = new Database(file)
+    try {
+      db.pragma('journal_mode=WAL')
+      db.pragma('wal_autocheckpoint=0')
+      db.prepare('UPDATE agent_conversations SET project_id=? WHERE id=?').run('changed', thread.id)
+      const original = await readFile(file), wal = await readFile(file + '-wal')
+      await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({
+        relativePath: `db/projects/changed/conversations/${thread.id}`
+      })
+      expect((await readFile(archive)).equals(good)).toBe(true)
+      expect((await readFile(file)).equals(original)).toBe(true)
+      expect((await readFile(file + '-wal')).equals(wal)).toBe(true)
+    } finally { db.close() }
+  })
+
+  it.each(['catalog.sqlite-wal', 'memory.sqlite-shm', 'conversation.sqlite-journal'])(
+    'rejects a linked %s during backup, restore and normal database access', async name => {
+      const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+      const service = await loadBackupService(dataRoot, 'real')
+      const { AgentStorage } = await import('./agent/agentStorage')
+      const { validateRestoredDataDirectory } = await import('./dataRestoreValidation')
+      await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+      const storage = AgentStorage.openNative(dataRoot)
+      const thread = storage.createThread()
+      storage.close()
+      const archive = join(root, 'good.zip')
+      await service.createDataBackupZip(archive)
+      const good = await readFile(archive)
+      const conversation = name.startsWith('conversation.')
+      const relativePath = conversation ? `db/projects/default-workspace/conversations/${thread.id}/${name}` : `db/${name}`
+      const outside = join(root, 'external')
+      await writeText(join(outside, 'keep'), 'untouched')
+      await symlink(outside, join(dataRoot, relativePath), process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath })
+      expect((await readFile(archive)).equals(good)).toBe(true)
+      await expect(validateRestoredDataDirectory(dataRoot)).rejects.toMatchObject({ relativePath })
+      expect(() => {
+        const current = AgentStorage.openNative(dataRoot)
+        try { current.openConversation(thread.id) } finally { current.close() }
+      }).toThrow('regular file')
+      expect(await readFile(join(outside, 'keep'), 'utf8')).toBe('untouched')
+    })
+
+  it.for(['external folder', 'internal folder', 'file', 'database directory', 'database link', 'missing database'])(
+    'protects a previous backup against invalid registered conversation storage (%s)', async (kind, { skip }) => {
+      const root = await temporaryDirectory(), dataRoot = join(root, 'data')
+      const service = await loadBackupService(dataRoot, 'real')
+      const { AgentStorage } = await import('./agent/agentStorage')
+      await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
+      const storage = AgentStorage.openNative(dataRoot)
+      const first = storage.createThread({ title: 'Healthy conversation' })
+      const second = storage.createThread({ title: 'Another conversation' })
+      storage.close()
+      const conversations = 'db/projects/default-workspace/conversations'
+      const folder = join(dataRoot, conversations)
+      const id = [first.id, second.id].sort()[1]
+      const original = join(folder, id), database = join(original, 'conversation.sqlite')
+      const old = await readFile(database)
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+      await mkdir(join(root, 'outside'))
+      await symlink(join(root, 'outside'), join(folder, 'unrelated'), linkType)
+      await writeText(join(folder, 'notes'), 'Not a conversation')
+      const archive = join(root, 'good.zip')
+      await service.createDataBackupZip(archive)
+      const good = await readFile(archive)
+      const dbDamage = kind.includes('database')
+      const moved = join(kind === 'internal folder' || kind === 'database link' ? dataRoot : root, 'moved')
+      nativeFs.renameSync(dbDamage ? database : original, moved)
+      if (kind === 'database directory') await mkdir(database)
+      if (kind === 'database link') {
+        try { await symlink(moved, database, 'file') } catch (error) {
+          if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') return skip('File symlink privilege unavailable')
+          throw error
+        }
+      }
+      if (kind === 'file') await writeText(original, 'not a directory')
+      if (kind.endsWith('folder')) await symlink(moved, original, linkType)
+      const relativePath = `${conversations}/${id}${dbDamage ? '/conversation.sqlite' : ''}`
+      await expect(service.createDataBackupZip(archive)).rejects.toMatchObject({ relativePath })
+      expect((await readFile(archive)).equals(good)).toBe(true)
+      expect((await readFile(dbDamage ? moved : join(moved, 'conversation.sqlite'))).equals(old)).toBe(true)
+      await service.restoreDataBackupZip(archive)
+      expect((await readFile(database)).equals(old)).toBe(true)
+    })
+
   it('preserves unregistered conversation material in the backup and on disk', async () => {
     const root = await temporaryDirectory(), dataRoot = join(root, 'data')
-    const { validateRestoredDataDirectory } = await vi.importActual<typeof import('./dataRestoreValidation')>('./dataRestoreValidation')
-    const service = await loadBackupService(dataRoot, validateRestoredDataDirectory)
+    const service = await loadBackupService(dataRoot, 'real')
     const { AgentStorage } = await import('./agent/agentStorage')
     await cp(join(process.cwd(), 'data/config'), join(dataRoot, 'config'), { recursive: true })
     const storage = AgentStorage.openNative(dataRoot)
@@ -555,6 +928,7 @@ describe('data backup restore', () => {
     expect([...extracted.entryNames].some(name => name.includes('unfinished-creation'))).toBe(true)
     expect(await readFile(join(destination, 'db/projects/default-workspace/conversations/unfinished-creation/conversation.sqlite'))).toEqual(original)
     // Unregistered databases remain repair material, not automatically adopted conversations.
+    const { validateRestoredDataDirectory } = await import('./dataRestoreValidation')
     await expect(validateRestoredDataDirectory(destination)).rejects.toThrow('Unexpected conversation storage entry')
     expect([...extracted.entryNames].some(name => name.startsWith('subagents/'))).toBe(false)
     expect(await readFile(join(abandoned, 'conversation.sqlite'))).toEqual(original)

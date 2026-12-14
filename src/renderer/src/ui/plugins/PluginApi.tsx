@@ -9,7 +9,7 @@ export function expertPluginsApi(id: string): PluginsApi {
     list: () => call('list'), readPrompt: (...args) => call('readPrompt', ...args), install: file => call('install', file),
     confirmInstall: (...args) => call('confirmInstall', ...args), cancelInstall: (...args) => call('cancelInstall', ...args),
     move: (...args) => call('move', ...args), setEnabled: (...args) => call('setEnabled', ...args),
-    setCapabilityEnabled: (...args) => call('setCapabilityEnabled', ...args), setSkillUse: (...args) => call('setSkillUse', ...args),
+    setCapabilityEnabled: (...args) => call('setCapabilityEnabled', ...args),
     uninstall: (...args) => call('uninstall', ...args), invoke: (...args) => call('invoke', ...args),
     readWidget: (...args) => call('readWidget', ...args), setShowInTitlebar: (...args) => call('setShowInTitlebar', ...args),
     openWindow: (...args) => call('openWindow', ...args), startBackend: (...args) => call('startBackend', ...args), stopBackend: (...args) => call('stopBackend', ...args),

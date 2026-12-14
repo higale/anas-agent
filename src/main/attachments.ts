@@ -2,7 +2,7 @@ import { bmpImageDimensions } from '@shared/imageDimensions'
 import { app, nativeImage, protocol } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
-import { copyFile, mkdir, open, readFile, rm, rmdir, stat } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -10,6 +10,7 @@ import { imageDimensionsFromData, imageDimensionsFromStream } from 'image-dimens
 import { maxImageSourceBytes, maxImagePixels, maxImageDimension } from '@shared/imageLimits'
 import { getAppConfigSnapshot, getAppSettings, writeAvatarChoice } from './config/appConfig'
 import { getAgentAttachmentsDir, getBundledDataDir, getDataDir, getTempDir } from './config/dataDir'
+import { assertStorageDirectory } from './projectStorageEntries'
 import { runtimeLog } from './runtimeLogger'
 import { validateAvatarPng, validateAvatarSvg } from './avatarImage'
 import { requireIconChoice } from '@shared/iconChoice'
@@ -414,23 +415,30 @@ function temporaryAttachmentLocation(filePath: string): { ownerId: string; direc
 /** Keep an edited attachment as a conversation-owned file, without carrying its content. */
 export async function retainTemporaryAttachment(filePath: string, projectId: string): Promise<string> {
   const location = temporaryAttachmentLocation(filePath)
-  if (!location || !(await stat(filePath)).isFile()) throw new Error('Invalid temporary attachment.')
-  const root = join(getAgentAttachmentsDir(location.ownerId, getDataDir(), projectId), '_paths')
+  if (!location) throw new Error('Invalid temporary attachment.')
+  const dataDir = getDataDir()
+  assertStorageDirectory(dataDir, location.directory)
+  if (!(await lstat(filePath)).isFile()) throw new Error('Invalid temporary attachment.')
+  const root = join(getAgentAttachmentsDir(location.ownerId, dataDir, projectId), '_paths')
+  assertStorageDirectory(dataDir, root)
   // Do not recreate a conversation that was deleted while its draft was open.
   await mkdir(root).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error })
   const directory = join(root, randomUUID())
+  assertStorageDirectory(dataDir, root)
   await mkdir(directory)
   try {
     const path = join(directory, basename(filePath))
     await copyFile(filePath, path)
     return path
   } catch (error) {
+    assertStorageDirectory(dataDir, root)
     await rm(directory, { recursive: true, force: true })
     throw error
   }
 }
 
 export async function releaseTemporaryAttachments(filePaths: string[]): Promise<void> {
+  const dataDir = getDataDir()
   const directories = new Set<string>()
   const drafts = new Set<string>()
   for (const filePath of filePaths) {
@@ -439,12 +447,16 @@ export async function releaseTemporaryAttachments(filePaths: string[]): Promise<
     directories.add(location.directory)
     drafts.add(location.draftDirectory)
   }
-  await Promise.all([...directories].map((directory) =>
-    rm(directory, { recursive: true, force: true })
-  ))
-  await Promise.all([...drafts].map(directory => rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '')) throw error
-  })))
+  await Promise.all([...directories].map(async directory => {
+    assertStorageDirectory(dataDir, directory)
+    await rm(directory, { recursive: true, force: true })
+  }))
+  await Promise.all([...drafts].map(async directory => {
+    assertStorageDirectory(dataDir, directory)
+    await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '')) throw error
+    })
+  }))
 }
 
 const attachmentPreviewScheme = 'anas-image'

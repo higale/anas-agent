@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SkillSnapshot } from '@shared/types'
 import type { PluginSummary } from '@shared/plugins'
 import { PluginsSettings } from './PluginsSettings'
 import { notice } from '../notice'
@@ -17,11 +16,7 @@ const plugin: PluginSummary = { id: 'example', enabled: true, backendStatus: 'st
   home: { defaultLocation: 'window', locations: ['window', 'sidebar'] }
 } }
 Object.assign(plugin, fixturePluginKeys(plugin.manifest!))
-const updateSkillAvailability = vi.fn()
-const skillSnapshot: SkillSnapshot = { roots: [], skills: [{ id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, rootId: 'plugin:example', name: 'actual-skill-name', description: 'Skill summary',
-  modelAvailable: false, userAvailable: false, configuredAvailability: { modelAvailable: true, userAvailable: true }, source: 'plugin',
-  rootName: 'Example',  linked: false, dirPath: '/plugins/example/skills/guide', relativePath: 'guide' }] }
-const renderSettings = (plugins = [plugin]) => render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={plugins} onRefresh={vi.fn(async () => {})} />)
+const renderSettings = (plugins = [plugin]) => render(<PluginsSettings plugins={plugins} onRefresh={vi.fn(async () => {})} />)
 beforeEach(() => {
   vi.clearAllMocks()
   invoke.mockReset().mockImplementation(async (_id, method) => method === 'host.home' ? { location: 'window', locations: ['window', 'sidebar'] } : null)
@@ -49,15 +44,15 @@ describe('plugin settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Example' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Invalid plugin host settings.')
     expect(screen.getByText('guide')).toBeVisible()
-    expect(screen.getByRole('checkbox', { name: 'settings.skill_model_available' })).toBeDisabled()
-    expect(updateSkillAvailability).not.toHaveBeenCalled()
+    expect(screen.getByRole('checkbox', { name: 'guide' })).toBeDisabled()
+    expect(setCapabilityEnabled).not.toHaveBeenCalled()
   })
 
   it('opens an expert plugin page through its own API without launching on browse and reports failures', async () => {
     const openExpert = vi.fn().mockRejectedValueOnce(new Error('page unavailable')).mockResolvedValue(undefined)
     const expertPlugin = { ...plugin, expertKey: fixtureKey('expert') }
     const props = { plugins: [expertPlugin], api: { ...window.gale.plugins, invoke: openExpert },
-      embedded: true, selection: plugin.id, onRefresh: vi.fn(), onUpdateSkillAvailability: updateSkillAvailability }
+      embedded: true, selection: plugin.id, onRefresh: vi.fn() }
     const view = render(<PluginsSettings {...props} />)
     expect(openExpert).not.toHaveBeenCalled()
     expect(screen.queryByRole('checkbox', { name: 'plugins.show_in_titlebar' })).not.toBeInTheDocument()
@@ -90,12 +85,12 @@ describe('plugin settings', () => {
   it('uses shared add/move/delete actions, preserves selection and locks move boundaries', async () => {
     const builtin = { ...plugin, id: 'builtin', key: fixtureKey('builtin'), builtin: true, manifest: { ...plugin.manifest!, id: 'builtin', name: 'Builtin' } }
     const refresh = vi.fn(async () => {})
-    const view = render(<PluginsSettings plugins={[plugin, builtin]} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={refresh} />)
+    const view = render(<PluginsSettings plugins={[plugin, builtin]} onRefresh={refresh} />)
     expect(screen.getByRole('button', { name: 'common.move_up' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'common.move_down' }))
     expect(move).toHaveBeenCalledExactlyOnceWith('example', 1)
     expect(refresh).toHaveBeenCalledOnce()
-    view.rerender(<PluginsSettings plugins={[builtin, plugin]} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={refresh} />)
+    view.rerender(<PluginsSettings plugins={[builtin, plugin]} onRefresh={refresh} />)
     expect(screen.getByRole('button', { name: 'Example' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('button', { name: 'common.move_down' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Builtin' }))
@@ -112,8 +107,8 @@ describe('plugin settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Second', pressed: false }))
     expect(editor.scrollTop).toBe(0)
     fireEvent.scroll(editor, { target: { scrollTop: 180 } })
-    view.rerender(<PluginsSettings plugins={[plugin, { ...second, backendStatus: 'running' }]} skills={skillSnapshot}
-      onUpdateSkillAvailability={updateSkillAvailability} onRefresh={vi.fn(async () => {})} />)
+    view.rerender(<PluginsSettings plugins={[plugin, { ...second, backendStatus: 'running' }]}
+      onRefresh={vi.fn(async () => {})} />)
     expect(editor.scrollTop).toBe(180)
     await userEvent.click(screen.getByRole('button', { name: 'Example', pressed: false }))
     expect(editor.scrollTop).toBe(0)
@@ -124,7 +119,7 @@ describe('plugin settings', () => {
       manifest: { ...plugin.manifest!, id: 'target', name: 'Target' } }
     const revealed = vi.fn()
     render(<PluginsSettings plugins={[plugin, target]} revealPluginKey={target.key} onPluginRevealed={revealed}
-      skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} onRefresh={vi.fn(async () => {})} />)
+      onRefresh={vi.fn(async () => {})} />)
     expect(screen.getByRole('button', { name: 'Target' })).toHaveAttribute('aria-pressed', 'true')
     expect(revealed).toHaveBeenCalledOnce()
     await userEvent.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
@@ -133,14 +128,14 @@ describe('plugin settings', () => {
 
   it.each([true, false])('saves a titlebar shortcut without launching the plugin when enabled=%s', async enabled => {
     const refresh = vi.fn(async () => {})
-    const view = render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin, enabled }]} onRefresh={refresh} />)
+    const view = render(<PluginsSettings plugins={[{ ...plugin, enabled }]} onRefresh={refresh} />)
     const checkbox = screen.getByRole('checkbox', { name: 'plugins.show_in_titlebar' })
     expect(checkbox).not.toBeChecked()
     expect(checkbox).toBeEnabled()
     await userEvent.click(checkbox)
     expect(setShowInTitlebar).toHaveBeenCalledExactlyOnceWith('example', true)
     expect(refresh).toHaveBeenCalledOnce()
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin, enabled, showInTitlebar: true }]} onRefresh={refresh} />)
+    view.rerender(<PluginsSettings plugins={[{ ...plugin, enabled, showInTitlebar: true }]} onRefresh={refresh} />)
     expect(checkbox).toBeChecked()
     expect(invoke.mock.calls.every(([, method]) => method === 'host.home')).toBe(true)
   })
@@ -153,7 +148,7 @@ describe('plugin settings', () => {
     expect(checkbox).toBeChecked()
     expect(checkbox).toBeEnabled()
     expect(notice.error).toHaveBeenCalledWith('plugins.operation_failed', { description: 'disk failure' })
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin, manifest: { ...plugin.manifest!, ui: undefined } }]} onRefresh={vi.fn()} />)
+    view.rerender(<PluginsSettings plugins={[{ ...plugin, manifest: { ...plugin.manifest!, ui: undefined } }]} onRefresh={vi.fn()} />)
     expect(screen.queryByRole('checkbox', { name: 'plugins.show_in_titlebar' })).toBeNull()
   })
 
@@ -162,7 +157,7 @@ describe('plugin settings', () => {
     const write = setting === 'enabled' ? setEnabled : setShowInTitlebar
     write.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
     const refresh = vi.fn(async () => { throw new Error('refresh failed') })
-    const view = render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[plugin]} onRefresh={refresh} />)
+    const view = render(<PluginsSettings plugins={[plugin]} onRefresh={refresh} />)
     const enabled = screen.getByRole('checkbox', { name: 'settings.enabled' })
     const titlebar = screen.getByRole('checkbox', { name: 'plugins.show_in_titlebar' })
     const checkbox = setting === 'enabled' ? enabled : titlebar
@@ -176,7 +171,7 @@ describe('plugin settings', () => {
     expect(write).toHaveBeenCalledTimes(1)
     expect(setting === 'enabled' ? setShowInTitlebar : setEnabled).not.toHaveBeenCalled()
     expect(checkbox).toHaveAttribute('aria-checked', String(setting !== 'enabled'))
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin }]} onRefresh={refresh} />)
+    view.rerender(<PluginsSettings plugins={[{ ...plugin }]} onRefresh={refresh} />)
     expect(checkbox).toHaveAttribute('aria-checked', String(setting !== 'enabled'))
     await act(async () => finish())
     expect(checkbox).toHaveAttribute('aria-checked', String(setting !== 'enabled'))
@@ -214,19 +209,17 @@ describe('plugin settings', () => {
     })
     function Editor() {
       const [value, setValue] = useState(stored)
-      return <PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[value]} onRefresh={async () => setValue(structuredClone(stored))} />
+      return <PluginsSettings plugins={[value]} onRefresh={async () => setValue(structuredClone(stored))} />
     }
     render(<Editor />)
     const tool = screen.getByRole('checkbox', { name: 'echo' })
-    const skill = within(screen.getByRole('group', { name: 'actual-skill-name' })).getByRole('checkbox', { name: 'settings.skill_model_available' })
+    const skill = screen.getByRole('checkbox', { name: 'actual-skill-name' })
     expect(tool).toBeChecked()
     expect(skill).toBeChecked()
     await userEvent.click(tool)
     expect(setCapabilityEnabled).toHaveBeenCalledExactlyOnceWith('example', 'tool', ['echo'], false)
     expect(tool).not.toBeChecked()
     expect(skill).toBeChecked()
-    expect(screen.getByText('actual-skill-name', { selector: 'code' })).toHaveAttribute('data-tooltip', expect.stringContaining('plugins.disabled'))
-    expect(screen.getByText('actual-skill-name', { selector: 'code' })).toHaveClass('ui-resource-unavailable')
     const group = screen.getByRole('group', { name: 'plugins.tools' })
     await userEvent.click(within(group).getByRole('button', { name: 'capabilities.select_group_all' }))
     expect(group).toHaveAttribute('open')
@@ -238,40 +231,32 @@ describe('plugin settings', () => {
     expect(skill).toBeChecked()
     expect(startBackend).not.toHaveBeenCalled()
   })
-  it('edits and bulk-selects both uses only for the current plugin while disabled', async () => {
-    const second = { ...skillSnapshot.skills[0], id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`, name: 'second' }
-    const unrelated = { ...second, id: `plugin:${fixtureKey('other')}:skill:${fixtureKey('second')}` }
-    let stored = { ...skillSnapshot, skills: [...skillSnapshot.skills, second, unrelated] }
-    const twoSkills = { ...previewPlugin, skillUses: { guide: { modelAvailable: true, userAvailable: true }, second: { modelAvailable: true, userAvailable: true } }, manifest: { ...previewPlugin.manifest!, skills: [
-      ...previewPlugin.manifest!.skills!, { id: 'second', path: 'skills/second/SKILL.md', tools: [] }
+  it('edits and bulk-selects plugin skills through setCapabilityEnabled while disabled', async () => {
+    let stored: PluginSummary = { ...previewPlugin, manifest: { ...previewPlugin.manifest!, skills: [
+      ...previewPlugin.manifest!.skills!, { id: 'second', path: 'skills/second/SKILL.md' }
     ] } }
-    Object.assign(twoSkills, fixturePluginKeys(twoSkills.manifest!))
+    Object.assign(stored, fixturePluginKeys(stored.manifest!))
+    setCapabilityEnabled.mockImplementation(async (_pluginId, kind, ids, checked) => {
+      stored = { ...stored, capabilityChoices: { ...stored.capabilityChoices,
+        [kind]: { ...stored.capabilityChoices?.[kind as 'skill'], ...Object.fromEntries(ids.map((id: string) => [id, checked])) } } }
+      return stored.capabilityChoices
+    })
     function Editor() {
-      const [snapshot, setSnapshot] = useState(stored)
-      return <PluginsSettings plugins={[twoSkills]} skills={snapshot} onRefresh={vi.fn(async () => {})}
-        onUpdateSkillAvailability={(ids, update) => {
-          updateSkillAvailability(ids, update)
-          const selected = Array.isArray(ids) ? ids : [ids]
-          stored = { ...stored, skills: stored.skills.map(skill => selected.includes(skill.id)
-            ? { ...skill, configuredAvailability: { ...skill.configuredAvailability!, ...update } } : skill) }
-          setSnapshot(stored)
-        }} />
+      const [value, setValue] = useState(stored)
+      return <PluginsSettings plugins={[value]} onRefresh={async () => setValue(structuredClone(stored))} />
     }
     render(<Editor />)
-    const uses = within(screen.getByRole('group', { name: 'actual-skill-name' }))
-    expect(uses.getAllByRole('checkbox')).toHaveLength(2)
-    await userEvent.click(uses.getByRole('checkbox', { name: 'settings.skill_user_available' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith(`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, { userAvailable: false })
     const group = screen.getByRole('group', { name: 'settings.skills' })
+    expect(within(group).getAllByRole('checkbox')).toHaveLength(2)
+    await userEvent.click(within(group).getByRole('checkbox', { name: 'actual-skill-name' }))
+    expect(setCapabilityEnabled).toHaveBeenLastCalledWith('example', 'skill', ['guide'], false)
     await userEvent.click(within(group).getByRole('button', { name: 'capabilities.select_group_all' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith([`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`], { userAvailable: true, modelAvailable: true })
+    expect(setCapabilityEnabled).toHaveBeenLastCalledWith('example', 'skill', ['guide', 'second'], true)
     for (const checkbox of within(group).getAllByRole('checkbox')) expect(checkbox).toBeChecked()
     await userEvent.click(within(group).getByRole('button', { name: 'capabilities.clear_group_all' }))
-    expect(updateSkillAvailability).toHaveBeenLastCalledWith([`plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, `plugin:${fixtureKey('example')}:skill:${fixtureKey('second')}`], { userAvailable: false, modelAvailable: false })
+    expect(setCapabilityEnabled).toHaveBeenLastCalledWith('example', 'skill', ['guide', 'second'], false)
     for (const checkbox of within(group).getAllByRole('checkbox')) expect(checkbox).not.toBeChecked()
     expect(group).toHaveAttribute('open')
-    expect(stored.skills[2]).toEqual(unrelated)
-    expect(setCapabilityEnabled).not.toHaveBeenCalled()
     expect(startBackend).not.toHaveBeenCalled()
   })
   it('shows the clicked choice while saving and ignores stale refreshes, then rolls back a failed write', async () => {
@@ -291,7 +276,7 @@ describe('plugin settings', () => {
     expect(action).not.toBeDisabled()
     await userEvent.click(action)
     expect(setCapabilityEnabled).toHaveBeenCalledTimes(1)
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...previewPlugin, capabilityChoices: {} }]} onRefresh={vi.fn(async () => {})} />)
+    view.rerender(<PluginsSettings plugins={[{ ...previewPlugin, capabilityChoices: {} }]} onRefresh={vi.fn(async () => {})} />)
     expect(checkbox).not.toBeChecked()
     await act(async () => reject(new Error('write failed')))
     expect(checkbox).toBeChecked()
@@ -312,12 +297,13 @@ describe('plugin settings', () => {
     renderSettings([previewPlugin])
     expect(screen.queryByRole('button', { name: 'actual-skill-name' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'echo' })).not.toBeInTheDocument()
-    expect(screen.getByText('actual-skill-name', { selector: 'code' })).toHaveAttribute('data-tooltip', 'plugins.disabled')
+    expect(screen.getByRole('checkbox', { name: 'actual-skill-name' }).closest('label')).not.toHaveAttribute('data-tooltip')
     expect(screen.getByRole('checkbox', { name: 'echo' }).closest('label')).not.toHaveAttribute('data-tooltip')
     await user.click(screen.getByText('actual-skill-name', { selector: 'code' }))
+    expect(setCapabilityEnabled).toHaveBeenLastCalledWith('example', 'skill', ['guide'], false)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await user.click(screen.getByText('echo', { selector: 'code' }))
-    expect(setCapabilityEnabled).toHaveBeenCalledExactlyOnceWith('example', 'tool', ['echo'], false)
+    expect(setCapabilityEnabled).toHaveBeenLastCalledWith('example', 'tool', ['echo'], false)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(readPrompt).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'tone' })).not.toHaveAttribute('data-tooltip')
@@ -401,7 +387,7 @@ describe('plugin settings', () => {
     let finishRead!: (value: unknown) => void
     invoke.mockImplementation((_id, method) => method === 'host.home'
       ? new Promise(resolve => { finishRead = resolve }) : Promise.resolve())
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin }]} onRefresh={vi.fn(async () => {})} />)
+    view.rerender(<PluginsSettings plugins={[{ ...plugin }]} onRefresh={vi.fn(async () => {})} />)
     await userEvent.click(screen.getByRole('radio', { name: 'plugins.home_sidebar' }))
     await act(async () => finishRead({ location: 'window' }))
     expect(screen.getByRole('radio', { name: 'plugins.home_sidebar' })).toBeChecked()
@@ -410,7 +396,7 @@ describe('plugin settings', () => {
   it('saves home location without disabling unrelated controls or refreshing the catalog', async () => {
     let finish!: () => void
     const refresh = vi.fn(async () => {})
-    render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[plugin]} onRefresh={refresh} />)
+    render(<PluginsSettings plugins={[plugin]} onRefresh={refresh} />)
     await waitFor(() => expect(screen.getByRole('radio', { name: 'plugins.home_window' })).toBeChecked())
     invoke.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
     await userEvent.click(screen.getByRole('radio', { name: 'plugins.home_sidebar' }))
@@ -452,7 +438,7 @@ describe('plugin settings', () => {
     stopBackend.mockImplementationOnce(() => new Promise<void>(resolve => { finishStop = resolve }))
     const backendPlugin = { ...plugin, manifest: { ...plugin.manifest!, backend: 'backend.cjs' } }
     const refresh = vi.fn(async () => {})
-    const view = render(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[backendPlugin]} onRefresh={refresh} />)
+    const view = render(<PluginsSettings plugins={[backendPlugin]} onRefresh={refresh} />)
     await waitFor(() => expect(screen.getByRole('radio', { name: 'plugins.home_window' })).toBeChecked())
     await userEvent.click(screen.getByRole('button', { name: 'plugins.start_backend' }))
     expect(startBackend).toHaveBeenCalledExactlyOnceWith('example')
@@ -462,7 +448,7 @@ describe('plugin settings', () => {
     expect(screen.getByRole('radio', { name: 'plugins.home_sidebar' })).toBeEnabled()
     expect(screen.getByRole('checkbox', { name: 'settings.enabled' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'plugins.install' })).toBeEnabled()
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...backendPlugin, backendStatus: 'starting' }]} onRefresh={refresh} />)
+    view.rerender(<PluginsSettings plugins={[{ ...backendPlugin, backendStatus: 'starting' }]} onRefresh={refresh} />)
     await userEvent.click(screen.getByRole('button', { name: 'plugins.stop_backend' }))
     expect(stopBackend).toHaveBeenCalledExactlyOnceWith('example')
     await act(async () => finishStart())
@@ -546,7 +532,7 @@ describe('plugin replacement confirmation', () => {
   it('keeps the preview across rerenders and discards it when leaving settings', async () => {
     const view = renderSettings()
     await open()
-    view.rerender(<PluginsSettings skills={skillSnapshot} onUpdateSkillAvailability={updateSkillAvailability} plugins={[{ ...plugin }]} onRefresh={vi.fn(async () => {})} />)
+    view.rerender(<PluginsSettings plugins={[{ ...plugin }]} onRefresh={vi.fn(async () => {})} />)
     expect(screen.getByRole('alertdialog')).toBeVisible()
     expect(cancelInstall).not.toHaveBeenCalled()
     view.unmount()

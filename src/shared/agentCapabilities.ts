@@ -17,7 +17,7 @@ import { pluginResourceRef } from './pluginTools'
 import { builtinToolCatalog } from './toolRegistry'
 import { parseCustomTools, serializeCustomTool, validateCustomTools, type CustomToolDefinition } from './customTools'
 import { validateToolSelection, type ToolSelection, type ResolvedToolSelection } from './toolPackages'
-import type { AgentFeatures, SkillSummary, SkillSnapshot } from './types'
+import type { AgentFeatures, SkillSummary } from './types'
 import { resourceSourceMode, validateSourceModes, type ResourceSourceSelection } from './resourceSelection'
 
 export interface SkillSelection extends ResourceSourceSelection {
@@ -289,6 +289,7 @@ export function resolvePluginCapabilities(value: AgentCapabilities, plugins: rea
       if ((mode === 'all' || value.pluginPrompts.includes(id)) && (prompt.scope === 'all' || prompt.scope === (subagent ? 'subagent' : 'main'))) prompts.push(id)
     }
     for (const skill of plugin.manifest.skills ?? []) {
+      if (!pluginCapabilityEnabled(plugin.capabilityChoices, 'skill', skill.id)) continue
       const id = pluginResourceRef(plugin, 'skill', skill.id)
       const selected = value.skills.entries.find(entry => entry.id === id)
       if (mode === 'all') entries.push({ id, model: true, shortcut: !subagent })
@@ -471,51 +472,25 @@ export function capabilityFeatures(value: AgentCapabilities): AgentFeatures {
 
 export function resolveSkillSelection(selection: SkillSelection, skills: readonly SkillSummary[], uniqueModels = false, subagent = false, expertPackage = false): ResolvedSkillSelection {
   const modelNames = new Set<string>()
+  const selected = new Map(selection.entries.map(entry => [entry.id, entry]))
   const entries = skills.filter((skill) => !skill.loadError).map((skill) => {
       const plugin = skill.source === 'plugin'
       const owned = subagent && skill.source === 'subagent' || expertPackage && skill.source === 'expert' && skill.packageOwned
       const sourceMode = resourceSourceMode(selection, skill.rootId, Boolean(owned))
       const enabled = owned || plugin || selection.mode !== 'off'
-      const chosen = plugin ? selection.entries.find(entry => entry.id === skill.id)
-        : owned ? (sourceMode === 'all' ? { shortcut: false, model: true } : sourceMode === 'custom' ? selection.entries.find(entry => entry.id === skill.id) : undefined)
+      const chosen = plugin ? selected.get(skill.id)
+        : owned ? (sourceMode === 'all' ? { shortcut: false, model: true } : sourceMode === 'custom' ? selected.get(skill.id) : undefined)
         : selection.mode === 'default' || selection.mode === 'custom' && sourceMode === 'all'
-        ? { shortcut: skill.source === 'project' || skill.userAvailable, model: skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable }
+        ? { shortcut: skill.source !== 'expert' && (skill.source === 'project' || skill.enabled), model: skill.source === 'project' || skill.source === 'expert' || skill.enabled }
         : subagent && skill.source === 'project'
           ? { shortcut: false, model: selection.project }
-          : sourceMode === 'custom' ? selection.entries.find((entry) => entry.id === skill.id) : undefined
+          : sourceMode === 'custom' ? selected.get(skill.id) : undefined
       const name = skill.name.toLowerCase()
-      const modelAllowed = skill.source === 'project' || skill.source === 'expert' || skill.modelAvailable
-      const shortcutAllowed = skill.source !== 'expert' && (skill.source === 'project' || skill.userAvailable)
+      const modelAllowed = skill.source === 'project' || skill.source === 'expert' || skill.enabled
+      const shortcutAllowed = skill.source !== 'expert' && (skill.source === 'project' || skill.enabled)
       const model = enabled && modelAllowed && Boolean(chosen?.model) && (!uniqueModels || !modelNames.has(name))
       if (model) modelNames.add(name)
       return { id: skill.id, shortcut: !subagent && enabled && shortcutAllowed && Boolean(chosen?.shortcut), model }
     })
   return { mode: skillSelectionEnabled(selection) || entries.some(entry => entry.model) ? 'custom' : 'off', project: false, entries }
-}
-
-export function projectSkillSnapshot(snapshot: SkillSnapshot | undefined, selection: SkillSelection): SkillSnapshot | undefined {
-  if (!snapshot) return undefined
-  const resolved = resolveSkillSelection(selection, snapshot.skills)
-  const entries = new Map(resolved.entries.map((entry) => [entry.id, entry]))
-  const shortcutNames = new Set<string>()
-  const modelRoots = new Map<string, string>()
-  return { ...snapshot, skills: snapshot.skills.map((skill) => {
-    const entry = entries.get(skill.id)
-    const name = skill.name.toLowerCase()
-    const result = { ...skill, userAvailable: Boolean(entry?.shortcut), modelAvailable: Boolean(entry?.model) }
-    delete result.shortcut
-    delete result.userShadowedBy
-    delete result.modelShadowedBy
-    if (result.userAvailable) {
-      const ordinal = snapshot.skills.filter(item => item.name.toLowerCase() === name && !item.loadError).indexOf(skill) + 1
-      result.shortcut = `/${skill.name}${shortcutNames.has(name) ? `@${ordinal}` : ''}`
-      shortcutNames.add(name)
-    }
-    if (result.modelAvailable) {
-      const winningRoot = modelRoots.get(name)
-      if (winningRoot !== undefined) result.modelShadowedBy = winningRoot
-      else modelRoots.set(name, skill.rootName)
-    }
-    return result
-  }) }
 }

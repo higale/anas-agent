@@ -435,7 +435,7 @@ describe('native capability snapshots', () => {
       appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
       const ownedTools = ['owner', 'other'].map(id => ({ ...toolPackageFixture({ ...customToolDefaults, id: `subagent:${fixtureKey(id)}:tool:${fixtureKey('tool')}:${fixtureKey('query')}`, name: 'query', description: 'Private query', inputSchema: { type: 'object' } }), rootId: `subagent:${fixtureKey(id)}:tool:${fixtureKey('tool')}`, source: 'subagent' as const, packageOwned: true }))
       const ownedSkills = ['owner', 'other'].map(id => ({ id: `subagent:${fixtureKey(id)}:skill:${fixtureKey('skill')}:${fixtureKey('guide')}`, rootId: `subagent:${fixtureKey(id)}:skill:${fixtureKey('skill')}`, name: 'guide', description: 'Private guide', source: 'subagent' as const, packageOwned: true,
-        rootName: id,  linked: false, modelAvailable: true, userAvailable: false, dirPath: `/${id}/skills/guide`, relativePath: 'guide' }))
+        rootName: id,  linked: false, enabled: true, dirPath: `/${id}/skills/guide`, relativePath: 'guide' }))
       vi.spyOn(toolsStore, 'listSubagentTools').mockImplementation(async ids => ownedTools.filter(tool => ids.some(id => tool.id.startsWith(`subagent:${id}:`))))
       vi.spyOn(skillsStore, 'listSubagentSkills').mockImplementation(async ids => ({ roots: [], skills: ownedSkills.filter(skill => ids.some(id => skill.id.startsWith(`subagent:${id}:`))) }))
       vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [], })
@@ -482,7 +482,7 @@ describe('native capability snapshots', () => {
     const catalog = vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [{
       id: 'current-project:search', rootId: 'current-project', name: 'search', description: 'Project skill',
       source: 'project', rootName: 'Current project',  linked: false,
-      modelAvailable: false, userAvailable: false, dirPath: '/project/search', relativePath: 'search'
+      enabled: false, dirPath: '/project/search', relativePath: 'search'
     }] })
     const prompt = vi.spyOn(skillsStore, 'buildSkillsPrompt').mockResolvedValue('')
     const database = openDatabase()
@@ -522,7 +522,7 @@ describe('native capability snapshots', () => {
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(settings)
     const catalog = vi.spyOn(skillsStore, 'listSkillSnapshot').mockResolvedValue({ roots: [], skills: [{
       id: `plugin:${fixtureKey('example')}:skill:${fixtureKey('guide')}`, rootId: 'plugin:example', name: 'guide', description: 'Guide', source: 'plugin', rootName: 'Example',
-      linked: false, modelAvailable: true, userAvailable: true, dirPath: '/plugin/guide', relativePath: 'guide'
+      linked: false, enabled: true, dirPath: '/plugin/guide', relativePath: 'guide'
     }] })
     const prompt = vi.spyOn(skillsStore, 'buildSkillsPrompt').mockResolvedValue('')
     const database = openDatabase()

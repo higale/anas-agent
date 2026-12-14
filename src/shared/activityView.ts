@@ -31,13 +31,13 @@ export function isProcessAtom(atom: ActivityAtom): atom is ActivityAtom & { type
 /** The small optimistic/in-memory timeline uses the same grouping contract. */
 export function activityAtomsFromItems(items: TurnTimelineActivityItem[]): ActivityAtom[] {
   let previousSequence = -1
-  return items.flatMap((item): ActivityAtom[] => {
+  return items.flatMap((item, index): ActivityAtom[] => {
     const sequence = item.type === 'model' ? item.model.sequence : item.type === 'tool' ? item.tool.sequence
       : item.type === 'subagent' ? item.subagent.sequence : item.type === 'summary' ? item.summary.firstPreservedActivitySequence ?? item.summary.sequence
         : item.type === 'skill' ? -1 : previousSequence
     previousSequence = sequence
     const atom: ActivityAtom = { type: 'entry', item: item.type === 'model' ? { ...item, showText: false } : item,
-      position: { sequence, part: item.type === 'summary' || item.type === 'skill' ? 0 : item.type === 'direction' ? Number.MAX_SAFE_INTEGER
+      position: { sequence, part: item.type === 'summary' || item.type === 'skill' ? 0 : item.type === 'direction' ? 2 + index
         : item.type === 'tool' && item.progress ? 3 + item.progress.index : 1, key: item.key } }
     return item.type === 'model' && item.showText && (item.model.hasText || /\S/.test(item.model.text))
       ? [atom, { type: 'reply', model: item.model, position: { sequence, part: 2, key: `text:${item.key}` } }] : [atom]

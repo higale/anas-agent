@@ -1,6 +1,7 @@
 import type { AppSettings, ProjectCreateRequest, ProjectModelSelection, SelectedAttachment, StorageUsageValue } from './types'
 import type { CodeReviewRequest, CodeReviewPresentation } from './codeReview'
 import type { AgentBackgroundCleanup } from './backgroundCleanup'
+import type { SkillShortcut } from './skillShortcuts'
 
 export type AgentThreadStatus = 'idle' | 'running' | 'interrupted' | 'failed'
 export type AgentAccessMode = 'strict_approval' | 'smart_approval' | 'full_access'
@@ -141,11 +142,8 @@ export interface AgentToolApproval {
   actionIndex: number
 }
 
-export interface AgentSkillInvocation {
+export interface AgentSkillInvocation extends SkillShortcut {
   detail?: AgentActivityDetailReference
-  name: string
-  sourceId?: string
-  args: string
   promptText: string
 }
 
@@ -447,6 +445,7 @@ export interface AgentActivityDetail {
 }
 
 export interface AgentMessageEditResult {
+  skillPath?: string
   snapshot: AgentThreadSnapshot
   attachments: SelectedAttachment[]
 }

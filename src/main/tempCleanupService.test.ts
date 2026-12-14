@@ -20,8 +20,7 @@ vi.mock('node:fs/promises', async original => {
 
 import {
   cleanupTempFiles,
-  registerExternalTemporaryFile,
-  releaseExternalTemporaryFile
+  registerExternalTemporaryFile
 } from './tempCleanupService'
 
 describe('temporary artifact cleanup', () => {
@@ -41,8 +40,8 @@ describe('temporary artifact cleanup', () => {
   it('removes a registered adjacent download left by a hard exit', async () => {
     const id = '92fc4f89-547c-8f85-8cce-3de105696f70'
     const target = join(root, `report.bin.anas-download-${id}.tmp`)
-    await writeFile(target, 'partial download')
     await registerExternalTemporaryFile(target, id)
+    await writeFile(target, 'partial download')
 
     await cleanupTempFiles()
 
@@ -68,6 +67,41 @@ describe('temporary artifact cleanup', () => {
     expect(await readFile(join(outside, `${id}.json`), 'utf8').then(JSON.parse)).toMatchObject({ id })
   })
 
+  it.each(['root', 'registry'])('does not register downloads through a linked temporary %s', async location => {
+    const outside = join(root, 'external')
+    const id = '92fc4f89-547c-8f85-8cce-3de105696f70'
+    await mkdir(outside)
+    if (location === 'registry') await mkdir(dataDirMocks.tempDir)
+    await symlink(outside, location === 'root' ? dataDirMocks.tempDir : join(dataDirMocks.tempDir, 'external-files'),
+      process.platform === 'win32' ? 'junction' : 'dir')
+    await expect(registerExternalTemporaryFile(join(root, `partial.anas-download-${id}.tmp`), id)).rejects.toThrow()
+    expect(await readdir(outside)).toEqual([])
+  })
+
+  it('does not claim a pre-existing temporary file without its download record', async () => {
+    const id = '92fc4f89-547c-8f85-8cce-3de105696f70'
+    const target = join(root, `partial.anas-download-${id}.tmp`)
+    await writeFile(target, 'existing')
+    await expect(registerExternalTemporaryFile(target, id)).rejects.toThrow()
+    await cleanupTempFiles()
+    expect(await readFile(target, 'utf8')).toBe('existing')
+  })
+
+  it('preserves a replacement registry during normal download cleanup', async () => {
+    const id = '92fc4f89-547c-8f85-8cce-3de105696f70'
+    const target = join(root, `partial.anas-download-${id}.tmp`)
+    const registry = join(dataDirMocks.tempDir, 'external-files')
+    const release = await registerExternalTemporaryFile(target, id)
+    await writeFile(target, 'partial')
+    await rename(registry, join(root, 'original'))
+    await mkdir(registry)
+    const replacement = join(registry, `${id}.json`)
+    await writeFile(replacement, 'unrelated')
+    await release(true)
+    expect(await readFile(replacement, 'utf8')).toBe('unrelated')
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('keeps a replacement temporary directory intact after listing the original', async () => {
     await mkdir(dataDirMocks.tempDir)
     const name = 'same-name.txt'
@@ -84,16 +118,17 @@ describe('temporary artifact cleanup', () => {
     expect(await readFile(join(root, 'retained', name), 'utf8')).toBe('old session')
   })
 
-  it('removes the registry record after a normal download cleanup', async () => {
+  it('cleans a recorded partial on retry and releases only the record after publication', async () => {
     const id = '95cb583c-29fe-8d10-9fa8-ab710787044d'
     const target = join(root, `report.bin.anas-download-${id}.tmp`)
-    const recordPath = await registerExternalTemporaryFile(target, id)
-    await writeFile(target, 'complete')
-
-    await releaseExternalTemporaryFile(target, recordPath)
-    await cleanupTempFiles()
-
+    await registerExternalTemporaryFile(target, id)
+    await writeFile(target, 'interrupted')
+    const release = await registerExternalTemporaryFile(target, id)
     await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeFile(target, 'replacement')
+    await release(false)
+    await cleanupTempFiles()
+    await expect(readFile(target, 'utf8')).resolves.toBe('replacement')
     await expect(readdir(dataDirMocks.tempDir)).resolves.toEqual([])
   })
 

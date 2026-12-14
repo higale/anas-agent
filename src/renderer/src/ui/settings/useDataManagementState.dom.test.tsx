@@ -56,6 +56,28 @@ describe('data restore handoff', () => {
 })
 
 describe('data backup results', () => {
+  it('identifies the skill blocking export without announcing success', async () => {
+    Object.assign(window.gale.app, { backupData: vi.fn().mockResolvedValue({
+      error: 'invalid_skill', skillPath: 'skills/guide/SKILL.md'
+    }) })
+    const { result } = renderState()
+    await act(async () => result.current.backupDataDirectory())
+    expect(notice.error).toHaveBeenCalledExactlyOnceWith('settings.failed_backup_skill: skills/guide/SKILL.md')
+    expect(notice.success).not.toHaveBeenCalled()
+    expect(options.setConfig).not.toHaveBeenCalled()
+  })
+
+  it('points to the invalid backup metadata without announcing success', async () => {
+    Object.assign(window.gale.app, { backupData: vi.fn().mockResolvedValue({
+      error: 'invalid_metadata', relativePath: 'config/skills.json'
+    }) })
+    const { result } = renderState()
+    await act(async () => result.current.backupDataDirectory())
+    expect(notice.error).toHaveBeenCalledExactlyOnceWith('settings.failed_backup_metadata: config/skills.json')
+    expect(notice.success).not.toHaveBeenCalled()
+    expect(options.setConfig).not.toHaveBeenCalled()
+  })
+
   it.each([
     { message: 'Application data is busy.', copy: 'settings.data_operation_busy' },
     { message: 'Filesystem failure with internal details', copy: 'settings.failed_backup' }

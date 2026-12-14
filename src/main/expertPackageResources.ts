@@ -8,7 +8,7 @@ import type { PackageFilePreview, PackageFileUpdate } from '@shared/packageFiles
 import { requireResourceEntryPath } from '@shared/resourceTree'
 import { withExpertPackage } from './expertPackages'
 import { expertPackageCapabilities } from './expertCapabilities'
-import { inspectSkillText } from './skillDefinition'
+import { inspectSkillText, skillDraftText } from './skillDefinition'
 import { assertToolDirectoryTreeIdle, listToolDeclarations } from './toolsStore'
 import { createResourceConfigWriter } from './resourceConfigWriter'
 import { editResourcePackage, publishResourcePackages, removeResourcePackage } from './resourcePackageEdit'
@@ -70,7 +70,7 @@ async function resourceScope<T>(id: string, kind: Kind, operation: (context: {
 export async function newExpertSkillDraft(id: string): Promise<PackageFilePreview> {
   return resourceScope(id, 'skill', async ({ root, source }) => {
     const name = await nextAvailableAgentPackageName(root, source.entries.map(item => ({ name: item.relativePath, directory: join(root, item.relativePath) })), 'new-skill')
-    const path = join(root, name, 'SKILL.md'), content = `---\nname: ${name}\ndescription: Describe this skill.\n---\n\n`
+    const path = join(root, name, 'SKILL.md'), content = skillDraftText(name, 'Describe this skill.')
     return { name: 'SKILL.md', path, resolvedPath: path, relativePath: `skills/${name}/SKILL.md`, kind: 'text', size: Buffer.byteLength(content), editable: true, content, revision: '' }
   })
 }

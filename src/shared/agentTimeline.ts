@@ -157,11 +157,7 @@ function skillInvocationForRun(
     ?.skillInvocation
   if (optimisticInput) return optimisticInput
   const anchor = anchorIndex(run, messages)
-  for (let index = anchor >= 0 ? anchor : messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (message.role === 'user') return message.skillInvocation
-  }
-  return undefined
+  return anchor >= 0 ? messages[anchor].skillInvocation : undefined
 }
 
 export function projectRunActivityItems(

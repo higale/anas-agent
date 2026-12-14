@@ -46,6 +46,7 @@ async function loadRawConfig() {
     skills: 'skills.json'
   } as const
   vi.doMock('./dataDir', () => ({
+    configDirName: 'config',
     settingsConfigFileName: fileNames.settings,
     modelsConfigFileName: fileNames.models,
     subagentsConfigFileName: fileNames.subagents,
@@ -78,6 +79,15 @@ afterEach(async () => {
 })
 
 describe('domain config storage', () => {
+  it('identifies a corrupt settings document without initializing other configuration files', async () => {
+    const { configDir, bundledDir, rawConfig, fileNames } = await loadRawConfig()
+    await writeJson(join(bundledDir, fileNames.settings), {})
+    await mkdir(configDir, { recursive: true })
+    await writeFile(join(configDir, fileNames.settings), '{damaged')
+    await expect(rawConfig.readSettingsDocument()).rejects.toMatchObject({ relativePath: 'config/settings.json' })
+    await expect(readFile(join(configDir, fileNames.skills))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it.each(['EPERM', 'EACCES', 'EBUSY'])('retries transient %s when replacing an existing config', async (code) => {
     const { configDir, fileNames, rawConfig } = await loadRawConfig()
     const path = join(configDir, fileNames.settings)

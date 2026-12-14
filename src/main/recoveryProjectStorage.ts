@@ -16,7 +16,16 @@ import { readConversationCatalogSnapshot, writeConversationCatalogSnapshot } fro
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
 import { defaultCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
 import projectDefaultsDocument from '../../data/config/projects.json'
-import { isConversationStorageEntry, isProjectStorageEntry } from './projectStorageEntries'
+import { assertStorageDatabase, assertStorageDirectory, isConversationStorageEntry, isProjectStorageEntry, sqliteSidecars } from './projectStorageEntries'
+
+async function storageEntry(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+}
+
+async function readProjectMetadata(path: string) {
+  if (!(await lstat(path)).isFile()) throw new Error(`Project metadata must be a regular file: ${path}`)
+  return readFile(path, 'utf8')
+}
 
 const projectStateFields = ['pinned', 'collapsed', 'sort_order', 'thread_order'] as const
 function projectUiState(value: unknown): Record<string, unknown> {
@@ -27,7 +36,8 @@ function projectUiState(value: unknown): Record<string, unknown> {
 /** A repair-only document assembled from independent current-layout files. */
 export async function readRepairProjectDocument(root: string): Promise<string | undefined> {
   const directory = dirname(getProjectStoreFile(root))
-  const rawState = await readFile(getProjectStoreFile(root), 'utf8').catch((error: NodeJS.ErrnoException) => {
+  assertStorageDirectory(root, getProjectDir(DEFAULT_WORKSPACE_PROJECT_ID, root))
+  const rawState = await readProjectMetadata(getProjectStoreFile(root)).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return undefined
     throw error
   })
@@ -52,7 +62,7 @@ export async function readRepairProjectDocument(root: string): Promise<string | 
   for (const entry of entries) {
     if (!isProjectStorageEntry(directory, entry, seen.has(entry.name))) continue
     if (!entry.isDirectory()) { directoryRepairs.push(`${entry.name}/project.json`); continue }
-    const document = JSON.parse(await readFile(join(directory, entry.name, 'project.json'), 'utf8'))
+    const document = JSON.parse(await readProjectMetadata(join(directory, entry.name, 'project.json')))
     if (document.project?.id !== entry.name) throw new Error(`Project directory identity mismatch: ${entry.name}`)
     if (document.version !== 0) directoryRepairs.push(`${entry.name}/project.json.version`)
     const ui = Array.isArray(state.projects) ? state.projects.find((value: { id?: string }) => value?.id === entry.name) : undefined
@@ -122,10 +132,7 @@ async function stageProjectRepair(root: string, staged: string, before: string, 
   // write does not start a transaction; preserve its bytes before replacement
   // and leave the original stage untouched instead of blocking data repair.
   const projectPath = getProjectStoreFile(root)
-  const stateInfo = () => lstat(projectPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined
-    throw error
-  })
+  const stateInfo = () => storageEntry(projectPath)
   const projectInfo = await stateInfo()
   if (projectInfo && !projectInfo.isFile() || await readRepairProjectDocument(root) !== before) throw new Error('Project file changed since inspection.')
   const scan = async () => new Map<string, string>([
@@ -166,7 +173,7 @@ async function stageProjectRepair(root: string, staged: string, before: string, 
   const databaseFiles = [...files].sort(([a], [b]) => Number(a === 'db/catalog.sqlite') - Number(b === 'db/catalog.sqlite'))
   for (const [relative, signature] of databaseFiles) {
     if (!(relative === 'db/catalog.sqlite' || /^db\/projects\/[^/]+\/conversations\/[^/]+\/conversation\.sqlite$/.test(relative))) continue
-    if (!signature.startsWith('file:') || ['', '-wal', '-shm', '-journal'].some(suffix => {
+    if (!signature.startsWith('file:') || ['', ...sqliteSidecars].some(suffix => {
       const signature = files.get(`${relative}${suffix}`)
       return signature !== undefined && !signature.startsWith('file:')
     })) {
@@ -211,14 +218,14 @@ async function stageProjectRepair(root: string, staged: string, before: string, 
       }
       if (version !== targetVersion || repairedFields.length) {
         await copyFile(probe, original)
-        for (const suffix of ['-wal', '-shm', '-journal']) await rm(`${original}${suffix}`, { force: true })
+        for (const suffix of sqliteSidecars) await rm(`${original}${suffix}`, { force: true })
         if (version !== targetVersion) fields.push(`${relative}: user_version (${version} → ${targetVersion})`)
         fields.push(...repairedFields.map(field => `${relative}: ${field}`))
       }
     } catch (error) {
       issues.push(`${relative}: ${error instanceof Error ? error.message : String(error)}`)
       // Keep the original family intact when this database cannot be salvaged.
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      for (const suffix of ['', ...sqliteSidecars]) {
         await rm(`${original}${suffix}`, { force: true })
         if (files.has(`${relative}${suffix}`)) await copyFile(join(root, `${relative}${suffix}`), `${original}${suffix}`)
       }
@@ -286,13 +293,13 @@ export async function repairProjectsForStartup(
     }
     await verifyUnchanged()
     const isolate = async (path: string, reason: string) => {
-      const entry = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+      const entry = await storageEntry(path)
       if (!entry) return
       await rm(path, { recursive: true, force: true })
       repaired.push(`Isolated from active data; original retained in preservation copy: ${reason}`)
     }
     const dbRoot = join(staged, 'db')
-    const dbInfo = await lstat(dbRoot).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+    const dbInfo = await storageEntry(dbRoot)
     if (dbInfo && !dbInfo.isDirectory()) await isolate(dbRoot, 'db is not a real directory')
     await mkdir(dbRoot, { recursive: true })
     const readJson = async (path: string): Promise<Record<string, unknown> | undefined> => {
@@ -307,11 +314,12 @@ export async function repairProjectsForStartup(
       }
     }
     const projectsRoot = join(staged, 'db/projects')
-    const projectsInfo = await lstat(projectsRoot).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+    const projectsInfo = await storageEntry(projectsRoot)
     if (projectsInfo && !projectsInfo.isDirectory()) await isolate(projectsRoot, 'db/projects is not a directory')
     await mkdir(projectsRoot, { recursive: true })
     for (const [relative, signature] of files) {
-      if (!signature.startsWith('file:') && /^(catalog\.sqlite|projects\/[^/]+\/conversations\/[^/]+\/conversation\.sqlite)-(wal|shm|journal)$/.test(relative)) {
+      const name = process.platform === 'win32' ? relative.toLowerCase() : relative
+      if (!signature.startsWith('file:') && /^(catalog\.sqlite|memory\.sqlite|projects\/[^/]+\/conversations\/[^/]+\/conversation\.sqlite)-(wal|shm|journal)$/.test(name)) {
         await isolate(join(staged, 'db', relative), `db/${relative}; invalid SQLite recovery file`)
       }
     }
@@ -370,7 +378,14 @@ export async function repairProjectsForStartup(
     }
     // Replace only staged metadata; source files and their exact bytes remain preserved.
     await rm(getProjectStoreFile(staged), { recursive: true, force: true })
-    for (const project of projects) await rm(join(projectsRoot, String(project.id), 'project.json'), { recursive: true, force: true })
+    // Default and journal-sourced projects may have no entry in state.json.
+    // Never remove a child through a link copied from the original tree.
+    for (const project of projects) {
+      const directory = getProjectDir(String(project.id), staged)
+      const entry = await storageEntry(directory)
+      if (entry && !entry.isDirectory()) await isolate(directory, `db/projects/${project.id}`)
+      else if (entry) await rm(join(directory, 'project.json'), { recursive: true, force: true })
+    }
     writeProjectStoreDocument(getProjectStoreFile(staged), { version: 0, projects })
     const document = (await readRepairProjectDocument(staged))!
     const salvaged = await mkdtemp(join(staged, 'salvage-'))
@@ -389,6 +404,8 @@ export async function repairProjectsForStartup(
     try { new PreferenceMemoryStore(staged) } catch (error) {
       let recovered = false
       try {
+        // A rejected path must not be reopened as a database with a damaged schema.
+        assertStorageDatabase(staged, memoryPath)
         const database = new Database(memoryPath, { fileMustExist: true })
         try {
           database.pragma('user_version = 1')
@@ -412,7 +429,7 @@ export async function repairProjectsForStartup(
         recovered = true
       } catch { /* Unreadable metadata remains in the preservation copy. */ }
       if (!recovered) {
-        for (const suffix of ['', '-wal', '-shm', '-journal']) await isolate(memoryPath + suffix, 'Unusable memory metadata; completed Markdown retained')
+        for (const suffix of ['', ...sqliteSidecars]) await isolate(memoryPath + suffix, 'Unusable memory metadata; completed Markdown retained')
         new PreferenceMemoryStore(staged)
         unresolved.push('Memory job history/progress could not be recovered; preserved in the original copy. Conversation evidence may be processed again.')
       }
@@ -430,10 +447,7 @@ export async function repairProjectsForStartup(
     const catalogPath = join(staged, 'db/catalog.sqlite')
     let catalog: Database.Database | undefined
     try {
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
-        const info = await lstat(`${catalogPath}${suffix}`).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-        if (info && !info.isFile()) throw new Error('Catalog family must contain regular files')
-      }
+      assertStorageDatabase(staged, catalogPath)
       catalog = new Database(catalogPath, { fileMustExist: true })
       repaired.push(...repairCatalogAccessMode(catalog))
       catalog.pragma(`user_version = ${catalogVersion}`)
@@ -442,7 +456,7 @@ export async function repairProjectsForStartup(
     } catch {
       catalog?.close(); catalog = undefined
       if (files.has('catalog.sqlite')) unresolved.push('Shared catalog records could not be recovered; original catalog retained in preservation copy.')
-      for (const suffix of ['', '-wal', '-shm', '-journal']) await isolate(`${catalogPath}${suffix}`, `db/catalog.sqlite${suffix}; catalog rebuilt from surviving current conversations`)
+      for (const suffix of ['', ...sqliteSidecars]) await isolate(`${catalogPath}${suffix}`, `db/catalog.sqlite${suffix}; catalog rebuilt from surviving current conversations`)
       AgentStorage.openNative(staged).close()
       catalog = new Database(catalogPath, { fileMustExist: true })
       repaired.push('Missing or unusable catalog rebuilt from surviving current conversations.')
@@ -459,7 +473,7 @@ export async function repairProjectsForStartup(
       })()
       for (const projectId of projectIds) {
         const directory = join(projectsRoot, projectId, 'conversations')
-        const info = await lstat(directory).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
+        const info = await storageEntry(directory)
         if (!info) continue
         if (!info.isDirectory()) { await isolate(directory, `Project ${projectId}: invalid conversation directory`); continue }
         for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -469,11 +483,8 @@ export async function repairProjectsForStartup(
           try {
             if (!entry.isDirectory() || deleted.has(entry.name)) throw new Error('Invalid or previously deleted conversation')
             const file = join(conversation, 'conversation.sqlite')
-            if (!(await lstat(file)).isFile()) throw new Error('Missing or linked conversation database')
-            for (const suffix of ['-wal', '-shm', '-journal']) {
-              const info = await lstat(`${file}${suffix}`).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
-              if (info && !info.isFile()) throw new Error('Conversation recovery file is linked or invalid')
-            }
+            assertStorageDatabase(staged, file)
+            if (!await storageEntry(file)) throw new Error('Missing conversation database')
             NativeConversationDatabase.validateBackup(file, join(conversation, 'attachments'), new Set([projectId]), entry.name)
             const database = new Database(file, { readonly: true, fileMustExist: true })
             try {

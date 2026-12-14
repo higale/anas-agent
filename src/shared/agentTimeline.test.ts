@@ -145,6 +145,17 @@ describe('projectTurnTimeline', () => {
     if (finalModel?.type === 'model') expect(finalModel.showText).toBe(false)
   })
 
+  it('keeps a Skill on its own message when the turn input is outside the message window', () => {
+    const run = completedRun()
+    const skillInvocation = { name: 'probe', args: 'queued', promptText: 'Queued prompt' }
+    const direction: AgentMessage = { ...messages[0], id: 'queued', skillInvocation, directionAfterToolCallIds: ['tool-1'] }
+    const otherTurn = { ...messages[0], runId: 'other', skillInvocation }
+    const items = projectRunActivityItems(run, new Map(), [direction])
+    expect(items.filter(item => item.type === 'direction')).toMatchObject([{ message: { skillInvocation } }])
+    expect(items.some(item => item.type === 'skill')).toBe(false)
+    expect(projectRunActivityItems(run, new Map(), [otherTurn]).some(item => item.type === 'skill')).toBe(false)
+  })
+
   it('places a direction only on the final tool page of a split parallel batch', () => {
     const run = completedRun()
     const direction: AgentMessage = { id: 'direction', role: 'user', runId: run.runId,

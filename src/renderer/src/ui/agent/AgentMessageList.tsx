@@ -31,9 +31,11 @@ import type {
   AgentContentBlock,
   AgentContextSummary,
   AgentMessage,
-  AgentRunActivity
+  AgentRunActivity,
+  AgentSkillInvocation
 } from '@shared/agentTypes'
 import { isCommandShellToolName } from '@shared/commandShell'
+import { skillShortcutCommand } from '@shared/skillShortcuts'
 import {
   delegationToolForSubagent,
   subagentDescription,
@@ -802,6 +804,22 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   </details>
 }
 
+function SkillDisclosure({ stateKey, invocation }: { stateKey: string; invocation: AgentSkillInvocation }) {
+  const { name, sourceId, includeDisabled, args } = invocation
+  const command = skillShortcutCommand(name, sourceId, includeDisabled)
+  return <ActivityDisclosure stateKey={stateKey} className="agent-activity-input agent-activity-skill-input" icon={<FileText size={13} />}
+    label={args ? `${command} ${args}` : command} text={invocation.promptText} detail={invocation.detail} />
+}
+
+function DirectionMessage({ message }: { message: AgentMessage }) {
+  return <>
+    <div className="message-sequence user agent-activity-direction-message" data-message-id={message.id}>
+      <article className="message-row user"><div className="bubble ui-surface"><ContentBlocks message={message} /></div></article>
+    </div>
+    {message.skillInvocation && <SkillDisclosure stateKey={`skill:${message.id}`} invocation={message.skillInvocation} />}
+  </>
+}
+
 function ActivityViewNode({ node, run, standalone, processActive, onOpenSubagent }: {
   node: Exclude<ActivityViewItem, ActivityGroup>; run: AgentRunActivity; standalone?: boolean; processActive?: boolean
   onOpenSubagent?(runId: string, subagentId: string): void
@@ -815,16 +833,15 @@ function ActivityViewNode({ node, run, standalone, processActive, onOpenSubagent
   const item = node.item
   if (item.type === 'model') return <ModelActivityDetails item={item} run={run} />
   if (item.type === 'tool') return <ToolActivityDisclosure tool={item.tool} progress={item.progress} active={toolIsActive(run, item.tool)} standalone={standalone} processActive={processActive} />
-  if (item.type === 'direction') return <div className="message-sequence user agent-activity-direction-message" data-message-id={item.message.id}>
-    <article className="message-row user"><div className="bubble ui-surface"><>{item.detail ? <ActivityDetail reference={item.detail}>{value => value.message && <ContentBlocks message={value.message} />}</ActivityDetail> : <ContentBlocks message={item.message} />}</></div></article>
-  </div>
+  if (item.type === 'direction') return item.detail
+    ? <ActivityDetail reference={item.detail}>{value => value.message && <DirectionMessage message={value.message} />}</ActivityDetail>
+    : <DirectionMessage message={item.message} />
   if (item.type === 'subagent') return <div className="agent-activity-subagent-group">
     <AgentSubagentActivityTrigger run={{ ...run, subagents: [...run.subagents.filter(child => child.id !== item.subagent.id), item.subagent] }}
       subagentId={item.subagent.id} variant="labeled" onOpenSubagent={(runId, id) => onOpenSubagent?.(runId, id)} />
   </div>
   if (item.type === 'summary') return <ContextSummaryItem summary={item.summary} number={item.number} />
-  return <ActivityDisclosure stateKey={item.key} className="agent-activity-input agent-activity-skill-input" icon={<FileText size={13} />}
-    label={`/${item.invocation.name}${item.invocation.args ? ` ${item.invocation.args}` : ''}`} text={item.invocation.promptText} detail={item.invocation.detail} />
+  return <SkillDisclosure stateKey={item.key} invocation={item.invocation} />
 }
 
 function DirectoryStatus({ store, scope }: { store: ActivityDirectoryStore; scope: DirectoryScope }) {

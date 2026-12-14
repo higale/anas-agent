@@ -56,8 +56,7 @@ const snapshot: SkillSnapshot = {
     name: 'config',
     description: 'Configure the application.',
 
-    modelAvailable: true,
-    userAvailable: true,
+    enabled: true,
     dirPath: '/skills/system/config',
     linked: false,
     relativePath: 'config',
@@ -73,6 +72,7 @@ function renderSkills(skills = snapshot, onMoveDirectory = vi.fn(), onRemoveDire
     <SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={onDeleteSkill} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()}
       sectionClass="settings-section"
       skills={skills}
+      composerSkills={skills}
       onMoveDirectory={onMoveDirectory}
       onRefresh={vi.fn()}
       onRemoveDirectory={onRemoveDirectory}
@@ -384,15 +384,15 @@ describe('Skills settings tree', () => {
     readFile.mockResolvedValue({ skillId: 'example:skill:config', name: 'SKILL.md', path: '/plugins/example/SKILL.md',
       relativePath: 'SKILL.md', resolvedPath: '/plugins/example/SKILL.md', kind: 'text', content: '# Plugin skill body', size: 19 })
     render(<SkillsSettings onSaveFile={vi.fn()} onDeleteSkill={vi.fn()} actionsTarget={null} onAddDirectory={vi.fn()} onImport={vi.fn()} sectionClass="settings-section" skills={{ ...snapshot, skills: [{ ...snapshot.skills[0],
-      id: 'example:skill:config', rootId: 'plugin:example', source: 'plugin', modelAvailable: false, userAvailable: false,
-      configuredAvailability: { modelAvailable: true, userAvailable: false } }], roots: [{
+      id: 'example:skill:config', rootId: 'plugin:example', source: 'plugin', enabled: false,
+      configuredEnabled: true }], roots: [{
       id: 'plugin:example', kind: 'plugin', name: 'Example',  path: '/plugins/example', removable: false, available: true
     }] }} onMoveDirectory={vi.fn()} onRefresh={vi.fn()} onRemoveDirectory={vi.fn()} onUpdateDirectory={vi.fn()}
       onUpdateAvailability={updateAvailability} onOpenPluginSettings={openPlugin} />)
     await openGroup(screen.getByRole('button', { name: /^Example/ }))
     await userEvent.click(within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: /^config/ }))
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
-    expect(screen.getByText('settings.skill_model_available')).toBeVisible()
+    expect(screen.getByText('settings.enabled')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'settings.skill_expand:config' }))
     await userEvent.click(await screen.findByRole('button', { name: 'SKILL.md' }))
     expect(await screen.findByRole('heading', { name: 'Plugin skill body' })).toBeVisible()
@@ -414,27 +414,21 @@ describe('Skills settings tree', () => {
     const viewer = within(document.querySelector('.settings-skill-viewer') as HTMLElement)
     if (length > 1024) expect(viewer.getByRole('img', { name: warning })).toHaveAttribute('data-tooltip', warning)
     expect(viewer.getByText('长'.repeat(length))).toBeVisible()
-    for (const name of ['settings.skill_model_available', 'settings.skill_user_available']) {
-      const toggle = viewer.getByRole('checkbox', { name })
-      expect(toggle).toBeEnabled()
-      expect(toggle).toBeChecked()
-      await userEvent.click(toggle)
-    }
-    expect(updateAvailability).toHaveBeenCalledWith('system:config', { modelAvailable: false })
-    expect(updateAvailability).toHaveBeenCalledWith('system:config', { userAvailable: false })
+    const toggle = viewer.getByRole('checkbox', { name: 'settings.enabled' })
+    expect(toggle).toBeEnabled()
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    expect(updateAvailability).toHaveBeenCalledWith('system:config', { enabled: false })
     expect(screen.queryByText('settings.error')).not.toBeInTheDocument()
   })
 
-  it('updates each segmented availability option through its existing save callback', async () => {
+  it('updates the enabled switch through its existing save callback', async () => {
     renderSkills()
     await openGroup(screen.getByRole('button', { name: /^settings.skill_group_system/ }))
     await userEvent.click(within(document.querySelector('.settings-skill-tree') as HTMLElement).getByRole('button', { name: 'config' }))
-    const group = within(screen.getByRole('group', { name: 'config' }))
-    await userEvent.click(group.getByRole('checkbox', { name: 'settings.skill_model_available' }))
-    expect(updateAvailability).toHaveBeenLastCalledWith('system:config', { modelAvailable: false })
-    await userEvent.click(group.getByRole('checkbox', { name: 'settings.skill_user_available' }))
-    expect(updateAvailability).toHaveBeenLastCalledWith('system:config', { userAvailable: false })
-    expect(updateAvailability).toHaveBeenCalledTimes(2)
+    await userEvent.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
+    expect(updateAvailability).toHaveBeenLastCalledWith('system:config', { enabled: false })
+    expect(updateAvailability).toHaveBeenCalledTimes(1)
   })
 
   it.each(['name'] as const)('keeps the directory editor and list mounted while saving its %s', async field => {
@@ -549,7 +543,7 @@ describe('Skills settings tree', () => {
     await userEvent.click(packageButton)
     expect(id).toBeInTheDocument()
     expect(id).toHaveValue(attempted)
-    expect(screen.queryByRole('checkbox', { name: 'settings.skill_model_available' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'settings.enabled' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'settings.remove_skill_directory' }))
     expect(openConfirmDialog).not.toHaveBeenCalled()
     await act(async () => failUpdate())
@@ -683,7 +677,7 @@ describe('Skills settings tree', () => {
   it('opens the exact Skill from a collapsed group list even when names match', async () => {
     renderSkills({ ...snapshot, skills: [...snapshot.skills, {
       ...snapshot.skills[0], id: 'user:config', rootId: 'user', source: 'user',
-      dirPath: '/skills/user/config', modelAvailable: false, userAvailable: false
+      dirPath: '/skills/user/config', enabled: false
     }] })
     const tree = within(document.querySelector('.settings-skill-tree') as HTMLElement)
     await userEvent.click(tree.getByRole('button', { name: /^settings.skill_group_all/ }))
@@ -697,7 +691,7 @@ describe('Skills settings tree', () => {
     expect(screen.queryByRole('list')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '/skills/user/config' })).toBeVisible()
     expect(tree.getByRole('button', { name: /^config\s*settings.disabled$/, pressed: true })).toBeVisible()
-    expect(screen.getByRole('checkbox', { name: 'settings.skill_model_available' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'settings.enabled' })).not.toBeChecked()
     expect(listFiles).not.toHaveBeenCalled()
   })
 
@@ -762,6 +756,24 @@ describe('Skills settings tree', () => {
     if (available) expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith('/skills/system')
     else expect(showItemInFolder).not.toHaveBeenCalled()
   })
+  it('shows the active project command for the selected global skill without changing its switch', async () => {
+    const props = { sectionClass: 'settings-section', skills: snapshot, actionsTarget: null, onAddDirectory: vi.fn(),
+      onImport: vi.fn(), onSaveFile: vi.fn(), onDeleteSkill: vi.fn(), onMoveDirectory: vi.fn(), onRefresh: vi.fn(),
+      onUpdateDirectory: vi.fn(), onRemoveDirectory: vi.fn(), onUpdateAvailability: vi.fn() }
+    const composerSkills: SkillSnapshot = { roots: [], skills: [
+      { ...snapshot.skills[0], id: 'project:config', source: 'project', enabled: false, shortcut: undefined, manualShortcut: '/!config' },
+      { ...snapshot.skills[0], enabled: false, shortcut: undefined, manualShortcut: '/!config@2' }
+    ] }
+    const view = render(<SkillsSettings {...props} composerSkills={composerSkills} />)
+    await openGroup(screen.getByRole('button', { name: /^settings\.skill_group_system/ }))
+    await userEvent.click(screen.getByText('config', { selector: '.settings-skill-tree-select > span' }))
+    expect(screen.getByText('/!config@2')).toBeVisible()
+    expect(screen.getByRole('checkbox', { name: 'settings.enabled' })).toBeChecked()
+    view.rerender(<SkillsSettings {...props} composerSkills={{ roots: [], skills: [] }} />)
+    expect(screen.getByText('settings.skill_shortcut_unavailable')).toBeVisible()
+    expect(screen.queryByText('/config')).not.toBeInTheDocument()
+  })
+
   it('opens Skill titles and locations while preserving availability controls', async () => {
     const user = userEvent.setup()
     renderSkills({ ...snapshot, })

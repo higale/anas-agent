@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { ResourceCleanupStore } from './resourceCleanupStore'
 import { BackgroundTaskStore } from './backgroundTaskStore'
 import Database from 'better-sqlite3'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import type { MemoryResources } from './memoryStore'
 import type { FileEditStore } from '../fileEditStore'
 import type { ConversationInstanceOwner } from './conversationInstance'
@@ -39,6 +39,7 @@ import { backgroundCleanupUnconfirmed, type AgentBackgroundCleanup } from '../..
 
 export interface NativeConversationDatabaseOptions {
   ownerThreadId?: string
+  dataDir?: string
   attachmentRoot: string
   memoryStore: MemoryResources
   fileEditStore: FileEditStore
@@ -104,14 +105,15 @@ export class NativeConversationDatabase {
     this.results = new NativeManagedResults(database)
     this.managed = new ManagedCallStore(database, call => this.results.validateCallResult(call))
     const attachmentRoot = resolve(options.attachmentRoot)
-    this.queue = new QueuedInputStore(database, attachmentRoot, () => this.notifyChanged())
+    const storage = { attachmentRoot, dataDir: options.dataDir ?? dirname(attachmentRoot) }
+    this.queue = new QueuedInputStore(database, storage, () => this.notifyChanged())
     this.summaries = new ContextSummaryStore(database)
     this.activityProjection = new RunActivityProjection(this.messages.activities, this.messages.observations, this.summaries)
     this.activityDirectory = new ActivityDirectoryReader(database)
     this.subagentProjection = new SubagentActivityProjection(database, this.runs.subagents, this.messages.observations, this.messages.activities, this.activityProjection)
-    this.resources = new ConversationResourceReader(database, attachmentRoot, options.memoryStore,
+    this.resources = new ConversationResourceReader(database, storage, options.memoryStore,
       new FileChangeLedger(database, options.onFileChanges, (threadId, runId) => this.messages.roundSummary(threadId, runId)), options.fileEditStore)
-    this.resourceCleanup = new ResourceCleanupStore(database, attachmentRoot, this.resources.fileChanges)
+    this.resourceCleanup = new ResourceCleanupStore(database, storage, this.resources.fileChanges)
     this.readModel = { fileChanges: this.resources.fileChanges, getThread: id => this.resources.getThread(id),
       getRun: id => this.messages.activities.getRun(id), getSubagentActivity: (runId, id) => this.messages.activities.getSubagentActivity(runId, id) }
     this.background = new BackgroundTaskStore(database, this.managed, this.resources, () => this.notifyChanged())

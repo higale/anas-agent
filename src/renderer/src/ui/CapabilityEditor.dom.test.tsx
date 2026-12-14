@@ -9,7 +9,7 @@ import { CapabilityEditor } from './CapabilityEditor'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 afterEach(() => vi.unstubAllGlobals())
-const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills',  removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', modelAvailable: true, userAvailable: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User',  }] }
+const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills',  removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', enabled: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User',  }] }
 function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: { subagent?: boolean; onChange?: (value: AgentCapabilities) => void; mcpStatus?: McpToolStatus; initial?: AgentCapabilities }) {
   const [value, setValue] = useState<AgentCapabilities>(() => initial ?? ({ ...structuredClone(defaultCapabilities), skills: { mode: 'custom', project: false, entries: [] } }))
   return <CapabilityEditor value={value} skills={skills} subagent={subagent} mcpStatus={mcpStatus}
@@ -98,7 +98,7 @@ describe('shared capability editor', () => {
   it('manages expert directories in their own source group and selects model use only', async () => {
     const add = vi.fn(), remove = vi.fn(), changed = vi.fn()
     const root = { ...skills.roots[0], id: 'expert:reader:skill:0123456789abcdef', kind: 'expert' as const, name: 'Private', path: '/expert-skills' }
-    const local = { ...skills.skills[0], id: `${root.id}:local`, rootId: root.id, name: 'expert-only', source: 'expert' as const, modelAvailable: true, userAvailable: false }
+    const local = { ...skills.skills[0], id: `${root.id}:local`, rootId: root.id, name: 'expert-only', source: 'expert' as const, enabled: true }
     const catalog = { roots: [...skills.roots, root], skills: [...skills.skills, local] }
     function Editor() {
       const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false, entries: [] } })
@@ -415,7 +415,7 @@ describe('shared capability editor', () => {
   })
   it.each([false, true])('uses one ordinary-skill checkbox and follows global availability (subagent %s)', async subagent => {
     const changed = vi.fn()
-    const catalog = { ...skills, skills: [{ ...skills.skills[0], modelAvailable: false, userAvailable: true }] }
+    const catalog = { ...skills, skills: [{ ...skills.skills[0], enabled: false }] }
     function SkillHarness() {
       const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode: 'custom', project: false,
         entries: [{ id: 'user:private', model: true, shortcut: true }] } })
@@ -431,9 +431,11 @@ describe('shared capability editor', () => {
       .toEqual([{ id: 'user:private', model: false, shortcut: false }])
     await userEvent.click(checkbox)
     expect(resolveSkillSelection(changed.mock.lastCall![0].skills, catalog.skills, false, subagent).entries)
-      .toEqual([{ id: 'user:private', model: false, shortcut: !subagent }])
-    const enabledCatalog = catalog.skills.map(skill => ({ ...skill, modelAvailable: true }))
-    expect(resolveSkillSelection(changed.mock.lastCall![0].skills, enabledCatalog, false, subagent).entries[0].model).toBe(true)
+      .toEqual([{ id: 'user:private', model: false, shortcut: false }])
+    const enabledCatalog = catalog.skills.map(skill => ({ ...skill, enabled: true }))
+    expect(resolveSkillSelection(changed.mock.lastCall![0].skills, enabledCatalog, false, subagent).entries[0]).toEqual({
+      id: 'user:private', model: true, shortcut: !subagent
+    })
     await userEvent.click(screen.getByRole('button', { name: 'settings.capabilities_disable_all' }))
     expect(checkbox).not.toBeChecked()
     expect(checkbox).toBeDisabled()
@@ -448,7 +450,7 @@ describe('shared capability editor', () => {
     const add = vi.fn(), remove = vi.fn(), openDirectory = vi.fn().mockResolvedValue(undefined), changed = vi.fn()
     vi.stubGlobal('gale', { files: { openDirectory } })
     const root = { ...skills.roots[0], id: 'project', kind: 'project' as const, name: 'Workspace', path: '/project-skills' }
-    const local = { ...skills.skills[0], id: 'project:local', rootId: root.id, name: 'local', source: 'project' as const, modelAvailable: false, userAvailable: false }
+    const local = { ...skills.skills[0], id: 'project:local', rootId: root.id, name: 'local', source: 'project' as const, enabled: false }
     const catalog = { roots: [...skills.roots, root], skills: [...skills.skills, local] }
     function ProjectHarness() {
       const [value, setValue] = useState<AgentCapabilities>({ ...defaultCapabilities, skills: { mode, project: false, entries: [] } })

@@ -21,6 +21,7 @@ import {
   asRecord,
   readBundledRawConfig,
   readRawConfig,
+  readSettingsDocument,
   userSettingsConfigExists,
   writeRawMcpServersConfig,
   writeRawModelsConfig,
@@ -499,18 +500,13 @@ export async function getMcpRuntimeConfigSnapshot(): Promise<McpRuntimeConfigSna
 }
 
 export async function getBackupDirectory(): Promise<string> {
-  const raw = await readRawConfig()
-  return raw.settings?.backup_dir?.trim() ?? ''
+  return (await readSettingsDocument()).backup_dir?.trim() ?? ''
 }
 
 export async function updateBackupDirectory(path: string): Promise<void> {
   return serializeConfigMutation(async () => {
-    const raw = await readRawConfig()
-    raw.settings = {
-      ...raw.settings,
-      backup_dir: path
-    }
-    await writeRawSettingsConfig(raw)
+    const settings = await readSettingsDocument()
+    await writeRawSettingsConfig({ settings: { ...settings, backup_dir: path } })
   })
 }
 

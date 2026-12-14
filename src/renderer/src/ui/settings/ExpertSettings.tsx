@@ -1,6 +1,5 @@
 import { PluginsSettings } from './PluginsSettings'
 import { expertPluginsApi } from '../plugins/PluginApi'
-import { pluginResourceRef } from '@shared/pluginTools'
 import type { PluginSummary } from '@shared/plugins'
 import { ResourceIdentityFields, ResourceNameEditor } from '../ResourceIdentityFields'
 import { type ResourceDirectoryUpdate } from '@shared/resourceIdentity'
@@ -498,15 +497,7 @@ export function ExpertSettings({ actionsTarget, sectionClass, config, state }: {
       {selection.kind === 'plugins' && pluginApi ? <PluginsSettings key={selection.id} embedded className="ui-form-section" api={pluginApi}
         plugins={privatePlugins[selection.id] ?? []} error={pluginErrors[selection.id]} selection={selection.pluginId} actionsTarget={pluginActionsTarget}
         onSelect={pluginId => { select({ kind: 'plugins', id: selection.id, pluginId }); setExpanded(current => new Set([...current, `plugins:${selection.id}`])) }}
-        onRefresh={() => refreshPlugins(selection.id)}
-        onUpdateSkillAvailability={async (ids, update) => {
-          await flushEdits()
-          for (const id of Array.isArray(ids) ? ids : [ids]) for (const plugin of privatePlugins[selection.id] ?? []) {
-            const skill = plugin.manifest?.skills?.find(item => pluginResourceRef(plugin, 'skill', item.id) === id)
-            if (skill) await pluginApi.setSkillUse(plugin.id, skill.id, update)
-          }
-          await refreshPlugins(selection.id)
-        }} />
+        onRefresh={() => refreshPlugins(selection.id)} />
       : reference && resourceExpert && selection.kind === 'reference' ? <ExpertExternalReferenceEditor key={`${resourceExpert.key}:${selection.index}:${editorRevision}`} value={reference} disabled={busy}
         onChange={value => update(resourceExpert.id, { externalReferences: resourceExpert.externalReferences?.map((item, index) => index === selection.index ? value : item) })} />
       : resourceSelection && resourceExpert ? <>

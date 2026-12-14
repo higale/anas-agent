@@ -54,7 +54,7 @@ async function verifyGlobalSettings(launchApplication) {
         }))
         return { projectId, roots, skills: roots.map((source) => ({
           id: `${source.id}:search`, rootId: source.id, name: `${source.id}-search`, description: 'Search skill',
-          modelAvailable: true, userAvailable: true, linked: false, dirPath: `${source.path}/search`,
+          enabled: true, linked: false, dirPath: `${source.path}/search`,
           relativePath: 'search', source: source.kind, rootName: source.name,
           shortcut: `/${source.id}-search`
         })) }

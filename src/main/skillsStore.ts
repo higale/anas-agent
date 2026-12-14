@@ -11,9 +11,11 @@ import { isSameOrInsideDirectory, samePath } from './pathContainment'
 import { renameExclusive } from './renameExclusive'
 import { copyPackageContents } from './copyPackageContents'
 import { runtimeLog } from './runtimeLogger'
-import { inspectSkillText } from './skillDefinition'
+import { inspectSkillText, skillDraftText } from './skillDefinition'
 import { nextAvailableAgentPackageName, selectWritablePackageRoot, assertPackageDirectoryAvailable } from './packageDirectory'
 import { pluginRuntime } from './plugins/pluginRuntime'
+import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
+import { skillShortcutCommand, skillPromptHeader, type SkillShortcutSource } from '@shared/skillShortcuts'
 import { isPluginSkillId, pluginResourceRef } from '@shared/pluginTools'
 import type {
   SkillAvailabilityUpdate,
@@ -36,7 +38,7 @@ import {
   getSystemSkillsDir,
   skillsConfigFileName
 } from './config/dataDir'
-import { getProject, registerProjectResources } from './projectStore'
+import { getProject, registerProjectResourceSnapshot } from './projectStore'
 import { discoverResourceDirectories } from './resourceSourceDiscovery'
 import { registeredExpertSources } from './expertPackages'
 import { parseResourceDirectories, resourceDirectoryName } from './resourceDirectories'
@@ -52,20 +54,18 @@ import { editResourcePackage, removeResourcePackage, publishResourcePackages, re
 
 type ExternalSkillDirectory = ResourceDirectory
 
-interface StoredAvailability {
-  model_available: boolean
-  user_available: boolean
-}
-
 interface SkillsConfigFile {
   version: 1
   external_directories: ExternalSkillDirectory[]
-  availability: Record<string, StoredAvailability>
+  disabled_skills: string[]
   sources: GlobalResourceSource[]
 }
 
+type ShortcutFailure = 'skill_invalid' | 'skill_not_found'
+
 interface LoadedSkill {
   summary: SkillSummary
+  pluginDisabled?: boolean
 }
 
 interface RootScan {
@@ -140,19 +140,19 @@ function externalPath(path: string): string {
 export function normalizeSkillsConfig(value: unknown, stored = false): SkillsConfigFile {
   void stored
   requireDataVersion(value, 1, 'Skills configuration')
-  if (!isRecord(value) || !isRecord(value.availability)) {
+  if (!isRecord(value)) {
     throw new Error('Skills configuration is invalid.')
   }
   const sources = parseGlobalResourceSources(value.sources)
   const directories = sources.filter(source => source.kind === 'external').map(source => ({ id: source.key, name: source.name, path: source.path }))
-  const availability: Record<string, StoredAvailability> = {}
-  for (const [id, raw] of Object.entries(value.availability)) {
-    if (!isRecord(raw) || typeof raw.model_available !== 'boolean' || typeof raw.user_available !== 'boolean') {
-      throw new Error(`Skill availability is invalid: ${id}`)
+  let disabledSkills: string[] = []
+  if (value.disabled_skills !== undefined) {
+    if (!Array.isArray(value.disabled_skills) || value.disabled_skills.some(item => typeof item !== 'string' || !item.trim())) {
+      throw new Error('Skill availability is invalid.')
     }
-    availability[id] = { model_available: raw.model_available, user_available: raw.user_available }
+    disabledSkills = [...new Set(value.disabled_skills as string[])]
   }
-  return { version: 1, external_directories: directories, availability, sources }
+  return { version: 1, external_directories: directories, disabled_skills: disabledSkills, sources }
 }
 
 function serializeSkillsConfig(config: SkillsConfigFile) {
@@ -161,7 +161,7 @@ function serializeSkillsConfig(config: SkillsConfigFile) {
     key: directory.id, kind: 'external' as const, name: directory.name, path: directory.path,
     entries: config.sources.find(source => source.key === directory.id)?.entries ?? []
   }))]
-  return { version: 1, availability: config.availability, sources: serializeGlobalResourceSources(sources) }
+  return { version: 1, disabled_skills: [...new Set(config.disabled_skills)], sources: serializeGlobalResourceSources(sources) }
 }
 
 async function ensureSkillsConfig(): Promise<void> {
@@ -172,7 +172,7 @@ async function ensureSkillsConfig(): Promise<void> {
   const allocated: { key: string }[] = []
   for (const source of config.sources) { source.key = newResourceKey(allocated); allocated.push(source) }
   try {
-    await writeJsonFileAtomic(target, { version: 1, availability: config.availability, sources: serializeGlobalResourceSources(config.sources) }, async () => {
+    await writeJsonFileAtomic(target, { version: 1, disabled_skills: config.disabled_skills, sources: serializeGlobalResourceSources(config.sources) }, async () => {
       if (await pathExists(target)) throw Object.assign(new Error('Skills configuration already exists.'), { code: 'EEXIST' })
     })
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
@@ -257,20 +257,29 @@ export async function initializeSkillsStore(): Promise<void> {
   await initialization
 }
 
-export async function validateRestoredSkillsDirectory(skillsDir: string, userRoot = false): Promise<void> {
+export class BackupSkillError extends Error {
+  constructor(readonly skillName: string, reason: string, options?: ErrorOptions) {
+    super(`Invalid skill ${skillName}: ${reason}`, options)
+  }
+}
+
+export async function validateRestoredSkillsDirectory(skillsDir: string): Promise<void> {
   if (!(await pathExists(skillsDir))) return
   const info = await lstat(skillsDir)
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Restored Skills path must be a regular directory.')
   for (const entry of await readdir(skillsDir, { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || (userRoot && entry.name.toLowerCase() === '_system')) continue
-    if (!entry.isDirectory()) throw new Error(`Restored Skills contains a non-directory entry: ${entry.name}`)
-    const parsed = inspectSkillText(await readFile(join(skillsDir, entry.name, 'SKILL.md'), 'utf8'), entry.name)
-    if ('code' in parsed) throw new Error(`Invalid skill ${entry.name}: ${parsed.code}`)
+    if (!isVisibleSkillEntry(entry.name, true) || entry.isFile()) continue
+    if (!entry.isDirectory()) throw new BackupSkillError(entry.name, 'Expected a regular skill directory.')
+    // Restore the original document. Discovery isolates incomplete instructions until edited.
+    const content = await readBoundedTextFile(join(skillsDir, entry.name, 'SKILL.md'), 'metadata').catch((error: NodeJS.ErrnoException) => {
+      throw new BackupSkillError(entry.name, error.code === 'ENOENT' ? 'Missing SKILL.md' : error.message, { cause: error })
+    })
+    const parsed = inspectSkillText(content, entry.name, 'metadata')
+    if ('code' in parsed) throw new BackupSkillError(entry.name, parsed.code)
   }
 }
 
-async function resolveSkillRoots(directories?: ResourceDirectory[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
-  const config = await readSkillsConfig()
+async function resolveSkillRoots(config: SkillsConfigFile, directories?: ResourceDirectory[], expertSources: ExpertSkillSource[] = []): Promise<SkillRootSummary[]> {
   const globalRoots = (kind: 'system' | 'user' | 'external'): SkillRootSummary[] => config.sources.filter(source => source.kind === kind).map(source => ({
     id: source.key, kind, name: source.name, path: kind === 'system' ? getSystemSkillsDir() : kind === 'user' ? getSkillsDir() : externalPath(source.path),
     removable: kind === 'external', available: true
@@ -298,18 +307,17 @@ async function resolveSkillRoots(directories?: ResourceDirectory[], expertSource
 
 function invalidSkill(root: SkillRootSummary, directory: SkillDirectory, issue: SkillLoadIssue, config: SkillsConfigFile): LoadedSkill {
   const name = directory.name
-  const registration = config.sources.find(source => source.key === root.id)?.entries.find(entry => entry.relativePath === name)
-    ?? root.entries?.find(entry => entry.relativePath === name)
+  const entries = config.sources.find(source => source.key === root.id)?.entries ?? root.entries
+  const registration = entries?.find(entry => samePath(entry.relativePath, name))
   const id = directory.id ?? `${root.id}:${registration?.key ?? `invalid:${name}`}`
-  const availability = root.kind === 'expert' ? undefined : config.availability[id]
+  const enabled = root.kind === 'project' || root.kind === 'expert' || root.kind === 'subagent' || !config.disabled_skills.includes(id)
   return {
     summary: {
       id,
       rootId: root.id,
       name,
       description: '',
-      modelAvailable: availability?.model_available ?? true,
-      userAvailable: root.kind !== 'expert' && (availability?.user_available ?? true),
+      enabled,
       dirPath: directory.path,
       linked: directory.linked,
       ...(directory.linkTarget ? { linkTarget: directory.linkTarget } : {}),
@@ -410,7 +418,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
     const scoped = root.entries?.find(entry => entry.relativePath === directory.name)
     if (!directory.id && !registered && !scoped) continue
     const id = directory.id ?? `${root.id}:${registered?.found[0].key ?? scoped!.key}`
-    const availability = root.kind === 'project' || root.kind === 'expert' ? undefined : config.availability[id]
+    const enabled = root.kind === 'project' || root.kind === 'expert' || root.kind === 'subagent' || !config.disabled_skills.includes(id)
     skills.push({
       summary: {
         id,
@@ -419,8 +427,7 @@ async function scanRoot(root: SkillRootSummary, config: SkillsConfigFile, declar
         name: parsed.name,
         description: parsed.description,
         ...(parsed.compatibility ? { compatibility: parsed.compatibility } : {}),
-        modelAvailable: availability?.model_available ?? true,
-        userAvailable: root.kind !== 'expert' && (availability?.user_available ?? true),
+        enabled,
         dirPath: directory.path,
         linked: directory.linked,
         ...(directory.linkTarget ? { linkTarget: directory.linkTarget } : {}),
@@ -440,12 +447,19 @@ function precedence(kind: SkillRootKind): number {
   return kind === 'project' ? 0 : kind === 'user' ? 1 : kind === 'external' ? 2 : kind === 'system' ? 3 : 4
 }
 
-async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins: boolean, source?: import('@shared/expertPlugins').ExpertPluginSource): Promise<RootScan[]> {
+async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins: boolean, source?: import('@shared/expertPlugins').ExpertPluginSource) {
   const store = source ? (await import('./plugins/expertPlugins')).expertPluginStore(source) : pluginRuntime().store
   return store.exclusive(async () => {
     const scans: RootScan[] = []
-    for (const plugin of await store.list()) {
-      if ((!plugin.enabled && !includeDisabledPlugins) || plugin.error || !plugin.manifest?.skills?.length) continue
+    const invalidSkillNames: string[] = []
+    // Plugin manager order is for display only. Skill priority follows the public plugin ID.
+    const plugins = (await store.list()).sort((a, b) => a.id.localeCompare(b.id, 'en'))
+    for (const plugin of plugins) {
+      if ((!plugin.enabled && !includeDisabledPlugins) || plugin.error) continue
+      if (plugin.enabled && !source) {
+        for (const issue of plugin.loadErrors ?? []) if (issue.skillName) invalidSkillNames.push(issue.skillName.toLowerCase())
+      }
+      if (!plugin.manifest?.skills?.length) continue
       const path = await store.packageDirectory(plugin.id)
       const root: SkillRootSummary = { id: `plugin:${plugin.key}`, kind: source ? 'expert' : 'plugin', name: plugin.manifest.name,
         path, removable: false, available: true }
@@ -454,22 +468,24 @@ async function loadPluginSkills(config: SkillsConfigFile, includeDisabledPlugins
       })))
       for (const skill of scan.skills) {
         const declaration = plugin.manifest.skills.find(item => pluginResourceRef(plugin, 'skill', item.id) === skill.summary.id)!
-        const use = plugin.skillUses?.[declaration.id] ?? { modelAvailable: true, userAvailable: true }
-        skill.summary.modelAvailable = use.modelAvailable
-        skill.summary.userAvailable = !source && use.userAvailable
-        skill.summary.configuredAvailability = { modelAvailable: skill.summary.modelAvailable, userAvailable: skill.summary.userAvailable }
-        if (!plugin.enabled) {
-          skill.summary.modelAvailable = false
-          skill.summary.userAvailable = false
-        }
+        const configuredEnabled = pluginCapabilityEnabled(plugin.capabilityChoices, 'skill', declaration.id)
+        skill.summary.configuredEnabled = configuredEnabled
+        skill.summary.enabled = plugin.enabled && configuredEnabled
+        if (!plugin.enabled) skill.pluginDisabled = true
       }
       scans.push(scan)
     }
-    return scans
+    return { plugins, scans, invalidSkillNames }
   })
 }
 
-function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = []): LoadedSkill[] {
+interface ShortcutGroup {
+  sources: SkillSummary[]
+  shortcut?: SkillSummary
+  manualShortcut?: SkillSummary
+}
+
+function resolveConflicts(scans: RootScan[], invalidPluginSkills: string[], modelOrder: readonly string[] = []) {
   const rootOrder = new Map(scans.map((scan, index) => [scan.root.id, index]))
   const skills = scans.flatMap((scan) => scan.skills).sort((left, right) => (
     precedence(left.summary.source) - precedence(right.summary.source)
@@ -479,30 +495,40 @@ function resolveConflicts(scans: RootScan[], modelOrder: readonly string[] = [])
   const modelWinners = new Map<string, LoadedSkill>()
   const modelRanks = new Map(modelOrder.map((id, index) => [id, index]))
   const modelRank = (skill: LoadedSkill) => modelRanks.get(skill.summary.id) ?? Infinity
-  const userWinners = new Map<string, LoadedSkill>()
+  // A known failure reserves only the name. Any valid namesake supersedes it.
+  const shortcuts = new Map<string, ShortcutGroup | ShortcutFailure>()
+  for (const name of invalidPluginSkills) shortcuts.set(name, 'skill_invalid')
   for (const skill of skills) {
-    if (skill.summary.loadError) continue
-    const name = skill.summary.name.toLowerCase()
-    const previous = modelWinners.get(name)
-    if (skill.summary.modelAvailable && (!previous || modelRank(skill) < modelRank(previous))) modelWinners.set(name, skill)
-    if (skill.summary.userAvailable && !userWinners.has(name)) userWinners.set(name, skill)
-  }
-  return skills.map((skill) => {
-    const name = skill.summary.name.toLowerCase()
-    const modelWinner = modelWinners.get(name)
-    const userWinner = userWinners.get(name)
-    return {
-      ...skill,
-      summary: {
-        ...skill.summary,
-        ...(!skill.summary.loadError && skill.summary.userAvailable
-          ? { shortcut: userWinner?.summary.id === skill.summary.id ? `/${skill.summary.name}` : `/${skill.summary.name}@${skills.filter(item => item.summary.name.toLowerCase() === name && !item.summary.loadError).indexOf(skill) + 1}` }
-          : {}),
-        ...(skill.summary.modelAvailable && modelWinner && modelWinner.summary.id !== skill.summary.id ? { modelShadowedBy: modelWinner.summary.rootName } : {}),
-        ...(skill.summary.userAvailable && userWinner && userWinner.summary.id !== skill.summary.id ? { userShadowedBy: userWinner.summary.rootName } : {})
-      }
+    const { summary } = skill
+    if (skill.pluginDisabled) continue
+    const name = summary.name.toLowerCase()
+    let group = shortcuts.get(name)
+    if (summary.loadError) {
+      if (summary.loadError.code !== 'missing_skill_file') {
+        if (!group || group === 'skill_not_found') shortcuts.set(name, 'skill_invalid')
+      } else if (summary.source === 'plugin' && !group) shortcuts.set(name, 'skill_not_found')
+      continue
     }
-  })
+    const previous = modelWinners.get(name)
+    if (summary.enabled && (!previous || modelRank(skill) < modelRank(previous))) modelWinners.set(name, skill)
+    if (summary.source === 'expert' || summary.source === 'subagent') continue
+
+    // The menu and invocation both use these exact winners and source positions.
+    if (!group || typeof group === 'string') {
+      group = { sources: [] }
+      shortcuts.set(name, group)
+    }
+    const ordinal = group.sources.push(summary)
+    const key = summary.enabled ? 'shortcut' : 'manualShortcut'
+    const qualified = Boolean(group[key]) || (summary.enabled && (name === 'all' || name === 'fav'))
+    group[key] ??= summary
+    summary[key] = skillShortcutCommand(summary.name, qualified ? String(ordinal) : undefined, !summary.enabled)
+  }
+  for (const { summary } of skills) {
+    const winner = modelWinners.get(summary.name.toLowerCase())
+    if (summary.enabled && winner && winner.summary.id !== summary.id) summary.shadowedBy = winner.summary.rootName
+  }
+  return { skills, shortcuts }
 }
 
 function subagentSkillRootId(id: string): string { return `subagent:${id}:skill` }
@@ -511,7 +537,7 @@ function subagentSkillRootId(id: string): string { return `subagent:${id}:skill`
 export async function listExpertSkillSource(expertKey: string, directory: ResourceDirectory, packageOwned = false): Promise<SkillSnapshot> {
   const root: SkillRootSummary = { ...directory, id: `expert:${expertKey}:skill:${directory.id}`, kind: 'expert',
     removable: false, available: true, ...(packageOwned ? { packageOwned: true } : {}) }
-  const scan = await scanRoot(root, { version: 1, external_directories: [], availability: {}, sources: [] })
+  const scan = await scanRoot(root, { version: 1, external_directories: [], disabled_skills: [], sources: [] })
   return { roots: [scan.root], skills: scan.skills.map(item => item.summary) }
 }
 
@@ -521,11 +547,8 @@ export async function listSubagentSkills(ids: readonly string[]): Promise<SkillS
     const agent = await findSubagentRegistration(id), source = agent.packageSkillSource!
     const root: SkillRootSummary = { ...source, id: `${subagentSkillRootId(id)}:${source.id}`, kind: 'subagent', name: agent.name!,
       removable: false, available: true, packageOwned: true }
-    const scan = await scanRoot(root, { version: 1, external_directories: [], availability: {}, sources: [] })
-    for (const skill of scan.skills) {
-      skill.summary.modelAvailable = true
-      skill.summary.userAvailable = false
-    }
+    const scan = await scanRoot(root, { version: 1, external_directories: [], disabled_skills: [], sources: [] })
+    for (const skill of scan.skills) skill.summary.enabled = true
     scans.push(scan)
   }
   return { roots: scans.map(s => s.root), skills: scans.flatMap(s => s.skills.map(s => s.summary)) }
@@ -543,27 +566,35 @@ export interface SkillCatalogRequest extends SkillCatalogInput {
   includeDisabledPlugins?: boolean
 }
 
-function loadCatalog(request: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
+function loadCatalog(request: SkillCatalogRequest, usage: 'model' | 'shortcut' = 'model') {
   return mutateSkillsConfig(async config => {
     const before = JSON.stringify(config.sources)
-    const catalog = await loadCatalogExclusive(request)
+    const catalog = await loadCatalogExclusive(config, request, usage)
     if (JSON.stringify(config.sources) !== before) await writeSkillsConfig(config)
     return catalog
   })
 }
 
-async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, skillDirectories, expertSources, expertPluginSources, includeDisabledPlugins = false }: SkillCatalogRequest): Promise<{ roots: SkillRootSummary[]; skills: LoadedSkill[] }> {
-  if (projectId && skillDirectories === undefined) {
-    skillDirectories = await registerProjectResources(projectId, 'skill')
-  }
-  if (skillDirectories) skillDirectories = await discoverResourceDirectories(skillDirectories, 'skill')
-  const [roots, config] = await Promise.all([resolveSkillRoots(skillDirectories, expertSources), readSkillsConfig()])
+async function loadCatalogExclusive(
+  config: SkillsConfigFile,
+  { agent, projectId, selection, modelOrder, skillDirectories, expertSources, expertPluginSources, includeDisabledPlugins = false }: SkillCatalogRequest,
+  usage: 'model' | 'shortcut'
+) {
+  const project = projectId && skillDirectories === undefined
+    ? await registerProjectResourceSnapshot(projectId, 'skill') : undefined
+  if (project) skillDirectories = project.directories
+  else if (skillDirectories) skillDirectories = await discoverResourceDirectories(skillDirectories, 'skill')
+  const roots = await resolveSkillRoots(config, skillDirectories, expertSources)
   // A source owns its IDs, availability and explicit shortcut namespace even when
   // another source points to the same directory. Resolve winners after selection.
   const frozenRoots = new Set((expertSources ?? []).filter(source => source.frozen).flatMap(source => [...source.directories, ...(source.packageSource ? [source.packageSource] : [])].map(directory => `expert:${source.id}:skill:${directory.id}`)))
   const scans = await Promise.all(roots.map(root => scanRoot(root, config, frozenRoots.has(root.id) ? (root.entries ?? []).map(entry => ({ name: entry.relativePath, path: join(root.path, entry.relativePath), linked: false })) : undefined)))
-  scans.push(...await loadPluginSkills(config, includeDisabledPlugins))
-  for (const source of expertPluginSources ?? []) scans.push(...await loadPluginSkills(config, false, source))
+  const globalPlugins = await loadPluginSkills(config, includeDisabledPlugins)
+  scans.push(...globalPlugins.scans)
+  for (const source of expertPluginSources ?? []) scans.push(...(await loadPluginSkills(config, false, source)).scans)
+  if (usage === 'shortcut') {
+    selection = resolvePluginCapabilities(project?.capabilities ?? defaultCapabilities, globalPlugins.plugins).skills
+  }
   if (agent.kind === 'subagent' && agent.id) {
     const prefix = `${subagentSkillRootId(agent.id)}:`
     // Resolved custom selections enumerate resources within the explicit owner's scope.
@@ -578,11 +609,32 @@ async function loadCatalogExclusive({ agent, projectId, selection, modelOrder, s
     const resolved = resolveSkillSelection(selection, scans.flatMap(scan => scan.skills.map(skill => skill.summary)))
     const entries = new Map(resolved.entries.map(entry => [entry.id, entry]))
     for (const scan of scans) for (const skill of scan.skills) {
-      skill.summary.modelAvailable = entries.get(skill.summary.id)?.model ?? false
-      skill.summary.userAvailable = agent.kind === 'main' && (entries.get(skill.summary.id)?.shortcut ?? false)
+      // A frozen choice can only narrow current availability, including for expert plugins.
+      skill.summary.enabled = skill.summary.enabled && Boolean(entries.get(skill.summary.id)?.[usage])
     }
   }
-  return { roots: scans.map((scan) => scan.root), skills: resolveConflicts(scans, modelOrder) }
+  const catalog = resolveConflicts(scans, globalPlugins.invalidSkillNames, modelOrder)
+  if (usage === 'shortcut') {
+    // An offline source can yield no scan results at all. Its registrations still
+    // own the commands, without adding menu items or displacing valid namesakes.
+    for (const source of [...config.sources, ...skillDirectories ?? []]) {
+      for (const entry of source.entries ?? []) {
+        const name = entry.relativePath.toLowerCase()
+        if (!catalog.shortcuts.has(name)) catalog.shortcuts.set(name, 'skill_not_found')
+      }
+    }
+  }
+  return { roots: scans.map((scan) => scan.root), ...catalog }
+}
+
+function loadShortcutCatalog(projectId: string | undefined) {
+  return loadCatalog({ agent: { kind: 'main' }, projectId }, 'shortcut')
+}
+
+export async function listProjectSkillShortcuts(projectId: string): Promise<SkillSnapshot> {
+  if (typeof projectId !== 'string' || !projectId) throw new Error('A project is required for Skill shortcuts.')
+  const catalog = await loadShortcutCatalog(projectId)
+  return { projectId, roots: catalog.roots, skills: catalog.skills.map(skill => skill.summary) }
 }
 
 export async function listSkillSnapshot(input: SkillCatalogInput = {}): Promise<SkillSnapshot> {
@@ -600,15 +652,20 @@ async function findSkill(projectId: string | undefined, skillId: string): Promis
   return skill
 }
 
-async function readBoundedTextFile(path: string): Promise<string> {
+async function readBoundedTextFile(path: string, mode: 'complete' | 'metadata' = 'complete'): Promise<string> {
   const handle = await open(path, 'r')
   try {
     const info = await handle.stat()
     if (!info.isFile()) throw new Error('Skill file is not a regular file.')
-    if (info.size > maxPreviewBytes) throw new Error(`Skill file exceeds ${maxPreviewBytes} bytes.`)
+    if (mode === 'complete' && info.size > maxPreviewBytes) throw new Error(`Skill file exceeds ${maxPreviewBytes} bytes.`)
     const buffer = Buffer.allocUnsafe(maxPreviewBytes + 1)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
-    if (bytesRead > maxPreviewBytes) throw new Error(`Skill file exceeds ${maxPreviewBytes} bytes.`)
+    if (bytesRead > maxPreviewBytes) {
+      if (mode === 'complete') throw new Error(`Skill file exceeds ${maxPreviewBytes} bytes.`)
+      // Backup validation only needs the header. A cut-off line must never look like a closing delimiter.
+      const prefix = buffer.subarray(0, maxPreviewBytes).toString('utf8')
+      return prefix.slice(0, Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf('\r')) + 1)
+    }
     return buffer.subarray(0, bytesRead).toString('utf8')
   } finally {
     await handle.close()
@@ -626,18 +683,17 @@ export async function readSkillFile(projectId: string | undefined, skillId: stri
   return { ...preview, skillId, rootPath, editable: preview.editable && summary.source !== 'system' && summary.source !== 'plugin' }
 }
 
-export async function updateSkillAvailability(projectId: string | undefined, skillId: string, update: SkillAvailabilityUpdate): Promise<Required<SkillAvailabilityUpdate>> {
-  const hasModelAvailable = typeof update?.modelAvailable === 'boolean'
-  const hasUserAvailable = typeof update?.userAvailable === 'boolean'
-  if (!hasModelAvailable && !hasUserAvailable) throw new Error('Skill availability update is empty or invalid.')
-  if (update.modelAvailable !== undefined && !hasModelAvailable) throw new Error('Skill model availability is invalid.')
-  if (update.userAvailable !== undefined && !hasUserAvailable) throw new Error('Skill user availability is invalid.')
+export async function updateSkillAvailability(projectId: string | undefined, skillId: string, update: SkillAvailabilityUpdate): Promise<SkillAvailabilityUpdate> {
+  if (typeof update?.enabled !== 'boolean') throw new Error('Skill availability update is empty or invalid.')
   if (isPluginSkillId(skillId)) {
     const { store } = pluginRuntime()
     return store.exclusive(async () => {
       for (const plugin of await store.list()) {
         const skill = plugin.manifest?.skills?.find(item => pluginResourceRef(plugin, 'skill', item.id) === skillId)
-        if (skill) return store.setSkillUse(plugin.id, skill.id, update)
+        if (skill) {
+          await store.setCapabilityEnabled(plugin.id, 'skill', [skill.id], update.enabled)
+          return { enabled: update.enabled }
+        }
       }
       throw new Error('Plugin skill is unavailable.')
     })
@@ -645,17 +701,12 @@ export async function updateSkillAvailability(projectId: string | undefined, ski
   return mutateSkillsConfig(async (config) => {
     const currentSkill = await findSkill(projectId, skillId)
     if (currentSkill.summary.source === 'project') throw new Error('Select project skills in project capability settings.')
-    const configured = currentSkill.summary.configuredAvailability ?? currentSkill.summary
-    const current = config.availability[skillId] ?? {
-      model_available: configured.modelAvailable,
-      user_available: configured.userAvailable
-    }
-    config.availability[skillId] = {
-      model_available: update.modelAvailable ?? current.model_available,
-      user_available: update.userAvailable ?? current.user_available
-    }
+    const disabled = new Set(config.disabled_skills)
+    if (update.enabled) disabled.delete(skillId)
+    else disabled.add(skillId)
+    config.disabled_skills = [...disabled]
     await writeSkillsConfig(config)
-    return { modelAvailable: config.availability[skillId].model_available, userAvailable: config.availability[skillId].user_available }
+    return { enabled: update.enabled }
   })
 }
 
@@ -715,7 +766,7 @@ async function inspectSkillImportSource(sourcePath: string, name = basename(reso
 }
 
 async function skillCreationRoot(rootId: string): Promise<string> {
-  const root = await selectWritablePackageRoot(rootId, await resolveSkillRoots())
+  const root = await selectWritablePackageRoot(rootId, await resolveSkillRoots(await readSkillsConfig()))
   if (!(await stat(root.path)).isDirectory()) throw new Error('Package directory is unavailable.')
   return realpath(root.path)
 }
@@ -723,7 +774,7 @@ async function skillCreationRoot(rootId: string): Promise<string> {
 export async function newSkillDraft(rootId: string): Promise<import('@shared/packageFiles').PackageFilePreview> {
   const destination = await skillCreationRoot(rootId)
   const name = await nextAvailableAgentPackageName(destination, [], 'custom-skill')
-  const content = `---\nname: ${name}\ndescription: Describe when this skill should be used.\n---\n\n# ${name}\n\nDescribe the steps to follow for this skill.\n`
+  const content = skillDraftText(name, 'Describe when this skill should be used.')
   return { name: 'SKILL.md', relativePath: 'SKILL.md', path: join(destination, name, 'SKILL.md'), resolvedPath: destination, kind: 'text', size: Buffer.byteLength(content), content, editable: true }
 }
 
@@ -851,7 +902,7 @@ export function deleteSkillPackage(skillId: string, expected: Pick<SkillSummary,
     await assertUserResourceDirectory(entry)
     const source = config.sources.find(source => source.key === summary.rootId)!
     source.entries = source.entries.filter(entry => `${source.key}:${entry.key}` !== skillId)
-    delete config.availability[skillId]
+    config.disabled_skills = config.disabled_skills.filter(id => id !== skillId)
     await removeResourcePackage({ source: entry, value: config, writer: settingsWriter, verify: async () => {
       if (!samePath(await realpath(dirname(entry)), parent)) throw new Error('Skill source changed before deletion.')
     } })
@@ -900,7 +951,7 @@ export async function removeExternalSkillDirectory(rootId: string): Promise<void
     const index = config.external_directories.findIndex((directory) => directory.id === rootId)
     if (index < 0) throw new Error('External Skill directory was not found.')
     config.external_directories.splice(index, 1)
-    for (const id of Object.keys(config.availability)) if (!isPluginSkillId(id) && id.startsWith(`${rootId}:`)) delete config.availability[id]
+    config.disabled_skills = config.disabled_skills.filter(id => isPluginSkillId(id) || !id.startsWith(`${rootId}:`))
     await writeSkillsConfig(config)
   })
 }
@@ -932,41 +983,39 @@ export async function moveExternalSkillDirectory(rootId: string, direction: -1 |
   })
 }
 
-export async function buildUserSkillInvocation(projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult> {
-  const project = projectId ? await getProject(projectId) : undefined
-  const capabilities = resolvePluginCapabilities(project ? project.capabilities : defaultCapabilities, await pluginRuntime().store.list())
-  const catalog = await loadCatalog({ agent: { kind: 'main' }, projectId, selection: capabilities.skills })
-  const named = catalog.skills.filter((skill) => !skill.summary.loadError && skill.summary.name.toLowerCase() === name.trim().toLowerCase())
-  if (!named.length) return { handled: false, promptText: '', displayText: '' }
-  const command = `/${name}${sourceId ? `@${sourceId}` : ''}`
-  if (sourceId && !/^\d+$/.test(sourceId)) {
-    return { handled: true, promptText: '', displayText: command, errorCode: 'source_not_found', errorName: name }
+export async function buildUserSkillInvocation(
+  projectId: string | undefined, name: string, sourceId: string | undefined, args: string,
+  includeDisabled = false, expectedSource?: SkillShortcutSource
+): Promise<SkillInvocationResult> {
+  const command = skillShortcutCommand(name, sourceId, includeDisabled)
+  const failure = (errorCode: NonNullable<SkillInvocationResult['errorCode']>): SkillInvocationResult =>
+    ({ handled: true, promptText: '', displayText: command, errorCode })
+  const catalog = await loadShortcutCatalog(projectId)
+  const normalizedName = name.trim().toLowerCase()
+  const group = catalog.shortcuts.get(normalizedName)
+  if (typeof group === 'string') return failure(group)
+  if (!group) {
+    if (includeDisabled || expectedSource || sourceId) return failure('skill_not_found')
+    return { handled: false, promptText: '', displayText: '' }
   }
-  const candidates = sourceId ? named.filter((_, index) => index + 1 === Number(sourceId)) : named
-  if (sourceId && candidates.length === 0) {
-    return { handled: true, promptText: '', displayText: command, errorCode: 'source_skill_not_found', errorName: name }
+  if (sourceId && !/^\d+$/.test(sourceId)) return failure('source_not_found')
+  const skill = sourceId ? group.sources[Number(sourceId) - 1] : includeDisabled ? group.manualShortcut : group.shortcut
+  if (sourceId && !skill) return failure('source_skill_not_found')
+  if (!skill) return failure(expectedSource ? 'source_changed' : includeDisabled ? 'manual_unavailable' : 'user_unavailable')
+  const skillPath = join(skill.dirPath, 'SKILL.md')
+  if (expectedSource && ('id' in expectedSource ? skill.id !== expectedSource.id : skillPath !== expectedSource.path)) {
+    return failure('source_changed')
   }
-  const skill = candidates.find((candidate) => candidate.summary.userAvailable)
-  if (!skill) return { handled: true, promptText: '', displayText: command, errorCode: 'user_unavailable', errorName: name }
+  if (!includeDisabled && !skill.enabled) return failure('user_unavailable')
   const trimmedArgs = args.trimStart()
   const displayText = `${command}${trimmedArgs ? ` ${trimmedArgs}` : ''}`
-  const skillPath = join(skill.summary.dirPath, 'SKILL.md')
   const contents = await readBoundedTextFile(skillPath)
-  const parsed = inspectSkillText(contents, skill.summary.name)
-  if ('code' in parsed) throw new Error(`Skill ${skill.summary.name} could not be loaded: ${parsed.code}`)
-  if (!parsed.body.trim()) throw new Error(`Skill instructions are empty: ${skill.summary.name}`)
+  const parsed = inspectSkillText(contents, skill.name)
+  if ('code' in parsed) throw new Error(`Skill ${skill.name} could not be loaded: ${parsed.code}`)
   return {
     handled: true,
     displayText,
-    promptText: [
-      displayText,
-      '',
-      '<skill>',
-      `<name>${skill.summary.name}</name>`,
-      `<path>${skillPath}</path>`,
-      contents,
-      '</skill>'
-    ].join('\n')
+    promptText: `${skillPromptHeader(displayText, skill.name)}${skillPath}</path>\n${contents}\n</skill>`
   }
 }
 
@@ -978,10 +1027,10 @@ export async function buildSkillsPrompt(request: SkillCatalogRequest): Promise<s
   const catalog = await loadCatalog({ ...request, selection: request.selection ?? defaultCapabilities.skills })
   const winners = catalog.skills.filter((skill) => (
         !skill.summary.loadError
-        && skill.summary.modelAvailable
-        && !skill.summary.modelShadowedBy
+        && skill.summary.enabled
+        && !skill.summary.shadowedBy
       ))
-  if (!catalog.skills.some((skill) => !skill.summary.loadError && (skill.summary.modelAvailable || skill.summary.userAvailable))) return ''
+  if (!winners.length) return ''
   return [
     '<skills_instructions>',
     '',

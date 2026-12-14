@@ -1,3 +1,4 @@
+import { skillSourceChanged } from '@shared/skillShortcuts'
 import {
   backgroundCallsCancelling, backgroundCleanupCompleted, backgroundCleanupStarted, backgroundCleanupUnconfirmed,
   backgroundSubagentsCancelling, backgroundTasksPendingError
@@ -32,6 +33,7 @@ export function localizeAgentError(message: string, t: AgentErrorTranslator): st
         (_match, kind: string, id: string, status: string) => `${kind}=${id}: ${t(`agent.background_cleanup_${status === 'completed' || status === 'unconfirmed' ? `${status}_status` : status}`)}`)
     }).join('\n')
   }
+  if (message === skillSourceChanged || message.endsWith(`\n${skillSourceChanged}`)) return t('chat.skill_source_changed')
   if (message.includes('Model returned an invalid tool call.')) return t('agent.invalid_model_tool_call')
   const modelCallLimit = message.match(runModelCallLimitPattern)
   if (!modelCallLimit) return message

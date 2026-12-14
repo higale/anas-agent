@@ -12,7 +12,6 @@ import {
 } from '@shared/agentTypes'
 import { applyModelParameterPreset, findProviderModelConfig, isSelectableModelConfig } from '@shared/modelConfig'
 import { attachmentImageFailure, attachmentImageCount, modelImageCountFailure } from '@shared/modelImageValidation'
-import { defaultCapabilities, projectSkillSnapshot, resolvePluginCapabilities } from '@shared/agentCapabilities'
 import { SIDEBAR_WIDTH_DEFAULT } from '@shared/uiPreferences'
 import { compareProjects, DEFAULT_WORKSPACE_PROJECT_ID, isDefaultWorkspaceProject, type AppBuildInfo, type AppConfigSnapshot, type LanguagePackSummary, type Project, type ProjectCreateRequest, type ProjectStateUpdate, type RuntimeToolStatus, type SidebarCollapsedSections, type SidebarSectionId } from '@shared/types'
 import { NoticeHost, notice } from './notice'
@@ -75,6 +74,7 @@ import { GlobalTooltip } from './GlobalTooltip'
 import { ProjectDialog } from './projects/ProjectDialog'
 import { useAgentSpeech } from './speech/useAgentSpeech'
 import { parseSlashSkillInput } from '@shared/skillShortcuts'
+import { invokeSkillShortcut } from './chat/invokeSkillShortcut'
 import { AppIssueTray, InitialAppGate } from './InitialAppStatus'
 import { initialAppCriticalPhase } from './initialAppLoad'
 import { DataRestoreView } from './DataRestoreView'
@@ -172,6 +172,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     discardDrafts: discardComposerDrafts,
     accessMode: draftAccessMode,
     input,
+    selectedSkillSource,
     setAttachments,
     setAccessMode: setDraftAccessMode,
     setInput
@@ -365,6 +366,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     deleteSkill,
     deletingSkill,
     saveFile: saveSkillFile,
+    savedSkills,
     skills,
     updateAvailability: updateSkillAvailability
   } = useSkillsSettingsState({
@@ -593,7 +595,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     setResolvedTheme,
     t
   })
-  const projectSkills = useProjectSkills(activeProjectId, skills, activeProject ? activeProject.skillDirectories : undefined)
+  const composerSkills = useProjectSkills(activeProject, savedSkills)
   const {
     applyComposerSuggestion,
     composerSuggestions,
@@ -606,10 +608,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     input,
     inputHistory,
     setInput,
-    skills: (() => {
-      const capabilities = resolvePluginCapabilities(activeProject ? activeProject.capabilities : defaultCapabilities, pluginRegistry.plugins)
-      return projectSkillSnapshot(projectSkills, capabilities.skills)
-    })(),
+    skills: composerSkills,
     skillShortcutsEnabled: agentCapabilitiesEnabled,
     t
   })
@@ -685,9 +684,9 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         speech.stop()
         agent.setThreadError(threadId, undefined)
         try {
-          const restoredAttachments = await agent.prepareMessageEdit(threadId, message.id)
-          setInput(text)
-          restoreAttachments(restoredAttachments)
+          const draft = await agent.prepareMessageEdit(threadId, message.id)
+          setInput(text, draft.skillPath ? { path: draft.skillPath } : null)
+          restoreAttachments(draft.attachments)
           focusAfterRender(composerInputRef)
         } catch (error) {
           agent.setThreadError(threadId, agentActionError(t('chat.failed_delete_message_range'), error))
@@ -790,26 +789,11 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           )
           let skillPromptText: string | undefined
           if (sourceMessage?.skillInvocation) {
-            const { name, sourceId, args } = sourceMessage.skillInvocation
-            const invocation = await window.gale.skills.invoke(
-              agent.activeThread?.projectId,
-              name,
-              sourceId,
-              args
-            )
+            const shortcut = sourceMessage.skillInvocation
+            const invocation = await invokeSkillShortcut(agent.activeThread?.projectId, shortcut, t)
+            if ('error' in invocation) throw new Error(invocation.error)
             if (!invocation.handled) {
-              throw new Error(t('settings.skill_not_found', { name }))
-            }
-            if (invocation.errorCode === 'user_unavailable') {
-              throw new Error(t('chat.skill_user_unavailable', {
-                name: invocation.errorName ?? name
-              }))
-            }
-            if (invocation.errorCode === 'source_not_found') {
-              throw new Error(t('chat.skill_source_not_found', { source: sourceId ?? '' }))
-            }
-            if (invocation.errorCode === 'source_skill_not_found') {
-              throw new Error(t('chat.skill_not_found_in_source', { name, source: sourceId ?? '' }))
+              throw new Error(t('settings.skill_not_found', { name: shortcut.name }))
             }
             if (!invocation.promptText) {
               throw new Error(t('chat.failed_regenerate_message'))
@@ -1046,26 +1030,17 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
       const slashSkill = agentCapabilitiesEnabled
         ? parseSlashSkillInput(originalText)
         : undefined
+      if (!slashSkill && originalText.trimStart().startsWith('/!')) {
+        agent.setThreadError(threadId, t('chat.invalid_manual_skill'))
+        return
+      }
       if (slashSkill) {
-        const invocation = await window.gale.skills.invoke(
-          agent.activeThread?.projectId ?? agent.draftProjectId,
-          slashSkill.name,
-          slashSkill.sourceId,
-          slashSkill.args
-        )
+        const invocation = await invokeSkillShortcut(activeProjectId, slashSkill, t, selectedSkillSource)
+        if ('error' in invocation) {
+          agent.setThreadError(threadId, invocation.error)
+          return
+        }
         if (invocation.handled) {
-          if (invocation.errorCode === 'user_unavailable') {
-            agent.setThreadError(threadId, t('chat.skill_user_unavailable', { name: invocation.errorName ?? slashSkill.name }))
-            return
-          }
-          if (invocation.errorCode === 'source_not_found') {
-            agent.setThreadError(threadId, t('chat.skill_source_not_found', { source: slashSkill.sourceId ?? '' }))
-            return
-          }
-          if (invocation.errorCode === 'source_skill_not_found') {
-            agent.setThreadError(threadId, t('chat.skill_not_found_in_source', { name: slashSkill.name, source: slashSkill.sourceId ?? '' }))
-            return
-          }
           if (!invocation.promptText) {
             agent.setThreadError(threadId, t('chat.failed_send'))
             return
@@ -1085,7 +1060,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         try {
           await agent.queueMessage(threadId, text, displayText, queuedAttachments)
         } catch (reason) {
-          setInput((current) => current || input)
+          setInput((current) => current || input, selectedSkillSource)
           setAttachments((current) => current.length > 0 ? current : queuedAttachments)
           throw reason
         }
@@ -1265,6 +1240,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
           memorySettingsView={memorySettingsView}
           sidebarVisible={sidebarVisible}
           skills={skills}
+          composerSkills={composerSkills}
           systemLanguage={systemLanguagePreference}
           storageUsageLoading={storageUsageLoading}
           onAddMcpServer={addMcpServer}

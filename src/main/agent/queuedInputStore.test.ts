@@ -38,7 +38,8 @@ describe('durable queued inputs', () => {
       await writeFile(source, 'Native queued attachment')
       const archived = await archiveAgentAttachments([{ path: source, name: 'notes.txt', sourcePath: source, mimeType: 'text/plain', size: 24, kind: 'text', contextPolicy: 'one_turn' }],
         { threadId: thread.id, runId: 'queued', messageId: 'queued' }, attachmentRoot)
-      let queue = new QueuedInputStore(database, attachmentRoot)
+      const storage = { dataDir: root, attachmentRoot }
+      let queue = new QueuedInputStore(database, storage)
       expect(() => queue.createQueuedInput({ id: 'wrong-owner', threadId: other.id, text: 'Wrong' }, archived)).toThrow('does not belong')
       expect(queue.listQueuedInputs()).toEqual([])
       expect(() => queue.createQueuedInput({ id: 'queued', threadId: thread.id, text: 'Expanded prompt', displayText: '' }, archived)).toThrow('CHECK constraint failed')
@@ -49,7 +50,7 @@ describe('durable queued inputs', () => {
       queue.markQueuedInputFailed(thread.id, 'queued', 'Provider unavailable')
       await rm(source)
       database.close(); database = new Database(file); initializeNativeConversationStorage(database)
-      queue = new QueuedInputStore(database, attachmentRoot)
+      queue = new QueuedInputStore(database, storage)
       expect(queue.getQueuedInput(thread.id, 'queued')).toMatchObject({ status: 'failed', error: 'Provider unavailable', displayText: '/review',
         attachments: [expect.objectContaining({ path: archived[0].artifact.path, name: 'notes.txt', sourcePath: source, contextPolicy: 'one_turn' })] })
       await expect(readFile(archived[0].artifact.path, 'utf8')).resolves.toBe('Native queued attachment')
@@ -61,7 +62,8 @@ describe('durable queued inputs', () => {
       expect(database.prepare('SELECT id FROM agent_runs').all()).toEqual([])
       expect(new NativeRunOwner(database).store.load(thread.id)).toBeUndefined()
       expect(queue.deleteQueuedInput(thread.id, 'queued')).toBe(true)
-      expect(queue.listQueuedInputAttachmentArtifacts(thread.id, 'queued')).toEqual([])
+      expect(queue.listQueuedInputs()).toEqual([])
+      expect(database.prepare('SELECT attachment_id FROM agent_attachment_file_cleanup_outbox').pluck().all()).toEqual([archived[0].artifact.id])
     } finally { database.close() }
   })
 

@@ -205,7 +205,10 @@ describe('agent IPC recovery', () => {
     const result = { version: '1', items: [], removed: [] }
     const loadActivityDirectory = vi.fn((_input: unknown, _signal: AbortSignal): Promise<typeof result> => Promise.resolve(result))
     const database = {
-      messages: { runInputMessage: vi.fn(() => ({ id: 'skill-input', skillInvocation: { promptText: 'Full skill instructions' } })) },
+      listAttachmentsForMessages: (threadId: string, ids: string[]) => threadId === 'thread' && ids[0] === 'direction' ? [{ name: 'notes.txt' }] : [],
+      messages: { displayMessageDetail: (_threadId: string, runId: string, id: string) => ({
+        message: { id, runId, content: [], skillInvocation: id === 'plain' ? undefined : { promptText: id === 'direction' ? 'Queued skill' : 'Full skill instructions' } }
+      }) },
       getRun: vi.fn((id: string) => id === 'run' ? { threadId: 'thread' } : undefined),
       getSubagentActivity: vi.fn((_runId: string, id: string) => id === 'child' ? { id: 'child', result: 'complete result' } : undefined)
     }
@@ -261,9 +264,13 @@ describe('agent IPC recovery', () => {
     expect(() => detail({}, { ...input, subagentId: 'missing' })).toThrow('not found')
     expect(database.getSubagentActivity).toHaveBeenCalledTimes(2)
     const skill = handlers.get('agent:activities:detail')!
+    expect(skill({}, { threadId: 'thread', runId: 'run', kind: 'message', id: 'direction' })).toMatchObject({
+      message: { attachments: [{ name: 'notes.txt' }], skillInvocation: { promptText: '', detail: {
+        threadId: 'thread', runId: 'run', kind: 'skill', id: 'direction' } } }
+    })
     expect(skill({}, { threadId: 'thread', runId: 'run', kind: 'skill', id: 'skill-input' })).toEqual({ text: 'Full skill instructions' })
-    expect(database.messages.runInputMessage).toHaveBeenCalledWith('thread', 'run')
-    expect(() => skill({}, { threadId: 'thread', runId: 'run', kind: 'skill', id: 'another-input' })).toThrow('another run')
+    expect(skill({}, { threadId: 'thread', runId: 'run', kind: 'skill', id: 'direction' })).toEqual({ text: 'Queued skill' })
+    expect(() => skill({}, { threadId: 'thread', runId: 'run', kind: 'skill', id: 'plain' })).toThrow('Skill activity was not found')
   })
 
   it('captures a review once before submission and ignores renderer-supplied snapshots', async () => {

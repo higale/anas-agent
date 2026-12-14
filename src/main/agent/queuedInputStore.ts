@@ -1,9 +1,7 @@
 import type Database from 'better-sqlite3'
-import { existsSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
-import type { AgentQueuedInput, AgentQueuedInputCreate, AgentAttachmentArtifact } from '../../shared/agentTypes'
+import type { AgentQueuedInput, AgentQueuedInputCreate } from '../../shared/agentTypes'
 import type { SelectedAttachment } from '../../shared/types'
-import type { ArchivedAgentAttachment } from './agentAttachmentStore'
+import { archivedAttachmentLocation, type ArchivedAgentAttachment, type AttachmentStorage } from './agentAttachmentStore'
 import { readThreadRecord } from './conversationThreads'
 
 type QueuedInputRow = {
@@ -35,7 +33,7 @@ function timestamp(): string { return new Date().toISOString() }
 /** Product queue and attachment ownership. Reading or retrying an item never
  * starts a run; delivery belongs to the authoritative execution owner. */
 export class QueuedInputStore {
-  constructor(private readonly database: Database.Database, private readonly attachmentRoot: string,
+  constructor(private readonly database: Database.Database, private readonly storage: AttachmentStorage,
     private readonly changed: () => void = () => {}) {}
 
   createQueuedInput(
@@ -155,23 +153,6 @@ export class QueuedInputStore {
     return this.queuedInputFromRow(row, attachments.map((item) => this.queuedAttachmentFromRow(item)))
   }
 
-  listQueuedInputAttachmentArtifacts(
-    threadId: string,
-    queuedInputId: string
-  ): Array<Pick<AgentAttachmentArtifact, 'id' | 'path'>> {
-    if (!this.getQueuedInput(threadId, queuedInputId)) return []
-    const rows = this.database.prepare(`
-      SELECT id, storage_path
-      FROM agent_queued_attachments
-      WHERE queued_input_id = ?
-      ORDER BY rowid ASC
-    `).all(queuedInputId) as Array<{ id: string; storage_path: string }>
-    return rows.map((row) => ({
-      id: row.id,
-      path: resolve(this.attachmentRoot, row.storage_path)
-    }))
-  }
-
   deleteQueuedInput(threadId: string, queuedInputId: string): boolean {
     this.changed()
     return this.database.transaction(() => {
@@ -231,11 +212,9 @@ export class QueuedInputStore {
   }
 
   private queuedAttachmentFromRow(row: QueuedAttachmentRow): SelectedAttachment {
-    const path = resolve(this.attachmentRoot, row.storage_path)
-    const managed = path.startsWith(`${this.attachmentRoot}${sep}`)
-    const available = managed && existsSync(path)
+    const { path, available } = archivedAttachmentLocation(this.storage, row.storage_path)
     return {
-      path: managed ? path : '',
+      path,
       name: row.name,
       ...(row.source_path === null ? {} : { sourcePath: row.source_path }),
       mimeType: row.mime_type,

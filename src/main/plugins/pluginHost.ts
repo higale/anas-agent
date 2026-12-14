@@ -274,12 +274,6 @@ export function registerPluginIpc(): void {
     await store.exclusive(() => store.setShowInTitlebar(id, show))
     changed()
   })
-  handleMainIpc('plugins:setSkillUse', async (_event, id: string, skillId: string, update: import('@shared/pluginPackageSettings').PluginSkillUse) => {
-    const { store } = runtime()
-    const result = await store.exclusive(() => store.setSkillUse(id, skillId, update))
-    changed()
-    return result
-  })
   handleMainIpc('plugins:uninstall', async (_event, id: string, deleteData = false) => {
     if (typeof deleteData !== 'boolean') throw new Error('Invalid plugin data deletion option.')
     const { store, backends } = runtime()

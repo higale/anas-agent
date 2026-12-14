@@ -1,5 +1,5 @@
 import { matchLanguageCode } from './languages'
-import { parsePackageEntries, parsePackagePart } from './packageErrors'
+import { parsePackageEntries, parsePackagePart, type PackageLoadIssue } from './packageErrors'
 import type { PluginCapabilityChoices, PluginCapabilityKind } from './pluginCapabilities'
 import { parsePluginTools, pluginToolName, type PluginToolDefinition } from './pluginTools'
 import { parsePluginSettings, type PluginSetting } from './pluginSettings'
@@ -150,9 +150,14 @@ function parseContributions(value: unknown, kind: 'skill' | 'prompt'): PluginSki
   return items
 }
 
+export interface PluginLoadIssue extends PackageLoadIssue {
+  /** The declared skill directory remains identifiable even when its definition is unusable. */
+  skillName?: string
+}
+
 export interface PluginSummary {
   directory?: string
-  loadErrors?: import('./packageErrors').PackageLoadIssue[]
+  loadErrors?: PluginLoadIssue[]
   assetId?: string
   expertKey?: string
   key?: string
@@ -169,7 +174,6 @@ export interface PluginSummary {
   backendError?: string
   languages?: PluginLanguage[]
   skillSummaries?: PluginSkillSummary[]
-  skillUses?: Record<string, import('./pluginPackageSettings').PluginSkillUse>
 }
 
 export interface PluginSkillSummary { id: string; name: string; description: string }
@@ -193,7 +197,6 @@ export interface PluginsApi {
   move(id: string, direction: -1 | 1): Promise<void>
   setEnabled(id: string, enabled: boolean): Promise<void>
   setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices>
-  setSkillUse(id: string, skillId: string, update: Partial<import('./pluginPackageSettings').PluginSkillUse>): Promise<import('./pluginPackageSettings').PluginSkillUse>
   setShowInTitlebar(id: string, show: boolean): Promise<void>
   uninstall(id: string, deleteData?: boolean): Promise<void>
   openWindow(id: string): Promise<void>

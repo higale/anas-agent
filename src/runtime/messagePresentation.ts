@@ -15,9 +15,7 @@ export interface UserMessageInput {
 
 export function presentUserInput(input: UserMessageInput, reviewScope?: unknown): AgentMessage {
   const blocks = inputContentBlocks(userMessageContent(input.text, input.content))
-  return presentMessage({ ...input, role: 'user', blocks, text: contentText(blocks), reviewScope,
-    displayText: input.displayText && input.displayText !== input.text ? input.displayText : undefined
-  }, input.id)
+  return presentMessage({ ...input, role: 'user', blocks, text: contentText(blocks), reviewScope }, input.id)
 }
 
 /** Product presentation input, independent of stored/provider message classes. */
@@ -122,7 +120,8 @@ export function presentMessage(message: MessagePresentationSource, fallbackId: s
   const displayText = message.role === 'user' && message.reviewScope === undefined
     ? stringValue(message.displayText)
     : undefined
-  const skillShortcut = displayText ? parseSlashSkillInput(displayText) : undefined
+  // Queue directions also store a display label for unexpanded, ordinary text.
+  const skillShortcut = displayText && displayText !== promptText ? parseSlashSkillInput(displayText) : undefined
   if (displayText) {
     const firstText = blocks.findIndex((block) => block.type === 'text')
     if (firstText >= 0) {

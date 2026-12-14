@@ -163,7 +163,7 @@ export function parseProjectStore(value: unknown): StoredProjects {
   return { version: 0, projects }
 }
 
-export async function readProjectStoreFile(path: string): Promise<StoredProjects> {
+export async function readProjectStoreFile(path: string, checkRegisteredDirectory?: (directory: string) => void): Promise<StoredProjects> {
   try {
     const image = new Map<string, string | undefined>()
     const read = (file: string) => { const content = readFileSync(file, 'utf8'); image.set(file, content); return content }
@@ -177,6 +177,8 @@ export async function readProjectStoreFile(path: string): Promise<StoredProjects
     for (const entry of state.projects) {
       if (!entry || typeof entry.id !== 'string' || states.has(entry.id)
         || Object.keys(entry).some(key => !['id', 'pinned', 'collapsed', 'sort_order', 'thread_order'].includes(key))) throw new Error('Invalid project UI state.')
+      // A filtered snapshot can omit an entire project before readdir sees it.
+      if (checkRegisteredDirectory && isProjectDirectoryId(entry.id)) checkRegisteredDirectory(join(root, entry.id))
       states.set(entry.id, entry)
     }
     const projects: unknown[] = []
@@ -551,15 +553,19 @@ export async function getProject(projectId: string): Promise<Project> {
 }
 
 /** Discovery commits only saved sources; dialogs retain new source registrations in their draft. */
-export function registerProjectResources(projectId: string, kind: 'skill' | 'tool'): Promise<import('@shared/resourceIdentity').ResourceDirectory[]> {
+export function registerProjectResourceSnapshot(projectId: string, kind: 'skill' | 'tool') {
   return serializeProjectMutation(async () => {
     const store = await readStore(), project = store.projects.find(item => item.id === projectId)
     if (!project) throw new Error('Project was not found.')
     const field = kind === 'skill' ? 'skillDirectories' : 'toolDirectories'
     const directories = await discoverResourceDirectories(project[field] ?? [], kind)
     if (!isDeepStrictEqual(project[field] ?? [], directories)) { project[field] = directories; await writeStore(store) }
-    return directories
+    return { directories, capabilities: project.capabilities }
   })
+}
+
+export async function registerProjectResources(projectId: string, kind: 'skill' | 'tool') {
+  return (await registerProjectResourceSnapshot(projectId, kind)).directories
 }
 
 export async function prepareProjectPreview(request: ProjectCreateRequest, projectId?: string): Promise<Project> {

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readFile, rm } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { copyFile, lstat, mkdir, readFile, rm } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { guardCleanupDirectory } from '../cleanupDirectoryGuard'
+import { assertStorageDirectory } from '../projectStorageEntries'
 import type { AgentAttachmentArtifact, AgentMessageEditResult, AgentThreadSnapshot } from '../../shared/agentTypes'
 
 /** Copy attachments before truncating their archived history; failed edits
  * discard only the new draft, preserving the original conversation. */
-export async function prepareMessageEditDraft(artifacts: AgentAttachmentArtifact[], temporaryRoot: string,
+export async function prepareMessageEditDraft(artifacts: AgentAttachmentArtifact[], dataDir: string, temporaryRoot: string,
   truncate: () => Promise<AgentThreadSnapshot>): Promise<AgentMessageEditResult> {
   if (artifacts.length === 0) {
     return {
@@ -19,19 +21,25 @@ export async function prepareMessageEditDraft(artifacts: AgentAttachmentArtifact
     'message_edit',
     randomUUID()
   )
+  assertStorageDirectory(dataDir, draftRoot)
   await mkdir(draftRoot, { recursive: true })
+  const verifyDraft = await guardCleanupDirectory(draftRoot)
   try {
     const paths: string[] = []
     for (const [index, artifact] of artifacts.entries()) {
       if (!artifact.available) {
         throw new Error(`Attachment "${artifact.name}" is no longer available.`)
       }
+      assertStorageDirectory(dataDir, dirname(artifact.path))
+      if (!(await lstat(artifact.path)).isFile()) throw new Error(`Attachment "${artifact.name}" is not a regular file.`)
       const destinationDirectory = join(
         draftRoot,
         String(index).padStart(4, '0')
       )
-      await mkdir(destinationDirectory, { recursive: true })
+      await verifyDraft()
+      await mkdir(destinationDirectory)
       const destination = join(destinationDirectory, basename(artifact.name))
+      assertStorageDirectory(dataDir, destinationDirectory)
       await copyFile(artifact.path, destination)
       paths.push(destination)
     }
@@ -53,9 +61,12 @@ export async function prepareMessageEditDraft(artifacts: AgentAttachmentArtifact
           }
         : {})
     })))
+    await verifyDraft()
     const snapshot = await truncate()
     return { snapshot, attachments }
   } catch (reason) {
+    await verifyDraft()
+    assertStorageDirectory(dataDir, draftRoot)
     await rm(draftRoot, { recursive: true, force: true }).catch(() => undefined)
     throw reason
   }

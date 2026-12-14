@@ -10,7 +10,7 @@ import { resolveToolSelection } from '@shared/toolPackages'
 import type { RawSubagentConfig } from './config/rawAppConfig'
 
 vi.mock('electron', () => ({ shell: { trashItem: vi.fn() } }))
-vi.mock('./projectStore', () => ({ getProject: vi.fn(), registerProjectResources: vi.fn(async () => []) }))
+vi.mock('./projectStore', () => ({ getProject: vi.fn(), registerProjectResourceSnapshot: vi.fn() }))
 vi.mock('./runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 let root: string
 let bundled: string
@@ -1101,9 +1101,9 @@ describe('Agent directory packages', () => {
       { id: local.id, shortcut: true, model: false },
       { id: ownSkills.skills[0].id, shortcut: false, model: true }
     ] }
-    const { getProject, registerProjectResources } = await import('./projectStore')
-    vi.mocked(getProject, { partial: true }).mockResolvedValue({ id: 'project', sourceFolders: [workspace], skillDirectories: [directoryReference(join(workspace, '.agents/skills'))], capabilities })
-    vi.mocked(registerProjectResources).mockResolvedValue(catalog.roots.filter(item => item.kind === 'project').map(item => ({ ...item, id: item.id.split(':')[1] })))
+    const { registerProjectResourceSnapshot } = await import('./projectStore')
+    const directories = catalog.roots.filter(item => item.kind === 'project').map(item => ({ ...item, id: item.id.split(':')[1] }))
+    vi.mocked(registerProjectResourceSnapshot).mockResolvedValue({ directories, capabilities })
     const savedSelection = structuredClone(capabilities.skills)
     const ownSelection = resolveSkillSelection(defaultCapabilities.skills, ownSkills.skills, true, true)
     expect(await skills.buildSkillsPrompt({ agent: { kind: 'subagent', id: agentKey('reporter') }, selection: ownSelection, skillDirectories: [] })).toContain(join(directory, 'skills/local-guide/SKILL.md'))
@@ -1265,14 +1265,14 @@ describe('Agent directory packages', () => {
     expect(await readFile(join(directory, 'tools/query/report.txt'), 'utf8')).toBe('keep')
     expect(parseCapabilities((await packages.findSubagentPackage('imported')).capabilities)).toEqual(defaultCapabilities)
     expect((await tools.listSubagentTools([agentKey('imported')]))[0].enabled).toBe(true)
-    expect((await skills.listSubagentSkills([agentKey('imported')])).skills[0].modelAvailable).toBe(true)
+    expect((await skills.listSubagentSkills([agentKey('imported')])).skills[0].enabled).toBe(true)
     await expect(packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })).rejects.toThrow('already exists')
     const imported = await packages.findSubagentPackage('imported')
     await packages.writeSubagentDefinition(source, { ...imported, id: 'copied', name: 'copied' })
     await packages.importSubagentPackages([source], { id: 'user', path: join(root, 'subagents') })
     await packages.findSubagentPackage('copied')
     expect((await tools.listSubagentTools([agentKey('copied')]))[0]).toMatchObject({ id: agentResource('copied', 'tool'), enabled: true })
-    expect((await skills.listSubagentSkills([agentKey('copied')])).skills[0]).toMatchObject({ id: agentResource('copied', 'skill'), modelAvailable: true })
+    expect((await skills.listSubagentSkills([agentKey('copied')])).skills[0]).toMatchObject({ id: agentResource('copied', 'skill'), enabled: true })
     await packages.writeSubagentDefinition(source, agentDefinition('linked'))
     await symlink('PROMPT.md', join(source, 'alias'))
     await rename(join(source, 'PROMPT.md'), join(source, 'source-prompt.md'))

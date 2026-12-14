@@ -76,7 +76,7 @@ export function ComposerSuggestions({
             >
               <span className={`suggestion-kind ${suggestion.kind}`}>
                 {suggestion.kind === 'command'
-                  ? (suggestion.command?.skillName ? 'S' : '/')
+                  ? (suggestion.command?.skillId ? 'S' : '/')
                   : suggestion.kind === 'favorite'
                     ? <Star size={12} />
                     : <History size={12} />}

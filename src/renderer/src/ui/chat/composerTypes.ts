@@ -5,7 +5,7 @@ export type ComposerSuggestionKind = 'command' | 'history' | 'favorite'
 export interface SlashCommand {
   name: string
   description: string
-  skillName?: string
+  skillId?: string
   action?: () => void | Promise<void>
 }
 

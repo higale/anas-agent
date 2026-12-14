@@ -345,7 +345,11 @@ export interface InputHistorySnapshot {
   items: InputHistoryItem[]
 }
 
-export interface DataBackupResult {
+export type DataBackupResult = CompletedDataBackup
+  | { error: 'invalid_skill'; skillPath: string }
+  | { error: 'invalid_metadata'; relativePath: string }
+
+export interface CompletedDataBackup {
   warnings?: string[]
   path: string
   backupDir: string
@@ -634,10 +638,9 @@ export interface SkillSummary {
   name: string
   description: string
   compatibility?: string
-  modelAvailable: boolean
-  userAvailable: boolean
-  /** Saved usage choices before plugin availability restrictions. */
-  configuredAvailability?: { modelAvailable: boolean; userAvailable: boolean }
+  enabled: boolean
+  /** Saved enabled choice before plugin-level disabled restrictions. */
+  configuredEnabled?: boolean
   dirPath: string
   linked: boolean
   linkTarget?: string
@@ -646,8 +649,8 @@ export interface SkillSummary {
   source: SkillRootKind
   rootName: string
   shortcut?: string
-  modelShadowedBy?: string
-  userShadowedBy?: string
+  manualShortcut?: string
+  shadowedBy?: string
   loadError?: SkillLoadIssue
 }
 
@@ -658,6 +661,7 @@ export type SkillLoadIssueCode =
   | 'invalid_name'
   | 'name_mismatch'
   | 'missing_description'
+  | 'empty_instructions'
   | 'invalid_frontmatter_field'
   | 'missing_skill_file'
   | 'unreadable_skill_file'
@@ -685,8 +689,7 @@ export type SkillFileNode = import('./packageFiles').PackageFileNode
 export interface SkillFilePreview extends PackageFilePreview { skillId: string; rootPath: string }
 
 export interface SkillAvailabilityUpdate {
-  modelAvailable?: boolean
-  userAvailable?: boolean
+  enabled: boolean
 }
 
 export interface SkillRootUpdate {
@@ -719,14 +722,13 @@ export type ToolImportResult =
   | { status: 'imported'; ids: string[]; names: string[] }
   | { status: 'error'; error: import('./toolPackages').ToolImportError }
 
-export type SkillInvocationErrorCode = 'user_unavailable' | 'source_not_found' | 'source_skill_not_found'
+export type SkillInvocationErrorCode = 'user_unavailable' | 'manual_unavailable' | 'source_not_found' | 'source_skill_not_found' | 'source_changed' | 'skill_not_found' | 'skill_invalid'
 
 export interface SkillInvocationResult {
   handled: boolean
   promptText: string
   displayText: string
   errorCode?: SkillInvocationErrorCode
-  errorName?: string
 }
 
 export interface GaleApi {
@@ -832,11 +834,12 @@ export interface GaleApi {
     create(rootId: string, content: string, expectedDirectory: string): Promise<string>
     delete(skillId: string, expected: Pick<SkillSummary, 'dirPath' | 'linked' | 'linkTarget' | 'resolvedDirPath'> & { rootPath: string }): Promise<void>
     get(input?: SkillCatalogInput): Promise<SkillSnapshot>
+    getShortcuts(projectId: string): Promise<SkillSnapshot>
     listFiles(projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]>
     readFile(projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview>
     saveFile(projectId: string | undefined, skillId: string, relativePath: string, update: import('./packageFiles').PackageFileUpdate & { rootPath: string }): Promise<SkillFilePreview>
-    invoke(projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult>
-    updateAvailability(projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<Required<SkillAvailabilityUpdate>>
+    invoke(projectId: string | undefined, name: string, sourceId: string | undefined, args: string, includeDisabled?: boolean, expectedSource?: import('./skillShortcuts').SkillShortcutSource): Promise<SkillInvocationResult>
+    updateAvailability(projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate): Promise<SkillAvailabilityUpdate>
     addDirectory(projectId?: string): Promise<SkillDirectoryAddResult>
     importDirectories(rootId: string, expectedDirectory: string): Promise<SkillImportResult>
     updateDirectory(rootId: string, update: SkillRootUpdate): Promise<import('./resourceIdentity').ResourceDirectory>

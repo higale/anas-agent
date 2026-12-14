@@ -54,8 +54,7 @@ export function registerExpertPluginIpc(): void {
             await store.setEnabled(requireId(), value as boolean)
             if (!value) await stopExpertPlugins(expert.key!, id as string)
             return
-          case 'setCapabilityEnabled': return store.setCapabilityEnabled(requireId(), value as 'tool' | 'prompt', extra as string[], enabled as boolean)
-          case 'setSkillUse': return store.setSkillUse(requireId(), value as string, extra as Parameters<typeof store.setSkillUse>[2])
+          case 'setCapabilityEnabled': return store.setCapabilityEnabled(requireId(), value as 'tool' | 'prompt' | 'skill', extra as string[], enabled as boolean)
           case 'uninstall':
             await store.assertPackageIdle(requireId())
             await stopExpertPlugins(expert.key!, id as string)

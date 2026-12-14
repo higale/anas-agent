@@ -234,7 +234,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     parseProjectStore(value)
   } else {
     if (!templates[file]) throw new Error('Unsupported repair file.')
-    if (file !== 'subagents.json' && file !== 'plugins.json') repair.fill(value, templates[file] as RecordValue, '',
+    if (file !== 'subagents.json' && file !== 'plugins.json' && file !== 'skills.json') repair.fill(value, templates[file] as RecordValue, '',
       file === 'settings.json' ? { 'profile.assistant.new_avatar': normalizeAvatarRequest } : {})
     if (file === 'settings.json') {
       const assistant = (value.profile as RecordValue).assistant as RecordValue
@@ -336,10 +336,13 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
         }
       }
     } else if (file === 'skills.json') {
-      repair.resourceTree(value, 'sources')
-      for (const [id, availability] of Object.entries(value.availability as RecordValue)) {
-        if (!isObject(availability)) repair.replace(value.availability as RecordValue, id, { model_available: true, user_available: true }, `availability[${JSON.stringify(id)}]`)
-        else repair.fill(availability, { model_available: true, user_available: true }, `availability[${JSON.stringify(id)}]`)
+      repair.resourceTree(value, 'sources', 'sources', true)
+      if (value.disabled_skills !== undefined) {
+        if (!Array.isArray(value.disabled_skills)) repair.replace(value, 'disabled_skills', [], 'disabled_skills')
+        else {
+          const valid = [...new Set(value.disabled_skills.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())))]
+          if (valid.length !== value.disabled_skills.length) repair.replace(value, 'disabled_skills', valid, 'disabled_skills')
+        }
       }
       // Directory IDs and paths have no safe replacement; validate rather than
       // inventing new roots or dropping existing directories.

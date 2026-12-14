@@ -158,7 +158,7 @@ export function ChatComposer({
     }
   }
   const suggestionsId = useId()
-  const [suggestionSelection, setSuggestionSelection] = useState<{ id: string; input: string }>()
+  const [suggestionSelection, setSuggestionSelection] = useState<{ id: string; input: string; skill: boolean }>()
   const mainModelSelectable = Boolean(config?.defaultModel && isSelectableModelConfig(config.defaultModel))
   const visionBlocked = Boolean(
     attachments.some((attachment) => attachment.kind === 'image')
@@ -279,13 +279,26 @@ export function ChatComposer({
                 if (messageDraftLocked) return
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
                 const unmodified = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+                // A held Enter must not submit the draft after selecting or dismissing a suggestion.
+                if (unmodified && event.key === 'Enter' && event.repeat) {
+                  event.preventDefault()
+                  return
+                }
+                // A catalog refresh can remove or reassign the highlighted command before Enter.
+                if (unmodified && event.key === 'Enter' && suggestionSelection?.skill && suggestionSelection.input === input && activeSuggestionIndex < 0) {
+                  event.preventDefault()
+                  setSuggestionSelection(undefined)
+                  notice.error(t('chat.skill_source_changed'))
+                  return
+                }
                 if (showSuggestions && suggestions.length > 0 && unmodified) {
                   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                     event.preventDefault()
                     const nextIndex = activeSuggestionIndex < 0
                       ? (event.key === 'ArrowDown' ? 0 : suggestions.length - 1)
                       : (activeSuggestionIndex + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length
-                    setSuggestionSelection({ id: suggestions[nextIndex].id, input })
+                    const nextSuggestion = suggestions[nextIndex]
+                    setSuggestionSelection({ id: nextSuggestion.id, input, skill: Boolean(nextSuggestion.command?.skillId) })
                     return
                   }
                   if (activeSuggestionIndex >= 0 && (event.key === 'Enter' || event.key === 'Escape')) {

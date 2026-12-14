@@ -796,17 +796,22 @@ describe('AgentMessageList tool disclosure', () => {
     expect(screen.queryByText('agent.tool_call_freeform')).toBeNull()
   })
 
-  it('shows the complete submitted Skill prompt during a run and after reopening history', () => {
+  it.each([
+    { command: '/summarize', invocation: {} },
+    { command: '/summarize@3', invocation: { sourceId: '3' } },
+    { command: '/!summarize@2', invocation: { includeDisabled: true, sourceId: '2' } }
+  ])('shows $command and the complete Skill prompt during a run and after reopening history', ({ command, invocation }) => {
     const promptText = '用户输入\n\n<skill>\n<name>summarize</name>\n<path>/skills/summarize/SKILL.md</path>\n---\nname: summarize\ndescription: Summarize documents.\n---\nRead references/style.md.\nLiteral text: $ARGUMENTS $0 <example>\n</skill>'
     const skillMessages: AgentMessage[] = [{ ...messages[0],
-      content: [{ type: 'text', text: '/summarize 用户输入' }],
-      skillInvocation: { name: 'summarize', args: '用户输入', promptText } }]
+      content: [{ type: 'text', text: `${command} 用户输入` }],
+      skillInvocation: { name: 'summarize', ...invocation, args: '用户输入', promptText } }]
     const run = { ...activity('running'), tools: [] }
     const props = { title: 'Thread', messages: skillMessages, panelRef: { current: null },
       followOutputRef: { current: true }, speech: { status: 'idle' as const }, onSpeak: vi.fn() }
     const view = render(<AgentMessageList {...props} run={{ ...run, status: 'running', interrupts: [] }} activities={[]} />)
     const verifyPrompt = () => {
       const disclosure = document.querySelector<HTMLDetailsElement>('.agent-activity-skill-input')!
+      expect(disclosure.querySelector('summary')?.textContent).toBe(`${command} 用户输入`)
       if (!disclosure.open) expand(disclosure)
       expect(disclosure.querySelector('pre')?.textContent).toBe(promptText)
     }
@@ -814,6 +819,22 @@ describe('AgentMessageList tool disclosure', () => {
     view.unmount()
     render(<AgentMessageList {...props} activities={[{ ...run, status: 'completed' }]} />)
     verifyPrompt()
+  })
+
+  it('opens each queued Skill separately and keeps ordinary slash directions as text', () => {
+    const directions = ['first', 'plain', 'second'].map((id): AgentMessage => ({
+      ...messages[0], id, directionAfterToolCallIds: ['tool-1'],
+      content: [{ type: 'text', text: `/notes ${id}` }],
+      ...(id === 'plain' ? {} : { skillInvocation: { name: 'notes', args: id, promptText: `Prompt for ${id}` } })
+    }))
+    render(<AgentMessageList title="Thread" messages={[...messages, ...directions]} activities={[activity('completed')]}
+      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    expect(screen.getByText('/notes plain')).toBeTruthy()
+    const disclosures = Array.from(document.querySelectorAll<HTMLDetailsElement>('.agent-activity-skill-input'))
+    expect(disclosures.map(item => item.querySelector('summary')?.textContent)).toEqual(['/notes first', '/notes second'])
+    expand(disclosures[1])
+    expect(screen.getByText('Prompt for second')).toBeTruthy()
+    expect(screen.queryByText('Prompt for first')).toBeNull()
   })
 
   it.each([false, true])('previews tool images without expanding the result, including after reopening history (deferred=%s)', async deferred => {

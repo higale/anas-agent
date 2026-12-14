@@ -235,9 +235,10 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
       const native = new NativeDatabase(file), memoryDatabase = new NativeDatabase(':memory:')
       initializeNativeConversationStorage(native)
       const attachmentRoot = join(testPaths.root, `native-product-${protocol}-attachments`)
-      const database = new ConversationResourceReader(native, attachmentRoot, new SqliteMemoryStore(memoryDatabase),
+      const storage = { dataDir: testPaths.root, attachmentRoot }
+      const database = new ConversationResourceReader(native, storage, new SqliteMemoryStore(memoryDatabase),
         new FileChangeLedger(native), new FileEditStore(join(testPaths.root, 'native-product-file-edits')))
-      const queue = new QueuedInputStore(native, attachmentRoot), results = new NativeManagedResults(native)
+      const queue = new QueuedInputStore(native, storage), results = new NativeManagedResults(native)
       const managedStorage = new ManagedCallStore(native, call => results.validateCallResult(call)), managedCalls = new ManagedCallService(managedStorage, results)
       const projection = new NativeMessageProjection(native), reader = new NativeMessageReader(native)
       const runId = 'native-product-run',

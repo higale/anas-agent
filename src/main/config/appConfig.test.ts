@@ -5,6 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RawAppConfig, RawMcpServer } from './rawAppConfig'
 import { customToolDefaults } from '@shared/customTools'
 
+it('reads and remembers the backup directory without loading or initializing unrelated resources', async () => {
+  const raw = rawConfig()
+  const { appConfig, readRawConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
+  readRawConfig.mockRejectedValue(new Error('Invalid plugin registration'))
+  expect(await appConfig.getBackupDirectory()).toBe(raw.settings!.backup_dir ?? '')
+  await appConfig.updateBackupDirectory('/backups')
+  expect(writeRawSettingsConfig).toHaveBeenCalledExactlyOnceWith({ settings: { ...raw.settings, backup_dir: '/backups' } })
+  expect(readRawConfig).not.toHaveBeenCalled()
+})
+
 it('acknowledges a committed tool form without requiring an unrelated configuration read', async () => {
   const { appConfig, readRawConfig } = await loadAppConfig(rawConfig())
   const { saveToolPackage } = await import('../toolsStore')
@@ -170,6 +180,7 @@ async function loadAppConfig(raw: RawAppConfig, bundled: RawAppConfig = raw) {
     asRecord: (value: unknown) => value && typeof value === 'object' && !Array.isArray(value) ? value : {},
     readBundledRawConfig,
     readRawConfig,
+    readSettingsDocument: async () => raw.settings,
     userSettingsConfigExists,
     writeRawSettingsConfig,
     writeRawModelsConfig,

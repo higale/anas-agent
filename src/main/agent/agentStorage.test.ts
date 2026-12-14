@@ -1,7 +1,7 @@
 import { legacyMemory } from '../../test/legacyMemoryFixture'
 import Database from 'better-sqlite3'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -208,6 +208,36 @@ describe('agent conversation storage', () => {
     expect(existsSync(unrelatedFile)).toBe(true)
     expect(() => storage.openConversation('unregistered-existing', { create: true })).toThrow('already exists')
   })
+
+  it.each(['db/projects', 'db/projects/default-workspace', 'db/projects/default-workspace/conversations', 'tmp/conversations'])(
+    'never cleans up a conversation through a linked parent at %s and allows retry', async parent => {
+      const { root, storage } = await fixture()
+      const thread = storage.createThread({ title: 'Keep until retry' })
+      storage.closeConversation(thread.id)
+      const source = join(root, parent), moved = join(root, 'moved')
+      if (parent.startsWith('tmp/')) await mkdir(source, { recursive: true })
+      await rename(source, moved)
+      const relative = parent.startsWith('tmp/') ? '' : 'db/projects/default-workspace/conversations'.slice(parent.length)
+      const original = join(moved, relative, thread.id)
+      await mkdir(original, { recursive: true })
+      await writeFile(join(original, 'notes.txt'), 'outside managed storage')
+      await symlink(moved, source, process.platform === 'win32' ? 'junction' : 'dir')
+      await expect(storage.removeConversation(thread.id)).rejects.toThrow()
+      expect(storage.isConversationDeleting(thread.id)).toBe(false)
+      expect(storage.getThread(thread.id)?.title).toBe(thread.title)
+      expect(await readFile(join(original, 'notes.txt'), 'utf8')).toBe('outside managed storage')
+      if (!parent.startsWith('tmp/')) {
+        expect(() => storage.openConversation(thread.id)).toThrow()
+        expect(() => storage.createThread({ title: 'Never created' }, 'new-thread')).toThrow()
+        expect(() => storage.conversationForCleanup(thread.id)).toThrow()
+        await expect(storage.compact()).rejects.toThrow()
+        expect(existsSync(join(moved, relative, 'new-thread'))).toBe(false)
+      }
+      await unlink(source)
+      await rename(moved, source)
+      await storage.removeConversation(thread.id)
+      expect(storage.getThread(thread.id)).toBeNull()
+    })
 
   it('retains ignored legacy memory after removing project conversations', async () => {
     const { storage } = await fixture()

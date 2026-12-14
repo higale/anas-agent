@@ -198,7 +198,7 @@ async function verifyCapabilities(launchApplication) {
         type: 'stdio', command: 'unused-fixture', args: [], env: {} }, null)
       const catalog = await api.skills.get({ projectId })
       await api.skills.updateAvailability(projectId, catalog.skills.find(skill => skill.name === 'user-guide').id,
-        { userAvailable: true, modelAvailable: false })
+        { enabled: false })
     }, projectId)
     await page.reload()
     dialog = await openCapabilityProject(page, 'Capability fixture')
@@ -358,9 +358,10 @@ async function verifyCapabilities(launchApplication) {
       const api = globalThis.gale, project = (await api.projects.list()).find(item => item.id === projectId)
       const config = await api.config.get(), settings = config.settings
       const preview = await api.agent.context.previewModelRequest({ projectId, project, settings })
-      const invoked = await api.skills.invoke(projectId, 'user-guide', undefined, 'Use this skill.')
+      const ordinary = await api.skills.invoke(projectId, 'user-guide', undefined, 'Use this skill.')
+      const manual = await api.skills.invoke(projectId, 'user-guide', undefined, 'Use this skill.', true)
       const localId = (await api.skills.get({ projectId })).skills.find(skill => skill.name === 'local-guide').id
-      return { capabilities: project.capabilities, preview: preview.content, invoked: invoked.promptText, localId,
+      return { capabilities: project.capabilities, preview: preview.content, ordinary, manual, localId,
         mcpKey: config.mcpServers.find(server => server.id === 'alpha').key }
     }, projectId)
     assert.equal(saved.capabilities.skills.entries.find(entry => entry.id === saved.localId).model, true)
@@ -368,7 +369,10 @@ async function verifyCapabilities(launchApplication) {
     assert.equal(saved.preview.includes('CAPABILITY_PROFILE_MARKER'), false)
     assert.equal(saved.preview.includes('User instructions.'), false)
     assert.ok(saved.preview.includes('Project-local instructions.'))
-    assert.ok(saved.invoked.includes('User instructions.'))
+    assert.equal(saved.ordinary.errorCode, 'user_unavailable')
+    assert.equal(saved.ordinary.promptText, '')
+    assert.equal(saved.manual.displayText, '/!user-guide Use this skill.')
+    assert.ok(saved.manual.promptText.includes('User instructions.'))
     assert.deepEqual(saved.capabilities.mcp.servers.find(server => server.id === saved.mcpKey), { id: saved.mcpKey, mode: 'off', tools: [] })
     dialog = await openCapabilityProject(page, 'Capability fixture')
     await dialog.getByRole('button', { name: 'MCP', exact: true }).click()

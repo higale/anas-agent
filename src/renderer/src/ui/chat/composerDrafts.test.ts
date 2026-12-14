@@ -22,6 +22,23 @@ function attachment(path: string, temporary = false): SelectedAttachment {
 describe('ComposerDraftStore', () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  it('keeps a historical skill path through argument edits and drops it on a new command', () => {
+    const store = new ComposerDraftStore()
+    const source = { path: '/user/review/SKILL.md' }
+    store.setInput('first', '/!review original', source)
+    store.setInput('second', '/!review unrelated')
+    store.setInput('first', '  /!review\nchanged arguments')
+    expect(store.get('first').selectedSkillSource).toEqual(source)
+    store.setInput('first', '/!Review Edited')
+    expect(store.get('first').selectedSkillSource).toEqual(source)
+    expect(store.get('second').selectedSkillSource).toBeUndefined()
+    store.setInput('first', '/!review ', { id: 'replacement' })
+    store.setInput('first', '/!REVIEW New Arguments')
+    expect(store.get('first').selectedSkillSource).toEqual({ id: 'replacement' })
+    store.setInput('first', '/review new')
+    expect(store.get('first').selectedSkillSource).toBeUndefined()
+  })
+
   it('inherits each project default until explicitly overridden, including an explicit read-only choice', () => {
     const store = new ComposerDraftStore()
     const projectA = newThreadComposerDraftKey('project-a')

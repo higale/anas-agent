@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TFunction } from 'i18next'
@@ -19,7 +19,7 @@ vi.mock('../plugins/usePlugins', () => ({ usePlugins: () => ({ plugins: [], erro
 vi.mock('../chat/scrollUtils', () => ({ scrollListToBottom: vi.fn() }))
 vi.mock('../CodeFileEditor', () => ({ CodeFileEditor: ({ content, onChange }: { content: string; onChange?(text: string): void }) => onChange
   ? <textarea aria-label="Code" defaultValue={content} onChange={event => onChange(event.target.value)} /> : <pre>{content}</pre> }))
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 const t = ((key: string) => key) as TFunction
 function fixture() {
   const original = { id: 'reader', name: 'Original', index: 0, directory: '/first/reader', enabled: false, builtIn: false,

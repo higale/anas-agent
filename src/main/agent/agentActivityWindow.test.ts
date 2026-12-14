@@ -142,14 +142,18 @@ describe('run activity windows', () => {
       expect(before.items).toMatchObject([{ type: 'entry', item: { type: 'skill', invocation: {
         name: 'review', promptText: '', detail: { id, kind: 'skill' }
       } } }])
-      expect(database.messages.runInputMessage(thread.id, runId)?.skillInvocation?.promptText).toBe('Expanded review instructions')
+      const detail = () => database.messages.displayMessageDetail(thread.id, runId, id).message.skillInvocation?.promptText
+      expect(detail()).toBe('Expanded review instructions')
+      expect(() => database.messages.displayMessageDetail(thread.id, runId, 'other')).toThrow('not found')
       await database.runs.enter('input', { threadId: thread.id, runId })
       database.runs.store.finish(scope(database, thread.id, runId), 'completed')
       expect(database.messages.submittedUserMessage(runId)).toBeUndefined()
       const after = await database.activityDirectory.read(input, new AbortController().signal)
       expect(after.items).toEqual(before.items)
-      expect(database.messages.runInputMessage(thread.id, runId)?.skillInvocation?.promptText).toBe('Expanded review instructions')
-      expect(() => database.messages.runInputMessage('another-thread', runId)).toThrow('another conversation')
+      expect(detail()).toBe('Expanded review instructions')
+      expect(() => database.messages.displayMessageDetail('another-thread', runId, id)).toThrow('another conversation')
+      await createRun(database, thread.id, 'unrelated-run')
+      expect(() => database.messages.displayMessageDetail(thread.id, 'unrelated-run', id)).toThrow('another run')
     } finally { h.close() }
   })
 

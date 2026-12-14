@@ -17,7 +17,7 @@ import { isAbsolute } from 'node:path'
 import type { AppAvatar, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, FileIconImage, FileIconSize, InputHistorySnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { setMcpToolEnabled, saveCustomTool, deleteCustomTool, moveCustomTool, addProviderModels, deleteMcpServer, deleteModelProvider, deleteProviderModel, deleteSubagent, getAppConfigSnapshot, moveMcpServer, moveModelProvider, moveProviderModel, moveSubagent, onAppConfigChanged, saveMcpServer, saveModelProvider, saveProviderModel, saveSubagent, selectDefaultModel, updateMcpServer, updateProfile, updateSettings, updateSpeechReply } from './config/appConfig'
 import { validateCustomToolSchema } from '@shared/customTools'
-import { createSkillPackage, deleteSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
+import { createSkillPackage, deleteSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, listProjectSkillShortcuts, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
 import { getSkillExamplesDir, getSubagentExamplesDir, getToolExamplesDir } from './config/dataDir'
 import { addInputHistory, getInputHistory, removeInputHistory, setInputHistoryPinned } from './inputHistoryStore'
 import { setMcpServerRunning, getCachedMcpStatus, loadMcpRuntimeForCurrentConfig } from './mcpRuntimeService'
@@ -281,11 +281,12 @@ export function registerWorkspaceIpcHandlers(): void {
     runMcpUpdateInBackground(loadMcpRuntimeForCurrentConfig(), 'apply reordered MCP servers')
     return snapshot
   })
+  handleMainIpc('skills:getShortcuts', async (_event, projectId: string): Promise<SkillSnapshot> => listProjectSkillShortcuts(projectId))
   handleMainIpc('skills:get', async (_event, input?: import('@shared/types').SkillCatalogInput): Promise<SkillSnapshot> => listSkillSnapshot(input))
   handleMainIpc('skills:listFiles', async (_event, projectId: string | undefined, skillId: string, relativePath?: string): Promise<SkillFileNode[]> => listSkillFiles(projectId, skillId, relativePath))
   handleMainIpc('skills:saveFile', async (_event, projectId: string | undefined, skillId: string, path: string, update: import('@shared/packageFiles').PackageFileUpdate & { rootPath: string }) => saveSkillFile(projectId, skillId, path, update))
   handleMainIpc('skills:readFile', async (_event, projectId: string | undefined, skillId: string, relativePath: string): Promise<SkillFilePreview> => readSkillFile(projectId, skillId, relativePath))
-  handleMainIpc('skills:invoke', async (_event, projectId: string | undefined, name: string, sourceId: string | undefined, args: string): Promise<SkillInvocationResult> => buildUserSkillInvocation(projectId, name, sourceId, args))
+  handleMainIpc('skills:invoke', async (_event, ...args: Parameters<typeof buildUserSkillInvocation>): Promise<SkillInvocationResult> => buildUserSkillInvocation(...args))
   handleMainIpc('skills:updateAvailability', async (_event, projectId: string | undefined, skillId: string, settings: SkillAvailabilityUpdate) => updateSkillAvailability(projectId, skillId, settings))
   handleMainIpc('skills:addDirectory', async (event, projectId?: string): Promise<SkillDirectoryAddResult> => {
     const result = await showModalOpenDialog(dialogParentFromEvent(event), {

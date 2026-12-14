@@ -1,17 +1,21 @@
-## Anas v6.0.13
+## Anas v6.0.14
 
 ### 中文
 
-- 优化 MCP 通过 stdio 接收大截图等响应时的处理速度，减少界面卡顿。接收上限仍为 64 MiB。
-- 使用默认数据目录 `~/.anas` 时，Electron 配置和缓存默认保存在系统应用数据目录。可以在「设置 → Dev → Electron 数据目录」打开实际位置。独立数据目录继续使用各自的 `electron/` 子目录。
-- 显式指定 `~/.anas` 或指向它的目录链接与直接启动效果相同。重复启动会激活已有窗口。需要同时运行多个实例时，请使用不同的数据目录。
+- 技能改用一个「启用」开关，同时控制模型可用性和普通 `/` 菜单。插件技能在「设置 → 插件」中管理。**旧版的两个开关不会自动转换，升级后请复核技能的启用状态。**
+- 用 `/!技能名` 手动调用已停用的有效技能，所属插件须保持启用。同名技能可用 `@序号` 选择来源。编辑、重发和重新生成时会核对原技能路径，来源不可用时保留原消息。
+- 追加指令按提交顺序显示，每条指令保留自己的附件和可展开的技能详情。对话打开失败时会显示原因及可用的文件路径。
+- 手动备份在覆盖旧 ZIP 前校验配置、项目、技能和已登记的会话文件。恢复和修复会先保全原件，遇到异常目录链接时保护目标文件。
+- 附件清理、下载和插件安装会检查临时目录。插件预览目录被替换时会中止安装，保留原插件和数据。
 
-**升级前请完全退出旧版。** 默认目录的单实例锁位置已改变，请勿让新旧版本同时使用同一份数据。当前格式的数据可继续使用，6.0.0 之前的数据不支持升级。
+当前格式的数据可继续使用。6.0.0 之前的数据不支持升级。
 
 ### English
 
-- Large MCP responses such as desktop screenshots now take less time to process over stdio, keeping the app more responsive. The receive limit remains 64 MiB.
-- When you use `~/.anas`, Electron now stores its profile and cache in the standard system location by default. Open the active folder from **Settings → Dev → Electron data directory**. Separate data directories still use their own `electron/` subfolder.
-- Specifying `~/.anas` or a link to it works the same as launching without a directory. Launching again activates the existing window. To run multiple instances, use a separate data directory for each.
+- A single **Enabled** switch now controls both model access and the regular `/` menu. Manage plugin skills in **Settings → Plugins**. **The previous two switches are not migrated. Review your skill settings after upgrading.**
+- Use `/!skill-name` to run a disabled skill manually if the skill is valid and its parent plugin is enabled. Use `@number` to choose among skills with the same name. Editing, resending and regenerating check the original skill path and keep the message intact if the source is unavailable.
+- Follow-up instructions appear in submission order, each with its own attachments and expandable skill details. When a conversation cannot open, Anas shows the reason and the file path when available.
+- Manual backups now check configuration, projects, skills and registered conversation files before replacing an existing ZIP. Restore and repair preserve the originals first and protect files behind unexpected directory links.
+- Attachment cleanup, downloads and plugin installation now check temporary directories. If a plugin preview directory is replaced, installation stops and the existing plugin and its data stay intact.
 
-**Quit the previous version completely before upgrading.** The single-instance lock for the default directory has moved. Do not run both versions against the same data at once. Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.
+Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.

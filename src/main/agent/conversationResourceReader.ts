@@ -1,6 +1,6 @@
 import type Database from 'better-sqlite3'
-import { existsSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join } from 'node:path'
+import { archivedAttachmentLocation, type AttachmentStorage } from './agentAttachmentStore'
 import type { AgentThread, AgentAttachmentArtifact } from '../../shared/agentTypes'
 import type { MemoryResources } from './memoryStore'
 import type { FileChangeLedger } from './fileChangeLedger'
@@ -24,9 +24,7 @@ export interface ConversationResourceAccess {
   hasUnresolvedManagedCallsForThread(threadId: string): boolean
 }
 
-export function conversationAttachmentFromRow(row: AttachmentRow, attachmentRoot: string): AgentAttachmentArtifact {
-  const path = resolve(attachmentRoot, row.storage_path)
-  const managed = path.startsWith(`${attachmentRoot}${sep}`)
+function conversationAttachmentFromRow(row: AttachmentRow, storage: AttachmentStorage): AgentAttachmentArtifact {
   return {
     id: row.id,
     threadId: row.thread_id,
@@ -37,8 +35,7 @@ export function conversationAttachmentFromRow(row: AttachmentRow, attachmentRoot
     mimeType: row.mime_type,
     size: row.size,
     kind: row.kind,
-    path: managed ? path : '',
-    available: managed && existsSync(path),
+    ...archivedAttachmentLocation(storage, row.storage_path),
     textTruncated: row.text_truncated === 1,
     contextPolicy: row.context_policy,
     createdAt: row.created_at
@@ -49,8 +46,10 @@ export function conversationAttachmentFromRow(row: AttachmentRow, attachmentRoot
 /** Same business reads for the current product and native conversation storage. */
 export class ConversationResourceReader implements ConversationResourceAccess {
   readonly toolResultsRoot: string
-  constructor(private readonly database: Database.Database, private readonly attachmentRoot: string,
-    readonly memoryStore: MemoryResources, readonly fileChanges: FileChangeLedger, readonly fileEditStore: FileEditStore) { this.toolResultsRoot = join(dirname(attachmentRoot), 'tool_results') }
+  constructor(private readonly database: Database.Database, private readonly storage: AttachmentStorage,
+    readonly memoryStore: MemoryResources, readonly fileChanges: FileChangeLedger, readonly fileEditStore: FileEditStore) {
+    this.toolResultsRoot = join(dirname(storage.attachmentRoot), 'tool_results')
+  }
 
   getThread(threadId: string): AgentThread | null { return readThreadRecord(this.database, threadId) }
 
@@ -58,7 +57,7 @@ export class ConversationResourceReader implements ConversationResourceAccess {
     if (!messageIds.length) return []
     const rows = this.database.prepare('SELECT * FROM agent_attachments WHERE thread_id=? AND message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at,id')
       .all(threadId, JSON.stringify(messageIds)) as AttachmentRow[]
-    return rows.map(row => conversationAttachmentFromRow(row, this.attachmentRoot))
+    return rows.map(row => conversationAttachmentFromRow(row, this.storage))
   }
 
   getSubagentCallByChildThreadId(childThreadId: string): AgentSubagentCallRecord | undefined {
@@ -151,7 +150,7 @@ export class ConversationResourceReader implements ConversationResourceAccess {
       WHERE thread_id = ?
       ORDER BY rowid ASC
     `).all(threadId) as AttachmentRow[]
-    return rows.map((row) => conversationAttachmentFromRow(row, this.attachmentRoot))
+    return rows.map(row => conversationAttachmentFromRow(row, this.storage))
   }
 
 }

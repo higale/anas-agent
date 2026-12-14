@@ -49,11 +49,11 @@ describe('skill host registrations', () => {
   it('preserves selection and usage when a skill is renamed through the editor', async () => {
     await writeSkill(join(root, 'skills/reader'), 'reader')
     const skill = (await store.listSkillSnapshot()).skills[0]
-    await store.updateSkillAvailability(undefined, skill.id, { modelAvailable: false, userAvailable: false })
+    await store.updateSkillAvailability(undefined, skill.id, { enabled: false })
     const original = await store.readSkillFile(undefined, skill.id, 'SKILL.md')
     const saved = await store.saveSkillFile(undefined, skill.id, 'SKILL.md', { ...original, content: text('renamed'), revision: original.revision! })
     expect(saved.skillId).toBe(skill.id)
-    expect((await store.listSkillSnapshot()).skills).toContainEqual(expect.objectContaining({ id: skill.id, name: 'renamed', modelAvailable: false, userAvailable: false }))
+    expect((await store.listSkillSnapshot()).skills).toContainEqual(expect.objectContaining({ id: skill.id, name: 'renamed', enabled: false }))
     expect(await readFile(join(root, 'skills/renamed/SKILL.md'), 'utf8')).toBe(text('renamed'))
   })
 

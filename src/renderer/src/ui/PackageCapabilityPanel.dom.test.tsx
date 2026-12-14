@@ -10,7 +10,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 
 it('keeps package defaults independent of external off modes and preserves explicit choices across all, custom and off modes', async () => {
   const skill: SkillSummary = { id: 'package:guide', rootId: 'package', name: 'guide', description: 'Private guide', source: 'subagent',
-    rootName: 'Owner', dirPath: '/owner/skills/guide', relativePath: 'guide', linked: false, modelAvailable: true, userAvailable: false }
+    rootName: 'Owner', dirPath: '/owner/skills/guide', relativePath: 'guide', linked: false, enabled: true }
   const changed = vi.fn()
   function Harness() {
     const [value, setValue] = useState(emptyExpertCapabilities())

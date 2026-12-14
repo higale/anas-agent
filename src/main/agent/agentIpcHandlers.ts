@@ -50,7 +50,7 @@ import type {
   AgentWorkspaceState
 } from '@shared/agentTypes'
 import { compactToolCallProgress } from '@shared/agentEventReplay'
-import { displayEvent, displaySnapshot, displayRunSummary, displayTool, activityReference } from '@shared/activityDisplay'
+import { displayEvent, displayMessage, displaySnapshot, displayRunSummary, displayTool, activityReference } from '@shared/activityDisplay'
 import type { AgentSubagentCallRecord } from './subagentTaskStore'
 import type { AgentApplicationReadModel } from './agentApplicationTypes'
 import { NativeRuntimeCoordinator } from './nativeRuntimeCoordinator'
@@ -724,12 +724,15 @@ export function registerAgentIpcHandlers(): void {
       id: z.string().min(1), subagentId: z.string().min(1).optional(),
       field: z.enum(['text', 'reasoning', 'args', 'output', 'result', 'error', 'message', 'imageLimitWarnings']).optional() }).strict().parse(input)
     const database = currentRuntime().databaseForThread(parsed.threadId)
-    if (parsed.kind === 'message') return database.messages.displayMessageDetail(parsed.threadId, parsed.runId, parsed.id)
-    if (parsed.kind === 'skill') {
-      const presented = database.messages.runInputMessage(parsed.threadId, parsed.runId)
-      if (presented?.id !== parsed.id) throw new Error('Activity message belongs to another run.')
-      if (!presented?.skillInvocation) throw new Error('Skill activity was not found.')
-      return { text: presented.skillInvocation.promptText }
+    if (parsed.kind === 'message' || parsed.kind === 'skill') {
+      const detail = database.messages.displayMessageDetail(parsed.threadId, parsed.runId, parsed.id)
+      if (parsed.kind === 'message') {
+        const message = displayMessage(parsed.threadId, detail.message)
+        const attachments = database.resources.listAttachmentsForMessages(parsed.threadId, [message.id])
+        return { message: attachments.length ? { ...message, attachments } : message }
+      }
+      if (!detail.message.skillInvocation) throw new Error('Skill activity was not found.')
+      return { text: detail.message.skillInvocation.promptText }
     }
     const detail = database.messages.activities.getDisplayDetail(parsed)
     return parsed.field ? { [parsed.field]: detail[parsed.field] } : detail

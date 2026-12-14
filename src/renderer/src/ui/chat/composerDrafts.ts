@@ -1,10 +1,12 @@
 import { useCallback, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import type { SelectedAttachment } from '@shared/types'
+import type { SkillShortcutSource } from '@shared/skillShortcuts'
 import type { AgentAccessMode } from '@shared/agentTypes'
 
 export interface ComposerDraft {
   input: string
+  selectedSkillSource?: SkillShortcutSource
   attachments: SelectedAttachment[]
   accessMode: AgentAccessMode
 }
@@ -38,8 +40,13 @@ export class ComposerDraftStore {
     return { ...draft, accessMode: draft.accessMode ?? defaultAccessMode }
   }
 
-  setInput(key: string, input: string): void {
-    this.write(key, { ...(this.drafts.get(key) ?? emptyDraft()), input })
+  setInput(key: string, input: string, selection?: SkillShortcutSource | null): void {
+    const draft = this.drafts.get(key) ?? emptyDraft()
+    // Edits to the arguments keep the choice. Replacing the draft from history clears it.
+    const command = (text: string) => text.trimStart().split(/\s/, 1)[0].toLowerCase()
+    const selectedSkillSource = selection === undefined && draft.selectedSkillSource && command(input) === command(draft.input)
+      ? draft.selectedSkillSource : selection ?? undefined
+    this.write(key, { ...draft, input, selectedSkillSource })
   }
 
   setAttachments(key: string, attachments: SelectedAttachment[]): void {
@@ -87,10 +94,11 @@ export function useComposerDrafts(activeKey: string, defaultAccessMode: AgentAcc
     setRevision((current) => current + 1)
   }, [])
 
-  const setInput = useCallback<Dispatch<SetStateAction<string>>>((value) => {
+  const setInput = useCallback((value: SetStateAction<string>, selection?: SkillShortcutSource | null) => {
     update(() => {
       const current = store.get(activeKey).input
-      store.setInput(activeKey, typeof value === 'function' ? value(current) : value)
+      const input = typeof value === 'function' ? value(current) : value
+      if (typeof value !== 'function' || input !== current) store.setInput(activeKey, input, selection)
     })
   }, [activeKey, store, update])
 
@@ -116,6 +124,7 @@ export function useComposerDrafts(activeKey: string, defaultAccessMode: AgentAcc
     discardDrafts,
     accessMode: draft.accessMode,
     input: draft.input,
+    selectedSkillSource: draft.selectedSkillSource,
     setAttachments,
     setAccessMode,
     setInput

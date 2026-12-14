@@ -469,12 +469,8 @@ export async function moveToolPackage(id: string, direction: -1 | 1): Promise<vo
   })
 }
 
-export async function validateRestoredTools(root: string): Promise<void> {
-  normalizeToolSettings(JSON.parse(await readFile(join(root, 'config', customToolsConfigFileName), 'utf8')), true)
-  const directory = join(root, 'tools')
-  if (!await exists(directory)) return
-  if (!(await lstat(directory)).isDirectory()) throw new Error('Restored tools must be a directory.')
-  // Broken individual packages remain visible as unavailable; they must not prevent data recovery.
+export async function validateToolsConfigFile(path: string): Promise<void> {
+  normalizeToolSettings(JSON.parse(await readFile(path, 'utf8')), true)
 }
 
 export function addExternalToolDirectory(path: string): Promise<void> {

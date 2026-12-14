@@ -18,7 +18,6 @@ import { PluginIcon } from '../plugins/PluginIcon'
 import { PluginPreferences } from './PluginPreferences'
 import { PluginContributions } from './PluginContributions'
 import { dataTransferHasFiles } from '../dragDrop'
-import type { SkillAvailabilityUpdate, SkillSnapshot } from '@shared/types'
 import { useScrollReset } from '../useScrollReset'
 
 function PluginOpenPage({ plugin, busy }: { plugin: PluginSummary; busy: boolean }) {
@@ -171,8 +170,6 @@ function PluginBackendStatus({ plugin, busy, onRefresh }: {
 interface PluginsSettingsProps {
 
   plugins: PluginSummary[]; error?: string; onRefresh(): Promise<void>; className?: string
-  skills?: SkillSnapshot
-  onUpdateSkillAvailability(skillIds: string | string[], update: SkillAvailabilityUpdate): void | Promise<void>
   revealPluginKey?: string
   onPluginRevealed?(): void
   api?: import('@shared/plugins').PluginsApi
@@ -184,7 +181,7 @@ interface PluginsSettingsProps {
 export function PluginsSettings(props: PluginsSettingsProps) {
   return <PluginApiContext.Provider value={props.api}><PluginsSettingsContent {...props} /></PluginApiContext.Provider>
 }
-function PluginsSettingsContent({ plugins, error, skills, onUpdateSkillAvailability, revealPluginKey, onPluginRevealed, onRefresh,
+function PluginsSettingsContent({ plugins, error, revealPluginKey, onPluginRevealed, onRefresh,
   embedded, selection, onSelect, actionsTarget, className = 'settings-workbench ui-workbench ui-grid-sidebar' }: PluginsSettingsProps) {
   const api = usePluginApi()
   const { t, i18n } = useTranslation()
@@ -331,8 +328,7 @@ function PluginsSettingsContent({ plugins, error, skills, onUpdateSkillAvailabil
         {selected.manifest?.ui && !selected.error && <PluginOpenPage key={`page:${selected.expertKey ?? ''}:${selected.id}`} plugin={selected} busy={busy} />}
         {!selected.expertKey && selected.manifest?.ui && !selected.error && <PluginLaunchSettings key={selected.id} plugin={selected} busy={busy} />}
         {!selected.expertKey && selected.manifest && <PluginBackendStatus key={`backend:${selected.id}`} plugin={selected} busy={busy} onRefresh={onRefresh} />}
-        <PluginContributions key={`contributions:${selected.id}`} plugin={selected} busy={busy} onRefresh={onRefresh}
-          skills={skills} onUpdateSkillAvailability={onUpdateSkillAvailability} />
+        <PluginContributions key={`contributions:${selected.id}`} plugin={selected} busy={busy} onRefresh={onRefresh} />
         </div>}
         {tab === 'settings' && <PluginPreferences key={selected.id} plugin={selected} />}
       </> : <div className="ui-empty-state">{t('plugins.empty')}</div>}

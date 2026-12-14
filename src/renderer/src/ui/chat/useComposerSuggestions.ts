@@ -1,14 +1,13 @@
 import { useCallback, useMemo, useState } from 'react'
-import type { Dispatch, SetStateAction } from 'react'
 import type { TFunction } from 'i18next'
 import type { InputHistorySnapshot, SkillSnapshot } from '@shared/types'
-import { parseSlashSkillInput } from '@shared/skillShortcuts'
+import { parseSlashSkillInput, skillShortcutQuery, type SkillShortcutSource } from '@shared/skillShortcuts'
 import type { ComposerSuggestion, SlashCommand } from './composerTypes'
 
 interface UseComposerSuggestionsOptions {
   input: string
   inputHistory: InputHistorySnapshot
-  setInput: Dispatch<SetStateAction<string>>
+  setInput: (input: string, source?: SkillShortcutSource | null) => void
   skills: SkillSnapshot | undefined
   skillShortcutsEnabled: boolean
   t: TFunction
@@ -30,21 +29,19 @@ export function useComposerSuggestions({
     { name: '/fav', description: t('chat.command_fav'), action: () => { setSuggestionMode('fav') } }
   ], [t])
 
-  const userSkillSlashCommands = useMemo<SlashCommand[]>(() => {
-    if (!skillShortcutsEnabled) return []
-    return (skills?.skills ?? [])
-      .filter((skill) => skill.userAvailable && !skill.loadError && skill.shortcut)
-      .map((skill) => ({
-        name: skill.shortcut!,
-        description: `${skill.rootName} · ${skill.description || skill.name}`,
-        skillName: skill.name
-      }))
-  }, [skillShortcutsEnabled, skills?.skills])
-
-  const slashCommands = useMemo(
-    () => [...builtInSlashCommands, ...userSkillSlashCommands],
-    [builtInSlashCommands, userSkillSlashCommands]
-  )
+  const slashCommands = useMemo(() => {
+    const regular = [...builtInSlashCommands]
+    const manual: SlashCommand[] = []
+    if (skillShortcutsEnabled) {
+      for (const skill of skills?.skills ?? []) {
+        const name = skill.shortcut ?? skill.manualShortcut
+        if (!name) continue
+        const commands = skill.manualShortcut ? manual : regular
+        commands.push({ name, description: `${skill.rootName} · ${skill.description || skill.name}`, skillId: skill.id })
+      }
+    }
+    return { regular, manual }
+  }, [builtInSlashCommands, skillShortcutsEnabled, skills])
 
   const composerSuggestions = useMemo<ComposerSuggestion[]>(() => {
     const rawQuery = input.trim()
@@ -72,11 +69,13 @@ export function useComposerSuggestions({
       }))
     }
 
-    if (rawQuery === '/' || parseSlashSkillInput(rawQuery)) {
-      return slashCommands
-        .filter((command) => command.name.includes(query) && command.name !== query)
+    const prefix = skillShortcutQuery(rawQuery)
+    if (prefix) {
+      const commands = prefix.startsWith('/!') ? slashCommands.manual : slashCommands.regular
+      return commands
+        .filter(command => command.name.startsWith(prefix) && command.name !== prefix)
         .map((command) => ({
-          id: `command:${command.name}`,
+          id: command.skillId ? `skill:${command.skillId}:${command.name}` : `command:${command.name}`,
           kind: 'command',
           text: command.name,
           description: command.description,
@@ -84,7 +83,7 @@ export function useComposerSuggestions({
         }))
     }
 
-    if (query.length === 0) return []
+    if (!query || query.startsWith('/!') || parseSlashSkillInput(rawQuery)) return []
     return items
       .filter((item) => item.text.toLowerCase().includes(query) && item.text.trim().toLowerCase() !== query)
       .slice(0, 10)
@@ -112,11 +111,12 @@ export function useComposerSuggestions({
         void suggestion.command.action()
         return
       }
-      setInput(suggestion.command.skillName ? `${suggestion.command.name} ` : suggestion.command.name)
+      const { name, skillId } = suggestion.command
+      setInput(skillId ? `${name} ` : name, skillId ? { id: skillId } : null)
       setSuggestionMode('auto')
       return
     }
-    setInput(suggestion.text)
+    setInput(suggestion.text, null)
     setSuggestionMode('auto')
   }, [input, setInput])
 

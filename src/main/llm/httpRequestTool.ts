@@ -5,7 +5,7 @@ import { basename, dirname } from 'node:path'
 import { defineContentTool, type ToolDefinition } from '../../runtime/toolDefinition'
 import { z } from 'zod/v3'
 import { armCurrentAgentToolEffect, currentAgentToolEffectArtifactId } from '../agent/toolEffectScope'
-import { registerExternalTemporaryFile, releaseExternalTemporaryFile } from '../tempCleanupService'
+import { registerExternalTemporaryFile } from '../tempCleanupService'
 import { resolveWorkspacePath } from '../workspacePath'
 import { toolSummarySchema } from './toolSummary'
 import { currentToolExecution } from '../agent/toolExecutionContext'
@@ -245,8 +245,9 @@ async function downloadResponse(
 ): Promise<number> {
   const artifactId = currentAgentToolEffectArtifactId('http-download') ?? randomUUID()
   const temporaryPath = `${targetPath}.anas-download-${artifactId}.tmp`
-  const recordPath = await registerExternalTemporaryFile(temporaryPath, artifactId)
+  const release = await registerExternalTemporaryFile(temporaryPath, artifactId)
   let handle: Awaited<ReturnType<typeof open>> | undefined
+  let ownsPartial = false
   let bytesWritten = 0
   const contentLengthHeader = response.headers.get('content-length')
   const contentLengthValue = contentLengthHeader === null ? Number.NaN : Number(contentLengthHeader)
@@ -255,6 +256,7 @@ async function downloadResponse(
     : undefined
   try {
     handle = await open(temporaryPath, 'wx')
+    ownsPartial = true
     if (response.body) {
       const reader = response.body.getReader()
       try {
@@ -283,10 +285,11 @@ async function downloadResponse(
     handle = undefined
     if (overwrite) await rename(temporaryPath, targetPath)
     else renameExclusive(temporaryPath, targetPath)
+    ownsPartial = false
     return bytesWritten
   } finally {
     await handle?.close().catch(() => undefined)
-    await releaseExternalTemporaryFile(temporaryPath, recordPath)
+    await release(ownsPartial)
   }
 }
 

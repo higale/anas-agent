@@ -28,7 +28,7 @@ function catalog(kind: Kind, directory: ResourceDirectory): SkillSnapshot | Tool
   const id = sourceId(directory.id)
   if (kind === 'skill') return { roots: [{ ...directory, id, kind: 'project', available: true, removable: false }], skills: [{
     id: `${id}:guide`, rootId: id, name: 'guide', description: 'Read the guide', source: 'project', rootName: directory.name,
-    dirPath: `${directory.path}/guide`, relativePath: 'guide', modelAvailable: true, userAvailable: true, linked: false
+    dirPath: `${directory.path}/guide`, relativePath: 'guide', enabled: true, linked: false
   }] }
   return { roots: [{ ...directory, id, source: 'project' }], tools: [{ id: `${id}:lookup`, rootId: id, rootName: directory.name,
     name: 'lookup', description: 'Look up data', directory: `${directory.path}/lookup`, source: 'project',

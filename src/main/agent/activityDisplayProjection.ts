@@ -7,6 +7,7 @@ import { decodeExecutionValue } from '../../runtime/executionValue'
 import { ActivityGroupIndex, type DisplayScope } from './activityGroupIndex'
 import type { ActivityMessageHeader } from './activityDirectoryIndex'
 import { NativeExecutionStore } from './nativeExecutionStore'
+import { directionBatch } from './directionBatch'
 import { presentConversationMessage } from './conversationPresentation'
 
 interface Run { id: string; thread_id: string; status: string; updated_at: string }
@@ -270,11 +271,13 @@ export class ActivityDisplayProjection {
     if (!header) return []
     if (sourceKey === 'input' && header.skill) return [this.entry(scope, { type: 'skill', key: `skill:${run.id}`,
       invocation: { ...header.skill, detail: activityReference(run.thread_id, run.id, 'skill', messageId) } }, -1, 0)]
-    const last = header.directionAfterCallIds?.at(-1)
-    const row = last ? this.database.prepare("SELECT sequence FROM agent_activities WHERE run_id=? AND activity_id=? AND kind='tool' AND parent_subagent_id IS NULL")
-      .get(run.id, last) as { sequence: number } | undefined : undefined
+    if (!header.directionAfterCallIds?.length) return []
+    const batch = directionBatch(this.database, run.thread_id, run.id, id)
+    if (!batch) return []
+    const row = this.database.prepare("SELECT sequence FROM agent_activities WHERE run_id=? AND activity_id=? AND kind='tool' AND parent_subagent_id IS NULL")
+      .get(run.id, batch.callIds.at(-1)) as { sequence: number } | undefined
     return row ? [this.entry(scope, { type: 'direction', key: `direction:${id}`, message: { id, role: 'user', runId: run.id, content: [] },
-      detail: activityReference(run.thread_id, run.id, 'message', id) }, row.sequence, Number.MAX_SAFE_INTEGER)] : []
+      detail: activityReference(run.thread_id, run.id, 'message', id) }, row.sequence, 2 + batch.order)] : []
   }
   resetTransient(): void {
     displayTransaction(this.database, () => {

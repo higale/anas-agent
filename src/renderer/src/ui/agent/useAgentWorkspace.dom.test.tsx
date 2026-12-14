@@ -217,6 +217,19 @@ describe('useAgentWorkspace startup restoration', () => {
     expect(result.current.activeSnapshot?.messages).toHaveLength(1)
   })
 
+  it('shows the failed conversation path on startup and on a manual retry without reporting an app failure', async () => {
+    const api = installAgentApi({ mode: 'thread', threadId: thread.id })
+    const onAppError = vi.fn()
+    const error = (path: string) => new Error(`Error invoking remote method 'agent:threads:get': Error: Invalid directory: ${path}`)
+    api.getThread.mockRejectedValue(error('db/projects/work'))
+    const { result } = renderHook(() => useAgentWorkspace({ onAppError }))
+    await waitFor(() => expect(result.current.activeError).toBe('chat.failed_load_conversation\nInvalid directory: db/projects/work'))
+    api.getThread.mockRejectedValue(error('db/projects/work/conversations'))
+    await act(async () => { await result.current.openThread(thread.id) })
+    expect(result.current.activeError).toBe('chat.failed_load_conversation\nInvalid directory: db/projects/work/conversations')
+    expect(onAppError).not.toHaveBeenCalled()
+  })
+
   it('does not report an accepted send as failed when refreshing its display fails', async () => {
     const api = installAgentApi({ mode: 'thread', threadId: thread.id })
     const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))

@@ -1,4 +1,5 @@
 import { dispatchWorkspaceAction } from './workspaceDispatch'
+import { agentActionError } from './agentErrorMessage'
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -288,11 +289,11 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
         setActiveThreadId(restoredWorkspace.threadId)
         try {
           await loadThreadSnapshot(restoredWorkspace.threadId, true)
-        } catch {
+        } catch (error) {
           if (!cancelled) {
             setThreadError(
               restoredWorkspace.threadId,
-              translationRef.current('chat.failed_load_app')
+              agentActionError(translationRef.current('chat.failed_load_conversation'), error)
             )
           }
         }
@@ -581,8 +582,8 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     saveWorkspaceState({ mode: 'thread', threadId })
     try {
       await loadThreadSnapshot(threadId, true)
-    } catch {
-      setThreadError(threadId, t('chat.failed_load_app'))
+    } catch (error) {
+      setThreadError(threadId, agentActionError(t('chat.failed_load_conversation'), error))
     }
   }, [loadThreadSnapshot, saveWorkspaceState, setThreadError, t])
 
@@ -794,11 +795,11 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
   const prepareMessageEdit = useCallback(async (
     threadId: string,
     messageId: string
-  ): Promise<SelectedAttachment[]> => {
+  ) => {
     const guard = snapshotReadinessRef.current.guard(threadId)
-    const result = await window.gale.agent.messages.prepareEdit({ threadId, messageId })
-    if (guard.isCurrent()) acceptSnapshot(result.snapshot)
-    return result.attachments
+    const { snapshot, attachments, skillPath } = await window.gale.agent.messages.prepareEdit({ threadId, messageId })
+    if (guard.isCurrent()) acceptSnapshot(snapshot)
+    return { attachments, skillPath }
   }, [acceptSnapshot])
 
   const loadEarlierMessages = useCallback(async (

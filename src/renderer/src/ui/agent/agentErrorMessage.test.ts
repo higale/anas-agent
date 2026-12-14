@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { skillSourceChanged } from '@shared/skillShortcuts'
 import { agentActionError, localizeAgentError } from './agentErrorMessage'
 import { backgroundTasksPendingError, backgroundCleanupStarted, backgroundCleanupCompleted } from '@shared/backgroundCleanup'
 
@@ -6,6 +7,11 @@ describe('agent error messages', () => {
   it('shows the image rejection reason without IPC method names or error class prefixes', () => {
     expect(agentActionError('发送失败。', new Error("Error invoking remote method 'agent:runs:submit': ModelSelectionError: This request contains 2 embedded images, exceeding the limit of 1.")))
       .toBe('发送失败。\nThis request contains 2 embedded images, exceeding the limit of 1.')
+  })
+
+  it('localizes a changed skill source from the history operation', () => {
+    const error = new Error(`Error invoking remote method 'agent:regenerate': Error: ${skillSourceChanged}`)
+    expect(localizeAgentError(agentActionError('重新生成回复失败。', error), key => key)).toBe('chat.skill_source_changed')
   })
 
   it('keeps the underlying failure beside the localized action summary', () => {

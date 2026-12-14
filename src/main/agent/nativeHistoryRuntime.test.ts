@@ -35,12 +35,12 @@ function fixture() {
     executeTool: async () => { throw new Error('No tool expected') }, directions: async () => [], drain: async () => {}, retry: { maxRetries: 0 } }
   const create = async () => ({ execution: conversationExecution(services), dispose: async () => {} })
   return { root, temporaryRoot, threadId, database, managed, host, services, events, create, get requests() { return requests },
-    async input(options: { attachments?: boolean; content?: ConversationMessage['content'] } = {}) {
+    async input(options: { attachments?: boolean; content?: ConversationMessage['content']; displayText?: string } = {}) {
       const runId = randomUUID(), id = `${runId}:input`, source = join(root, `${runId}.txt`); writeFileSync(source, 'Original attachment')
       const attachments = options.attachments ? await archiveAgentAttachments([{ path: source, name: 'original.txt', mimeType: 'text/plain', kind: 'text', size: 19, contextPolicy: 'conversation' }],
         { threadId, runId, messageId: id }, attachmentRoot) : []
       database.runs.createRun({ threadId, runId, operation: 'agent', attachments,
-        message: { id, value: { id, kind: 'user', content: options.content ?? 'Task', context: { runId, displayText: 'Visible task' } } } })
+        message: { id, value: { id, kind: 'user', content: options.content ?? 'Task', context: { runId, displayText: options.displayText ?? 'Visible task' } } } })
       return { threadId, runId, messageId: id, attachments }
     },
     async complete(owner: { threadId: string; runId: string }) { const handle = host.start(owner, 'input', create); await handle.completed; await handle.drained },
@@ -55,12 +55,40 @@ it('copies edit attachments before truncating their archived history and allows 
     const second = await h.input(); await h.complete(second)
     const edited = await h.host.prepareMessageEdit(first, h.temporaryRoot)
     expect(edited.snapshot.messages).toEqual([])
+    expect(edited.skillPath).toBeUndefined()
     expect(edited.attachments).toMatchObject([{ name: 'original.txt', temporary: true, contextPolicy: 'conversation' }])
     expect(readFileSync(edited.attachments[0].path, 'utf8')).toBe('Original attachment')
     expect(existsSync(first.attachments[0].artifact.path)).toBe(false)
     expect(h.database.messages.activities.getRun(second.runId)).toBeNull()
     const next = await h.input(); await h.complete(next)
     expect(h.host.readSnapshot(h.threadId).messages).toHaveLength(2)
+  } finally { await h.close() }
+})
+
+it.each(['/review', '/!review@2'])('keeps the original file when editing %s with literal markup and attachments', async command => {
+  const h = fixture()
+  try {
+    const displayText = `${command} check\n<path>argument</path>\nnext line`
+    const path = join(h.root, 'skills', 'review', 'SKILL.md')
+    const text = `${displayText}\n\n<skill>\n<name>review</name>\n<path>${path}</path>\nUse the skill.\n</skill>`
+    const first = await h.input({ attachments: true, displayText, content: [{ type: 'text', text }] })
+    await h.complete(first)
+    const draft = await h.host.prepareMessageEdit(first, h.temporaryRoot)
+    expect(draft.skillPath).toBe(path)
+    expect(draft.attachments).toMatchObject([{ name: 'original.txt', temporary: true }])
+    expect(draft.snapshot.messages).toEqual([])
+  } finally { await h.close() }
+})
+
+it('leaves the conversation intact if an edit cannot recover the original skill file', async () => {
+  const h = fixture()
+  try {
+    const first = await h.input({ displayText: '/review draft', content: 'Unrecognizable instructions', attachments: true })
+    await h.complete(first)
+    const before = h.host.readSnapshot(h.threadId).messages
+    await expect(h.host.prepareMessageEdit(first, h.temporaryRoot)).rejects.toThrow('skill source has changed')
+    expect(h.host.readSnapshot(h.threadId).messages).toEqual(before)
+    expect(existsSync(first.attachments[0].artifact.path)).toBe(true)
   } finally { await h.close() }
 })
 

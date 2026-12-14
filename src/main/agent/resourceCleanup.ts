@@ -35,7 +35,8 @@ export class ResourceCleanup {
     }
     for (const attachment of attachments) {
       try {
-        await deleteArchivedAgentAttachments([attachment], this.store.attachmentRoot)
+        const { attachmentRoot, dataDir } = this.store.storage
+        await deleteArchivedAgentAttachments([attachment], attachmentRoot, dataDir)
         this.store.acknowledgeAttachmentFileCleanup(attachment.id)
       } catch (error) {
         runtimeLog('warn', 'agent', 'Failed to clean a discarded attachment.', {
@@ -60,8 +61,9 @@ export class ResourceCleanup {
     threadId: string,
     attachments: Array<Pick<AgentAttachmentArtifact, 'id' | 'path'>> = []
   ): Promise<void> {
-    await deleteArchivedAgentAttachments(attachments, this.store.attachmentRoot)
-    await deleteArchivedAgentThreadAttachments(threadId, this.store.attachmentRoot)
+    const { attachmentRoot, dataDir } = this.store.storage
+    await deleteArchivedAgentAttachments(attachments, attachmentRoot, dataDir)
+    await deleteArchivedAgentThreadAttachments(threadId, attachmentRoot, dataDir)
     this.store.acknowledgeAttachmentCleanup(threadId)
   }
 

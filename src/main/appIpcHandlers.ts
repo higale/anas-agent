@@ -4,9 +4,12 @@ import { mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import type { AppBuildInfo, AppDataStorageUsageSnapshot, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, LanguageResourcesSnapshot, RuntimeToolStatus, SpeechRendererDiagnostics, SpeechRendererWarningKind, SystemEnvironmentDetection } from '@shared/types'
 import { getAppConfigSnapshot, getBackupDirectory, updateBackupDirectory } from './config/appConfig'
+import { ConfigDocumentError } from './config/rawAppConfig'
 import { getDataDir, getDeveloperHttpTraceDir, getElectronUserDataDir } from './config/dataDir'
 import { listApiKeyEnvironmentVariables, readDataEnvFile, writeDataEnvFile } from './config/apiKeys'
 import { backupDialogDefaultPath, createDataBackupZip, restoreDataBackupZip } from './backupService'
+import { BackupSkillError } from './skillsStore'
+import { BackupMetadataError } from './dataRestoreValidation'
 import { cleanupData } from './dataCleanupService'
 import { getLanguageResources } from './languageStore'
 import { configureRuntimeLogger, openRuntimeLogDir, openRuntimeLogViewer, runtimeLog } from './runtimeLogger'
@@ -192,20 +195,28 @@ export function registerAppIpcHandlers(): void {
   })
   handleMainIpc('app:backupData', async (event): Promise<DataBackupResult | null> => {
     applicationDataRuntime.assertIdle!()
-    const path = await runApplicationDataOperation(async () => {
-      const result = await showModalSaveDialog(dialogParentFromEvent(event), {
-        title: 'Backup Anas data',
-        defaultPath: await backupDialogDefaultPath(await getBackupDirectory()),
-        filters: [{ name: 'Zip Archive', extensions: ['zip'] }]
+    try {
+      const path = await runApplicationDataOperation(async () => {
+        const result = await showModalSaveDialog(dialogParentFromEvent(event), {
+          title: 'Backup Anas data',
+          defaultPath: await backupDialogDefaultPath(await getBackupDirectory()),
+          filters: [{ name: 'Zip Archive', extensions: ['zip'] }]
+        })
+        if (result.canceled || !result.filePath) return null
+        await updateBackupDirectory(dirname(result.filePath))
+        return result.filePath
       })
-      if (result.canceled || !result.filePath) return null
-      await updateBackupDirectory(dirname(result.filePath))
-      return result.filePath
-    })
-    if (!path) return null
-    const backup = await createDataBackupZip(path, applicationDataRuntime)
-    runtimeLog('info', 'backup', 'Data backup created.', backup)
-    return backup
+      if (!path) return null
+      const backup = await createDataBackupZip(path, applicationDataRuntime)
+      runtimeLog('info', 'backup', 'Data backup created.', backup)
+      return backup
+    } catch (error) {
+      if (error instanceof BackupSkillError) return { error: 'invalid_skill', skillPath: `skills/${error.skillName}/SKILL.md` }
+      if (error instanceof ConfigDocumentError || error instanceof BackupMetadataError) {
+        return { error: 'invalid_metadata', relativePath: error.relativePath }
+      }
+      throw error
+    }
   })
   handleMainIpc('app:selectDataRestoreBackup', async (event): Promise<string | null> => {
     applicationDataRuntime.assertIdle!()

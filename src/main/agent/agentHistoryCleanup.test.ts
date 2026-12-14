@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -83,6 +84,94 @@ it.each([false, true])('returns an intact edit draft after cleanup failure and r
   } finally {
     await runtime.shutdown()
     database.close()
+  }
+})
+
+it.each(['archive', 'thread'])('retains pending cleanup when an attachment %s directory is linked and retries after reopening', async kind => {
+  const f = await editableConversation()
+  const source = kind === 'archive' ? f.attachmentRoot : join(f.attachmentRoot, f.thread.id)
+  const outside = join(f.temporaryRoot, '..', 'moved')
+  const moved = join(outside, f.artifact.path.slice(source.length))
+  let database = f.database, runtime = runtimeFor(database, f.temporaryRoot)
+  try {
+    await runtime.waitForStartupCleanup()
+    await rename(source, outside)
+    await symlink(outside, source, process.platform === 'win32' ? 'junction' : 'dir')
+    await runtime.truncateMessages({ threadId: f.thread.id, messageId: f.messageId })
+    expect(await readFile(moved, 'utf8')).toBe('original attachment')
+    expect(database.resourceCleanup.listAttachmentFileCleanup()).toHaveLength(1)
+    await runtime.shutdown()
+    database.close()
+    await unlink(source)
+    await rename(outside, source)
+    database = openDatabase(f.databasePath, f.attachmentRoot)
+    runtime = runtimeFor(database, f.temporaryRoot)
+    await runtime.waitForStartupCleanup()
+    expect(database.resourceCleanup.listAttachmentFileCleanup()).toEqual([])
+    await expect(stat(f.artifact.path)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await runtime.shutdown()
+    database.close()
+  }
+})
+
+it.each(['archive', 'draft'])('rejects an edit through a linked %s before truncating history', async kind => {
+  const f = await editableConversation(), runtime = runtimeFor(f.database, f.temporaryRoot)
+  const source = kind === 'archive' ? f.attachmentRoot : f.temporaryRoot
+  const outside = join(f.temporaryRoot, '..', 'moved')
+  try {
+    await runtime.waitForStartupCleanup()
+    if (kind === 'archive') await rename(source, outside)
+    else await mkdir(outside)
+    await symlink(outside, source, process.platform === 'win32' ? 'junction' : 'dir')
+    const input = { threadId: f.thread.id, messageId: f.messageId }
+    await expect(runtime.prepareMessageEdit(input, f.temporaryRoot)).rejects.toThrow()
+    expect(f.database.messages.activities.getRun(f.runId)).not.toBeNull()
+    if (kind === 'draft') expect(await readdir(outside)).toEqual([])
+    await unlink(source)
+    if (kind === 'archive') await rename(outside, source)
+    const edited = await runtime.prepareMessageEdit(input, f.temporaryRoot)
+    expect(await readFile(edited.attachments[0].path, 'utf8')).toBe('original attachment')
+  } finally {
+    await runtime.shutdown()
+    f.database.close()
+  }
+})
+
+it('does not write or read queue or history attachments through a replaced thread directory', async () => {
+  const f = await editableConversation(), runtime = runtimeFor(f.database, f.temporaryRoot)
+  const directory = join(f.attachmentRoot, f.thread.id), outside = join(f.temporaryRoot, '..', 'moved')
+  const link = async () => {
+    await rename(directory, outside)
+    await symlink(outside, directory, process.platform === 'win32' ? 'junction' : 'dir')
+  }
+  const restore = async () => {
+    await unlink(directory)
+    await rename(outside, directory)
+  }
+  const input = { id: randomUUID(), threadId: f.thread.id, text: 'Queue', attachments: [{
+    path: join(f.temporaryRoot, '..', 'original.txt'), name: 'original.txt', size: 19, mimeType: 'text/plain',
+    kind: 'text' as const, contextPolicy: 'conversation' as const
+  }] }
+  try {
+    await runtime.waitForStartupCleanup()
+    await link()
+    const before = await readdir(outside)
+    await expect(runtime.enqueueQueuedInput(input)).rejects.toThrow()
+    expect(await readdir(outside)).toEqual(before)
+    expect(runtime.listQueuedInputs()).toEqual([])
+    await restore()
+    const queued = await runtime.enqueueQueuedInput(input)
+    expect(await readFile(queued.attachments[0].path, 'utf8')).toBe('original attachment')
+    await link()
+    expect(runtime.listQueuedInputs()[0].attachments[0]).toMatchObject({ path: '', skippedReason: expect.any(String) })
+    expect(f.database.resources.listAttachmentsForThread(f.thread.id)[0]).toMatchObject({ path: '', available: false })
+    await restore()
+    expect(runtime.listQueuedInputs()).toEqual([queued])
+    expect(f.database.resources.listAttachmentsForThread(f.thread.id)[0].available).toBe(true)
+  } finally {
+    await runtime.shutdown()
+    f.database.close()
   }
 })
 

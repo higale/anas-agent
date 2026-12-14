@@ -710,6 +710,9 @@ describe('native durable input and resume owner', () => {
       h.owner.store.finishBatch(h.scope(), committed)
       h.reopen()
       expect(h.product.messages.committedDirections(h.identity.threadId, h.identity.runId)[0].message.directionAfterToolCallIds).toEqual(['call'])
+      const directory = await h.product.activityDirectory.read({ ...h.identity, requestId: 'reopened' }, new AbortController().signal)
+      expect(directory.items.flatMap(row => row.type === 'entry' && row.item.type === 'direction' ? [row.item.message.id] : []))
+        .toEqual([directions[0].id])
       const attachment = h.product.resources.listAttachmentsForMessages(h.identity.threadId, [directions[0].id])[0]
       expect(attachment).toMatchObject({ id: archived[0].artifact.id, runId: 'run', path: archived[0].artifact.path, available: true, contextPolicy: 'conversation' })
       expect(readFileSync(attachment.path, 'utf8')).toBe(text)
@@ -718,6 +721,33 @@ describe('native durable input and resume owner', () => {
       expect(h.owner.queueDirection(h.identity, 'selected')).toBe(true)
       expect(h.sql.prepare('SELECT * FROM execution_queued_directions').all()).toEqual([])
       expect(h.sql.pragma('foreign_key_check')).toEqual([])
+    } finally { h.dispose() }
+  })
+
+  it('keeps ordinary slash text distinct from a Skill when reading committed queue directions', async () => {
+    const h = fixture()
+    try {
+      h.owner.saveInput(h.identity, input()); await h.owner.enter('input', h.identity)
+      const plain = '/Notes Draft A', command = '/notes Review'
+      approval(h); h.owner.saveAnswers(h.scope(), answer('reject')); await h.owner.enter('resume', h.identity)
+      const expanded = `${command}\n\n<skill>\n<name>notes</name>\n<path>/user/notes/SKILL.md</path>\nReview the text\n</skill>`
+      for (const item of [{ id: 'z-plain', text: plain }, { id: 'a-skill', text: expanded, displayText: command }]) {
+        h.product.queue.createQueuedInput({ ...item, threadId: h.identity.threadId }, [])
+        expect(h.owner.queueDirection(h.identity, item.id)).toBe(true)
+      }
+      const directions = await h.owner.directions(h.owner.store.load(h.identity.threadId)!)
+      h.owner.store.finishBatch(h.scope(), directions)
+      h.reopen()
+      const messages = h.product.messages.committedDirections(h.identity.threadId, h.identity.runId)
+      const directory = await h.product.activityDirectory.read({ ...h.identity, requestId: 'directions' }, new AbortController().signal)
+      expect(directory.items.flatMap(row => row.type === 'entry' && row.item.type === 'direction' ? [row.item.message.id] : []))
+        .toEqual(messages.map(item => item.message.id))
+      const ordinary = messages[0].message
+      expect(ordinary?.content).toEqual([{ type: 'text', text: plain }])
+      expect(ordinary?.skillInvocation).toBeUndefined()
+      const skill = messages[1].message
+      expect(skill.skillInvocation).toMatchObject({ name: 'notes', args: 'Review', promptText: expanded })
+      expect(h.product.messages.displayMessageDetail(h.identity.threadId, h.identity.runId, skill.id).message.skillInvocation?.promptText).toBe(expanded)
     } finally { h.dispose() }
   })
 

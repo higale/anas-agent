@@ -88,6 +88,7 @@ interface SettingsScreenProps {
   memorySettingsView: Map<string, unknown>
   sidebarVisible: boolean
   skills: SkillSnapshot | undefined
+  composerSkills: SkillSnapshot | undefined
   systemLanguage: string
   storageUsageLoading: boolean
   onAddMcpServer: () => void | Promise<void>
@@ -189,6 +190,7 @@ export function SettingsScreen({
   memorySettingsView,
   sidebarVisible,
   skills,
+  composerSkills,
   systemLanguage,
   storageUsageLoading,
   onAddMcpServer,
@@ -440,7 +442,6 @@ export function SettingsScreen({
 
           {activeTab === 'plugins' && <PluginsSettings className={sectionClass('plugins', 'settings-workbench ui-workbench ui-grid-sidebar')}
             plugins={plugins} error={pluginError} onRefresh={async () => { await Promise.all([onRefreshPlugins(), onRefreshSkills()]) }}
-            skills={skills} onUpdateSkillAvailability={onUpdateSkillAvailability}
             revealPluginKey={pluginKeyToReveal} onPluginRevealed={() => setPluginKeyToReveal(undefined)} />}
           {activeTab === 'tools' && (
             <section className={sectionClass('tools', 'settings-workbench ui-workbench ui-grid-sidebar')}>
@@ -464,6 +465,7 @@ export function SettingsScreen({
               onImport={async (rootId, expectedDirectory) => { const id = await onImportSkills(rootId, expectedDirectory); if (id) setSkillToReveal(id) }}
               sectionClass={sectionClass('skills', 'settings-workbench ui-workbench ui-grid-sidebar')}
               skills={skills}
+              composerSkills={composerSkills}
               disabled={deletingSkill}
               revealSkillId={skillToReveal}
               onSkillRevealed={() => setSkillToReveal(undefined)}

@@ -64,7 +64,7 @@ describe('project Skill directory controls', () => {
     ]
     const skills: SkillSnapshot['skills'] = [{ id: 'local:guide', rootId: 'local', name: 'guide', description: 'Project guide',
       source: 'project', rootName: 'Workspace', dirPath: '/workspace/.agents/skills/guide', relativePath: 'guide',
-       modelAvailable: true, userAvailable: true, linked: false }]
+       enabled: true, linked: false }]
     render(<ProjectSkillGroup renderSkill={skill => <span key={skill.id}>{skill.name}</span>} skills={{ roots, skills }} onRemoveDirectory={remove} />)
     const local = screen.getByRole('region', { name: roots[0].path })
     const custom = screen.getByRole('region', { name: roots[1].path })

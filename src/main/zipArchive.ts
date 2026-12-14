@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs'
-import { chmod, link as hardlink, lstat, mkdir, realpath, rm, stat, symlink } from 'node:fs/promises'
+import { chmod, link as hardlink, lstat, mkdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { dirname, posix, resolve, sep, win32 } from 'node:path'
 import { Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -33,7 +33,9 @@ function requireSafeInteger(value: number, label: string): void {
   }
 }
 
-function entryKind(entry: Entry): 'directory' | 'file' | 'link' {
+export type ZipEntryKind = 'directory' | 'file' | 'link'
+
+function entryKind(entry: Entry): ZipEntryKind {
   const unixType = (entry.externalFileAttributes >>> 16) & unixFileTypeMask
   if (unixType === unixSymbolicLink && !entry.fileName.endsWith('/')) return 'link'
   if (entry.fileName.endsWith('/') || unixType === unixDirectory) return 'directory'
@@ -156,7 +158,9 @@ async function openLimitedZip(sourcePath: string, limits: ZipArchiveLimits) {
 
 interface ZipEntryOptions {
   skipPath?(path: string): boolean
-  validatePath?(path: string): void
+  /** In a disposable preview, record a file's presence without reading its payload. */
+  presenceOnly?: ReadonlySet<string>
+  validatePath?(path: string, kind: ZipEntryKind): void
   stagePackageLinks?: boolean
 }
 
@@ -177,7 +181,7 @@ async function* checkedEntries(zip: ZipFile, limits: ZipArchiveLimits, options: 
     collisionKeys.add(collisionKey)
     const kind = entryKind(entry)
     totalDeclaredBytes = validateEntryBudget(entry, limits, totalDeclaredBytes, options.storeUncompressed)
-    options.validatePath?.(name)
+    options.validatePath?.(name, kind)
     if (options.skipPath?.(name)) continue
     if (kind === 'link' && entry.uncompressedSize > limits.maxPathBytes) throw new Error(`ZIP link target is too long: ${name}`)
     yield { entry, name, kind }
@@ -216,6 +220,11 @@ export async function extractZipArchive(
 
       const targetPath = safeExtractionPath(targetRoot, name)
       await mkdir(dirname(targetPath), { recursive: true })
+      if (options.presenceOnly?.has(name)) {
+        await writeFile(targetPath, '', { flag: 'wx' })
+        fileCount++
+        continue
+      }
       const linkChunks: Buffer[] = []
       const source = await zip.openReadStreamPromise(entry)
       await pipeline(

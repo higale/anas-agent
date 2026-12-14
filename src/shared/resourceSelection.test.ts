@@ -7,7 +7,7 @@ import { removeResourceSources, setResourceSourceMode } from './resourceSelectio
 
 function skill(rootId: string, name: string, owned = false): SkillSummary {
   return { id: `${rootId}:${name}`, rootId, name, description: name, rootName: rootId, dirPath: `/${rootId}/${name}`, relativePath: name,
-    source: owned ? 'subagent' : 'user', packageOwned: owned, linked: false, modelAvailable: true, userAvailable: !owned }
+    source: owned ? 'subagent' : 'user', packageOwned: owned, linked: false, enabled: true }
 }
 function tool(rootId: string, name: string, owned = false): ToolPackage {
   const id = `${rootId}:${name}`

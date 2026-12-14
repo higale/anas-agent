@@ -648,12 +648,20 @@ describe('field-level recovery', () => {
     expect(repaired.profile.assistant.role).toBe(settings.profile.assistant.role)
   })
 
-  it('repairs skill availability defaults without enabling an explicitly disabled switch', () => {
-    const repaired: any = repairDocument('skills.json', { version: 0, external_directories: [], availability: {
-      example: { model_available: false, user_available: 'broken' }
-    } }).value
-    expect(repaired.availability.example).toEqual({ model_available: false, user_available: true })
-    expect(repaired.external_directories).toEqual([])
+  it('restores missing skill sources without resetting switches or adding an absent optional list', () => {
+    const disabled = ['aaaaaaaaaaaa:bbbbbbbbbbbb']
+    const repaired = repairDocument('skills.json', { version: 1, disabled_skills: disabled })
+    expect(repaired.value).toEqual({ version: 1, sources: [], disabled_skills: disabled })
+    expect(repaired.fields).toEqual(['skills.json: sources'])
+    expect(repairDocument('skills.json', repaired.value).fields).toEqual([])
+    expect(repairDocument('skills.json', { version: 1 }).value).toEqual({ version: 1, sources: [] })
+  })
+
+  it('repairs malformed disabled_skills entries and ignores legacy availability without failing', () => {
+    const legacy = { version: 1, sources: [], availability: { example: { model_available: false, user_available: 'broken' } } }
+    expect(repairDocument('skills.json', legacy)).toEqual({ value: legacy, fields: [] })
+    const repaired: any = repairDocument('skills.json', { version: 1, sources: [], disabled_skills: ['valid:id', 42, '', 'valid:id'] }).value
+    expect(repaired.disabled_skills).toEqual(['valid:id'])
   })
 
   it('reports broken cross-file model references without clearing the saved model choice', async () => {

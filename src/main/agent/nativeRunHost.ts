@@ -70,7 +70,7 @@ export class NativeRunHost {
     private readonly recoveryLog?: (event: ModelRecoveryEvent) => void) {
     this.resourceCleanup = new ResourceCleanup(database.resourceCleanup, managed,
       (runId, retained) => database.resources.fileEditStore.deleteFileEditRecordsForRequest(runId, retained), task => this.track(task))
-    this.queuedInputs = new QueuedInputService(database.queue, database.resourceCleanup.attachmentRoot,
+    this.queuedInputs = new QueuedInputService(database.queue, database.resourceCleanup.storage,
       id => Boolean(database.resources.getThread(id)), () => this.resourceCleanup.drainPendingAttachmentCleanup(), task => this.track(task))
   }
 
@@ -154,8 +154,9 @@ export class NativeRunHost {
         const project = await getProject(thread.projectId)
         thread = { ...thread, accessMode: thread.accessMode ?? project.accessMode ?? 'smart_approval' }
       }
+      const { attachmentRoot, dataDir } = this.database.resourceCleanup.storage
       const id = `${input.runId}:input`, archived = await archiveAgentAttachments(input.attachments ?? [],
-        { threadId: input.threadId, runId: input.runId, messageId: id }, this.database.resourceCleanup.attachmentRoot)
+        { threadId: input.threadId, runId: input.runId, messageId: id }, attachmentRoot, dataDir)
       let saved = false
       try {
         const message = { id, value: { id, kind: 'user' as const, content: userMessageContent(input.text, input.content),
@@ -170,7 +171,7 @@ export class NativeRunHost {
       } catch (reason) {
         // After the atomic input commit the conversation owns these attachments,
         // even if assembly or notification fails and the caller retries.
-        if (!saved) await deleteArchivedAgentAttachments(archived.map(item => item.artifact), this.database.resourceCleanup.attachmentRoot)
+        if (!saved) await deleteArchivedAgentAttachments(archived.map(item => item.artifact), attachmentRoot, dataDir)
         throw reason
       }
     }, Boolean(input.newThread))
@@ -264,12 +265,14 @@ export class NativeRunHost {
 
   prepareMessageEdit(input: AgentMessageRangeInput, temporaryRoot: string) {
     return this.withConversationMutation(input.threadId, async () => {
-      const revision = this.database.history.prepare({ ...input, kind: 'truncate' })
+      const revision = this.database.history.prepare({ ...input, kind: 'truncate', forEdit: true })
       const attachments = this.database.resources.listAttachmentsForMessages(input.threadId, [input.messageId])
-      return prepareMessageEditDraft(attachments, temporaryRoot, async () => {
+      const draft = await prepareMessageEditDraft(attachments, this.database.resourceCleanup.storage.dataDir, temporaryRoot, async () => {
         await this.commitHistory(revision)
         return this.readSnapshot(input.threadId)
       })
+      if (revision.editSkillPath) draft.skillPath = revision.editSkillPath
+      return draft
     })
   }
 

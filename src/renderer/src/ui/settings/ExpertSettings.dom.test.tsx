@@ -191,7 +191,7 @@ describe('expert package overview', () => {
     const root = { id: 'user', kind: 'user' as const, name: 'User', path: 'D:/experts', available: true, expertIds: ['reader', 'writer'], errors: [{ path, packageId: 'reader', message: 'Invalid reference' }] }
     vi.mocked(window.gale.experts.roots).mockResolvedValue([root])
     Object.assign(window.gale.experts, { readFile: vi.fn(async (_id, relative) => relative === 'EXPERT.json' ? file : { ...prompt, content: relative === 'PROMPT.md' ? 'Healthy prompt' : 'Healthy skill' }),
-      listFiles: vi.fn(async () => [file, prompt]), resources: vi.fn(async () => ({ skills: { roots: [], skills: [{ id: 'guide', name: 'guide', relativePath: 'guide', description: '', dirPath: `${directory}/skills/guide`, rootId: 'owned-skills', rootName: 'skills', source: 'expert', linked: false, modelAvailable: true, userAvailable: false }] }, tools: [] })),
+      listFiles: vi.fn(async () => [file, prompt]), resources: vi.fn(async () => ({ skills: { roots: [], skills: [{ id: 'guide', name: 'guide', relativePath: 'guide', description: '', dirPath: `${directory}/skills/guide`, rootId: 'owned-skills', rootName: 'skills', source: 'expert', linked: false, enabled: true }] }, tools: [] })),
       saveFile: vi.fn(async () => { vi.mocked(window.gale.experts.roots).mockResolvedValue([{ ...root, errors: [] }]); return file }) })
     render(<Harness />)
     await userEvent.click(await screen.findByRole('button', { name: 'settings.package_edit_file' }))
@@ -1510,7 +1510,7 @@ describe('portable expert resource groups', () => {
     server.experts![0].externalReferences = [{ name: 'External guides', kind: 'skill', path: '~/skills' }, { name: 'External tools', kind: 'tool', path: '~/tools' }]
     server.experts![0].packageSkillSource = { id: fixtureKey('skills'), name: 'skills', path: directory,
       entries: ['deleted', 'existing'].map(relativePath => ({ key: fixtureKey(relativePath), relativePath })) }
-    const skill = { id: 'existing', name: 'existing', description: '', relativePath: 'existing', dirPath: `${directory}/existing`, rootId: 'skills', rootName: 'skills', source: 'expert' as const, linked: false, modelAvailable: true, userAvailable: false }
+    const skill = { id: 'existing', name: 'existing', description: '', relativePath: 'existing', dirPath: `${directory}/existing`, rootId: 'skills', rootName: 'skills', source: 'expert' as const, linked: false, enabled: true }
     vi.mocked(window.gale.experts.resources).mockResolvedValue({ skills: { roots: [], skills: [skill] }, tools: [] })
     window.gale.experts.readFile = vi.fn(async () => ({ name: 'SKILL.md', relativePath: 'skills/existing/SKILL.md', path: `${skill.dirPath}/SKILL.md`, resolvedPath: `${skill.dirPath}/SKILL.md`, kind: 'text' as const, size: 4, content: 'Existing skill', revision: 'old', editable: true }))
     render(<Harness />)
@@ -1539,7 +1539,7 @@ describe('portable expert resource groups', () => {
   it('keeps a missing skill definition actionable and deletes it without a file preview', async () => {
     const directory = 'D:/experts/reader/skills/broken'
     server.experts![0].packageSkillSource = { id: fixtureKey('skills'), name: 'skills', path: 'D:/experts/reader/skills', entries: [] }
-    const skill = { id: 'broken', name: 'broken', description: '', relativePath: 'broken', dirPath: directory, rootId: 'skills', rootName: 'skills', source: 'expert' as const, linked: false, modelAvailable: true, userAvailable: false,
+    const skill = { id: 'broken', name: 'broken', description: '', relativePath: 'broken', dirPath: directory, rootId: 'skills', rootName: 'skills', source: 'expert' as const, linked: false, enabled: true,
       loadError: { code: 'missing_skill_file' as const } }
     vi.mocked(window.gale.experts.resources).mockResolvedValue({ skills: { roots: [], skills: [skill] }, tools: [] })
     Object.assign(window.gale.experts, { readFile: vi.fn(async () => { throw new Error('ENOENT') }), deleteResource: vi.fn(async () => {
@@ -1709,7 +1709,7 @@ it('exposes a healthy resource catalog while another expert scan is pending', as
   const empty = { skills: { roots: [], skills: [] }, tools: [] }
   vi.mocked(window.gale.experts.resources).mockImplementation(async id => id === 'writer' ? pending : ({
     ...empty, skills: { roots: [], skills: [{ id: 'guide', name: 'guide', description: 'Guide', rootId: 'owned', rootName: 'skills', source: 'expert',
-      dirPath: 'D:/experts/reader/skills/guide', relativePath: 'guide', linked: false, modelAvailable: true, userAvailable: false }] }
+      dirPath: 'D:/experts/reader/skills/guide', relativePath: 'guide', linked: false, enabled: true }] }
   }))
   render(<Harness />)
   try {

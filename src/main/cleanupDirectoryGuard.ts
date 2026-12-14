@@ -18,3 +18,12 @@ export async function guardCleanupDirectory(path: string, expected?: Stats): Pro
   await verify()
   return verify
 }
+
+export async function guardCleanupChild(path: string, verifyParent: () => Promise<void>): Promise<() => Promise<void>> {
+  await verifyParent()
+  const verifyChild = await guardCleanupDirectory(path)
+  return async () => {
+    await verifyParent()
+    await verifyChild()
+  }
+}

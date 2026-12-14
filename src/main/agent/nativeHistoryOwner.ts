@@ -1,3 +1,4 @@
+import { recordedSkillPath, skillSourceChanged } from '../../shared/skillShortcuts'
 import { displayTransaction } from './activityDisplayProjection'
 import type { PreferenceMemoryStore } from './preferenceMemoryStore'
 import type Database from 'better-sqlite3'
@@ -17,6 +18,7 @@ import type { NativeRunOwner } from './nativeRunOwner'
 
 export interface NativeHistoryRevision {
   threadId: string; messageId: string; revisionId: string; kind: 'truncate' | 'regenerate' | 'retry'; retryRunId?: string; withholdToolResults?: boolean;
+  editSkillPath?: string
   retainedCount: number; fromRunId: string; replacement?: { runId: string; message: ExecutionMessageInput }
 }
 
@@ -155,16 +157,22 @@ export class NativeHistoryOwner {
       kind: 'retry', retryRunId: input.runId, withholdToolResults: input.withholdToolResults, retainedCount: point.retainedCount, fromRunId: point.fromRunId }
   }
 
-  prepare(input: { threadId: string; messageId: string } & ({ kind: 'truncate' } | { kind: 'regenerate'; runId: string; skillPromptText?: string })): NativeHistoryRevision {
+  prepare(input: { threadId: string; messageId: string } & ({ kind: 'truncate'; forEdit?: boolean } | { kind: 'regenerate'; runId: string; skillPromptText?: string })): NativeHistoryRevision {
     return this.database.transaction(() => {
       this.assertMutable(input.threadId)
       const history = this.history(input.threadId), boundary = historyRevisionBoundary(history.boundaryMessages, input.messageId, input.kind)
       const revision: NativeHistoryRevision = { threadId: input.threadId, messageId: input.messageId, kind: input.kind,
         revisionId: history.revisionId, retainedCount: boundary.retainedCount, fromRunId: boundary.fromRunId }
-      if (input.kind === 'regenerate') {
-        const original = history.messages[boundary.targetIndex], message = original.value
-        const content = regenerationContent(message.content as string | Record<string, unknown>[],
-          Boolean(presentConversationMessage(message, original.id).skillInvocation), input.skillPromptText)
+      if (input.kind === 'truncate' && !input.forEdit) return revision
+      const original = history.messages[boundary.targetIndex], message = original.value
+      const skill = presentConversationMessage(message, original.id).skillInvocation
+      if (input.kind === 'truncate') {
+        if (skill) revision.editSkillPath = recordedSkillPath(skill)
+      } else {
+        if (skill && input.skillPromptText && recordedSkillPath(skill) !== recordedSkillPath({ ...skill, promptText: input.skillPromptText })) {
+          throw new Error(skillSourceChanged)
+        }
+        const content = regenerationContent(message.content as string | Record<string, unknown>[], Boolean(skill), input.skillPromptText)
         revision.replacement = { runId: input.runId, message: { id: original.id,
           value: { ...message, id: original.id, content, context: { ...message.context, runId: input.runId, createdAt: new Date().toISOString() } } } }
       }

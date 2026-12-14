@@ -1,6 +1,8 @@
 import { copyPackageContents } from '../copyPackageContents'
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { guardCleanupChild, guardCleanupDirectory } from '../cleanupDirectoryGuard'
 import { pluginCapabilityEnabled, type PluginCapabilityChoices, type PluginCapabilityKind } from '@shared/pluginCapabilities'
 import { pluginResourceRef, pluginToolName, type PluginToolDefinition, type ResolvedPluginTool } from '@shared/pluginTools'
 import { basename, dirname, extname, join } from 'node:path'
@@ -12,15 +14,17 @@ import { isSameOrInsideDirectory, samePath } from '../pathContainment'
 import { extractZipArchive, type ZipArchiveLimits } from '../zipArchive'
 import { loadPluginLanguages } from './pluginLanguages'
 import { inspectSkillText } from '../skillDefinition'
-import type { PluginPromptPreview, PluginSkillSummary } from '@shared/plugins'
+import type { PluginLoadIssue, PluginPromptPreview, PluginSkillSummary } from '@shared/plugins'
 import { pluginSettingValues, type PluginSettingsSnapshot } from '@shared/pluginSettings'
 import { newPluginTransaction, PluginTransactionError, PluginTransactions, writePluginTransaction } from './pluginTransactions'
 import { pluginConfiguration } from './pluginConfiguration'
-import { parsePluginPackageSettings, serializePluginPackageSettings, pluginSkillUse, type PluginPackageSettings, type PluginSkillUse } from '@shared/pluginPackageSettings'
+import { parsePluginPackageSettings, serializePluginPackageSettings, type PluginPackageSettings } from '@shared/pluginPackageSettings'
 import { requireResourceKey } from '@shared/resourceTree'
 import { newResourceKey } from '../resourceRegistration'
 import { parsePluginHostSettings, applyPluginConfigChange, registerPluginContributions, type PluginConfiguration, type PluginHostSettings } from './pluginRegistration'
-import type { PackageLoadIssue, PackageIssueReporter } from '@shared/packageErrors'
+import type { PackageIssueReporter } from '@shared/packageErrors'
+
+type PluginIssueReporter = (resource: string, error: unknown, skillName?: string) => void
 
 const MAX_FILE_BYTES = 128 * 1024 * 1024
 const MAX_PLUGIN_MANIFEST_BYTES = 512 * 1024
@@ -63,14 +67,34 @@ function validatePackageSettings(manifest: PluginManifest, settings: PluginPacka
   }
 }
 
-export async function validateBundledPluginZip(path: string, temporaryRoot: string): Promise<void> {
-  await mkdir(temporaryRoot, { recursive: true })
-  const stage = await mkdtemp(join(temporaryRoot, 'plugin-example-'))
+interface PluginStage {
+  stage: string
+  verify: () => Promise<void>
+}
+
+async function createPluginStage(root: string, prefix: string): Promise<PluginStage> {
+  const verifyRoot = await guardCleanupDirectory(root)
+  const stage = await mkdtemp(join(root, prefix))
+  return { stage, verify: await guardCleanupChild(stage, verifyRoot) }
+}
+
+async function discardPluginStage({ stage, verify }: PluginStage): Promise<void> {
+  try { await verify() } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  await rm(stage, { recursive: true, force: true })
+}
+
+export async function validateBundledPluginZip(path: string): Promise<void> {
+  // Packaged examples must be checkable independently of the active data tree.
+  const temporary = await createPluginStage(await realpath(tmpdir()), 'anas-plugin-example-')
   try {
-    await extractZipArchive(path, stage, pluginArchiveLimits, pluginZipOptions)
-    await validateBundledPlugin(stage)
+    await extractZipArchive(path, temporary.stage, pluginArchiveLimits, pluginZipOptions)
+    await temporary.verify()
+    await validateBundledPlugin(temporary.stage)
   } finally {
-    await rm(stage, { recursive: true, force: true })
+    await discardPluginStage(temporary)
   }
 }
 
@@ -81,7 +105,7 @@ export class PluginStore {
   assertActive(): void { if (this.retired) throw new Error('Expert plugin package changed; retry in a new turn.') }
   private resourceUses = new Map<string, number>()
   private tail: Promise<unknown> = Promise.resolve()
-  private pending?: { stage: string; preview: PluginInstallPreview; identity?: string }
+  private pending?: PluginStage & { preview: PluginInstallPreview; identity?: string }
   private transactionErrors = new Map<string, Error>()
   private configuration: ReturnType<typeof pluginConfiguration>
   constructor(readonly dataDirectory: string, private bundled: Readonly<Record<string, string>> = {},
@@ -170,8 +194,11 @@ export class PluginStore {
   async read(id: string, includeLanguages = true): Promise<PluginSummary> {
     requirePluginId(id)
     const directory = this.bundled[id] ?? join(this.expert?.directory ?? this.dataDirectory, 'plugins', id)
-    const loadErrors: PackageLoadIssue[] = []
-    const report: PackageIssueReporter = (resource, error) => loadErrors.push({ path: join(directory, resource), message: error instanceof Error ? error.message : String(error) })
+    const loadErrors: PluginLoadIssue[] = []
+    const report: PluginIssueReporter = (resource, error, skillName) => loadErrors.push({
+      path: join(directory, resource), message: error instanceof Error ? error.message : String(error),
+      ...(skillName ? { skillName } : {})
+    })
     let errorPath = directory
     const reportField: PackageIssueReporter = (field, error) => loadErrors.push({ path: errorPath, message: `${field}: ${error instanceof Error ? error.message : String(error)}` })
     let manifest: PluginManifest | undefined
@@ -208,7 +235,6 @@ export class PluginStore {
       const settings = await this.packageSettings(id, reportField, manifest, path => { errorPath = path })
       try { validatePackageSettings(manifest, settings) } catch (error) { reportField('values', error) }
       return { id, directory, ...(loadErrors.length ? { loadErrors } : {}), ...(error ? { errorPath: join(directory, 'PLUGIN.json') } : {}), key: state.key, resourceKeys, ...(builtin ? { builtin: true } : {}), manifest, skillSummaries,
-        skillUses: Object.fromEntries((manifest.skills ?? []).map(skill => [skill.id, pluginSkillUse(settings, skill.id)])),
         capabilityChoices: settings.capabilityChoices, enabled: this.expert ? settings.enabled : state.enabled, showInTitlebar: state.showInTitlebar ?? false, error, backendStatus: 'stopped', languages: language?.languages }
     } catch (error) {
       return { id, directory, errorPath, ...registered, ...(manifest ? { manifest } : {}), ...(loadErrors.length ? { loadErrors } : {}), ...(this.isBuiltin(id) ? { builtin: true } : {}), enabled: false, error: error instanceof Error ? error.message : String(error), backendStatus: 'stopped' }
@@ -239,7 +265,7 @@ export class PluginStore {
     return manifest
   }
 
-  private async validateContributions(manifest: PluginManifest, file: (path: string) => Promise<string>, report?: PackageIssueReporter): Promise<PluginSkillSummary[]> {
+  private async validateContributions(manifest: PluginManifest, file: (path: string) => Promise<string>, report?: PluginIssueReporter): Promise<PluginSkillSummary[]> {
     const names = new Set<string>()
     const summaries: PluginSkillSummary[] = []
     for (const skill of manifest.skills ?? []) {
@@ -251,7 +277,10 @@ export class PluginStore {
         if (names.has(parsed.name)) throw new Error(`Duplicate plugin skill name: ${parsed.name}`)
         names.add(parsed.name)
         summaries.push({ id: skill.id, name: parsed.name, description: parsed.description })
-      } catch (error) { if (!report) throw error; report(skill.path, error) }
+      } catch (error) {
+        if (!report) throw error
+        report(skill.path, error, basename(dirname(skill.path)))
+      }
     }
     const validPrompts = new Set<string>()
     for (const prompt of manifest.prompts ?? []) {
@@ -396,10 +425,11 @@ export class PluginStore {
     if (extname(source).toLowerCase() !== '.zip') throw new Error('Select a plugin ZIP file, directory or PLUGIN.json.')
 
     const tempRoot = await this.directory('tmp', undefined, true)
-    const stage = await mkdtemp(join(tempRoot, 'plugin-extract-'))
+    const temporary = await createPluginStage(tempRoot, 'plugin-extract-')
     try {
-      const contents = join(stage, 'contents')
+      const contents = join(temporary.stage, 'contents')
       const extracted = await extractZipArchive(source, contents, pluginArchiveLimits, pluginZipOptions)
+      await temporary.verify()
       const manifests = [...extracted.entryNames].filter(name => name === 'PLUGIN.json' || /^[^/]+\/PLUGIN\.json$/.test(name))
       if (manifests.length > 1) throw new Error('Plugin ZIP contains multiple plugin roots; select a package with one PLUGIN.json.')
       if (manifests.length === 0) throw new Error('Plugin ZIP must contain PLUGIN.json at its root or inside a single top-level directory.')
@@ -412,8 +442,7 @@ export class PluginStore {
       }
       return await this.installDirectory(dirname(join(contents, manifest)))
     } finally {
-      // stage is a freshly generated direct child of the verified temporary root.
-      await rm(stage, { recursive: true, force: true })
+      await discardPluginStage(temporary)
     }
   }
 
@@ -434,13 +463,14 @@ export class PluginStore {
     const identity = await this.installationIdentity(manifest.id)
     const installed = identity === undefined ? undefined : await this.read(manifest.id)
     const tempRoot = await this.directory('tmp', undefined, true)
-    const stage = await mkdtemp(join(tempRoot, 'plugin-install-'))
+    const temporary = await createPluginStage(tempRoot, 'plugin-install-')
     let retained = false
     try {
-      const incoming = join(stage, 'incoming')
+      const incoming = join(temporary.stage, 'incoming')
       let bytes = 0
       let entries = 0
       await mkdir(incoming)
+      temporary.verify = await guardCleanupChild(incoming, temporary.verify)
       await copyPackageContents(source, incoming, ({ name, actual, info, depth }) => {
         if (depth) requirePluginPath(name)
         if (++entries > MAX_PACKAGE_ENTRIES) throw new Error('Plugin package contains too many files.')
@@ -462,11 +492,12 @@ export class PluginStore {
         return file
       })
       const preview = { token: randomUUID(), incoming: manifest, installed }
-      this.pending = { stage, preview, identity }
+      await temporary.verify()
+      this.pending = { ...temporary, preview, identity }
       retained = true
       return preview
     } finally {
-      if (!retained) await rm(stage, { recursive: true, force: true })
+      if (!retained) await discardPluginStage(temporary)
     }
   }
 
@@ -482,9 +513,9 @@ export class PluginStore {
 
   async cancelInstall(token?: string): Promise<void> {
     if (!this.pending || (token !== undefined && this.pending.preview.token !== token)) return
-    const { stage } = this.pending
-    await rm(stage, { recursive: true, force: true })
+    const pending = this.pending
     this.pending = undefined
+    await discardPluginStage(pending)
   }
 
   private transactions(): PluginTransactions {
@@ -512,12 +543,14 @@ export class PluginStore {
     const { replace = false, deleteData = false } = options
     if (typeof replace !== 'boolean' || typeof deleteData !== 'boolean') throw new Error('Invalid plugin replacement options.')
     if (typeof token !== 'string' || !this.pending || this.pending.preview.token !== token) throw new Error('Plugin installation is no longer pending. Select the package again.')
-    const { preview, identity, stage } = this.pending
+    const pending = this.pending
+    const { preview, identity, stage } = pending
     this.pending = undefined
     const { incoming: manifest, installed } = preview
     let recoveryStage: string
     try {
       const unchanged = async () => {
+        await pending.verify()
         if (this.transactionErrors.has(manifest.id)) throw this.transactionErrors.get(manifest.id)
         if (await this.installationIdentity(manifest.id) !== identity
           || (installed && JSON.stringify((await this.read(manifest.id)).manifest) !== JSON.stringify(installed.manifest))) {
@@ -541,6 +574,7 @@ export class PluginStore {
       if (installed) {
         const settings = await this.packageSettings(manifest.id)
         validatePackageSettings(manifest, settings)
+        await pending.verify()
         await writeJsonFileAtomic(join(stage, 'incoming', 'settings.json'), serializePluginPackageSettings(settings))
       }
       const data = installed && deleteData ? await dataDirectory() : undefined
@@ -550,13 +584,15 @@ export class PluginStore {
       if (deleteData) delete after.homeOpenLocation
       after.key ??= newResourceKey(config.plugins.flatMap(item => item.key ? [{ key: item.key }] : []))
       registerPluginContributions(after, manifest)
+      await pending.verify()
       await writePluginTransaction(stage, newPluginTransaction(manifest.id, 'replace', Boolean(installed), Boolean(data), { before, after, order: config.order }))
       recoveryStage = join(await this.directory('plugins', undefined, true), '.transaction-replace-' + token)
+      await pending.verify()
       await fs.retry.rename({ timeout: 2_000, interval: 25 })(stage, recoveryStage)
     } catch (error) {
       // No live files move until the complete journal and incoming package are
       // published outside tmp. Failed preparation contains no recovery data.
-      await rm(stage, { recursive: true, force: true })
+      await discardPluginStage(pending)
       throw error
     }
     await this.executeTransaction(recoveryStage, manifest.id)
@@ -574,11 +610,11 @@ export class PluginStore {
   }
 
   async setCapabilityEnabled(id: string, kind: PluginCapabilityKind, ids: string[], enabled: boolean): Promise<PluginCapabilityChoices> {
-    if (!['tool', 'prompt'].includes(kind) || typeof enabled !== 'boolean' || !Array.isArray(ids)
+    if (!['tool', 'prompt', 'skill'].includes(kind) || typeof enabled !== 'boolean' || !Array.isArray(ids)
       || !ids.length || ids.length > 128 || ids.some(id => typeof id !== 'string')) throw new Error('Invalid plugin capability update.')
     const plugin = await this.read(id, false)
     if (plugin.error || !plugin.manifest) throw new Error(plugin.error ?? 'Plugin manifest is unavailable.')
-    const declarations = kind === 'tool' ? plugin.manifest.tools : plugin.manifest.prompts
+    const declarations = kind === 'tool' ? plugin.manifest.tools : kind === 'prompt' ? plugin.manifest.prompts : plugin.manifest.skills
     if (ids.some(id => !declarations?.some(item => item.id === id))) throw new Error('Plugin capability is unavailable.')
     const settings = await this.updatePackageSwitches(id, ids.map(localId => ({ path: ['capability_choices', kind, localId], value: enabled })))
     return settings.capabilityChoices
@@ -641,16 +677,6 @@ export class PluginStore {
     return result
   }
 
-  async setSkillUse(id: string, skillId: string, update: Partial<PluginSkillUse>): Promise<PluginSkillUse> {
-    const plugin = await this.read(id, false)
-    if (plugin.error || !plugin.manifest?.skills?.some(skill => skill.id === skillId)) throw new Error(plugin.error ?? 'Plugin skill is unavailable.')
-    if (Object.entries(update).some(([key, value]) => !['modelAvailable', 'userAvailable'].includes(key) || typeof value !== 'boolean')) throw new Error('Invalid plugin skill use.')
-    const settings = await this.updatePackageSwitches(id, Object.entries(update).map(([key, value]) => ({
-      path: ['skills', skillId, key === 'modelAvailable' ? 'model_available' : 'user_available'], value
-    })))
-    return pluginSkillUse(settings, skillId)
-  }
-
   async setShowInTitlebar(id: string, show: boolean): Promise<void> {
     if (typeof show !== 'boolean') throw new Error('Invalid plugin titlebar preference.')
     const manifest = await this.readManifest(id)
@@ -670,15 +696,17 @@ export class PluginStore {
     const config = await this.configuration.read()
     const before = config.plugins.find(item => item.id === id) ?? null
     const after = !deleteData && before?.homeOpenLocation ? parsePluginHostSettings({ id, home_open_location: before.homeOpenLocation }) : null
-    const stage = await mkdtemp(join(await this.directory('tmp', undefined, true), 'plugin-remove-'))
     const recoveryStage = join(await this.directory('plugins'), '.transaction-remove-' + randomUUID())
+    const temporary = await createPluginStage(await this.directory('tmp', undefined, true), 'plugin-remove-')
+    const { stage } = temporary
     try {
       // Publish a complete journal before moving any live files. An interrupted
       // initial write stays disposable and cannot block startup recovery.
       await writePluginTransaction(stage, newPluginTransaction(id, 'remove', true, Boolean(data), { before, after, order: config.order }))
+      await temporary.verify()
       await fs.retry.rename({ timeout: 2_000, interval: 25 })(stage, recoveryStage)
     } catch (error) {
-      await rm(stage, { recursive: true, force: true })
+      await discardPluginStage(temporary)
       throw error
     }
     await this.executeTransaction(recoveryStage, id)

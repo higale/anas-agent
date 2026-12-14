@@ -153,6 +153,12 @@ export function useDataManagementState({
     try {
       const result = await window.gale.app.backupData()
       if (!result) return
+      if ('error' in result) {
+        notice.error(result.error === 'invalid_skill'
+          ? t('settings.failed_backup_skill', { details: result.skillPath })
+          : t('settings.failed_backup_metadata', { details: result.relativePath }))
+        return
+      }
       setConfig((current) => current ? {
         ...current,
         settings: {

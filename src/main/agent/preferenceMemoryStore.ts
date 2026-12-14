@@ -4,6 +4,7 @@ import { dirname, join, resolve, relative, sep } from 'node:path'
 import { z } from 'zod'
 import Database from 'better-sqlite3'
 import { getProjectDir } from '../config/dataDir'
+import { assertStorageDatabase } from '../projectStorageEntries'
 import type { MemoryJob, PreferenceDocument, PreferenceFile, PreferenceScope } from '../../shared/preferenceMemory'
 
 export const maximumPreferenceBytes = 16_000
@@ -47,7 +48,7 @@ export class PreferenceMemoryStore {
 
   constructor(readonly dataDir: string, private readonly inspectOnly = false, seedThreads?: () => Iterable<string>) {
     this.databaseFile = join(dataDir, 'db', 'memory.sqlite')
-    this.assertPath(this.databaseFile)
+    assertStorageDatabase(this.dataDir, this.databaseFile)
     if (inspectOnly && !existsSync(this.databaseFile)) {
       this.state = { version: 1, generation: '', jobs: [] }
       return
@@ -116,7 +117,7 @@ export class PreferenceMemoryStore {
   }
 
   private database<T>(action: (database: Database.Database) => T): T {
-    this.assertPath(this.databaseFile)
+    assertStorageDatabase(this.dataDir, this.databaseFile)
     const database = new Database(this.databaseFile, { readonly: this.inspectOnly, fileMustExist: this.inspectOnly })
     try {
       const version = database.pragma('user_version', { simple: true })

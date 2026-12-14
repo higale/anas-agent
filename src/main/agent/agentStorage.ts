@@ -2,7 +2,7 @@ import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
-import { isProjectStorageEntry } from '../projectStorageEntries'
+import { assertStorageDatabase, assertStorageDirectory, isProjectStorageEntry } from '../projectStorageEntries'
 import { createRequire } from 'node:module'
 import { dirname, resolve } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -83,7 +83,7 @@ export interface ConversationStorageConnection {
 interface ConversationConnectionOptions<T> {
   ownerThreadId: string
   attachmentRoot: string
-  temporaryRoot: string
+  dataDir: string
   memoryStore: MemoryResources
   fileEditStore: FileEditStore
   onFileChanges?(runId: string): void
@@ -112,6 +112,8 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     private readonly openDatabase: (file: string, options: ConversationConnectionOptions<T>) => T,
     private readonly openPreview: (memory: MemoryResources) => T) {
     this.dataDir = resolve(dataDir)
+    assertStorageDirectory(this.dataDir, getProjectsDir(this.dataDir))
+    assertStorageDatabase(this.dataDir, getAgentCatalogFile(this.dataDir))
     mkdirSync(dirname(getAgentCatalogFile(this.dataDir)), { recursive: true })
     this.catalog = new Database(getAgentCatalogFile(this.dataDir))
     try {
@@ -131,7 +133,7 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     return new AgentStorage<NativeConversationDatabase>(dataDir, onFileChanges,
       (file, options) => NativeConversationDatabase.open(file, options), memoryStore => {
         const root = getAgentConversationTempDir(randomUUID(), dataDir)
-        return NativeConversationDatabase.open(':memory:', { attachmentRoot: resolve(root, 'attachments'),
+        return NativeConversationDatabase.open(':memory:', { dataDir, attachmentRoot: resolve(root, 'attachments'),
           fileEditStore: new FileEditStore(resolve(root, 'file_edits')), memoryStore })
       })
   }
@@ -305,18 +307,17 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     if (existing) return existing
     const thread = this.getThread(ownerThreadId)
     if (!thread && !options.create) throw new Error(`Conversation ${ownerThreadId} was not found.`)
-    const directory = getAgentConversationDir(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId))
+    assertStorageDatabase(this.dataDir, file)
+    const directory = dirname(file)
     if (!thread && existsSync(directory)) throw new Error(`Conversation directory already exists: ${ownerThreadId}`)
-    if (existsSync(directory) && !lstatSync(directory).isDirectory()) throw new Error(`Conversation storage is not a directory: ${ownerThreadId}`)
     if (thread && !existsSync(file)) throw new Error(`Conversation database is missing: ${ownerThreadId}`)
-    if (existsSync(file) && !lstatSync(file).isFile()) throw new Error(`Conversation database is not a regular file: ${ownerThreadId}`)
-    mkdirSync(dirname(file), { recursive: true })
+    mkdirSync(directory, { recursive: true })
     const database = this.openDatabase(file, {
       ownerThreadId,
       attachmentRoot: getAgentAttachmentsDir(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId)),
       onFileChanges: (runId) => this.onFileChanges?.(ownerThreadId, runId),
       memoryStore: this.sharedMemoryStore,
-      temporaryRoot: getAgentConversationTempDir(ownerThreadId, this.dataDir),
+      dataDir: this.dataDir,
       fileEditStore: this.fileEditStore(ownerThreadId),
       onChanged: (current) => {
         if (this.closed || this.conversations.get(ownerThreadId) !== current) return
@@ -353,7 +354,9 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
       return thread
     } catch (error) {
       this.closeConversation(threadId)
-      rmSync(getAgentConversationDir(threadId, this.dataDir, this.projectFor(threadId)), { recursive: true, force: true })
+      const directory = getAgentConversationDir(threadId, this.dataDir, this.projectFor(threadId))
+      assertStorageDirectory(this.dataDir, dirname(directory))
+      rmSync(directory, { recursive: true, force: true })
       this.unregisteredCreations.delete(threadId)
       this.creatingProjects.delete(threadId)
       throw error
@@ -485,6 +488,10 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
 
   beginConversationDeletion(ownerThreadId: string): void {
     this.requireOpen()
+    // Check both parents before publishing a deletion intent. A bad path
+    // must leave the conversation accessible for a retry.
+    assertStorageDirectory(this.dataDir, getAgentConversationsDir(this.dataDir, this.projectFor(ownerThreadId)))
+    assertStorageDirectory(this.dataDir, dirname(getAgentConversationTempDir(ownerThreadId, this.dataDir)))
     if (FileEditStore.isRootBusy(getFileEditRecordsDir(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId)))) {
       throw new AgentThreadLockedError(ownerThreadId, 'be deleted while its file recovery material is in use')
     }
@@ -496,8 +503,10 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     // A live handle still owns its work even if its file has disappeared.
     const existing = this.conversations.get(ownerThreadId)
     if (existing) return existing
+    const file = getAgentConversationDatabaseFile(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId))
+    assertStorageDirectory(this.dataDir, dirname(file))
     try {
-      lstatSync(getAgentConversationDatabaseFile(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId)))
+      lstatSync(file)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
       throw error
@@ -514,13 +523,16 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     } else {
       this.beginConversationDeletion(ownerThreadId)
     }
-    const file = getAgentConversationDatabaseFile(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId))
+    const directory = getAgentConversationDir(ownerThreadId, this.dataDir, this.projectFor(ownerThreadId))
+    const temporary = getAgentConversationTempDir(ownerThreadId, this.dataDir)
     // The entire database is being discarded; do not read or project damaged data.
     const database = this.conversations.get(ownerThreadId)
     database?.close()
     this.conversations.delete(ownerThreadId)
-    await rm(getAgentConversationTempDir(ownerThreadId, this.dataDir), { recursive: true, force: true })
-    await rm(dirname(file), { recursive: true, force: true })
+    for (const target of [temporary, directory]) {
+      assertStorageDirectory(this.dataDir, dirname(target))
+      await rm(target, { recursive: true, force: true })
+    }
     this.preferences.forgetThread(ownerThreadId)
     this.catalog.prepare('DELETE FROM agent_conversations WHERE id = ?').run(ownerThreadId)
     this.unregisteredCreations.delete(ownerThreadId)
@@ -548,6 +560,7 @@ export class AgentStorage<T extends ConversationStorageConnection = NativeConver
     this.requireOpen()
     const files = this.listThreads().map(({ id, projectId }) => getAgentConversationDatabaseFile(id, this.dataDir, projectId))
     files.push(getAgentCatalogFile(this.dataDir), this.preferences.databaseFile)
+    for (const file of files) assertStorageDatabase(this.dataDir, file)
     for (const id of [...this.conversations.keys()]) this.closeConversation(id)
     this.preview?.close()
     this.preview = undefined

@@ -1,5 +1,6 @@
 import { directoryReference, registeredExpertSource } from '../test/resourceFixtures'
-import { defaultCapabilities } from '@shared/agentCapabilities'
+import { defaultCapabilities, resolvePluginCapabilities, resolveSkillSelection } from '@shared/agentCapabilities'
+import { parseSlashSkillInput, recordedSkillPath } from '@shared/skillShortcuts'
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -71,7 +72,7 @@ async function loadSkillsStore(externalDirectories: unknown[] = []) {
     mkdir(join(bundledDataDir, 'examples/skills'), { recursive: true }),
     mkdir(skillsDir, { recursive: true }),
     mkdir(workspace, { recursive: true }),
-    writeText(join(bundledConfigDir, 'skills.json'), `${JSON.stringify({ version: 1, sources: externalDirectories.map(value => { const d = value as { id: string; name: string; path: string }; return { key: directoryReference(d.path).id, name: d.name, path: d.path, kind: 'external', entries: [] } }), availability: {} }, null, 2)}\n`)
+    writeText(join(bundledConfigDir, 'skills.json'), `${JSON.stringify({ version: 1, sources: externalDirectories.map(value => { const d = value as { id: string; name: string; path: string }; return { key: directoryReference(d.path).id, name: d.name, path: d.path, kind: 'external', entries: [] } }), disabled_skills: [] }, null, 2)}\n`)
   ])
   vi.doMock('./config/dataDir', () => ({
     skillsConfigFileName: 'skills.json',
@@ -86,10 +87,10 @@ async function loadSkillsStore(externalDirectories: unknown[] = []) {
   }))
   vi.doMock('./config/appConfig', () => ({ getAppConfigSnapshot: async () => ({ customTools: [] }) }))
   vi.doMock('./projectStore', () => ({
-    registerProjectResources: async () => {
+    registerProjectResourceSnapshot: async () => {
       const { discoverResourceDirectories } = await import('./resourceSourceDiscovery')
       projectSettings.skillDirectories = await discoverResourceDirectories(projectSettings.skillDirectories ?? [], 'skill')
-      return projectSettings.skillDirectories
+      return { directories: projectSettings.skillDirectories, capabilities: projectCapabilities }
     },
     getProject: async (id: string) => ({
  capabilities: projectCapabilities, ...projectSettings, prompt: '', id, name: 'Test', sourceFolders: [workspace] })
@@ -130,16 +131,16 @@ describe('skillsStore', () => {
     await writeSkill(external, 'guide')
     const directory = await h.store.addExternalSkillDirectory(external)
     const skill = (await h.store.listSkillSnapshot()).skills.find(item => item.rootId === directory.id)!
-    await h.store.updateSkillAvailability(undefined, skill.id, { userAvailable: false })
+    await h.store.updateSkillAvailability(undefined, skill.id, { enabled: false })
     const settings = JSON.parse(await readFile(h.configFile, 'utf8'))
     const pluginId = `plugin:${directory.id}:skill:111111111111`
-    settings.availability[pluginId] = { model_available: false, user_available: false }
+    settings.disabled_skills.push(pluginId)
     await writeFile(h.configFile, JSON.stringify(settings))
     if (operation === 'rename') await h.store.updateExternalSkillDirectory(directory.id, { id: directory.id, name: 'Library' })
     else await h.store.removeExternalSkillDirectory(directory.id)
     const saved = JSON.parse(await readFile(h.configFile, 'utf8'))
-    expect(saved.availability[pluginId]).toEqual(settings.availability[pluginId])
-    expect(saved.availability[skill.id]).toEqual(operation === 'rename' ? settings.availability[skill.id] : undefined)
+    expect(saved.disabled_skills).toContain(pluginId)
+    expect(saved.disabled_skills.includes(skill.id)).toBe(operation === 'rename')
     if (operation === 'rename') {
       expect((await h.store.listSkillSnapshot()).skills.find(item => item.id === skill.id)?.rootName).toBe('Library')
       await expect(h.store.updateExternalSkillDirectory(directory.id, { id: '222222222222', name: 'Changed' })).rejects.toThrow('cannot be edited')
@@ -159,14 +160,14 @@ describe('skillsStore', () => {
       : operation === 'remove' ? h.store.removeExternalSkillDirectory(source.id)
         : operation === 'move' ? h.store.moveExternalSkillDirectory(source.id, 1)
           : operation === 'update' ? h.store.updateExternalSkillDirectory(source.id, { id: source.id, name: 'New name' })
-            : h.store.updateSkillAvailability(undefined, id, { modelAvailable: false }))
+            : h.store.updateSkillAvailability(undefined, id, { enabled: false }))
     const committed = JSON.parse(await readFile(h.configFile, 'utf8'))
     const directories = committed.sources.filter((s: {kind: string}) => s.kind === 'external').map((s: {key: string; name: string; path: string}) => ({id: s.key, name:s.name, path:s.path}))
     if (operation === 'add') expect(result).toEqual(directories[2])
     else if (operation === 'remove') { expect(result).toBeUndefined(); expect(directories).toEqual([other]) }
     else if (operation === 'move') { expect(result).toEqual(directories); expect(directories).toEqual([other, source]) }
     else if (operation === 'update') expect(result).toEqual({ ...source, name: 'New name' })
-    else expect(committed.availability[id]).toEqual({ model_available: false, user_available: true })
+    else expect(committed.disabled_skills).toEqual([id])
     expect(list).toHaveBeenCalledTimes(operation === 'availability' ? 1 : 0)
   })
 
@@ -263,7 +264,7 @@ describe('skillsStore', () => {
     await writeText(join(path, 'scripts/run.py'), 'print(1)')
     const script = await lstat(join(path, 'scripts/run.py'))
     const id = (await h.store.listSkillSnapshot()).skills.find(item => item.dirPath === path)!.id
-    await h.store.updateSkillAvailability(undefined, id, { userAvailable: false })
+    await h.store.updateSkillAvailability(undefined, id, { enabled: false })
     h.projectCapabilities.skills = { mode: 'custom', project: false, entries: [{ id: id, model: true, shortcut: true }] }
     const references = structuredClone(h.projectCapabilities)
     const before = await h.store.readSkillFile(undefined, id, 'SKILL.md')
@@ -274,9 +275,10 @@ describe('skillsStore', () => {
     expect(await readdir(directory)).toEqual(['renamed'])
     expect((await lstat(join(directory, 'renamed/scripts/run.py'))).ino).toBe(script.ino)
     expect(await readFile(join(directory, 'renamed/scripts/run.py'), 'utf8')).toBe('print(1)')
-    expect(JSON.parse(await readFile(h.configFile, 'utf8')).availability).toEqual({ [id]: { model_available: true, user_available: false } })
-    expect((await h.store.listSkillSnapshot()).skills).toContainEqual(expect.objectContaining({ id, userAvailable: false, description: 'Updated' }))
+    expect(JSON.parse(await readFile(h.configFile, 'utf8')).disabled_skills).toEqual([id])
+    expect((await h.store.listSkillSnapshot()).skills).toContainEqual(expect.objectContaining({ id, enabled: false, description: 'Updated' }))
     expect(h.projectCapabilities).toEqual(references)
+    await h.store.updateSkillAvailability(undefined, id, { enabled: true })
     expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: references.skills })).toContain('Updated')
     expect((await h.store.readSkillFile(undefined, id, 'SKILL.md')).content).toBe(skillText('renamed', 'Updated'))
     await h.store.saveSkillFile(undefined, saved.skillId, 'SKILL.md', { content: skillText('renamed', 'Edited again'), revision: saved.revision!, resolvedPath: saved.resolvedPath, rootPath: saved.rootPath })
@@ -303,7 +305,7 @@ describe('skillsStore', () => {
   it('rolls back a rename when registration cannot be committed and retains usage configuration', async () => {
     const h = await loadSkillsStore()
     await writeSkill(h.skillsDir, 'guide')
-    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { modelAvailable: false })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { enabled: false })
     const config = await readFile(h.configFile, 'utf8')
     const before = await h.store.readSkillFile(undefined, await skillId('user', 'guide'), 'SKILL.md')
     vi.doMock('./atomicJson', async () => {
@@ -430,8 +432,8 @@ describe('skillsStore', () => {
     const skills = (await h.store.listSkillSnapshot()).skills
     const id = skills.find(item => item.rootId === rootId && item.name === 'guide')!.id
     const survivorId = skills.find(item => item.rootId === rootId && item.name === 'survivor')!.id
-    await h.store.updateSkillAvailability(undefined, id, { modelAvailable: false })
-    await h.store.updateSkillAvailability(undefined, survivorId, { userAvailable: false })
+    await h.store.updateSkillAvailability(undefined, id, { enabled: false })
+    await h.store.updateSkillAvailability(undefined, survivorId, { enabled: false })
     const before = JSON.parse(await readFile(h.configFile, 'utf8'))
     await h.store.deleteSkillPackage(id, await deletionExpected(h.store, id))
     const snapshot = await h.store.listSkillSnapshot()
@@ -439,10 +441,10 @@ describe('skillsStore', () => {
     expect(dirname(dirname(trashItem.mock.calls[0][0]))).toBe(directory)
     expect(basename(trashItem.mock.calls[0][0])).toBe('guide')
     expect(snapshot.skills.map(skill => skill.id)).not.toContain(id)
-    expect(snapshot.skills).toContainEqual(expect.objectContaining({ id: survivorId, userAvailable: false }))
+    expect(snapshot.skills).toContainEqual(expect.objectContaining({ id: survivorId, enabled: false }))
     expect(await readdir(directory)).toEqual(['survivor'])
     expect(await readFile(join(h.root, 'trash/guide/scripts/run.py'), 'utf8')).toBe('print(1)')
-    delete before.availability[id]
+    before.disabled_skills = before.disabled_skills.filter((item: string) => item !== id)
     const parent = before.sources.find((item: { key: string }) => item.key === rootId)
     parent.entries = parent.entries.filter((item: { key: string }) => item.key !== id.split(':')[1])
     before.revision = JSON.parse(await readFile(h.configFile, 'utf8')).revision
@@ -452,7 +454,7 @@ describe('skillsStore', () => {
   it('preserves package and usage settings when the recycle bin fails and allows retry', async () => {
     const h = await loadSkillsStore()
     const path = await writeSkill(h.skillsDir, 'guide')
-    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { modelAvailable: false })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { enabled: false })
     const before = await readFile(h.configFile, 'utf8')
     trashItem.mockRejectedValueOnce(new Error('Recycle bin unavailable'))
     await expect(h.store.deleteSkillPackage(await skillId('user', 'guide'), await deletionExpected(h.store, await skillId('user', 'guide')))).rejects.toThrow('Recycle bin unavailable')
@@ -501,7 +503,7 @@ describe('skillsStore', () => {
   it('rejects queued usage edits after deletion and serializes recreation of the same package', async () => {
     const h = await loadSkillsStore()
     await writeSkill(h.skillsDir, 'guide')
-    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { userAvailable: false })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { enabled: false })
     let finishTrash!: () => void
     let startedTrash!: () => void
     const started = new Promise<void>(resolve => { startedTrash = resolve })
@@ -510,11 +512,11 @@ describe('skillsStore', () => {
     trashItem.mockImplementation(async path => { startedTrash(); await pending; await trash(path) })
     const deleting = h.store.deleteSkillPackage(await skillId('user', 'guide'), await deletionExpected(h.store, await skillId('user', 'guide')))
     await started
-    const update = expect(h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { modelAvailable: false })).rejects.toThrow('not found')
+    const update = expect(h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { enabled: false })).rejects.toThrow('not found')
     finishTrash()
     await deleting
     await update
-    expect(JSON.parse(await readFile(h.configFile, 'utf8')).availability).toEqual({})
+    expect(JSON.parse(await readFile(h.configFile, 'utf8')).disabled_skills).toEqual([])
     const originalId = await skillId('user', 'guide')
     const recreatedId = await h.store.createSkillPackage(await skillRoot('user'), skillText('guide'), h.skillsDir)
     expect(recreatedId).not.toBe(originalId)
@@ -639,6 +641,22 @@ describe('skillsStore', () => {
     expect(await retry.createSkillPackage(source.id, skillText('retry-guide'), library)).toMatch(new RegExp(`^${source.id}:[0-9a-f]{12}$`))
   })
 
+  it('does not promote a shortcut-only duplicate into the frozen model selection', async () => {
+    const h = await loadSkillsStore()
+    const user = await writeSkill(h.skillsDir, 'shared')
+    const system = await writeSkill(h.systemDir, 'shared')
+    const { skills } = await h.store.listSkillSnapshot({ projectId: 'project' })
+    const selection = resolveSkillSelection(defaultCapabilities.skills, skills, true)
+    const request = { agent: { kind: 'main' as const }, projectId: 'project', selection,
+      modelOrder: selection.entries.filter(entry => entry.model).map(entry => entry.id) }
+    expect(await h.store.buildSkillsPrompt(request)).toContain(join(user, 'SKILL.md'))
+    const winner = skills.find(skill => skill.source === 'user')!
+    await h.store.updateSkillAvailability(undefined, winner.id, { enabled: false })
+    expect(await h.store.buildSkillsPrompt(request)).toBe('')
+    expect((await h.store.buildUserSkillInvocation('project', 'shared', '2', '')).promptText).toContain(join(system, 'SKILL.md'))
+    expect(await h.store.buildSkillsPrompt({ agent: request.agent, projectId: 'project' })).toContain(join(system, 'SKILL.md'))
+  })
+
   it('applies frozen model order without changing shortcut precedence or overriding global availability', async () => {
     const h = await loadSkillsStore()
     const system = await writeSkill(h.systemDir, 'shared'), user = await writeSkill(h.skillsDir, 'shared')
@@ -651,9 +669,9 @@ describe('skillsStore', () => {
     expect(prompt).not.toContain(join(user, 'SKILL.md'))
     const ordinary = await h.store.listSkillSnapshot()
     expect(ordinary.skills.find(skill => skill.id === userId)).toMatchObject({ shortcut: '/shared' })
-    expect(ordinary.skills.find(skill => skill.id === userId)?.modelShadowedBy).toBeUndefined()
-    expect(ordinary.skills.find(skill => skill.id === systemId)).toMatchObject({ shortcut: '/shared@2', modelShadowedBy: 'User' })
-    await h.store.updateSkillAvailability(undefined, systemId, { modelAvailable: false })
+    expect(ordinary.skills.find(skill => skill.id === userId)?.shadowedBy).toBeUndefined()
+    expect(ordinary.skills.find(skill => skill.id === systemId)).toMatchObject({ shortcut: '/shared@2', shadowedBy: 'User' })
+    await h.store.updateSkillAvailability(undefined, systemId, { enabled: false })
     const disabled = await h.store.buildSkillsPrompt(request)
     expect(disabled).not.toContain(join(system, 'SKILL.md'))
     expect(disabled).toContain(join(user, 'SKILL.md'))
@@ -669,7 +687,7 @@ describe('skillsStore', () => {
     const snapshot = await h.store.listSkillSnapshot({ expertSources })
     const guide = snapshot.skills.find(skill => skill.source === 'expert')!
     expect(snapshot.roots.filter(root => root.kind === 'expert')).toHaveLength(1)
-    expect(guide).toMatchObject({ name: 'private-guide', modelAvailable: true, userAvailable: false, dirPath: join(directory, 'private-guide') })
+    expect(guide).toMatchObject({ name: 'private-guide', enabled: true, dirPath: join(directory, 'private-guide') })
     expect(guide.shortcut).toBeUndefined()
     expect((await h.store.listSkillSnapshot()).skills).not.toContainEqual(expect.objectContaining({ source: 'expert' }))
     const other = await h.store.listSkillSnapshot({ expertSources: [await registeredExpertSource(h.root, 'writer', [directory])] })
@@ -681,10 +699,10 @@ describe('skillsStore', () => {
     expect(await readFile(h.configFile, 'utf8')).toBe(before)
     expect(await readFile(join(directory, 'private-guide', 'SKILL.md'), 'utf8')).toBe(skillText('private-guide'))
     const globalSettings = JSON.parse(before)
-    globalSettings.availability[guide.id] = { model_available: false, user_available: true }
+    globalSettings.disabled_skills.push(guide.id)
     await writeFile(h.configFile, JSON.stringify(globalSettings))
     expect((await h.store.listSkillSnapshot({ expertSources })).skills.find(skill => skill.id === guide.id))
-      .toMatchObject({ modelAvailable: true, userAvailable: false })
+      .toMatchObject({ enabled: true })
   })
 
   it('preserves baseline skill names and resolves overlapping expert directories by explicit source order', async () => {
@@ -695,10 +713,10 @@ describe('skillsStore', () => {
     const firstSource = await registeredExpertSource(h.root, 'first', [first]), secondSource = await registeredExpertSource(h.root, 'second', [second])
     const snapshot = await h.store.listSkillSnapshot({ expertSources: [firstSource, secondSource] })
     const shared = snapshot.skills.find(skill => skill.name === 'shared' && skill.source === 'expert')!
-    expect(shared.modelShadowedBy).toBe('User')
-    expect(snapshot.skills.find(skill => skill.name === 'private' && skill.rootName === 'second-expert')?.modelShadowedBy).toBe('first-expert')
+    expect(shared.shadowedBy).toBe('User')
+    expect(snapshot.skills.find(skill => skill.name === 'private' && skill.rootName === 'second-expert')?.shadowedBy).toBe('first-expert')
     const reversed = await h.store.listSkillSnapshot({ expertSources: [secondSource, firstSource] })
-    expect(reversed.skills.find(skill => skill.name === 'private' && skill.rootName === 'first-expert')?.modelShadowedBy).toBe('second-expert')
+    expect(reversed.skills.find(skill => skill.name === 'private' && skill.rootName === 'first-expert')?.shadowedBy).toBe('second-expert')
     const prompt = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, expertSources: [firstSource, secondSource],
       selection: { mode: 'custom', project: false, entries: [{ id: shared.id, model: true, shortcut: true }] } })
     expect(prompt).toContain(join(first, 'shared', 'SKILL.md'))
@@ -715,7 +733,7 @@ describe('skillsStore', () => {
     const expertSources = [await registeredExpertSource(h.root, 'reader', [missing, directory])]
     const snapshot = await h.store.listSkillSnapshot({ expertSources })
     expect(snapshot.roots.find(root => root.path === missing)).toMatchObject({ available: false, issue: 'not_found' })
-    expect(snapshot.skills.find(skill => skill.name === 'broken')).toMatchObject({ userAvailable: false, loadError: { code: 'missing_frontmatter' } })
+    expect(snapshot.skills.find(skill => skill.name === 'broken')).toMatchObject({ loadError: { code: 'missing_frontmatter' } })
     const prompt = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, expertSources })
     expect(prompt).toContain('valid-guide')
     expect(prompt).not.toContain('broken')
@@ -755,7 +773,7 @@ describe('skillsStore', () => {
     await writeText(join(source, 'SKILL.md'), content)
     await h.store.importSkillDirectories([source], await skillRoot('user'), h.skillsDir)
     const skill = (await h.store.listSkillSnapshot()).skills.find(item => item.name === 'long-description')!
-    expect(skill).toMatchObject({ description, modelAvailable: true, userAvailable: true, shortcut: '/long-description' })
+    expect(skill).toMatchObject({ description, enabled: true, shortcut: '/long-description' })
     expect(skill.loadError).toBeUndefined()
     expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, selection: defaultCapabilities.skills })).toContain(description)
     expect((await h.store.buildUserSkillInvocation(undefined, skill.name, undefined, 'Use it')).promptText).toContain(content)
@@ -765,13 +783,14 @@ describe('skillsStore', () => {
       content: edited, revision: before.revision!, resolvedPath: before.resolvedPath, rootPath: before.rootPath
     })
     expect(await readFile(join(skill.dirPath, 'SKILL.md'), 'utf8')).toBe(edited)
-    await expect(h.store.validateRestoredSkillsDirectory(h.skillsDir, true)).resolves.toBeUndefined()
-    await h.store.updateSkillAvailability(undefined, skill.id, { modelAvailable: false, userAvailable: false })
+    await expect(h.store.validateRestoredSkillsDirectory(h.skillsDir)).resolves.toBeUndefined()
+    await h.store.updateSkillAvailability(undefined, skill.id, { enabled: false })
     const disabled = (await h.store.listSkillSnapshot()).skills.find(item => item.id === skill.id)!
-    expect(disabled).toMatchObject({ description: `${description}更长`, modelAvailable: false, userAvailable: false })
+    expect(disabled).toMatchObject({ description: `${description}更长`, enabled: false, manualShortcut: '/!long-description' })
     expect(disabled.loadError).toBeUndefined()
     expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, selection: defaultCapabilities.skills })).not.toContain(description)
     expect(await h.store.buildUserSkillInvocation(undefined, skill.name, undefined, '')).toMatchObject({ errorCode: 'user_unavailable' })
+    expect((await h.store.buildUserSkillInvocation(undefined, skill.name, undefined, 'Use it', true)).promptText).toContain(edited)
   })
 
   it('discovers project-only custom roots, previews unsaved changes, and preserves local-first precedence and explicit shortcuts', async () => {
@@ -787,20 +806,20 @@ describe('skillsStore', () => {
     h.projectSettings.skillDirectories = [directoryReference(first), directoryReference(second)]
     const snapshot = await h.store.listSkillSnapshot({ projectId: 'project' })
     const custom = snapshot.skills.find(skill => skill.name === 'custom' && skill.rootName === 'custom-one')!
-    expect(custom).toMatchObject({ source: 'project', modelAvailable: true, userAvailable: true, shortcut: '/custom' })
-    expect(custom.modelShadowedBy).toBeUndefined()
-    expect(snapshot.skills.find(skill => skill.name === 'shared' && skill.rootName === 'custom-one')?.modelShadowedBy).toBeUndefined()
-    expect(snapshot.skills.find(skill => skill.name === 'custom' && skill.rootName === 'custom-two')?.modelShadowedBy).toBe('custom-one')
-    expect(snapshot.skills.find(skill => skill.name === 'custom' && skill.source === 'user')?.modelShadowedBy).toBe('custom-one')
+    expect(custom).toMatchObject({ source: 'project', enabled: true, shortcut: '/custom' })
+    expect(custom.shadowedBy).toBeUndefined()
+    expect(snapshot.skills.find(skill => skill.name === 'shared' && skill.rootName === 'custom-one')?.shadowedBy).toBeUndefined()
+    expect(snapshot.skills.find(skill => skill.name === 'custom' && skill.rootName === 'custom-two')?.shadowedBy).toBe('custom-one')
+    expect(snapshot.skills.find(skill => skill.name === 'custom' && skill.source === 'user')?.shadowedBy).toBe('custom-one')
     expect((await h.store.listSkillSnapshot()).skills.some(skill => skill.source === 'project')).toBe(false)
     expect((await h.store.listSkillSnapshot({ projectId: 'project', skillDirectories: [] })).skills.some(skill => skill.id === custom.id)).toBe(false)
-    expect((await h.store.listSkillSnapshot({ projectId: 'project', skillDirectories: [...h.projectSettings.skillDirectories!].reverse() })).skills.find(skill => skill.id === custom.id)?.modelShadowedBy).toBe('custom-two')
+    expect((await h.store.listSkillSnapshot({ projectId: 'project', skillDirectories: [...h.projectSettings.skillDirectories!].reverse() })).skills.find(skill => skill.id === custom.id)?.shadowedBy).toBe('custom-two')
     const preview = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: defaultCapabilities.skills, skillDirectories: [directoryReference(second)] })
     expect(preview).toContain(join(second, 'custom', 'SKILL.md'))
     expect(preview).not.toContain(join(first, 'custom', 'SKILL.md'))
     const explicit = await h.store.buildUserSkillInvocation('project', 'shared', '1', 'Use this')
     expect(explicit.promptText).toContain(join(first, 'shared', 'SKILL.md'))
-    expect((await h.store.listSkillSnapshot({ projectId: 'project' })).skills.find(skill => skill.id === custom.id)?.modelShadowedBy).toBeUndefined()
+    expect((await h.store.listSkillSnapshot({ projectId: 'project' })).skills.find(skill => skill.id === custom.id)?.shadowedBy).toBeUndefined()
   })
 
   it('retains unavailable roots and preserves each aliased source identity', async () => {
@@ -831,8 +850,9 @@ describe('skillsStore', () => {
     expect(snapshot.skills.find(skill => skill.source === 'user' && skill.name === 'guide')).toBeDefined()
     expect((await h.store.buildUserSkillInvocation('project', 'guide', '2', 'check')).promptText).toContain('Use guide.')
     expect(await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: h.projectCapabilities.skills })).toContain(join(directory, 'SKILL.md'))
-    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { modelAvailable: false, userAvailable: false })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'guide'), { enabled: false })
     expect(await h.store.buildUserSkillInvocation('project', 'guide', '2', 'check')).toMatchObject({ errorCode: 'user_unavailable' })
+    expect((await h.store.buildUserSkillInvocation('project', 'guide', '2', 'check', true)).promptText).toContain('Use guide.')
     h.projectCapabilities.skills = { mode: 'custom', project: false, entries: [{ id: projectSkill.id, model: true, shortcut: true }] }
     expect((await h.store.buildUserSkillInvocation('project', 'guide', '1', 'check')).promptText).toContain('Use guide.')
   })
@@ -846,9 +866,32 @@ describe('skillsStore', () => {
     expect(snapshot.skills.map(skill => skill.id).sort()).toEqual([await skillId('system', 'system-guide'), await skillId('user', 'personal-guide')].sort())
     expect(snapshot.skills.every(skill => !skill.loadError)).toBe(true)
     expect(await readFile(join(h.skillsDir, '_system/stale/SKILL.md'), 'utf8')).toBe(skillText('stale'))
-    await expect(h.store.validateRestoredSkillsDirectory(h.skillsDir, true)).resolves.toBeUndefined()
+    await expect(h.store.validateRestoredSkillsDirectory(h.skillsDir)).resolves.toBeUndefined()
     await expect(h.store.addExternalSkillDirectory(h.systemDir)).rejects.toThrow('already managed')
     expect(await readFile(join(h.skillsDir, 'personal-guide/SKILL.md'), 'utf8')).toContain('personal-guide')
+  })
+
+  it('rechecks the current expert plugin skill switch when rebuilding a frozen prompt', async () => {
+    const h = await loadSkillsStore()
+    const expert = { key: 'abcdefabcdef', id: 'reader', name: 'Reader', description: 'Reader', enabled: true,
+      directory: join(h.root, 'experts', 'reader'), capabilities: defaultCapabilities }
+    await mkdir(expert.directory, { recursive: true })
+    const source = join(h.root, 'plugin-source')
+    await writeSkill(join(source, 'skills'), 'guide')
+    await writeText(join(source, 'PLUGIN.json'), JSON.stringify({ version: 0, id: 'demo', name: 'Demo', plugin_version: '1.0.0',
+      api_version: 2, skills: [{ id: 'guide', path: 'skills/guide/SKILL.md' }] }))
+    const { freezeExpertPlugins, expertPluginStore } = await import('./plugins/expertPlugins')
+    const plugins = expertPluginStore(expert)
+    await plugins.install(source)
+    const expertPluginSources = await freezeExpertPlugins(expert)
+    const id = expertPluginSources[0].skills[0]
+    const request = { agent: { kind: 'main' as const }, expertPluginSources, modelOrder: [id],
+      selection: { mode: 'custom' as const, project: false, entries: [{ id, model: true, shortcut: false }] } }
+    expect(await h.store.buildSkillsPrompt(request)).toContain('- guide:')
+    await plugins.setCapabilityEnabled('demo', 'skill', ['guide'], false)
+    expect(await h.store.buildSkillsPrompt(request)).not.toContain('- guide:')
+    await plugins.setCapabilityEnabled('demo', 'skill', ['guide'], true)
+    expect(await h.store.buildSkillsPrompt(request)).toContain('- guide:')
   })
 
   it.each(['skill-fixture', 'subagent'])('keeps plugin %s separate from subagent grants across shortcut modes', async id => {
@@ -891,22 +934,22 @@ describe('skillsStore', () => {
     if (kind === 'plugin') await plugins.setEnabled('skill-fixture', false)
     else await plugins.setCapabilityEnabled('skill-fixture', 'tool', ['echo'], false)
     const skillId = (await h.store.listSkillSnapshot()).skills.find(item => item.source === 'plugin')!.id
-    for (const [field, value] of [['userAvailable', false], ['userAvailable', true], ['modelAvailable', false], ['modelAvailable', true]] as const) {
-      const updated = await h.store.updateSkillAvailability(undefined, skillId, { [field]: value })
-      const configured = { modelAvailable: true, userAvailable: true, [field]: value }
-      expect(updated).toEqual(configured)
+    for (const enabled of [false, true] as const) {
+      const updated = await h.store.updateSkillAvailability(undefined, skillId, { enabled })
+      expect(updated).toEqual({ enabled })
       expect((await h.store.listSkillSnapshot()).skills.find(skill => skill.id === skillId)).toMatchObject({
-        modelAvailable: kind === 'tool' && configured.modelAvailable, userAvailable: kind === 'tool' && configured.userAvailable, configuredAvailability: configured
+        enabled: kind === 'tool' && enabled, configuredEnabled: enabled
       })
-      expect(JSON.parse(await readFile(h.configFile, 'utf8')).availability[skillId]).toBeUndefined()
-      expect((await plugins.packageSettings('skill-fixture')).skills.guide).toEqual(configured)
-      expect(Boolean((await h.store.buildUserSkillInvocation('project', 'guide', '1', '')).promptText)).toBe(kind === 'tool' && configured.userAvailable)
+      expect(JSON.parse(await readFile(h.configFile, 'utf8')).disabled_skills).not.toContain(skillId)
+      expect((await plugins.packageSettings('skill-fixture')).capabilityChoices.skill?.guide).toBe(enabled)
+      expect(Boolean((await h.store.buildUserSkillInvocation('project', 'guide', '1', '')).promptText)).toBe(kind === 'tool' && enabled)
+      expect(Boolean((await h.store.buildUserSkillInvocation('project', 'guide', '1', '', true)).promptText)).toBe(kind === 'tool')
       const selection = { mode: 'off' as const, project: false, entries: [{ id: skillId, model: true, shortcut: true }] }
-      expect((await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection })).includes('- guide:')).toBe(kind === 'tool' && configured.modelAvailable)
+      expect((await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection })).includes('- guide:')).toBe(kind === 'tool' && enabled)
     }
     if (kind === 'plugin') await plugins.setEnabled('skill-fixture', true)
     else await plugins.setCapabilityEnabled('skill-fixture', 'tool', ['echo'], true)
-    expect((await h.store.listSkillSnapshot()).skills.find(skill => skill.id === skillId)).toMatchObject({ modelAvailable: true, userAvailable: true })
+    expect((await h.store.listSkillSnapshot()).skills.find(skill => skill.id === skillId)).toMatchObject({ enabled: true })
     expect((await h.store.buildUserSkillInvocation('project', 'guide', '1', '')).promptText).toContain('Use guide.')
   })
 
@@ -927,7 +970,7 @@ describe('skillsStore', () => {
     const skill = catalog.skills.find(skill => skill.source === 'plugin')!
     const manifestPath = await plugins.packageFile('skill-fixture', 'PLUGIN.json')
     const manifestBefore = await readFile(manifestPath, 'utf8')
-    expect(skill).toMatchObject({ id: expect.stringMatching(/^plugin:[0-9a-f]{12}:skill:[0-9a-f]{12}$/), modelShadowedBy: 'User' })
+    expect(skill).toMatchObject({ id: expect.stringMatching(/^plugin:[0-9a-f]{12}:skill:[0-9a-f]{12}$/), shadowedBy: 'User' })
     expect(skill.dirPath).toBe(await realpath(join(h.root, 'plugins', 'skill-fixture', 'skills', 'duplicate')))
     expect((await h.store.readSkillFile('project', skill.id, 'SKILL.md')).editable).toBe(false)
     await expect(h.store.saveSkillFile('project', skill.id, 'SKILL.md', {} as never)).rejects.toThrow('read-only')
@@ -938,7 +981,7 @@ describe('skillsStore', () => {
       if (kind === 'plugin') await plugins.setEnabled('skill-fixture', false)
       else await plugins.setCapabilityEnabled('skill-fixture', 'tool', ['echo'], false)
       const disabled = (await h.store.listSkillSnapshot()).skills.find(item => item.id === skill.id)!
-      expect(disabled).toMatchObject({ modelAvailable: kind === 'tool', userAvailable: kind === 'tool' })
+      expect(disabled).toMatchObject({ enabled: kind === 'tool' })
       const invocation = await h.store.buildUserSkillInvocation('project', 'duplicate', '2', 'check')
       if (kind === 'plugin') expect(invocation.errorCode).toBe('source_skill_not_found')
       else expect(invocation.promptText).toContain(original)
@@ -948,7 +991,8 @@ describe('skillsStore', () => {
     }
     h.projectCapabilities.pluginMode = 'off'
     expect(await h.store.buildUserSkillInvocation('project', 'duplicate', '2', 'check')).toMatchObject({ errorCode: 'user_unavailable' })
-    await h.store.updateSkillAvailability(undefined, skill.id, { modelAvailable: true })
+    expect((await h.store.buildUserSkillInvocation('project', 'duplicate', '2', 'check', true)).promptText).toContain(original)
+    await h.store.updateSkillAvailability(undefined, skill.id, { enabled: true })
     h.projectCapabilities.pluginMode = 'custom'
     h.projectCapabilities.skills = { mode: 'off', project: false, entries: [{ id: skill.id, shortcut: true, model: true }] }
     expect(h.projectCapabilities.pluginTools).toEqual([])
@@ -981,18 +1025,19 @@ describe('skillsStore', () => {
     config.script_auto_approve = global
     config.script_auto_approve_skills = [await skillId('user', 'query'), false]
     config.availability = { [await skillId('user', 'query')]: { model_available: false, user_available: true } }
+    delete config.disabled_skills
     const before = JSON.stringify(config)
     await writeText(h.configFile, before)
     await expect(h.store.validateSkillsConfigFile(h.configFile)).resolves.toBeUndefined()
     const snapshot = await h.store.listSkillSnapshot()
-    expect(snapshot.skills[0]).toMatchObject({ id: await skillId('user', 'query'), modelAvailable: false, userAvailable: true })
+    expect(snapshot.skills[0]).toMatchObject({ id: await skillId('user', 'query'), enabled: true })
     expect(snapshot).not.toHaveProperty('scriptAutoApprove')
     expect(snapshot.skills[0]).not.toHaveProperty('scriptAutoApprove')
     expect(await readFile(h.configFile, 'utf8')).toBe(before)
-    await h.store.updateSkillAvailability(undefined, await skillId('user', 'query'), { modelAvailable: true })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'query'), { enabled: false })
     const saved = JSON.parse(await readFile(h.configFile, 'utf8'))
     expect(saved).toMatchObject({ version: 1, sources: config.sources,
-      availability: { [await skillId('user', 'query')]: { model_available: true, user_available: true } } })
+      disabled_skills: [await skillId('user', 'query')] })
     expect(saved.script_auto_approve).toEqual(global)
     expect(saved.script_auto_approve_skills).toEqual(config.script_auto_approve_skills)
   })
@@ -1035,11 +1080,47 @@ describe('skillsStore', () => {
     expect(withoutRequest.promptText).not.toContain('ARGUMENTS:')
   })
 
-  it('rejects empty instructions', async () => {
-    const fixture = await loadSkillsStore()
-    const path = join(fixture.skillsDir, 'arguments', 'SKILL.md')
-    await writeText(path, skillText('arguments', 'Arguments', '   '))
-    await expect(fixture.store.buildUserSkillInvocation(undefined, 'arguments', undefined, '')).rejects.toThrow('empty')
+  it('rejects an import with only front matter without creating a user copy', async () => {
+    const h = await loadSkillsStore()
+    const source = join(h.root, 'incoming', 'header-only')
+    const file = join(source, 'SKILL.md')
+    const original = '---\nname: header-only\ndescription: No body\n---\n'
+    await writeText(file, original)
+    const id = await skillRoot('user')
+    const failure = await h.store.importSkillDirectories([source], id, h.skillsDir).catch(error => h.store.toSkillImportError(error))
+    expect(failure).toMatchObject({ code: 'invalid_skill', issue: { code: 'empty_instructions' } })
+    expect(await readFile(file, 'utf8')).toBe(original)
+    expect(await readdir(h.skillsDir)).toEqual([])
+  })
+
+  it('isolates blank instructions before assigning model and manual shortcuts to a valid namesake', async () => {
+    const h = await loadSkillsStore()
+    const file = join(h.skillsDir, 'arguments', 'SKILL.md')
+    await writeText(file, skillText('arguments', 'Blank skill', '  \n\t'))
+    for (const manual of [false, true]) {
+      const blocked = await h.store.buildUserSkillInvocation('project', 'arguments', undefined, 'check', manual)
+      expect(blocked).toMatchObject({ handled: true, errorCode: 'skill_invalid', promptText: '' })
+    }
+    await writeText(join(h.bundledSystemDir, 'arguments', 'SKILL.md'), skillText('arguments', 'Valid skill', 'Use the system skill.'))
+    for (const mode of ['default', 'off'] as const) {
+      h.projectCapabilities.skills.mode = mode
+      const menu = await h.store.listProjectSkillShortcuts('project')
+      const blank = menu.skills.find(skill => skill.source === 'user')!
+      const valid = menu.skills.find(skill => skill.source === 'system')!
+      expect(blank.loadError).toMatchObject({ code: 'empty_instructions' })
+      expect(blank.shortcut ?? blank.manualShortcut).toBeUndefined()
+      expect(valid.shortcut ?? valid.manualShortcut).toBe(mode === 'default' ? '/arguments' : '/!arguments')
+      const invoke = await h.store.buildUserSkillInvocation('project', 'arguments', undefined, 'check', mode === 'off')
+      expect(invoke.promptText).toContain('Use the system skill.')
+      const prompt = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection: h.projectCapabilities.skills })
+      expect(prompt).not.toContain('Blank skill')
+      if (mode === 'default') expect(prompt).toContain('Valid skill')
+      else expect(prompt).toBe('')
+    }
+    const blank = (await h.store.listSkillSnapshot()).skills.find(skill => skill.source === 'user')!
+    const preview = await h.store.readSkillFile(undefined, blank.id, 'SKILL.md')
+    expect(preview.content).toContain('Blank skill')
+    expect(preview.editable).toBe(true)
   })
 
   it('exposes absolute file paths for available Skills, without installation configuration', async () => {
@@ -1089,20 +1170,20 @@ describe('skillsStore', () => {
     await expect(fixture.store.listSkillSnapshot({ projectId: 'project', skillDirectories: directories as unknown as import('@shared/resourceIdentity').ResourceDirectory[] })).rejects.toThrow()
   })
 
-  it('supports project shortcut-only overrides and disables both paths with the Skill capability', async () => {
+  it('allows /! manual invocation for disabled or project-excluded skills while hiding them from normal / and model context', async () => {
     const fixture = await loadSkillsStore()
-    await writeSkill(fixture.skillsDir, 'shortcut-only')
-    const skill = (await fixture.store.listSkillSnapshot()).skills.find((item) => item.name === 'shortcut-only')!
-    await fixture.store.updateSkillAvailability(undefined, skill.id, { modelAvailable: false, userAvailable: true })
-    fixture.projectCapabilities.skills = { mode: 'custom', project: false, entries: [{ id: skill.id, shortcut: true, model: false }] }
-    const invocation = await fixture.store.buildUserSkillInvocation('project-1', skill.name, undefined, 'details')
-    expect(invocation).toMatchObject({ handled: true, promptText: expect.stringContaining('SKILL.md') })
-    expect(invocation.promptText).toContain(`<path>${join(fixture.skillsDir, 'shortcut-only', 'SKILL.md')}</path>`)
-    const shortcutPrompt = await fixture.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project-1', selection: fixture.projectCapabilities.skills })
-    expect(shortcutPrompt).toContain('### How to use skills')
-    expect(shortcutPrompt).not.toContain('shortcut-only')
+    await writeSkill(fixture.skillsDir, 'manual-only')
+    const skill = (await fixture.store.listSkillSnapshot()).skills.find((item) => item.name === 'manual-only')!
+    await fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: false })
+    await expect(fixture.store.buildUserSkillInvocation('project-1', skill.name, undefined, 'details')).resolves.toMatchObject({ errorCode: 'user_unavailable' })
+    const forced = await fixture.store.buildUserSkillInvocation('project-1', skill.name, undefined, 'details', true)
+    expect(forced).toMatchObject({ handled: true, displayText: '/!manual-only details', promptText: expect.stringContaining('SKILL.md') })
+    expect(forced.promptText).toContain(`<path>${join(fixture.skillsDir, 'manual-only', 'SKILL.md')}</path>`)
+    await expect(fixture.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project-1', selection: fixture.projectCapabilities.skills })).resolves.toBe('')
+    await fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: true })
     fixture.projectCapabilities.skills.mode = 'off'
     await expect(fixture.store.buildUserSkillInvocation('project-1', skill.name, undefined, '')).resolves.toMatchObject({ errorCode: 'user_unavailable' })
+    await expect(fixture.store.buildUserSkillInvocation('project-1', skill.name, undefined, '', true)).resolves.toMatchObject({ handled: true, displayText: '/!manual-only', promptText: expect.stringContaining('SKILL.md') })
     await expect(fixture.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project-1', selection: fixture.projectCapabilities.skills })).resolves.toBe('')
   })
   it('shares one configuration initialization across simultaneous catalog and prompt reads', async () => {
@@ -1140,7 +1221,7 @@ describe('skillsStore', () => {
       expect(copyConfig.mock.calls.filter(args => String(args[1]).endsWith('skills.json')).length).toBeGreaterThanOrEqual(1)
       expect(probe.mock.calls.filter(([path]) => path === fixture.configFile)).toHaveLength(2)
       expect(results[4]).toMatchObject({ status: 'fulfilled', value: expect.stringContaining('system-skill') })
-      expect(JSON.parse(await readFile(fixture.configFile, 'utf8'))).toMatchObject({ version: 1, availability: {}, sources: expect.arrayContaining([expect.objectContaining({ kind: 'system' }), expect.objectContaining({ kind: 'user' })]) })
+      expect(JSON.parse(await readFile(fixture.configFile, 'utf8'))).toMatchObject({ version: 1, disabled_skills: [], sources: expect.arrayContaining([expect.objectContaining({ kind: 'system' }), expect.objectContaining({ kind: 'user' })]) })
     } finally {
       releaseCopy()
       await settled
@@ -1240,53 +1321,258 @@ Body
     await expect(fixture.store.listSkillFiles(undefined, skill.id, 'docs')).resolves.toEqual([expect.objectContaining({ name: 'guide.md' })])
   })
 
-  it('resolves duplicate names separately for model and user availability', async () => {
+  it('resolves every proposed command to its displayed source across saved project modes', async () => {
+    const h = await loadSkillsStore()
+    const dirs = ['broken', 'one', 'two'].map(name => join(h.root, name))
+    h.projectSettings.skillDirectories = dirs.map(path => directoryReference(path))
+    await writeText(join(dirs[0], 'same/SKILL.md'), '---\nname: same\n---\nNo description.')
+    for (const dir of [dirs[1], dirs[2], h.skillsDir, h.bundledSystemDir]) await writeSkill(dir, 'same')
+    const list = async () => (await h.store.listProjectSkillShortcuts('project')).skills
+    const initial = await list()
+    expect(initial[0].loadError).toBeDefined()
+    expect(initial[3]).toMatchObject({ shortcut: '/same@3', shadowedBy: initial[1].rootName })
+    const selected = [initial[1], initial[3]].map(({ id }) => ({ id, shortcut: true, model: true }))
+    for (const [mode, commands] of [
+      ['custom', [undefined, '/same', '/!same', '/same@3', '/!same@4']],
+      ['off', [undefined, '/!same', '/!same@2', '/!same@3', '/!same@4']]
+    ] as const) {
+      h.projectCapabilities.skills = { mode, project: false, entries: selected }
+      const menu = await list()
+      expect(menu.map(skill => skill.shortcut ?? skill.manualShortcut)).toEqual(commands)
+      for (const skill of menu.slice(1)) {
+        const parsed = parseSlashSkillInput((skill.shortcut ?? skill.manualShortcut)!)!
+        const result = await h.store.buildUserSkillInvocation('project', parsed.name, parsed.sourceId, 'check', parsed.includeDisabled)
+        expect(result.promptText).toContain(`<path>${join(skill.dirPath, 'SKILL.md')}</path>`)
+      }
+    }
+  })
+
+  it('rejects a rebound selection and never substitutes an enabled namesake for a disabled skill', async () => {
+    const h = await loadSkillsStore()
+    await writeSkill(h.skillsDir, 'same')
+    await writeSkill(h.bundledSystemDir, 'same')
+    const system = await skillId('system', 'same')
+    await h.store.updateSkillAvailability(undefined, system, { enabled: false })
+    const first = await h.store.buildUserSkillInvocation('project', 'same', undefined, 'topic', true)
+    expect(first.promptText).toContain(join(h.bundledSystemDir, 'same', 'SKILL.md'))
+    const message = presentConversationMessage({ kind: 'user', content: first.promptText, context: { displayText: first.displayText } }, 'user-a')
+    const command = message.skillInvocation!
+    const recorded = { path: recordedSkillPath(command) }
+    const edited = await h.store.buildUserSkillInvocation('project', 'same', undefined, 'edited topic', true, recorded)
+    expect(edited.displayText).toBe('/!same edited topic')
+    expect(edited.promptText).toContain(recorded.path)
+    await h.store.updateSkillAvailability(undefined, system, { enabled: true })
+    const replay = await h.store.buildUserSkillInvocation('project', command.name, command.sourceId, command.args, command.includeDisabled)
+    expect(replay).toMatchObject({ handled: true, errorCode: 'manual_unavailable', promptText: '' })
+    await h.store.updateSkillAvailability(undefined, await skillId('user', 'same'), { enabled: false })
+    for (const source of [{ id: system }, recorded]) {
+      const stale = await h.store.buildUserSkillInvocation('project', 'same', undefined, 'edited topic', true, source)
+      expect(stale).toMatchObject({ handled: true, errorCode: 'source_changed', promptText: '' })
+    }
+  })
+
+  it('keeps explicit or selected commands out of ordinary chat after their skill disappears', async () => {
+    const h = await loadSkillsStore()
+    const dir = await writeSkill(h.skillsDir, 'gone')
+    const id = await skillId('user', 'gone')
+    await unlink(join(dir, 'SKILL.md'))
+    const invoke = h.store.buildUserSkillInvocation
+    const missing = { handled: true, errorCode: 'skill_not_found', promptText: '' }
+    expect(await invoke('project', 'gone', undefined, 'topic')).toMatchObject(missing)
+    expect(await invoke('project', 'gone', undefined, 'topic', true)).toMatchObject(missing)
+    expect(await invoke('project', 'gone', '1', 'topic')).toMatchObject(missing)
+    expect(await invoke('project', 'gone', undefined, 'topic', false, { id })).toMatchObject(missing)
+    expect(await invoke('project', 'gone', undefined, 'topic', false, { path: join(dir, 'SKILL.md') })).toMatchObject(missing)
+    await rmdir(dir)
+    expect(await invoke('project', 'gone', undefined, 'topic')).toMatchObject(missing)
+    expect((await h.store.listProjectSkillShortcuts('project')).skills).toEqual([])
+    expect(await invoke('project', 'unknown', undefined, 'topic')).toMatchObject({ handled: false })
+  })
+
+  it('distinguishes a missing registered definition from an unrelated directory and keeps valid namesakes callable', async () => {
+    const h = await loadSkillsStore()
+    const project = join(h.root, 'project-skills')
+    h.projectSettings.skillDirectories = [directoryReference(project)]
+    const file = join(project, 'guide', 'SKILL.md')
+    await mkdir(dirname(file), { recursive: true })
+    const invoke = () => h.store.buildUserSkillInvocation('project', 'guide', undefined, 'sample')
+    expect(await invoke()).toMatchObject({ handled: false })
+    await writeFile(file, skillText('guide', 'Project', 'Project instructions'))
+    expect((await invoke()).promptText).toContain('Project instructions')
+    await unlink(file)
+    expect(await invoke()).toMatchObject({ handled: true, errorCode: 'skill_not_found', promptText: '' })
+    await rename(project, join(h.root, 'offline'))
+    expect(await invoke()).toMatchObject({ handled: true, errorCode: 'skill_not_found', promptText: '' })
+    const registered = h.projectSettings.skillDirectories
+    h.projectSettings.skillDirectories = []
+    expect(await invoke()).toMatchObject({ handled: false })
+    h.projectSettings.skillDirectories = registered
+    await writeSkill(h.skillsDir, 'guide')
+    expect((await invoke()).promptText).toContain('Use guide.')
+    expect((await h.store.listProjectSkillShortcuts('project')).skills.find(skill => skill.source === 'user')?.shortcut).toBe('/guide')
+  })
+
+  it('stops claiming an offline external command when its source is explicitly removed', async () => {
+    const h = await loadSkillsStore()
+    const directory = join(h.root, 'external')
+    await writeSkill(directory, 'guide')
+    const source = await h.store.addExternalSkillDirectory(directory)
+    const invoke = () => h.store.buildUserSkillInvocation('project', 'guide', undefined, 'sample')
+    expect((await invoke()).promptText).toContain('Use guide.')
+    await rename(directory, join(h.root, 'offline'))
+    expect(await invoke()).toMatchObject({ handled: true, errorCode: 'skill_not_found', promptText: '' })
+    await h.store.removeExternalSkillDirectory(source.id)
+    expect(await invoke()).toMatchObject({ handled: false })
+  })
+
+  it('keeps skills named like history commands accessible with explicit ordinals', async () => {
+    const h = await loadSkillsStore()
+    for (const name of ['all', 'fav']) await writeSkill(h.skillsDir, name)
+    const { skills } = await h.store.listProjectSkillShortcuts('project')
+    expect(skills.map(skill => skill.shortcut)).toEqual(['/all@1', '/fav@1'])
+    for (const { name } of skills) {
+      expect((await h.store.buildUserSkillInvocation('project', name, '1', '')).promptText).toContain(`Use ${name}.`)
+    }
+  })
+
+  it('blocks a broken plugin shortcut without reserving an ordinal or claiming unrelated commands', async () => {
+    const h = await loadSkillsStore()
+    const source = join(h.root, 'plugin-source')
+    const path = 'skills/proofread/SKILL.md'
+    const valid = skillText('proofread', 'Check spelling', 'Use plugin instructions.')
+    await writeText(join(source, path), valid)
+    await writeText(join(source, 'PLUGIN.json'), JSON.stringify({ version: 0, id: 'writer', name: 'Writer',
+      plugin_version: '1.0.0', api_version: 2, skills: [{ id: 'check', path }] }))
+    const { store: plugins } = (await import('./plugins/pluginRuntime')).pluginRuntime()
+    await plugins.install(source)
+    const file = join(await plugins.packageDirectory('writer'), path)
+    const invoke = h.store.buildUserSkillInvocation
+    expect((await invoke('project', 'proofread', undefined, 'sample')).promptText).toContain('Use plugin instructions.')
+    await writeFile(file, skillText('proofread', 'Check spelling', '  \n\t'))
+    for (const manual of [false, true]) {
+      expect(await invoke('project', 'proofread', undefined, 'sample', manual))
+        .toMatchObject({ handled: true, errorCode: 'skill_invalid', promptText: '' })
+    }
+    expect(await invoke('project', 'check', undefined, 'sample')).toMatchObject({ handled: false })
+    expect((await h.store.listProjectSkillShortcuts('project')).skills).toEqual([])
+    await writeSkill(h.skillsDir, 'proofread')
+    expect((await invoke('project', 'proofread', undefined, 'sample')).promptText).toContain('Use proofread.')
+    expect(await invoke('project', 'proofread', '2', 'sample')).toMatchObject({ errorCode: 'source_skill_not_found' })
+    await writeFile(file, valid)
+    expect((await invoke('project', 'proofread', '2', 'sample')).promptText).toContain('Use plugin instructions.')
+  })
+
+  it('keeps settings, composer and invocation aligned when a disabled plugin precedes a namesake', async () => {
+    const h = await loadSkillsStore()
+    await writeSkill(h.skillsDir, 'same')
+    const { store: plugins } = (await import('./plugins/pluginRuntime')).pluginRuntime()
+    for (const id of ['plug-c', 'plug-b', 'plug-a']) {
+      const source = join(h.root, id)
+      await writeText(join(source, 'skills/same/SKILL.md'), skillText('same', 'Summary', id))
+      await writeText(join(source, 'PLUGIN.json'), JSON.stringify({ version: 0, id, name: id, plugin_version: '1.0.0',
+        api_version: 2, skills: [{ id: 'guide', path: 'skills/same/SKILL.md' }] }))
+      await plugins.install(source)
+    }
+    await plugins.setEnabled('plug-a', false)
+    const userId = await skillId('user', 'same')
+    for (const enabled of [false, true]) {
+      if (enabled) await plugins.move('plug-b', -1)
+      await h.store.updateSkillAvailability(undefined, userId, { enabled })
+      await plugins.setCapabilityEnabled('plug-c', 'skill', ['guide'], enabled)
+      await plugins.setCapabilityEnabled('plug-b', 'skill', ['guide'], enabled)
+      const settings = await h.store.listSkillSnapshot()
+      const disabled = settings.skills.find(skill => skill.rootName === 'plug-a')!
+      expect(disabled.shortcut).toBeUndefined()
+      expect(disabled.manualShortcut).toBeUndefined()
+      const target = settings.skills.find(skill => skill.rootName === 'plug-b')!
+      const command = enabled ? target.shortcut : target.manualShortcut
+      expect(command).toBe(enabled ? '/same@2' : '/!same@2')
+      const composer = await h.store.listProjectSkillShortcuts('project')
+      const entry = composer.skills.find(skill => skill.id === target.id)!
+      expect(enabled ? entry.shortcut : entry.manualShortcut).toBe(command)
+      const parsed = parseSlashSkillInput(command!)!
+      const result = await h.store.buildUserSkillInvocation('project', parsed.name, parsed.sourceId, parsed.args, parsed.includeDisabled)
+      expect(result.promptText).toContain(`<path>${join(target.dirPath, 'SKILL.md')}</path>`)
+    }
+    await h.store.updateSkillAvailability(undefined, userId, { enabled: false })
+    for (const direction of [1, -1] as const) {
+      await plugins.move('plug-b', direction)
+      const selection = resolvePluginCapabilities(h.projectCapabilities, await plugins.list()).skills
+      const prompt = await h.store.buildSkillsPrompt({ agent: { kind: 'main' }, projectId: 'project', selection })
+      const menu = await h.store.listProjectSkillShortcuts('project')
+      const winner = menu.skills.find(skill => skill.shortcut === '/same')!
+      expect(winner.rootName).toBe('plug-b')
+      expect(prompt).toContain(join(winner.dirPath, 'SKILL.md'))
+      expect(prompt).not.toContain(menu.skills.find(skill => skill.rootName === 'plug-c')!.dirPath)
+    }
+  })
+
+  it('resolves duplicate names and assigns /! manual shortcuts to disabled entries', async () => {
     const external = join(tmpdir(), `anas-external-${Date.now()}`)
     tempDirs.push(external)
     const fixture = await loadSkillsStore([{ id: 'external', name: 'External', path: external }])
     await Promise.all([writeSkill(fixture.bundledSystemDir, 'duplicate'), writeSkill(fixture.skillsDir, 'duplicate'), writeSkill(external, 'duplicate')])
     let snapshot = await fixture.store.listSkillSnapshot()
     const userSkill = snapshot.skills.find((skill) => skill.source === 'user')!
-    expect(await fixture.store.updateSkillAvailability(undefined, userSkill.id, { modelAvailable: false, userAvailable: true }))
-      .toEqual({ modelAvailable: false, userAvailable: true })
+    expect(await fixture.store.updateSkillAvailability(undefined, userSkill.id, { enabled: false }))
+      .toEqual({ enabled: false })
     snapshot = await fixture.store.listSkillSnapshot()
 
-    expect(snapshot.skills.find((skill) => skill.source === 'user')).toMatchObject({ shortcut: '/duplicate', modelAvailable: false })
-    expect(snapshot.skills.find((skill) => skill.source === 'external')).toMatchObject({ userShadowedBy: 'User' })
-    expect(snapshot.skills.find((skill) => skill.source === 'external')?.modelShadowedBy).toBeUndefined()
-    expect(JSON.parse(await readFile(fixture.configFile, 'utf8')).availability[userSkill.id]).toEqual({ model_available: false, user_available: true })
+    expect(snapshot.skills.find((skill) => skill.source === 'user')).toMatchObject({ enabled: false, manualShortcut: '/!duplicate' })
+    expect(snapshot.skills.find((skill) => skill.source === 'user')?.shortcut).toBeUndefined()
+    expect(snapshot.skills.find((skill) => skill.source === 'external')).toMatchObject({ enabled: true, shortcut: '/duplicate' })
+    expect(snapshot.skills.find((skill) => skill.source === 'external')?.shadowedBy).toBeUndefined()
+    expect(snapshot.skills.find((skill) => skill.source === 'system')).toMatchObject({ enabled: true, shortcut: '/duplicate@3', shadowedBy: 'External' })
+    expect(JSON.parse(await readFile(fixture.configFile, 'utf8')).disabled_skills).toEqual([userSkill.id])
+
+    const systemSkill = snapshot.skills.find(skill => skill.source === 'system')!
+    await fixture.store.updateSkillAvailability(undefined, systemSkill.id, { enabled: false })
+    const catalog = await fixture.store.listSkillSnapshot()
+    expect(catalog.skills.find(skill => skill.id === systemSkill.id)?.manualShortcut).toBe('/!duplicate@3')
+    const first = await fixture.store.buildUserSkillInvocation(undefined, 'duplicate', undefined, 'check', true)
+    expect(first.promptText).toContain(join(userSkill.dirPath, 'SKILL.md'))
+    const qualified = await fixture.store.buildUserSkillInvocation(undefined, 'duplicate', '3', 'check', true)
+    expect(qualified.promptText).toContain(join(systemSkill.dirPath, 'SKILL.md'))
+    const saved = presentConversationMessage({ kind: 'user', content: qualified.promptText, context: { displayText: qualified.displayText } }, 'message')
+    expect(saved.skillInvocation).toMatchObject({ name: 'duplicate', sourceId: '3', includeDisabled: true, args: 'check' })
   })
 
-  it('merges concurrent availability field updates without losing either change', async () => {
+  it('serializes concurrent availability updates without losing the final state', async () => {
     const fixture = await loadSkillsStore()
     await writeSkill(fixture.skillsDir, 'toggle-skill')
     const skill = (await fixture.store.listSkillSnapshot()).skills.find((candidate) => candidate.name === 'toggle-skill')!
 
     await Promise.all([
-      fixture.store.updateSkillAvailability(undefined, skill.id, { modelAvailable: false }),
-      fixture.store.updateSkillAvailability(undefined, skill.id, { userAvailable: false })
+      fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: false }),
+      fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: true }),
+      fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: false })
     ])
 
     expect((await fixture.store.listSkillSnapshot()).skills.find((candidate) => candidate.id === skill.id)).toMatchObject({
-      modelAvailable: false,
-      userAvailable: false
+      enabled: false
     })
   })
 
-  it('removes the shortcut when user availability is disabled', async () => {
+  it('removes the normal shortcut and provides /! when disabled', async () => {
     const fixture = await loadSkillsStore()
     await writeSkill(fixture.bundledSystemDir, 'system-only')
     let snapshot = await fixture.store.listSkillSnapshot()
     const skill = snapshot.skills.find((candidate) => candidate.name === 'system-only')!
 
-    expect(await fixture.store.updateSkillAvailability(undefined, skill.id, { modelAvailable: true, userAvailable: false }))
-      .toEqual({ modelAvailable: true, userAvailable: false })
+    expect(await fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: false }))
+      .toEqual({ enabled: false })
     snapshot = await fixture.store.listSkillSnapshot()
 
     expect(snapshot.skills.find((candidate) => candidate.id === skill.id)?.shortcut).toBeUndefined()
+    expect(snapshot.skills.find((candidate) => candidate.id === skill.id)?.manualShortcut).toBe('/!system-only')
     await expect(fixture.store.buildUserSkillInvocation(undefined, 'system-only', '1', '')).resolves.toMatchObject({
       handled: true,
       errorCode: 'user_unavailable'
+    })
+    await expect(fixture.store.buildUserSkillInvocation(undefined, 'system-only', '1', '', true)).resolves.toMatchObject({
+      handled: true,
+      displayText: '/!system-only@1',
+      promptText: expect.stringContaining('SKILL.md')
     })
   })
 
@@ -1294,10 +1580,7 @@ Body
     const fixture = await loadSkillsStore()
     await writeSkill(fixture.skillsDir, 'subagent-only')
     const skill = (await fixture.store.listSkillSnapshot()).skills.find((candidate) => candidate.name === 'subagent-only')!
-    await fixture.store.updateSkillAvailability(undefined, skill.id, {
-      modelAvailable: false,
-      userAvailable: false
-    })
+    await fixture.store.updateSkillAvailability(undefined, skill.id, { enabled: false })
 
     await expect(fixture.store.buildSkillsPrompt({ agent: { kind: 'main' } })).resolves.not.toContain('subagent-only')
     await expect(fixture.store.buildSkillsPrompt({ agent: { kind: 'main' }, selection: { mode: 'custom', project: false, entries: [{ id: skill.id, model: true, shortcut: false }] } })).resolves.not.toContain(

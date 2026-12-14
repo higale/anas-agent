@@ -20,26 +20,36 @@ Select an available User or external directory to create or import skills. Selec
 
 `~/.agents/skills` is a default external source and can be removed. Refresh after editing files; unreadable skills show an error.
 
-Select an external directory, then use the left toolbar to move it up or down or remove its reference. Select a Skill in a user or external directory to delete it: after confirmation, the entire package moves to the recycle bin and its usage settings are cleared. For directory links, only the link is removed; target files are preserved. System and plugin Skills cannot be deleted directly; manage plugin Skills by uninstalling their plugin. Skill entries cannot be reordered. Delete and reorder buttons are disabled when a package file is selected.
+Select an external directory, then use the left toolbar to move it up or down or remove its reference. Select a Skill in a user or external directory to delete it: after confirmation, the entire package moves to the recycle bin and its enabled setting is cleared. For directory links, only the link is removed; target files are preserved. System and plugin Skills cannot be deleted directly; manage plugin Skills by uninstalling their plugin. Skill entries cannot be reordered. Delete and reorder buttons are disabled when a package file is selected.
 
-To rename a Skill, expand it, open `SKILL.md`, click **Edit**, and change the front matter `name`. Saving also renames its package directory, preserving other files and its usage settings. An occupied directory name prevents saving. Names use lowercase letters, digits, and hyphens, up to 64 characters. Renaming in the app preserves the registration key and its configuration references. Copying a Skill to a new location creates an independent registration on refresh. Registration data is never written into `SKILL.md`. System and plugin Skills remain read-only; frozen configurations of started tasks are unchanged.
+To rename a Skill, expand it, open `SKILL.md`, click **Edit**, and change the front matter `name`. Saving also renames its package directory, preserving other files and its enabled state. An occupied directory name prevents saving. Names use lowercase letters, digits, and hyphens, up to 64 characters. Renaming in the app preserves the registration key and its configuration references. Copying a Skill to a new location creates an independent registration on refresh. Registration data is never written into `SKILL.md`. System and plugin Skills remain read-only; frozen configurations of started tasks are unchanged.
 
 ## Choose Who Can Use Skills
 
 Project skills appear in **Project - directory name** groups alongside other sources in **Capabilities > Skills**. Each uses a standard checkbox, with multiple entries per row. Selecting a project skill enables both shortcuts and model use. Only the top-level Skills section can collapse; its sources and directories are displayed directly. Add directories beside the outer Skills heading; open or remove references beside each directory heading. Changes are saved with the project; Cancel does not write them.
 
-Ordinary skill details show **Shortcut** and **Available to model**. Plugin skills configure these options in **Settings → Plugins**, with read-only usage choices and a link from the Skills page. These control separate uses:
+Ordinary skill details show a single **Enabled** toggle. Plugin skills configure this switch in **Settings → Plugins**, with read-only status and a link from the Skills page:
 
-- **Shortcut** allows explicit invocation with `/skill-name request` in the message input. Type `/` to see suggestions. Anas sends the complete, unchanged `SKILL.md` and its source path, with the text after the command as a separate user request; expand the skill entry in the conversation to inspect the actual submitted text.
-- **Available to model** supplies the Agent with the name, description, and absolute `SKILL.md` path so it can read the instructions when relevant.
+- **Enabled**: supplies the Agent with the name, description, and absolute `SKILL.md` path for autonomous discovery, and allows explicit invocation with `/skill-name request` in the message input (type `/` to see suggestions). Anas sends the complete, unchanged `SKILL.md` and its source path, with the text after the command as a separate user request; expand the skill entry in the conversation to inspect the actual submitted text.
+- **Disabled**: hides the skill from the model and the normal `/` menu. Valid skills (not broken and not from a disabled plugin) can still be invoked manually in the main chat input with `/!skill-name request` (type `/!` to see disabled skills).
 
-When both options are off, the list shows **Disabled** on the right; the skill can still be viewed and edited. For ordinary skills, turning off only one option does not mark it disabled. Plugin skills also follow the plugin’s overall switch. While the plugin is disabled, usage choices remain saved and editable, taking effect when the plugin is enabled again. Skills and tools are configured independently; disabling tools does not disable skills. Loading failures show **Error** separately, without strikethrough.
+When disabled, the list shows **Disabled** on the right; the skill can still be viewed and edited. Plugin skills also follow the plugin’s overall switch. While the plugin is disabled, skill choices remain saved and editable, taking effect when the plugin is enabled again. Skills and tools are configured independently; disabling tools does not disable skills. Loading failures show **Error** separately, without strikethrough.
 
-Project and subagent skill entries have one checkbox, without separate shortcut and model choices. Selected ordinary skills follow their global availability settings. Selected project skills enable both uses; subagents only use skills through the model. A local selection cannot enable a globally unavailable or invalid skill. Plugin skills are selected with their entire plugin.
+Project and subagent skill entries have one checkbox. Selected ordinary skills follow their global enabled switch; selected project skills enable both `/` shortcuts and model use; subagents only use skills through the model. Globally disabled or project-excluded valid skills stay hidden from the model but can still be invoked manually via `/!` in the main chat. Plugin skills are selected with their entire plugin.
 
 Subagents configure model use only, may enable **Project skills**, and use their own capabilities and loaded experts. Subagent packaged skills are not added to the main chat; those skills are available only to the owning Agent's model and have no shortcuts. Removing a subagent does not affect ordinary skill shortcuts or block recovery because of unused packaged skills; tasks that require deleted skills still report an error. See [Subagents](./USER_GUIDE.en.md#subagents).
 
-Name conflicts are resolved separately for effective shortcut and model selections: explicit project directory order → User → external directory order → System → Plugins (sorted by plugin ID). `/name` uses the preferred entry; other sources use `/name@number` in the shortcut menu. The number is not a persistent identity and is not written into Skill files; configuration selections use host-managed keys. When several sources reference the same directory, their selections and registrations remain independent.
+When names conflict, Anas checks explicit project directories in order, then User, external directories in order, System, and Plugins sorted by plugin ID. `/name` selects the first enabled entry and `/!name` selects the first disabled entry. Other sources use `@number`. Both commands share the same numbering, counting only sources you can invoke in the current project. Skill settings show the shortcut used in the current project's composer. The enable switch remains global.
+
+`/all` and `/fav` open input history. Enabled skills with those names use numbered commands starting at `@1`. Reordering plugins in settings does not change skill priority.
+
+If a menu refresh changes the source of a keyboard-highlighted command, select it again. If a selected command now points to another source, sending stops and your draft stays in the composer. This also happens when a `/!` command is invalid or its skill is missing. Editing only the arguments of a past message keeps the original skill source. Resending or regenerating also checks the original file path and reads the latest instructions. If the skill is missing or the command points to another file, select the skill again.
+
+Skill names in commands are case-insensitive. Changing only the case of the name keeps the selected source. Arguments retain their original case.
+
+If a registered skill loses its `SKILL.md` file or folder, or its source goes offline, a typed command stops before sending unless another valid skill shares its name. Your draft stays in the composer. Removing the registration or source releases its command. An unregistered empty folder does not reserve a command.
+
+Numbers can change when the available sources or their order change. Skill files do not store them. Configuration selections use host-managed keys. When several sources reference the same directory, their selections and registrations remain independent.
 
 ## Script Execution
 
@@ -91,9 +101,11 @@ Describe the steps, arguments, and results here.
 ```
 
 - `name` must match the directory name, use lowercase English letters, numbers, and single hyphens, and be at most 64 characters. It must not start or end with a hyphen.
+- The instructions below the front matter must contain more than whitespace. A skill with an empty body shows an error, takes no shortcut number, and leaves other skills with the same name available. If no valid skill has that name, sending the command shows an error and keeps your draft. Check Plugin settings for plugin skill errors.
+- Backups restore user skills with valid front matter exactly as saved, even if the instructions are empty. Add instructions before using the skill.
 - `description` is required and describes the purpose and applicable tasks. The Agent Skills specification sets a 1024-character limit; Anas shows a warning icon for longer descriptions while preserving the full text and allowing loading, import, saving, model use, and shortcuts. Missing or empty descriptions remain errors.
 - `compatibility` is optional; when present, it must be nonempty and at most 500 characters, describing environment dependencies.
 - Resolve relative paths from the directory containing `SKILL.md`. User setup instructions may go in `SETUP.md`.
 - Explicit invocation preserves the front matter and body without substituting placeholders such as `$ARGUMENTS` or `$0`. Describe how to act on the user’s request in the skill instructions. `SKILL.md` is limited to 1 MiB.
 
-Model and user availability switches are stored in Anas configuration, not in skill files.
+Anas stores the enabled state in its own settings or in the plugin settings. It leaves `SKILL.md` unchanged.

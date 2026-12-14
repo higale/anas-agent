@@ -26,7 +26,7 @@ it('reloads package resources when the same selected subagent moves, ignoring a 
   const newAgent = { ...oldAgent, directory: '/next/reader' }
   const resourcesFor = (name: string, directory: string) => ({ tools: [], skills: { roots: [], skills: [{
     id: 'subagent:reader:guide', rootId: 'subagent:reader', name, source: 'subagent' as const, rootName: 'Reader',
-    dirPath: `${directory}/skills/guide`, relativePath: 'guide', description: 'Read guide', linked: false, modelAvailable: true, userAvailable: false
+    dirPath: `${directory}/skills/guide`, relativePath: 'guide', description: 'Read guide', linked: false, enabled: true
   }] } })
   let finishOld!: (resources: ReturnType<typeof resourcesFor>) => void
   const subagentResources = vi.fn<() => Promise<ReturnType<typeof resourcesFor>>>()
