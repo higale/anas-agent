@@ -381,7 +381,7 @@ Usage information reads only model settings and does not import the retired Usag
 ### Bailian RAM authorization and query troubleshooting
 
 1. Create a user and AccessKey in the [RAM console](https://ram.console.aliyun.com/) and grant `AliyunTokenPlanReadOnlyAccess`, `AliyunBSSReadOnlyAccess`, and `AliyunModelStudioFullAccess`.
-2. Add that RAM user in [Bailian → Account Management](https://bailian.console.aliyun.com/settings/workspace), then go to **Permission Management → Add Permission → Select Workspace** and add “Agent operations” (智能体-操作).
+2. Add that RAM user in [Bailian → Account Management](https://bailian.console.aliyun.com/settings/workspace), then go to **Permission Management → Add Permission → Select Workspace** and check both “Agent operations” (智能体-操作) and “API-Key”.
 3. Enter the AccessKey ID and Secret in Anas under **Settings → Models → Usage query settings**, save, and refresh usage.
 
 ## Tools And Approval

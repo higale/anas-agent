@@ -381,7 +381,7 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 ### 百炼 RAM 授权与查询排障
 
 1. 在 [RAM 控制台](https://ram.console.aliyun.com/)创建用户和 AccessKey，授予 `AliyunTokenPlanReadOnlyAccess`、`AliyunBSSReadOnlyAccess`、`AliyunModelStudioFullAccess`。
-2. 在[百炼 → 账号管理](https://bailian.console.aliyun.com/settings/workspace)添加刚才的 RAM 用户，再进入“权限管理 → 添加权限 → 选择业务空间”，添加“智能体-操作”。
+2. 在[百炼 → 账号管理](https://bailian.console.aliyun.com/settings/workspace)添加刚才的 RAM 用户，再进入“权限管理 → 添加权限 → 选择业务空间”，同时勾选“智能体-操作”和“API-Key”两项权限。
 3. 在 Anas 的“设置 → 模型 → 用量查询设置”填写 AccessKey ID 和 Secret，保存后刷新用量。
 
 ## 工具与授权

@@ -44,7 +44,7 @@
 | 免费额度 | `zeldaEasy.bailian-commerce.freeTrial.queryFreeTierQuota`，`queryFreeTierQuotaRequest: {models:[模型名]}`；读取 `freeTierQuotas`，`UNKNOWN` 不显示成零。 |
 | Key 统计 | `zeldaEasy.bailian-telemetry.platform-model.getModelStatistic`，`reqDTO` 含 `workspaceId`、`apikeyIds:[字符串ID]`、毫秒 `startTime/endTime`、`modelCallSource: Online`。仅 taskId 时按 500ms 间隔、有限次数携带 `asyncTaskId` 轮询。 |
 
-用量设置直接显示两段授权说明，按用户指定列出 `AliyunTokenPlanReadOnlyAccess`、`AliyunBSSReadOnlyAccess`、`AliyunModelStudioFullAccess` 三项 RAM 系统策略；其中 `AliyunModelStudioFullAccess` 的[官方内容](https://help.aliyun.com/zh/ram/developer-reference/aliyunmodelstudiofullaccess)包含 `modelstudio:*`。`GenerateCLIAccessToken` 是 API 操作名，不是系统策略名。百炼内部授权按用户确认的路径：账号管理添加 RAM 用户，再进入“权限管理 → 添加权限 → 选择业务空间”，添加“智能体-操作”即可，无需额外添加“订阅套餐”。用户步骤见[中文手册](../data/help/USER_GUIDE.zh-CN.md#百炼-ram-授权与查询排障)和[英文手册](../data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting)。不自动修改授权。
+用量设置直接显示两段授权说明，按用户指定列出 `AliyunTokenPlanReadOnlyAccess`、`AliyunBSSReadOnlyAccess`、`AliyunModelStudioFullAccess` 三项 RAM 系统策略；其中 `AliyunModelStudioFullAccess` 的[官方内容](https://help.aliyun.com/zh/ram/developer-reference/aliyunmodelstudiofullaccess)包含 `modelstudio:*`。`GenerateCLIAccessToken` 是 API 操作名，不是系统策略名。在百炼“账号管理”中添加 RAM 用户后，进入“权限管理 → 添加权限 → 选择业务空间”，同时勾选“智能体-操作”和“API-Key”两项权限，无需额外添加“订阅套餐”。用户步骤见[中文手册](../data/help/USER_GUIDE.zh-CN.md#百炼-ram-授权与查询排障)和[英文手册](../data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting)。不自动修改授权。
 
 2026-11-24 单项 RAM 系统策略复验：用户确认新测试用户仅保留 `AliyunModelStudioFullAccess` 后，使用该用户凭据独立查询，换令牌、身份、套餐 Key、用量、订阅均成功，成功返回月额度剩余、订阅状态 VALID。验证范围为该用户既有百炼业务授权下的个人套餐接口链路；未使用本机模型 Key 做匹配，也未复测普通 Key 链路。该策略属于模型服务管理权限，更小的自定义权限组合未验证。
 

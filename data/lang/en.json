@@ -1570,7 +1570,7 @@
     "tencent_balance_help": "Independently query the Tencent Cloud account balance using this SecretId/SecretKey. Turning this off keeps supported TokenHub usage and plan quota queries enabled.",
     "failed": "Could not read usage information. Refresh to retry.",
     "tencent_help": "Grant ReadOnlyAccess to the Tencent Cloud user associated with the query credentials, then enter its SecretId and SecretKey. Results describe the cloud account, not the current model key.",
-    "bailian_help": "In Alibaba Cloud, create a RAM user and AccessKey credentials, then grant AliyunTokenPlanReadOnlyAccess, AliyunBSSReadOnlyAccess, and AliyunModelStudioFullAccess.\nIn Alibaba Cloud Bailian, add that RAM user under Account Management. In Permission Management, select the workspace and add “Agent operations” (智能体-操作)."
+    "bailian_help": "In Alibaba Cloud, create a RAM user and AccessKey credentials, then grant AliyunTokenPlanReadOnlyAccess, AliyunBSSReadOnlyAccess, and AliyunModelStudioFullAccess.\nIn Alibaba Cloud Bailian, add that RAM user under Account Management. In Permission Management, select the workspace and check both “Agent operations” (智能体-操作) and “API-Key”."
   },
   "expert": {
     "import_partial": "Imported: {{names}}. The following resources could not be imported.",
