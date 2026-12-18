@@ -6,6 +6,7 @@ import * as tencent from './tencent'
 import { createBailianClient } from './bailian'
 import { parseBailian } from './bailianPresentation'
 import { aliyunBalanceLine, queryAliyunBalance } from './aliyunBalance'
+import { parseStepFunBalance, parseStepPlan } from './stepfun'
 
 export interface UsageModel { id: string; providerId: string; model: string; baseUrl: string; apiKey?: string; usage?: UsageSettings }
 const errors: Record<string, [string, string]> = {
@@ -51,6 +52,7 @@ function presentation(endpoint: UsageEndpoint, data: any, model: UsageModel, lan
       }
       return content
     }
+    case 'stepfun': return endpoint.kind === 'plan' ? parseStepPlan(data, language) : parseStepFunBalance(data, language)
     case 'tencent': title = 'Tencent TokenHub'; parsed = tencent.parse(data, language); break
     case 'minimax': title = 'MiniMax Token Plan'; parsed = parsers.parseQuota(data, language); break
     case 'deepseek': title = `DeepSeek ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseBalance(data, language); break

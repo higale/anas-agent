@@ -1,4 +1,4 @@
-export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'openrouter' | 'glm' | 'mimo' | 'tencent' | 'bailian'
+export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian'
 export interface UsageEndpoint {
   provider: UsageProvider
   kind: string
@@ -28,6 +28,10 @@ export function usageEndpoint(baseUrl: string): UsageEndpoint | undefined {
   if (['api.xiaomimimo.com', 'token-plan-cn.xiaomimimo.com', 'token-plan-sgp.xiaomimimo.com', 'token-plan-ams.xiaomimimo.com'].includes(host) && ['/v1', '/anthropic'].includes(path)) {
     const kind = host === 'api.xiaomimimo.com' ? 'balance' : 'plan'
     return { provider: 'mimo', kind, url: `https://${host}/v1/platform/${kind === 'plan' ? 'token_plan' : 'balance'}` }
+  }
+  if (url.origin === 'https://api.stepfun.com') {
+    if (['', '/v1'].includes(path)) return { provider: 'stepfun', kind: 'balance', url: 'https://api.stepfun.com/v1/accounts' }
+    if (['/step_plan', '/step_plan/v1'].includes(path)) return { provider: 'stepfun', kind: 'plan', url: 'https://api.stepfun.com/step_plan/v1/usage' }
   }
   if (['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(host)) {
     const region = host.includes('-intl.') ? 'ap-singapore' : 'ap-guangzhou'

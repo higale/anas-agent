@@ -48,6 +48,95 @@ beforeEach(() => {
 })
 afterEach(() => { service.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+const stepFun = { ...model, baseUrl: 'https://api.stepfun.com/v1' }
+const stepPlan = { ...model, baseUrl: 'https://api.stepfun.com/step_plan' }
+const credits = { type: 'subscription', total: '1600000000', remaining: '983000000', used_percent: 38.5625,
+  resets_at_ms: null, expires_at_ms: 2000000000000 }
+const planUsage = (changes = {}) => ({
+  schema_version: 1, account: { id: 'private-account' },
+  plan: { state: 'known', name: 'Token Plus', subscription: { id: 'private-subscription', expires_at_ms: 2010000000000 } },
+  quota: { state: 'known', allowed: true, reason: null, windows: [], credit_buckets: [credits], ...changes }
+})
+
+it('uses the StepFun account balance without adding top-ups or vouchers to it', async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ object: 'account', type: 'prepaid', balance: 0,
+    total_cash_balance: 11, total_voucher_balance: 26 }))
+  const result = await call({ model: stepFun })
+  expect(fetcher).toHaveBeenCalledWith('https://api.stepfun.com/v1/accounts',
+    expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }), redirect: 'error' }))
+  expect(result?.details).toContain('可用余额 0')
+  expect(result?.details).toContain('累计充值: CNY 11')
+  expect(result?.details).toContain('累计赠送: CNY 26')
+  expect((await call({ model: stepFun, action: 'show_compact' }))?.dom.textContent).toContain('￥ 0')
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it('keeps small StepFun balances and omits unavailable breakdowns', async () => {
+  fetcher.mockResolvedValueOnce(Response.json({ object: 'account', type: 'postpaid', balance: 0.00012 }))
+  const result = await call({ model: stepFun, language: 'en' })
+  expect(result?.details).toContain('CNY available 0.00012')
+  expect(result?.details).toContain('Postpaid')
+  expect(result?.details).not.toMatch(/top-ups|vouchers/)
+})
+
+it('shows a zero-sized Step Plan allowance as credits without a percentage', async () => {
+  fetcher.mockResolvedValueOnce(Response.json(planUsage({ credit_buckets: [{ type: 'subscription', total: '0', remaining: '0' }] })))
+  const result = await call({ model: stepPlan })
+  expect(result?.dom.textContent).toContain('0 Credits')
+  expect(result?.lines).toHaveLength(0)
+  expect(result?.details).not.toMatch(/%|NaN|Infinity/)
+})
+
+it('renders Step Plan remaining credits with separate reset, bucket expiry and subscription dates', async () => {
+  fetcher.mockResolvedValueOnce(Response.json(planUsage()))
+  const result = await call({ model: stepPlan })
+  expect(fetcher).toHaveBeenCalledWith('https://api.stepfun.com/step_plan/v1/usage',
+    expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
+  expect(result?.lines[0]).toMatchObject({ value: '61.44%', progress: 0.614375 })
+  expect(result?.details).toContain('Token Plus')
+  expect(result?.details).toContain('983,000,000')
+  expect(result?.details).toContain('617,000,000')
+  expect(result?.details).toContain(new Date(credits.expires_at_ms).toLocaleString('zh-CN'))
+  expect(result?.details).toContain(new Date(2010000000000).toLocaleString('zh-CN'))
+  expect(result?.details).not.toMatch(/重置|private-|test-secret/)
+  const english = await call({ model: stepPlan, language: 'en', action: 'show_compact' })
+  expect(english?.details).toContain('Remaining')
+  expect(english?.dom.textContent).toContain('61.44%')
+  expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it('distinguishes multiple credit sources, exhausted credits and no active Step Plan', async () => {
+  fetcher.mockResolvedValueOnce(Response.json(planUsage({ allowed: false, reason: 'private-reason', credit_buckets: [
+    { ...credits, total: '9007199254740993', remaining: '0', used_percent: 100, resets_at_ms: 1990000000000 },
+    { ...credits, type: 'bonus', total: '100', remaining: '30', used_percent: 70 }
+  ] })))
+  const blocked = await call({ model: stepPlan })
+  expect(blocked?.lines.map(line => line.progress)).toEqual([0, 0.3])
+  expect(blocked?.details).toContain('9,007,199,254,740,993')
+  expect(blocked?.details).toContain('重置')
+  expect(blocked?.error).toContain('暂不可调用')
+  expect(blocked?.html).not.toContain('private-reason')
+  fetcher.mockResolvedValueOnce(Response.json({ ...planUsage({ allowed: false, reason: 'no_active_subscription', credit_buckets: [] }),
+    plan: { state: 'known', name: null, subscription: null } }))
+  const inactive = await call({ model: stepPlan, action: 'refresh' })
+  expect(inactive?.dom.textContent).toContain('暂无有效套餐')
+  expect(inactive?.error).toBeUndefined()
+  expect(inactive?.lines).toHaveLength(0)
+})
+
+it.each([
+  [stepFun, { object: 'account', type: 'prepaid', total_cash_balance: 1 }],
+  [stepPlan, { ...planUsage(), schema_version: 2 }],
+  [stepPlan, planUsage({ state: 'unknown' })],
+  [stepPlan, planUsage({ credit_buckets: [{ ...credits, remaining: 'invalid' }] })],
+  [stepPlan, planUsage({ credit_buckets: [{ ...credits, remaining: '1600000001' }] })],
+] as const)('rejects malformed StepFun responses without inventing a balance or quota', async (selected, body) => {
+  fetcher.mockResolvedValueOnce(Response.json(body))
+  const result = await call({ model: selected })
+  expect(result?.error).toContain('无法识别')
+  expect(result?.lines).toHaveLength(0)
+})
+
 it('recognizes exact provider hosts across protocols and hides other providers without a request', async () => {
   for (const baseUrl of ['https://example.com/minimax', 'https://api.minimaxi.com.evil.test/v1', 'invalid']) {
     expect(await call({ model: { ...model, baseUrl } })).toBeNull()

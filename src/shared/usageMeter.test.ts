@@ -1,8 +1,28 @@
 import { expect, it } from 'vitest'
 import { changeUsageEndpoint, normalizeUsageSettings, usageEndpoint } from './usageMeter'
 import templates from '../../data/config/model-templates.json'
+import { modelTemplates } from './modelTemplates'
 
 const supported = 'https://api.deepseek.com/v1'
+it('matches all StepFun templates and keeps account and Step Plan settings distinct', () => {
+  const presets = modelTemplates.filter(template => template.templateId.startsWith('china/stepfun/'))
+  expect(presets).toHaveLength(6)
+  for (const { templateId, baseUrl } of presets) {
+    const plan = templateId.includes('/step-plan/')
+    expect(usageEndpoint(`${baseUrl}/`)).toEqual({
+      provider: 'stepfun', kind: plan ? 'plan' : 'balance',
+      url: plan ? 'https://api.stepfun.com/step_plan/v1/usage' : 'https://api.stepfun.com/v1/accounts'
+    })
+    expect(normalizeUsageSettings(undefined, baseUrl).enabled).toBe(true)
+  }
+  const base = 'https://api.stepfun.com'
+  const off = normalizeUsageSettings({ enabled: false }, base)
+  expect(changeUsageEndpoint(off, base, base + '/v1').enabled).toBe(false)
+  expect(changeUsageEndpoint(off, base, base + '/step_plan').enabled).toBe(true)
+  for (const url of [base + '/unknown', base + '/step_plan/v2', base + '.example/v1', 'https://proxy.example/step_plan/v1']) {
+    expect(usageEndpoint(url)).toBeUndefined()
+  }
+})
 it('supports every bundled Bailian protocol and plan template', () => {
   const urls: string[] = []
   function visit(value: unknown): void {

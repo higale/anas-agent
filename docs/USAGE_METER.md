@@ -21,11 +21,14 @@
 | DeepSeek | `/user/balance`，按币种分别显示可用、赠金和充值余额。 |
 | Moonshot | `/v1/users/me/balance`，中国站 CNY、国际站 USD，可用余额不自行由分项补算。 |
 | MiMo | `/v1/platform/balance` 使用整数分扣除冻结金额；中国、新加坡、欧洲套餐主机查询 `/v1/platform/token_plan`，按实际周期显示 Credits 和订阅信息。 |
+| StepFun | 普通 API 通过 [`/v1/accounts`](https://platform.stepfun.com/docs/zh/api-reference/accounts/get) 显示账户可用余额，累计充值和赠送仅作明细。Step Plan 通过 [`/step_plan/v1/usage`](https://platform.stepfun.com/docs/zh/step-plan/usage) 查询账户套餐，按来源分别显示剩余 Credit 比例、重置与到期时间。两个接口都使用当前模型的 Bearer Key。 |
 | OpenRouter | `/api/v1/key`，当前 Key 剩余额度和消费；无额度上限不意味着账户有余额，不查询需要管理密钥的账户总余额。 |
 | 腾讯 | “显示余额”控制独立 `DescribeAccountBalance` 请求，缺失默认开启；关闭后保留支持的用量和套餐请求，仅余额地址隐藏仪表。余额开启时排在用量前面。TC3 签名查询云账户余额、广州／新加坡普通 TokenHub 当月用量和广州个人 General／Hy Token Plan。历史与当天统计使用不重叠区间；不标成当前模型 Key 用量，不查询企业套餐，新加坡套餐和 Coding Plan 只显示余额。 |
 | 百炼 | 下述 RAM AccessKey 直接 HTTP 链路；个人套餐、当前模型免费额度和完整匹配 Key 的近七天在线统计。 |
 
 厂商响应解析保留既有行为测试；接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
+
+Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算总量、剩余量和已用量，进度为剩余量除以总量。总量为零时只显示数量。额度到期和订阅到期分别读取。当前不可调用时提示受限，`no_active_subscription` 显示“暂无有效套餐”，不沿用上一份套餐读数。快照不提供单个 Key 的调用明细。
 
 ## 百炼 HTTP 链路
 
