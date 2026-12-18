@@ -15,7 +15,8 @@ describe('bundled model templates', () => {
 
   it('uses one brand icon across protocols and distinct artwork for each supported brand', () => {
     const icons = modelTemplates.map((template) => template.iconData).filter(Boolean)
-    expect(new Set(icons).size).toBe(20)
+    const brands = modelTemplateTree.flatMap((country) => country.type === 'group' ? country.children : [])
+    expect(new Set(icons).size).toBe(brands.length)
     for (const country of modelTemplateTree) {
       if (country.type !== 'group') continue
       for (const brand of country.children) {
@@ -80,7 +81,8 @@ describe('bundled model templates', () => {
       'VolcEngine',
       'Kimi',
       'GLM',
-      'MIMO'
+      'MIMO',
+      'StepFun'
     ])
   })
 
@@ -193,6 +195,23 @@ describe('bundled model templates', () => {
     })
     expect(findModelTemplate('openai_responses', `${baseUrl}/`)?.templateId).toBe(responses!.templateId)
     expect(findModelTemplate('openai_chat_completions', chat!.baseUrl)?.templateId).toBe(chat!.templateId)
+  })
+
+  it.each([
+    ['china/stepfun', 'StepFun', 'https://api.stepfun.com'],
+    ['china/stepfun/step-plan', 'StepFun (Step Plan)', 'https://api.stepfun.com/step_plan'],
+  ])('uses the correct API root for each %s protocol', (path, name, root) => {
+    for (const [id, protocol, baseUrl] of [
+      ['responses', 'openai_responses', `${root}/v1`],
+      ['openai', 'openai_chat_completions', `${root}/v1`],
+      ['anthropic', 'anthropic_messages', root],
+    ] as const) {
+      const templateId = `${path}/${id}`
+      const template = getModelTemplate(templateId)
+      expect(template).toMatchObject({ name, protocol, baseUrl, modelListUrl: 'https://api.stepfun.com/v1/models' })
+      expect(findModelTemplate(protocol, `${baseUrl}/`)?.templateId).toBe(templateId)
+      expect(findModelTemplateIcon(baseUrl)).toEqual({ type: 'image', data: template?.iconData })
+    }
   })
 
   it('represents nested groups and templates with stable path IDs', () => {

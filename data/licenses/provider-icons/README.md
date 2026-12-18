@@ -22,6 +22,7 @@ Monochrome icons include light/dark theme styles; fixed glyph fills in Ollama, K
 - kimi: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/kimi-color.svg)
 - glm: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/zhipu-color.svg)
 - mimo: 用户提供的 `小米.svg`，经 SVG 优化移除元数据并精简路径，保留橙色标识。 / User-supplied `小米.svg`, optimized to remove metadata and simplify paths while retaining the orange mark.
+- stepfun: 参照[阶跃星辰官网图标](https://www.stepfun.com/step_favicon.svg)重绘五方块标识，使用透明背景并适配深浅主题。 / The five-square mark was redrawn from the [StepFun favicon](https://www.stepfun.com/step_favicon.svg) with a transparent background and light and dark theme support.
 - tencent: 用户提供的 `腾讯云.svg`，移除导出元数据、精简路径精度并居中适配方形视口，保留原始三色标识。 / User-supplied `腾讯云.svg`, with export metadata removed, path precision reduced, and the mark centered in a square viewport while retaining its three original colors.
 - openai: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/openai.svg)
 - anthropic: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/anthropic.svg)

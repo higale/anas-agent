@@ -122,6 +122,29 @@ function textEvents(): unknown[] {
 }
 
 describe('OpenAI-compatible Responses stream', () => {
+  it.each([null, undefined])('streams reasoning and text when initial content is %s', async content => {
+    const completed = response({ reasoningContent: 'PLAN', reasoningSummary: '' })
+    const position = { output_index: 0, item_id: 'rs_1', content_index: 0 }
+    const [reasoning, text, message] = await assembled([
+      ...envelope(completed),
+      { type: 'response.output_item.added', output_index: 0,
+        item: { id: 'rs_1', type: 'reasoning', status: 'in_progress', summary: [], content } },
+      { type: 'response.content_part.added', ...position, part: { type: 'reasoning_text', text: '' } },
+      { type: 'response.reasoning_text.delta', ...position, delta: 'PL' },
+      { type: 'response.reasoning_text.delta', ...position, delta: 'AN' },
+      { type: 'response.content_part.done', ...position, part: { type: 'reasoning_text', text: 'PLAN' } },
+      { type: 'response.output_item.done', output_index: 0, item: completed.output[0] },
+      { type: 'response.output_item.added', output_index: 1,
+        item: { id: 'msg_1', type: 'message', role: 'assistant', status: 'in_progress', content } },
+      { type: 'response.output_text.delta', output_index: 1, item_id: 'msg_1', content_index: 0, delta: 'FINAL' },
+      { type: 'response.completed', response: completed }
+    ])
+
+    expect(reasoning).toBe('PLAN')
+    expect(text).toBe('FINAL')
+    expect(message.source?.metadata.output).toEqual(completed.output)
+  })
+
   it.each(['completed', 'incomplete'] as const)('preserves generated images alongside streamed text and reasoning (%s)', async (status) => {
     const completed = response({ reasoningSummary: 'PLAN' })
     const images = [

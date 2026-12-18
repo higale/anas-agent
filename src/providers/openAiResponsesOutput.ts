@@ -62,9 +62,12 @@ function tool(item: Fields, complete: boolean): ResponseBlock {
 export function responseItemBlocks(item: Item, complete = true, reasoning?: string): ResponseBlock[] {
   const raw = item as unknown as Fields
   switch (item.type) {
-    case 'message': return item.content.map(part => part.type === 'output_text'
-      ? { type: 'text', text: part.text, annotations: (part.annotations ?? []).map(annotation), ...(item.phase != null ? { phase: item.phase } : {}) }
-      : { type: 'non_standard', value: part })
+    case 'message': {
+      if (!complete && item.content == null) return []
+      return item.content.map(part => part.type === 'output_text'
+        ? { type: 'text', text: part.text, annotations: (part.annotations ?? []).map(annotation), ...(item.phase != null ? { phase: item.phase } : {}) }
+        : { type: 'non_standard', value: part })
+    }
     case 'reasoning': {
       const text = textParts(raw.content) || reasoning || (complete ? textParts(item.summary) : '')
       return text ? [{ ...raw, type: 'reasoning', reasoning: text }] : []
@@ -129,7 +132,7 @@ export class ResponsesAccumulator {
     if (event.type === 'response.output_text.delta' || event.type === 'response.output_text.done' || event.type === 'response.output_text.annotation.added'
       || event.type === 'response.content_part.added' || event.type === 'response.content_part.done' || event.type === 'response.refusal.delta' || event.type === 'response.refusal.done') {
       if (!item) { item = { type: 'message', role: 'assistant', id: event.item_id, content: [] }; this.items.set(index, item as unknown as Item) }
-      const content = item.content as Fields[]
+      const content = (item.content ??= []) as Fields[]
       if (event.type === 'response.content_part.added' || event.type === 'response.content_part.done') content[event.content_index] = structuredClone(event.part) as unknown as Fields
       else {
         const refusal = event.type.startsWith('response.refusal')

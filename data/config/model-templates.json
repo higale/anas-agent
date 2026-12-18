@@ -769,6 +769,92 @@
               }
             }
           ]
+        },
+        {
+          "type": "group",
+          "id": "stepfun",
+          "label": "StepFun",
+          "children": [
+            {
+              "type": "template",
+              "id": "responses",
+              "label": "OpenAI Responses",
+              "config": {
+                "name": "StepFun",
+                "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                "protocol": "openai_responses",
+                "base_url": "https://api.stepfun.com/v1",
+                "model_list_url": "https://api.stepfun.com/v1/models"
+              }
+            },
+            {
+              "type": "template",
+              "id": "openai",
+              "label": "OpenAI Chat Completions",
+              "config": {
+                "name": "StepFun",
+                "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                "protocol": "openai_chat_completions",
+                "base_url": "https://api.stepfun.com/v1",
+                "model_list_url": "https://api.stepfun.com/v1/models"
+              }
+            },
+            {
+              "type": "template",
+              "id": "anthropic",
+              "label": "Anthropic Messages",
+              "config": {
+                "name": "StepFun",
+                "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                "protocol": "anthropic_messages",
+                "base_url": "https://api.stepfun.com",
+                "model_list_url": "https://api.stepfun.com/v1/models"
+              }
+            },
+            {
+              "type": "group",
+              "id": "step-plan",
+              "label": "Step Plan",
+              "children": [
+                {
+                  "type": "template",
+                  "id": "responses",
+                  "label": "OpenAI Responses",
+                  "config": {
+                    "name": "StepFun (Step Plan)",
+                    "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                    "protocol": "openai_responses",
+                    "base_url": "https://api.stepfun.com/step_plan/v1",
+                    "model_list_url": "https://api.stepfun.com/v1/models"
+                  }
+                },
+                {
+                  "type": "template",
+                  "id": "openai",
+                  "label": "OpenAI Chat Completions",
+                  "config": {
+                    "name": "StepFun (Step Plan)",
+                    "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                    "protocol": "openai_chat_completions",
+                    "base_url": "https://api.stepfun.com/step_plan/v1",
+                    "model_list_url": "https://api.stepfun.com/v1/models"
+                  }
+                },
+                {
+                  "type": "template",
+                  "id": "anthropic",
+                  "label": "Anthropic Messages",
+                  "config": {
+                    "name": "StepFun (Step Plan)",
+                    "icon_choice": { "type": "image", "data": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHRpdGxlPlN0ZXBGdW48L3RpdGxlPjxzdHlsZT46cm9vdHtjb2xvcjojMzMzfUBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6ZGFyayl7OnJvb3R7Y29sb3I6I2VlZX19PC9zdHlsZT48cGF0aCBmaWxsPSJjdXJyZW50Q29sb3IiIGQ9Ik0xIDExaDR2NEgxek02IDExaDR2NEg2ek02IDZoNHY0SDZ6TTYgMWg0djRINnpNMTEgMWg0djRoLTR6Ii8+PC9zdmc+" },
+                    "protocol": "anthropic_messages",
+                    "base_url": "https://api.stepfun.com/step_plan",
+                    "model_list_url": "https://api.stepfun.com/v1/models"
+                  }
+                }
+              ]
+            }
+          ]
         }
       ]
     },
