@@ -1,4 +1,5 @@
 import type {
+  AgentModelActivity,
   AgentRunActivity,
   AgentSubagentActivity,
   AgentToolActivity,
@@ -8,6 +9,17 @@ import type {
 /** Display records can carry visibility after the text itself has been released. */
 export function hasVisibleModelText(value: { text: string; hasText?: boolean }): boolean {
   return value.hasText === true || /\S/.test(value.text)
+}
+
+/** A child can keep streaming while the parent is waiting for approval. */
+export function isModelStreamActive(
+  runStatus: AgentRunActivity['status'],
+  model: Pick<AgentModelActivity, 'status' | 'subagentId'>,
+  childStatus?: AgentSubagentActivity['status'] | null
+): boolean {
+  if (model.status !== 'running') return false
+  if (!model.subagentId) return runStatus === 'running'
+  return childStatus === 'running' && (runStatus === 'running' || runStatus === 'interrupted')
 }
 
 export function delegationToolForSubagent(

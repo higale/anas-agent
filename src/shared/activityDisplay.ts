@@ -1,10 +1,31 @@
-import type { AgentMessage, AgentRunActivity, AgentThreadSnapshot, AgentModelActivity, AgentToolActivity, AgentActivityDetailReference, AgentRuntimeEvent } from './agentTypes'
+import type { AgentMessage, AgentRunActivity, AgentThreadSnapshot, AgentModelActivity, AgentToolActivity, AgentActivityDetailReference, AgentRuntimeEvent, ReasoningPreviewLine } from './agentTypes'
 import { agentModelReplyDisposition } from './agentReplyLifecycle'
 import { hasVisibleModelText, toolCallSummary } from './agentActivity'
 
 export const activityWindowLimit = 500
+export const reasoningPreviewBlock = 2048
 // Copy the small prefix: V8 sliced strings can otherwise retain a huge body.
 const caption = (value: string | undefined) => value === undefined ? undefined : [...value.slice(0, 240)].join('')
+
+/** A normal read returns the tail. A layout read preserves whitespace and
+ * source positions so the browser can resume from a known line break. */
+export function reasoningPreview(text: string, previewFrom?: number): ReasoningPreviewLine[] {
+  const block = reasoningPreviewBlock
+  if (previewFrom !== undefined) {
+    if (previewFrom < 0 || previewFrom >= text.length) return []
+    let end = Math.min(text.length, previewFrom + 2 * block)
+    if (/[\uDC00-\uDFFF]/.test(text[end])) end--
+    return [{ offset: previewFrom, text: text.slice(previewFrom, end) }]
+  }
+  let start = Math.max(0, Math.floor(text.length / block) - 1) * block
+  if (start && /[\uDC00-\uDFFF]/.test(text[start])) start++
+  const lines: ReasoningPreviewLine[] = [...text.slice(start).trimEnd().matchAll(/[^\r\n]+/g)]
+    .filter(line => line[0].trim()).slice(-3).map(line => ({ offset: start + line.index, text: line[0] }))
+  if (start && lines[0]?.offset === start && !/[\r\n]/.test(text[start - 1])) {
+    lines[0].paragraphStart = Math.max(text.lastIndexOf('\n', start - 1), text.lastIndexOf('\r', start - 1)) + 1
+  }
+  return lines
+}
 
 export function activityReference(threadId: string, runId: string, kind: AgentActivityDetailReference['kind'], id: string, subagentId?: string): AgentActivityDetailReference {
   return { threadId, runId, kind, id, ...(subagentId ? { subagentId } : {}) }

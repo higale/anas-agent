@@ -2,9 +2,11 @@ import type Database from 'better-sqlite3'
 import type { AgentRun, AgentRunStatus, AgentRunActivity, AgentSubagentActivity, AgentModelActivity,
   AgentToolActivity, AgentToolCall, AgentContextSummary, AgentMemoryRecall } from '../../shared/agentTypes'
 import { hasMemoryRecallHistory, modelRoundSql, orderedMemoryRecallRows } from './runActivityMetadata'
-import type { AgentActivityDetailReference, AgentActivityDetail, AgentActivityDetailResult } from '../../shared/agentTypes'
+import type { AgentActivityDetailInput, AgentActivityDetailResult } from '../../shared/agentTypes'
 import { decodeExecutionValue } from '../../runtime/executionValue'
 import type { ActivityDirectoryItem } from '../../shared/activityDirectory'
+import { reasoningPreview } from '../../shared/activityDisplay'
+import { isModelStreamActive } from '../../shared/agentActivity'
 
 export type ToolDetail = 'output' | 'hasModelInput' | 'modelInput'
 type ToolInputDetail = Pick<AgentActivityDetailResult, 'modelInput' | 'hasModelInput' | 'toolInputState' | 'sharedImageCallIds'>
@@ -208,10 +210,23 @@ export class RunActivityReader {
     return this.readActivities(run.threadId, [runId], { beforeSequence: before, displayOnly: options.displayOnly })[0]
   }
 
-  getDisplayDetail(input: AgentActivityDetailReference & { field?: keyof AgentActivityDetail }): AgentActivityDetailResult {
+  getDisplayDetail(input: AgentActivityDetailInput): AgentActivityDetailResult {
     const run = this.requireRun(input.runId)
     if (run.threadId !== input.threadId) throw new Error('Activity run belongs to another conversation.')
-    if (input.kind === 'model') {
+    if (input.kind === 'model' && input.field === 'reasoningPreview') {
+      // A delayed preview request must never load a committed message or count past rounds.
+      const row = this.database.prepare(`SELECT model.status, child.status AS childStatus FROM agent_model_activities model
+        LEFT JOIN agent_subagent_calls child ON child.id=model.subagent_id
+        WHERE model.run_id=? AND model.model_id=? AND model.subagent_id IS ?`)
+        .get(input.runId, input.id, input.subagentId ?? null) as {
+          status: AgentModelActivity['status']; childStatus: AgentSubagentActivity['status'] | null
+        } | undefined
+      if (row) {
+        const live = isModelStreamActive(run.status, { status: row.status, subagentId: input.subagentId }, row.childStatus)
+          ? this.payload.model(input.runId, input.id, undefined, input.subagentId) : undefined
+        return { reasoningPreview: live ? reasoningPreview(live.reasoning, input.previewFrom) : [] }
+      }
+    } else if (input.kind === 'model') {
       const model = this.getModelActivity(input.runId, input.id)
       if (model && model.subagentId === input.subagentId) return { text: model.text, reasoning: model.reasoning, ...(model.imageLimitWarnings?.length ? { imageLimitWarnings: model.imageLimitWarnings } : {}) }
     } else if (input.kind === 'tool') {

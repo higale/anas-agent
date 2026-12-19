@@ -735,7 +735,9 @@ export function registerAgentIpcHandlers(): void {
   handleAgentIpc('agent:activities:detail', (_event, input: unknown) => {
     const parsed = z.object({ ...activityScope, kind: z.enum(['model', 'tool', 'summary', 'memory', 'skill', 'subagent', 'message']),
       id: z.string().min(1), subagentId: z.string().min(1).optional(),
-      field: z.enum(['text', 'reasoning', 'args', 'output', 'hasModelInput', 'modelInput', 'result', 'error', 'message', 'imageLimitWarnings', 'toolInputState']).optional() }).strict().parse(input)
+      previewFrom: z.number().int().nonnegative().optional(),
+      field: z.enum(['text', 'reasoning', 'reasoningPreview', 'args', 'output', 'hasModelInput', 'modelInput', 'result', 'error', 'message', 'imageLimitWarnings', 'toolInputState']).optional() }).strict()
+      .refine(value => value.previewFrom === undefined || value.kind === 'model' && value.field === 'reasoningPreview').parse(input)
     const database = currentRuntime().databaseForThread(parsed.threadId)
     if (parsed.kind === 'message' || parsed.kind === 'skill') {
       const detail = database.messages.displayMessageDetail(parsed.threadId, parsed.runId, parsed.id)

@@ -477,6 +477,65 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     return run
   }
 
+  it('previews live reasoning once in the visible disclosure and drops it when the reply starts', () => {
+    const run = waitingRun(), model = run.models[0]
+    model.reasoning = 'Hidden\nEarlier\nPrevious\nLatest\n'
+    const view = render(content(run))
+    const preview = () => view.container.querySelector('.agent-reasoning-preview')
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    const details = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
+    expect(group.open).toBe(true)
+    expect(details.open).toBe(false)
+    expect(details.querySelector('pre,button')).toBeNull()
+    expect(view.container.querySelectorAll('.agent-reasoning-preview')).toHaveLength(1)
+    expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
+    expand(details)
+    expect(preview()).toBeNull()
+    expect(details.querySelector('pre')?.textContent).toBe(model.reasoning)
+    expand(group)
+    expect(view.container.querySelector('.agent-activity-reasoning')).toBeNull()
+    expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
+    model.reasoning += 'Still thinking'
+    view.rerender(content({ ...run }))
+    expect(preview()?.textContent).toBe('Previous\nLatest\nStill thinking')
+    model.text = 'Answer'
+    view.rerender(content({ ...run }))
+    expect(preview()).toBeNull()
+  })
+
+  it('clears failed output and previews fresh reasoning while the retry status is retained', () => {
+    const run = waitingRun()
+    const recovery = { reason: 'network' as const, attempts: 1, retryAt: Date.now() }
+    run.models[0].reasoning = 'Discarded thought'
+    const view = render(content(run))
+    const preview = () => view.container.querySelector('.agent-reasoning-preview')
+    expect(preview()).toHaveTextContent('Discarded thought')
+    run.models = [{ ...run.models[0], recovery, reasoning: '' }]
+    view.rerender(content({ ...run }))
+    expect(preview()).toBeNull()
+    run.models.push({ ...run.models[0], id: 'retry', sequence: 1, reasoning: 'Fresh thought' })
+    view.rerender(content({ ...run }))
+    expect(preview()?.textContent).toBe('Fresh thought')
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(preview()?.textContent).toBe('Fresh thought')
+  })
+
+  it('only previews a still-running child during a parent interruption', () => {
+    const run = waitingRun()
+    run.models[0].reasoning = 'Latest thought'
+    run.status = 'interrupted'
+    const view = render(content(run))
+    const preview = () => view.container.querySelector('.agent-reasoning-preview')
+    expect(preview()?.textContent).toBe(child ? 'Latest thought' : undefined)
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(preview()?.textContent).toBe(child ? 'Latest thought' : undefined)
+    if (child) {
+      run.subagents[0] = { ...run.subagents[0], status: 'interrupted' }
+      view.rerender(content({ ...run }))
+      expect(preview()).toBeNull()
+    }
+  })
+
   it.each(['text', 'reasoning', 'hasText', 'hasReasoning', 'toolCallProgress', 'toolCallIds', 'hasToolCalls'] as const)(
     'removes the waiting caption and round shimmer on %s while keeping only the group spinner', field => {
       const run = waitingRun(), view = render(content(run))
@@ -652,6 +711,7 @@ describe('AgentMessageList tool disclosure', () => {
     const view = render(retainedList(run))
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     expand(group)
+    expand(members(group).querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
     expect(members(group).querySelector('pre')).toHaveTextContent('Reasoning body')
     expand(group)
     view.rerender(retainedList({ ...run, models: [{ ...run.models[0], status: 'completed' }] }))
@@ -680,6 +740,8 @@ describe('AgentMessageList tool disclosure', () => {
     expect(members(group).querySelector('.agent-activity-reasoning')).toBeNull()
     expand(group)
     const details = members(group).querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
+    expect(details.open).toBe(false)
+    expand(details)
     expect(details.querySelector('pre')).toHaveTextContent('Initial reasoning')
     expand(details)
     expect(details.open).toBe(false)
@@ -692,6 +754,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.models[0] = { ...run.models[0], status: 'completed' }
     view.rerender(content())
     expect(details.open).toBe(false)
+    expect(view.container.querySelector('.agent-reasoning-preview')).toBeNull()
     expect(details.querySelector('pre')).toBeNull()
     expand(details)
     view.rerender(content())
@@ -1253,6 +1316,7 @@ describe('AgentMessageList tool disclosure', () => {
       expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
       const section = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
       const copy = () => within(section).getByRole('button', { name: 'common.copy' })
+      expand(section)
       expect(section.querySelector('pre')?.textContent).toBe(run.models[0].reasoning)
       fireEvent.click(copy())
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(run.models[0].reasoning))

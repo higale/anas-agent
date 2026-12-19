@@ -25,6 +25,7 @@ import { McpStartupLabel } from '../mcp/McpStartupLabel'
 import { ToolsIcon } from '../ToolsIcon'
 import { ResourceActivityIcon } from './ResourceActivityIcon'
 import { ReasoningIcon } from '../ReasoningIcon'
+import { ReasoningPreviewText } from './ReasoningPreviewText'
 import { memo, type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NoFocusButton } from '../NoFocusButton'
@@ -33,16 +34,20 @@ import type {
   AgentContextSummary,
   AgentMessage,
   AgentRunActivity,
-  AgentSkillInvocation
+  AgentSkillInvocation,
+  ReasoningPreviewLine
 } from '@shared/agentTypes'
 import { isCommandShellToolName } from '@shared/commandShell'
 import { skillShortcutCommand } from '@shared/skillShortcuts'
 import {
   delegationToolForSubagent,
+  hasVisibleModelText,
+  isModelStreamActive,
   subagentDescription,
   toolCallSummary,
   visibleToolsForAgent
 } from '@shared/agentActivity'
+import { reasoningPreview } from '@shared/activityDisplay'
 import {
   projectRunActivityItems,
   projectTurnTimeline,
@@ -453,6 +458,7 @@ function ActivityDisclosure({
   bodyClassName = '',
   statusIndicator,
   summaryActions,
+  collapsedPreview,
   children,
   disabled = false,
   renderWhenEmpty = false,
@@ -469,6 +475,7 @@ function ActivityDisclosure({
   bodyClassName?: string
   statusIndicator?: ReactNode
   summaryActions?(open: boolean): ReactNode
+  collapsedPreview?: ReactNode
   children?: ReactNode | (() => ReactNode)
   disabled?: boolean
   renderWhenEmpty?: boolean
@@ -489,7 +496,7 @@ function ActivityDisclosure({
       </>}
     </>
   ) : null
-  return (
+  const details = (
     <details
       className={`agent-activity-disclosure ${className}`.trim()}
       {...disclosure}
@@ -517,6 +524,7 @@ function ActivityDisclosure({
       {body && (bodyClassName ? <div className={bodyClassName}>{body}</div> : body)}
     </details>
   )
+  return <>{details}{!disclosure.open && collapsedPreview}</>
 }
 
 function BackgroundCleanupDisclosure({ entry }: { entry: TurnTimelineCleanupItem }) {
@@ -759,9 +767,19 @@ function ReasoningActivityLabel({ model }: { model: ModelItem['model'] }) {
   return <><span>reasoning</span>{summary && <span className="agent-activity-argument">{summary}</span>}</>
 }
 
+function ReasoningPreview({ model }: { model: ModelItem['model'] }) {
+  // Recovery clears the failed attempt's output. Its status can remain on the new stream.
+  if (hasVisibleModelText(model) || model.hasToolCalls || model.toolCallIds.length || model.toolCallProgress?.length) return null
+  const preview = (lines?: ReasoningPreviewLine[]) => lines?.length
+    ? <ReasoningPreviewText key={model.id} lines={lines} reference={model.detail} reasoning={model.reasoning} /> : null
+  return model.detail
+    ? <ActivityDetail key={model.id} reference={model.detail} field="reasoningPreview">{preview}</ActivityDetail>
+    : preview(reasoningPreview(model.reasoning))
+}
+
 function modelIsActive(run: AgentRunActivity, model: ModelItem['model']): boolean {
-  return model.status === 'running' && run.status === 'running'
-    && (!model.subagentId || run.subagents.some(child => child.id === model.subagentId && child.status === 'running'))
+  const child = model.subagentId ? run.subagents.find(item => item.id === model.subagentId) : undefined
+  return isModelStreamActive(run.status, model, child?.status)
 }
 
 function activeProcessItem(group: ActivityGroup, run: AgentRunActivity) {
@@ -798,7 +816,8 @@ function ModelActivityDetails({ item, run }: { item: ModelItem; run: AgentRunAct
         <ActivityDisclosure
           stateKey={`reasoning:${item.model.id}`}
           className="agent-activity-reasoning"
-          defaultOpen={item.model.status === 'running'}
+          phase={item.model.status === 'running'}
+          collapsedPreview={active && <ReasoningPreview model={item.model} />}
           icon={<ReasoningIcon size={13} />}
           label={<ReasoningActivityLabel model={item.model} />}
         >
@@ -825,7 +844,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   if (recovery) icon = <RotateCcw size={13} />
   else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name, active.tool.expertKey)
   else if (active?.type === 'model') icon = thinking ? <ReasoningIcon size={13} /> : <Clock size={13} />
-  return <details className="agent-activity-disclosure agent-activity-process" open={expanded}
+  const details = <details className="agent-activity-disclosure agent-activity-process" open={expanded}
     onToggle={event => { if (event.target === event.currentTarget && event.currentTarget.open !== expanded) onExpanded(event.currentTarget.open) }}>
     <summary tabIndex={-1} onMouseDown={event => event.preventDefault()}>
       <span className="agent-activity-summary-content">
@@ -836,6 +855,7 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
       <ChevronRight className="agent-activity-disclosure-chevron" size={13} />
     </summary>
   </details>
+  return <>{details}{!expanded && thinking && <ReasoningPreview model={active.model} />}</>
 }
 
 function SkillDisclosure({ stateKey, invocation }: { stateKey: string; invocation: AgentSkillInvocation }) {

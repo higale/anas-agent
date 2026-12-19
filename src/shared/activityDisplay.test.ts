@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boundedDisplayRun, displayActivityPage, displayRunSummary, displayEvent } from './activityDisplay'
+import { boundedDisplayRun, displayActivityPage, displayRunSummary, displayEvent, reasoningPreview } from './activityDisplay'
 import { applyRunActivityEvent } from './agentActivityProjection'
 import type { AgentRunActivity, AgentRuntimeEvent } from './agentTypes'
 
@@ -13,6 +13,35 @@ function run(): AgentRunActivity {
 }
 
 describe('activity display ownership', () => {
+  it('overlaps long preview windows at intact character boundaries', () => {
+    const text = '甲'.repeat(2047) + '🌱' + '乙'.repeat(4094) + '末'
+    for (const end of [4096, 6144]) {
+      const [before] = reasoningPreview(text.slice(0, end - 1))
+      const [after] = reasoningPreview(text.slice(0, end))
+      expect(after.offset).toBeGreaterThan(before.offset)
+      expect(after.paragraphStart).toBe(0)
+      const overlap = before.text.slice(after.offset - before.offset)
+      expect(overlap.length).toBeGreaterThan(0)
+      expect(after.text).toBe(overlap + text[end - 1])
+      expect(after.text).not.toMatch(/^[\uDC00-\uDFFF]/)
+    }
+  })
+
+  it('resumes clipped paragraphs at their own start and preserves whitespace across bounded reads', () => {
+    const heading = 'first\r\nsecond\n\n'
+    const body = '  ' + '甲'.repeat(4093) + '🌱' + '乙'.repeat(3200)
+    const text = heading + body
+    const [tail] = reasoningPreview(text)
+    expect(tail.paragraphStart).toBe(heading.length)
+    const [first] = reasoningPreview(text, tail.paragraphStart)
+    expect(first.text).toBe(body.slice(0, 4095))
+    const [next] = reasoningPreview(text, first.offset + first.text.length)
+    expect(first.text + next.text).toBe(body)
+    expect(reasoningPreview(text, text.length)).toEqual([])
+    expect(reasoningPreview('甲'.repeat(2047) + '\n' + '乙'.repeat(2048))[0].paragraphStart).toBeUndefined()
+    expect(reasoningPreview(text + '\r\none\n\ntwo\nthree').map(line => line.paragraphStart)).toEqual([undefined, undefined, undefined])
+  })
+
   it('keeps only bounded headers and references in pages, without mutating execution records', () => {
     const source = run(), original = structuredClone(source)
     const page = displayActivityPage('thread', source)

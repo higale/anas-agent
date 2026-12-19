@@ -72,9 +72,22 @@ async function verifyToolArguments(launchApplication) {
             key: replyPosition.key, position: replyPosition, start: replyPosition, end: replyPosition }] : []
           return { version: String(globalThis.__toolArgumentEvents.length), items: input.parentId ? entries : [group, ...replies], removed: [] }
         }],
-        ['agent:activities:detail', (_event, input) => input.kind === 'model'
-          ? activity.models.find(item => item.id === input.id)
-          : (() => { const tool = activity.tools.find(item => item.call.id === input.id); return { args: tool.call.args, output: tool.output } })()],
+        ['agent:activities:detail', (_event, input) => {
+          if (input.kind === 'model') {
+            const model = activity.models.find(item => item.id === input.id)
+            if (input.field !== 'reasoningPreview') return model
+            if (input.previewFrom !== undefined) {
+              const block = { offset: input.previewFrom, text: model.reasoning.slice(input.previewFrom, input.previewFrom + 4096) }
+              return globalThis.__readPreviewBlock?.(block) ?? { reasoningPreview: [block] }
+            }
+            const start = globalThis.__previewStart ?? 0
+            const lines = [...model.reasoning.slice(start).trimEnd().matchAll(/[^\n]+/g)].slice(-3)
+            return { reasoningPreview: lines.map(line => ({ text: line[0], offset: start + line.index,
+              paragraphStart: start && !line.index ? model.reasoning.lastIndexOf('\n', start - 1) + 1 : undefined })) }
+          }
+          const tool = activity.tools.find(item => item.call.id === input.id)
+          return { args: tool.call.args, output: tool.output }
+        }],
         ['agent:threads:list', () => [thread]], ['agent:threads:get', () => snapshot],
         ['agent:workspace:get', () => ({ mode: 'thread', threadId: thread.id })],
         ['agent:runs:recover', (_event, threadId) => {
@@ -130,17 +143,165 @@ async function verifyToolArguments(launchApplication) {
     await expect(roundHeader.locator('.agent-spin')).toHaveCount(0)
     assert.equal(await roundHeader.evaluate(element => element.getAnimations().filter(animation => animation.animationName === 'agent-activity-shimmer').length), 1)
     if (process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT })
-    model.reasoning = 'Thinking line\n'.repeat(100)
+    model.reasoning = '自然换行'.repeat(1023) + '最末尾'
     await send({ ...common, type: 'model_delta', modelId: model.id, delta: { type: 'reasoning', text: model.reasoning } })
     await expect(roundHeader).toHaveText('round 1')
     assert.equal(await roundHeader.evaluate(element => element.getAnimations().length), 0, 'The round stops shimmering at the first output, while the model is still running.')
+    const preview = page.locator('.agent-reasoning-preview')
+    await expect(page.locator('.agent-activity-reasoning')).not.toHaveAttribute('open')
+    await expect(preview).toContainText('末尾')
+    const layout = await preview.locator('span').evaluate(element => {
+      const box = element.getBoundingClientRect(), range = element.ownerDocument.createRange()
+      range.selectNodeContents(element)
+      const text = range.getBoundingClientRect(), line = parseFloat(globalThis.getComputedStyle(element).lineHeight)
+      element.scrollTop = 50
+      return { lines: box.height / line, end: (text.bottom - box.bottom) / line,
+        clipped: text.top < box.top, scroll: element.scrollTop }
+    })
+    assert.ok(layout.clipped && Math.abs(layout.lines - 3) < 0.05 && Math.abs(layout.end) < 0.5, JSON.stringify(layout))
+    assert.equal(layout.scroll, 0)
+    // Compare the three visible lines with Chromium laying out the full paragraph.
+    const checkWrapping = async () => {
+      await expect(preview).toContainText(model.reasoning.at(-1))
+      await expect.poll(() => preview.locator('span').evaluate((element, text) => {
+        if (!element.textContent || !text.endsWith(element.textContent)) return []
+        const measure = node => {
+          const range = node.ownerDocument.createRange()
+          range.selectNodeContents(node)
+          return [...range.getClientRects()].slice(-3).map(rect => rect.width)
+        }
+        const reference = element.cloneNode(false)
+        reference.textContent = text
+        element.after(reference)
+        try {
+          const full = measure(reference)
+          return measure(element).map((width, index) => width - full[index])
+        }
+        finally { reference.remove() }
+      }, model.reasoning)).toEqual([0, 0, 0])
+    }
+    const streamReasoning = async (start, chunk) => {
+      await app.evaluate((_electron, offset) => { globalThis.__previewStart = offset }, start)
+      model.reasoning += chunk
+      await send({ ...common, type: 'model_delta', modelId: model.id, delta: { type: 'reasoning', text: chunk } })
+    }
+    const appendReasoning = async (start, chunk) => {
+      await streamReasoning(start, chunk)
+      await checkWrapping()
+    }
+    await appendReasoning(2048, '甲')
+    await page.locator('.agent-activity-reasoning > summary').click()
+    await expect(preview).toHaveCount(0)
+    await page.locator('.agent-activity-reasoning[open] > summary').evaluate(row => row.click())
+    await checkWrapping()
+    const modelSection = page.locator('.agent-activity-model')
+    await modelSection.evaluate(element => { element.style.width = '484px' })
+    await checkWrapping()
+    await modelSection.evaluate(element => element.style.removeProperty('width'))
+    await checkWrapping()
+    await appendReasoning(2048, '自然换行'.repeat(511) + '末尾乙')
+    await appendReasoning(4096, '丙')
+    await appendReasoning(6144, '自然换行'.repeat(511) + '一次追加')
+    const holdLayout = () => app.evaluate(() => {
+      globalThis.__pendingPreviewReads = []
+      globalThis.__readPreviewBlock = () => new Promise(resolve => {
+        globalThis.__pendingPreviewReads.push(resolve)
+      })
+    })
+    const pendingReads = () => app.evaluate(() => globalThis.__pendingPreviewReads.length)
+    const releaseLayout = () => app.evaluate(() => {
+      delete globalThis.__readPreviewBlock
+      for (const resolve of globalThis.__pendingPreviewReads) resolve({ reasoningPreview: [] })
+      delete globalThis.__pendingPreviewReads
+    })
+    const startResize = () => modelSection.evaluate(element => {
+      element.animate([{ width: '480px' }, { width: '660px' }],
+        { id: 'preview-resize', duration: 450, direction: 'alternate', iterations: Infinity })
+    })
+    const stopResize = () => modelSection.evaluate(element => element.getAnimations().find(item => item.id === 'preview-resize').cancel())
+    // Hold the first layout read. Text must keep moving during continuous
+    // resizing, and a new window must not restart that same pending read.
+    await holdLayout()
+    await startResize()
+    for (const chunk of ['拖动中', '继续输出']) {
+      await streamReasoning(6144, chunk)
+      await expect(preview).toContainText(chunk)
+    }
+    assert.equal(await pendingReads(), 0)
+    await stopResize()
+    await expect.poll(pendingReads).toBe(1)
+    await streamReasoning(8192, '自然换行'.repeat(512) + '重排中')
+    await expect(preview).toContainText('重排中')
+    assert.equal(await pendingReads(), 1)
+    // The late failure must retry for the newer tail without another delta.
+    await releaseLayout()
+    await checkWrapping()
+    // A missing block can be retried without waiting for the next window.
+    await app.evaluate(() => { globalThis.__readPreviewBlock = () => ({ reasoningPreview: [] }) })
+    await modelSection.evaluate(element => { element.style.width = '484px' })
+    await expect(preview).toHaveText('')
+    await app.evaluate(() => { delete globalThis.__readPreviewBlock })
+    await appendReasoning(8192, '续')
+    // Finish an obsolete width measurement after new, complete lines arrive.
+    await app.evaluate(() => {
+      globalThis.__readPreviewBlock = block => new Promise(resolve => {
+        globalThis.__releasePreviewBlock = () => resolve({ reasoningPreview: [block] })
+      })
+    })
+    await modelSection.evaluate(element => element.style.removeProperty('width'))
+    await expect.poll(() => app.evaluate(() => !!globalThis.__releasePreviewBlock)).toBe(true)
+    await app.evaluate(() => { delete globalThis.__previewStart; delete globalThis.__readPreviewBlock })
+    const update = '\n已打开项目配置文件。\n正在检查文件中的配置项。\n已找到相关设置，正在核对默认值。'
+    model.reasoning += update
+    await send({ ...common, type: 'model_delta', modelId: model.id, delta: { type: 'reasoning', text: update } })
+    await expect(preview).toHaveText(update.trim())
+    await app.evaluate(() => { globalThis.__releasePreviewBlock(); delete globalThis.__releasePreviewBlock })
+    await settleScroll()
+    await expect(preview).toHaveText(update.trim())
+    const frame = locator => locator.evaluate(element => {
+      const { backgroundColor, borderRadius, boxShadow } = globalThis.getComputedStyle(element)
+      return { backgroundColor, borderRadius, boxShadow }
+    })
+    const screenshot = process.env.ANAS_E2E_REASONING_SCREENSHOT
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(theme => globalThis.gale.config.updateSettings({ theme }), theme)
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+      assert.notEqual((await frame(preview)).backgroundColor, 'rgba(0, 0, 0, 0)')
+      if (screenshot) await page.locator('.agent-activity-model').screenshot({ path: theme === 'dark' ? screenshot.replace(/\.png$/, '-dark.png') : screenshot })
+    }
+    const previewFrame = await frame(preview)
+    await page.locator('.agent-activity-reasoning > summary').click()
+    await expect(preview).toHaveCount(0)
     await expect(page.locator('.agent-activity-reasoning[open] pre')).toBeVisible()
+    assert.deepEqual(await frame(page.locator('.agent-activity-reasoning .agent-activity-trace-body')), previewFrame)
     // Opening the group can leave the reader at the top of the long detail.
     if ((await position()).gap > 2) await page.getByRole('button', { name: /^(滚动到底部|Scroll to bottom)$/ }).click()
     await expect.poll(async () => (await position()).gap).toBeLessThan(3)
     await page.locator('.agent-activity-reasoning[open] > summary').evaluate(row => row.click())
+    await expect(preview).toHaveText(update.trim())
+    // Start dragging while the preview still consists of short, complete
+    // lines. A single burst must replace them without a subsequent delta.
+    await holdLayout()
+    await startResize()
+    await streamReasoning(16384, '\n' + '自然换行'.repeat(2048) + '拖动时的新末行')
+    await expect(preview).toContainText('拖动时的新末行')
+    assert.equal(await pendingReads(), 0)
+    await releaseLayout()
+    await stopResize()
+    await checkWrapping()
+    // The same must hold when dragging interrupts an already pending read.
+    await holdLayout()
+    await streamReasoning(24576, '\n' + '自然换行'.repeat(2048) + '重排时的新末行')
+    await expect.poll(pendingReads).toBe(1)
+    await startResize()
+    await expect(preview).toContainText('重排时的新末行')
+    await releaseLayout()
+    await stopResize()
+    await checkWrapping()
+    await app.evaluate(() => { delete globalThis.__previewStart })
     const progress = { index: 0, name: 'apply_patch', characterCount: 1, complete: false }
     await send({ ...common, type: 'model_tool_calls', modelId: model.id, progress: [progress] })
+    await expect(preview).toHaveCount(0)
     await expect(page.locator('.agent-activity-process[open]')).toBeVisible()
     const card = page.locator('.agent-activity-tool')
     const summary = card.locator(':scope > summary')
@@ -182,6 +343,7 @@ async function verifyToolArguments(launchApplication) {
     await expect(card.locator('pre')).toHaveCount(0)
     const nextModel = { ...model, id: 'model-next', round: 2, sequence: 2 }
     await send({ ...common, type: 'model_started', model: nextModel })
+    await page.locator('[data-activity-item="model:root:model-next"] .agent-activity-reasoning > summary').click()
     await expect(page.locator('.agent-activity-reasoning[open] pre')).toBeVisible()
     // Opening the group can leave the reader at the top of the long detail.
     if ((await position()).gap > 2) await page.getByRole('button', { name: /^(滚动到底部|Scroll to bottom)$/ }).click()
@@ -458,6 +620,7 @@ async function verifyToolArguments(launchApplication) {
     const finalThought = { ...model, id: 'final-thought', round: 3, sequence: 9, reasoning: 'Next step\n'.repeat(160) }
     await send({ ...common, type: 'model_started', model: finalThought })
     await expect(processSummary).toHaveText('reasoning')
+    await expect(preview).toHaveText('Next step\nNext step\nNext step')
     if (process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT) await processSummary.screenshot({ path: process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT.replace(/\.png$/, '-reasoning.png') })
     await app.evaluate((_electron, common) => {
       for (let index = 0; index < 100; index++) globalThis.__sendToolArgumentEvent({ ...common, type: 'tool_completed', sequence: 10 + index,
@@ -465,6 +628,17 @@ async function verifyToolArguments(launchApplication) {
     }, common)
     await processSummary.click()
     const thoughtRow = page.locator('[data-activity-item="model:root:final-thought"]')
+    const thoughtPreview = thoughtRow.locator('.agent-reasoning-preview')
+    await thoughtPreview.scrollIntoViewIfNeeded()
+    await settleScroll()
+    const previewBounds = await thoughtPreview.boundingBox()
+    const beforeWheel = await position()
+    await page.mouse.move(previewBounds.x + 30, previewBounds.y + previewBounds.height / 2)
+    await page.mouse.wheel(0, beforeWheel.gap > 100 ? 80 : -80)
+    await expect.poll(async () => Math.abs((await position()).top - beforeWheel.top)).toBeGreaterThan(10)
+    await settleScroll()
+    assert.equal(await thoughtPreview.locator('span').evaluate(element => element.scrollTop), 0)
+    await thoughtRow.locator('.agent-activity-reasoning > summary').click()
     await expect(thoughtRow.locator('.agent-activity-reasoning[open] pre')).toHaveText(finalThought.reasoning)
     await settleScroll()
     await thoughtRow.evaluate(row => {

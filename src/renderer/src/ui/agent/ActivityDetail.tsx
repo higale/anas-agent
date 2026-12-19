@@ -6,16 +6,15 @@ import { NoFocusButton } from '../NoFocusButton'
 import { DelayedLoading } from '../DelayedLoading'
 import { agentActionError } from './agentErrorMessage'
 
-/** Owned exclusively by the mounted body. No payload is stored in panel state. */
-export function ActivityDetail({ reference, field, children }: {
+type DetailProps<T> = {
   reference: AgentActivityDetailReference
-} & ({
-  field: keyof AgentActivityDetail
-  children(value: unknown): ReactNode
-} | {
-  field?: undefined
-  children(value: AgentActivityDetail): ReactNode
-})) {
+  children(value: T): ReactNode
+}
+
+/** Owned exclusively by the mounted body. No payload is stored in panel state. */
+export function ActivityDetail<K extends keyof AgentActivityDetail>(props: DetailProps<AgentActivityDetail[K]> & { field: K }): ReactNode
+export function ActivityDetail(props: DetailProps<AgentActivityDetail> & { field?: undefined }): ReactNode
+export function ActivityDetail({ reference, field, children }: DetailProps<unknown> & { field?: keyof AgentActivityDetail }) {
   const { t } = useTranslation()
   const [state, setState] = useState<{ value?: AgentActivityDetail; error?: unknown }>({})
   const [attempt, retry] = useState(0)
@@ -82,6 +81,9 @@ export function ActivityDetail({ reference, field, children }: {
     }, refresh, error => { if (!disposed) setState({ error }) })
     return () => { disposed = true; clearTimeout(timer); stop() }
   }, [threadId, runId, kind, id, subagentId, field, attempt])
+  // Keep the read-only preview free of spinners and controls. Further deltas
+  // refresh it, and opening the full detail exposes its normal retry action.
+  if (field === 'reasoningPreview' && !state.value) return null
   if (state.error) return <div role="alert">{agentActionError(t('agent.load_activity_detail_failed'), state.error)} <NoFocusButton onClick={() => retry(value => value + 1)}>{t('common.retry')}</NoFocusButton></div>
   if (!state.value) return <DelayedLoading key={JSON.stringify([threadId, runId, kind, id, subagentId, field, attempt])} />
   return field === undefined ? children(state.value) : children(state.value[field])

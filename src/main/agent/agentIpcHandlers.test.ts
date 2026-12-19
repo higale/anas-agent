@@ -244,6 +244,7 @@ describe('agent IPC recovery', () => {
     const database = {
       listAttachmentsForMessages: (threadId: string, ids: string[]) => threadId === 'thread' && ids[0] === 'direction' ? [{ name: 'notes.txt' }] : [],
       messages: { activities: { getDisplayDetail: vi.fn(({ field }: { field?: string }) =>
+        field === 'reasoningPreview' ? { reasoningPreview: [{ offset: 7, text: 'Latest' }], reasoning: 'Hidden\nLatest' } :
         field === 'hasModelInput' ? { hasModelInput: true } : field === 'modelInput' ? { modelInput: 'Omitted', toolInputState: 'dispatched' }
           : { output: { content: [{ type: 'image', data: 'A'.repeat(250000), mimeType: 'image/png' }] } }) },
       displayMessageDetail: (_threadId: string, runId: string, id: string) => ({
@@ -305,6 +306,13 @@ describe('agent IPC recovery', () => {
     expect(database.getSubagentActivity).toHaveBeenCalledTimes(2)
     const skill = handlers.get('agent:activities:detail')!
     const ref = { threadId: 'thread', runId: 'run', kind: 'tool', id: 'capture', subagentId: 'child' }
+    expect(skill(event, { ...ref, kind: 'model', field: 'reasoningPreview' })).toEqual({ reasoningPreview: [{ offset: 7, text: 'Latest' }] })
+    const block = { ...ref, kind: 'model', field: 'reasoningPreview', previewFrom: 7 }
+    expect(skill(event, block)).toEqual({ reasoningPreview: [{ offset: 7, text: 'Latest' }] })
+    expect(database.messages.activities.getDisplayDetail).toHaveBeenCalledWith(block)
+    for (const previewFrom of [-1, 0.5]) expect(() => skill(event, { ...block, previewFrom })).toThrow()
+    expect(() => skill(event, { ...block, field: 'reasoning' })).toThrow()
+    expect(() => skill(event, { ...block, kind: 'tool' })).toThrow()
     expect(skill(event, ref)).toEqual({
       output: { content: [{ type: 'image', data: 'A'.repeat(250000), mimeType: 'image/png' }] }
     })

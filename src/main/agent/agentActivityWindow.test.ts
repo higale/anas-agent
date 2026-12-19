@@ -267,6 +267,21 @@ describe('run activity windows', () => {
       observer.model({ kind: 'delta', channel: 'reasoning', modelId, text: ' and after reopening' })
       expect(database.messages.activities.getDisplayDetail({ threadId: thread.id, runId: run.id, kind: 'model', id: modelId }))
         .toMatchObject({ reasoning: 'before closing and after reopening' })
+      const preview = { threadId: thread.id, runId: run.id, kind: 'model', id: modelId, field: 'reasoningPreview' } as const
+      observer.model({ kind: 'delta', channel: 'reasoning', modelId, text: '长'.repeat(100_000) + '最后' })
+      const tail = database.messages.activities.getDisplayDetail(preview).reasoningPreview!
+      expect(tail[0].text).toMatch(/长最后$/)
+      expect(tail[0].text.length).toBeLessThanOrEqual(4096)
+      const [block] = database.messages.activities.getDisplayDetail({ ...preview, previewFrom: 0 }).reasoningPreview!
+      expect(block.text).toMatch(/^before closing and after reopening长/)
+      expect(block.text.length).toBeLessThanOrEqual(4096)
+      expect(() => database.messages.activities.getDisplayDetail({ ...preview, previewFrom: 0, subagentId: 'other' })).toThrow('not found')
+      observer.model({ kind: 'delta', channel: 'reasoning', modelId, text: '\r\n前两行\n前一行\n\n最新一行\n' })
+      const lines = database.messages.activities.getDisplayDetail(preview).reasoningPreview!
+      expect(lines.map(line => line.text)).toEqual(['前两行', '前一行', '最新一行'])
+      const full = database.messages.activities.getDisplayDetail({ ...preview, field: 'reasoning' }).reasoning!
+      for (const { text, offset } of lines) expect(full.slice(offset, offset + text.length)).toBe(text)
+      expect(() => database.messages.activities.getDisplayDetail({ ...preview, subagentId: 'other' })).toThrow('not found')
       expect(database.runs.store.load(thread.id)?.messages[0].value.content).toBe('Task')
     } finally { h.close() }
   })
@@ -424,6 +439,9 @@ describe('run activity windows', () => {
       observer.model({ kind: 'delta', channel: 'reasoning', modelId, text: 'Child live reasoning' })
       const reasoning = await database.activityDirectory.read({ ...input, version: initial.version }, signal)
       expect(reasoning.items).toMatchObject([{ type: 'process', hasThought: true, active: { model: { hasReasoning: true } } }])
+      const preview = { ...input, kind: 'model', id: modelId, field: 'reasoningPreview' } as const
+      expect(database.messages.activities.getDisplayDetail(preview)).toEqual({ reasoningPreview: [{ offset: 0, text: 'Child live reasoning' }] })
+      expect(() => database.messages.activities.getDisplayDetail({ ...preview, subagentId: undefined })).toThrow('not found')
       observer.model({ kind: 'delta', channel: 'text', modelId, text: 'Child live reply' })
       const replying = await database.activityDirectory.read(input, signal)
       expect(replying.items).toMatchObject([{ type: 'process' }, { type: 'reply', model: { id: modelId, hasText: true } }])
@@ -437,6 +455,8 @@ describe('run activity windows', () => {
       database.messages.observations.releaseCommitted(child.childRunId)
       expect(database.messages.observations.pendingModel(child.childRunId, modelId)).toBeUndefined()
       expect(database.messages.observations.pendingModel(run.id, modelId)).toBeUndefined()
+      expect(database.messages.activities.getDisplayDetail(preview)).toEqual({ reasoningPreview: [] })
+      expect(database.messages.activities.getDisplayDetail({ ...preview, previewFrom: 0 })).toEqual({ reasoningPreview: [] })
       expect(database.messages.activities.getDisplayDetail({ threadId: thread.id, runId: run.id, kind: 'model', id: modelId, subagentId: child.id })).toMatchObject({ text: 'Answer' })
       const page = await database.activityDirectory.read({ threadId: thread.id, runId: run.id, requestId: 'test', subagentId: child.id }, new AbortController().signal)
       expect(page.items).toMatchObject([{ type: 'reply', model: { messageId: 'child-answer', subagentId: child.id } }])

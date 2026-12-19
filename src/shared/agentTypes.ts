@@ -433,6 +433,20 @@ export interface AgentActivityDetailReference extends AgentRunReferenceInput {
   subagentId?: string
 }
 
+export interface AgentActivityDetailInput extends AgentActivityDetailReference {
+  field?: keyof AgentActivityDetail
+  /** Read one bounded block to recover the wrap of a clipped paragraph. */
+  previewFrom?: number
+}
+
+export interface ReasoningPreviewLine {
+  /** UTF-16 position in the stream, including any earlier blank lines. */
+  offset: number
+  /** Present only when the preview starts inside a logical line. */
+  paragraphStart?: number
+  text: string
+}
+
 export interface AgentActivityDetail {
   toolInputState?: 'pending' | 'unsent' | 'dispatched' | 'unknown'
   /** Returned with the result when known, otherwise queried on expansion. */
@@ -443,6 +457,7 @@ export interface AgentActivityDetail {
   message?: AgentMessage
   text?: string
   reasoning?: string
+  reasoningPreview?: ReasoningPreviewLine[]
   args?: unknown
   output?: unknown
   result?: unknown
@@ -591,7 +606,7 @@ export interface AgentApi {
   activities: {
     directory(input: import('./activityDirectory').ActivityDirectoryInput): Promise<import('./activityDirectory').ActivityDirectoryResult>
     cancel(requestId: string): Promise<void>
-    detail(input: AgentActivityDetailReference & { field?: keyof AgentActivityDetail }): Promise<AgentActivityDetailResult>
+    detail(input: AgentActivityDetailInput): Promise<AgentActivityDetailResult>
     get(input: AgentRunReferenceInput): Promise<AgentRunActivity>
     subagent(input: AgentRunReferenceInput & { subagentId: string }): Promise<AgentSubagentActivity>
   }

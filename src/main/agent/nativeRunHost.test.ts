@@ -304,6 +304,13 @@ it.each(['completed', 'failed', 'retryable', 'interrupted'] as const)('holds par
       await parent.drained
       expect(h.host.isActive({ threadId: child.childThreadId, runId: child.childRunId })).toBe(true)
       expect(cancelManaged).not.toHaveBeenCalled()
+      const observer = h.database.activityProjection.observer(child.childRunId, child.childThreadId,
+        { push(event) { h.database.subagentProjection.projectEvent(child, event) } })
+      const modelId = observer.startModel()
+      observer.model({ kind: 'delta', channel: 'reasoning', modelId, text: 'Child still streaming' })
+      const preview = h.database.messages.activities.getDisplayDetail({ ...h.owner, subagentId: child.id,
+        kind: 'model', id: modelId, field: 'reasoningPreview' })
+      expect(preview.reasoningPreview).toEqual([{ offset: 0, text: 'Child still streaming' }])
       expect(h.host.cancel(h.owner)).toBe(true)
       expect(cancelManaged).toHaveBeenCalledWith('run', 'Agent run cancelled.', true)
     }
