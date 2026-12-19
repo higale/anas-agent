@@ -7,10 +7,12 @@ import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { NativeAgentRuntime } from './nativeAgentRuntime'
 import * as projectStore from '../projectStore'
 import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
+import { defaultWorkspaceProject } from '../../test/agentConfigurationFixture'
 import { FileEditStore } from '../fileEditStore'
 import { archiveAgentAttachments } from './agentAttachmentStore'
 import { authorizationInputHash } from '../../runtime/authorizationReceipts'
 import type { ExecutionToolCall } from '../../runtime/executionState'
+import { displaySnapshot } from '../../shared/activityDisplay'
 import type { AgentRuntimeEvent } from '../../shared/agentTypes'
 import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
 import * as workspacePath from '../workspacePath'
@@ -59,6 +61,15 @@ describe('native product snapshot', () => {
       else {
         expect(before.todos).toEqual([{ content: 'Retain the plan', status: 'in_progress' }])
         expect(before.interrupts).toHaveLength(1)
+        const project = vi.spyOn(projectStore, 'getProject').mockResolvedValue({ ...defaultWorkspaceProject(), sourceFolders: [root] })
+        const runtime = new NativeAgentRuntime(database, root, { push: () => {} })
+        try {
+          const reads = vi.spyOn(database.messages, 'window')
+          const preview = await runtime.getSnapshot('thread')
+          expect(preview.interrupts[0]).toMatchObject({ id: 'approval' })
+          expect(preview.messages).toEqual(before.messages)
+          expect(reads).toHaveBeenCalledTimes(1)
+        } finally { await runtime.shutdown(); project.mockRestore() }
       }
       expect(() => database.readSnapshot('thread', { startIndex: 0 })).toThrow('content identity')
       expect(() => database.validate()).toThrow('content identity')
@@ -175,7 +186,7 @@ describe('native product snapshot', () => {
         { id: 'approval', generation: 'generation', kind: 'tool', callIds: [call.id], request: {
           actionRequests: [{ name, args, description: 'Confirm' }], reviewConfigs: [{ actionName: name, allowedDecisions: ['approve', 'reject'] }] } }
       ])
-      const snapshot = await database.readSnapshotWithPreviews('thread', root)
+      const snapshot = await database.readSnapshotWithPreviews('thread', async () => root)
       expect(snapshot.interrupts[0]).toMatchObject({ value: { actionRequests: [{ name, args }] } })
       expect(database.runs.store.load('thread')?.calls[0].args).toEqual(args)
       expect(snapshot.interrupts[0].pathPreviews).toEqual([{ actionIndex: 0, locator: ['path'], source: 'relative',
@@ -185,7 +196,7 @@ describe('native product snapshot', () => {
         let release!: () => void, entered!: () => void
         const gate = new Promise<void>(resolve => { release = resolve }), started = new Promise<void>(resolve => { entered = resolve })
         resolvePath.mockImplementationOnce(async (...args) => { entered(); await gate; return original(...args) })
-        const pending = database.readSnapshotWithPreviews('thread', root)
+        const pending = database.readSnapshotWithPreviews('thread', async () => root)
         await started
         database.runs.saveAnswers(scope(), [{ id: 'approval', generation: 'generation', response: { decisions: [{ type: 'approve' }] } }])
         release()
@@ -245,13 +256,13 @@ describe('native product snapshot', () => {
       expect(database.readSnapshot('thread', { startIndex: 999 }).messageWindow).toEqual({ startIndex: 224, shown: 0, total: 224, remaining: 224 })
       expect(() => database.readSnapshot('thread', { startIndex: -1 })).toThrow('cursor is invalid')
       runtime = new NativeAgentRuntime(database, root, { push: () => {} })
-      expect((await runtime.getSnapshot('thread')).messages).toEqual(page.messages)
+      expect(displaySnapshot(await runtime.getSnapshot('thread'))).toEqual(displaySnapshot(page))
       const earlier = await runtime.loadEarlierMessages({ threadId: 'thread', beforeIndex: 124 })
       expect(earlier.messageWindow).toEqual({ startIndex: 24, shown: 200, total: 224, remaining: 24 })
       expect(earlier.activities.find(activity => activity.runId === 'run-74')?.summaries).toMatchObject([
         { coveredThroughMessageId: 'run-69:answer', firstPreservedMessageId: 'run-70:input' }
       ])
-      expect((await runtime.loadEarlierMessages({ threadId: 'thread', beforeIndex: 24 })).messages).toEqual(full.messages)
+      expect(displaySnapshot(await runtime.loadEarlierMessages({ threadId: 'thread', beforeIndex: 24 }))).toEqual(displaySnapshot(full))
       expect(() => runtime!.loadEarlierMessages({ threadId: 'thread', beforeIndex: -1 })).toThrow('cursor is invalid')
       expect(runtime.loadEarlierActivities({ threadId: 'thread', runId: 'run-0', beforeSequence: Number.MAX_SAFE_INTEGER })).toMatchObject({ runId: 'run-0' })
       expect(() => runtime!.loadEarlierActivities({ threadId: 'other', runId: 'run-0', beforeSequence: 1 })).toThrow('was not found in thread')

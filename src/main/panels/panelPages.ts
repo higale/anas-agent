@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { app, BrowserWindow, screen, type IpcMainInvokeEvent, type Point, type WebContents, type Event, type MouseInputEvent } from 'electron'
 import { panelIdentity, type PanelContent, type PanelLocation, type PanelMoveOptions, type PanelState, type PanelWindowState, type PanelWindowShellState, type PanelPreferences, type PanelPreferencesSnapshot } from '@shared/panels'
-import { requirePanelJson, requirePanelSize, type PanelJson, type PanelPageContext, type PanelPageCommand, type PanelPagePhase } from '@shared/panelLifecycle'
+import { requirePanelJson, requirePanelSize, type PanelJson, type PanelPageContext, type PanelPageCommand, type PanelPagePhase, type PanelSize } from '@shared/panelLifecycle'
 import { findPanelToolbarAction, requirePanelToolbar, type PanelToolbar } from '@shared/panelToolbar'
 import type { LanguageResourcesSnapshot, Project } from '@shared/types'
 import { assertTrustedIpcEvent, isMainRendererWindow, rendererLocationMatches, resolveRendererLocation, registerContentRenderer, type RendererLocation } from '../ipcSecurity'
@@ -23,6 +23,7 @@ export interface PanelDefinition {
   pluginUrl?: string
   icon?: PanelState['icon']
   project?: Project
+  validate?(): void
   name(language: string, project?: Project): string
 }
 interface Deferred<T> { promise: Promise<T>; resolve(value: T): void; reject(error: Error): void }
@@ -60,6 +61,7 @@ interface Page {
   restoreState: PanelJson
   transferId?: string
   toolbar?: PanelToolbar
+  resizing?: Promise<void>
   ready: Deferred<void>
 }
 interface Entry {
@@ -236,9 +238,11 @@ export class PanelPages {
       await existing.closing
       return this.open(definition)
     }
+    // A later open must not abort the first page before it can become active.
+    if (existing && !existing.source) { await existing.operation; return this.open(definition) }
+    // Recheck the source after all waits, immediately before reuse or registration.
+    definition.validate?.()
     if (existing) {
-      // A later open must not abort the first page before it can become active.
-      if (!existing.source) { await existing.operation; return this.open(definition) }
       this.updateContent(existing.state.viewId, definition.content, definition)
       if (existing.source?.location === 'window') { existing.source.owner.show(); existing.source.owner.focus() }
       else if (existing.source) await this.prepareSidebar(existing)
@@ -404,12 +408,25 @@ export class PanelPages {
   async resizeWindow(event: IpcMainInvokeEvent, pageId: unknown, input: unknown): Promise<void> {
     const page = this.page(event, pageId), size = requirePanelSize(input)
     const requireResizable = () => {
+      if (page.owner.isDestroyed()) throw new Error('PANEL_CLOSED')
       const active = page.phase === 'active' && page.entry.source === page && !page.entry.state.pendingLocation
       const preparing = page.phase === 'preparing' && page.entry.candidate === page
       if (this.page(event, pageId) !== page || page.location !== 'window' || (!active && !preparing)
         || page.entry.closing) throw new Error('PANEL_ACTION_UNAVAILABLE')
     }
     requireResizable()
+    // Native fullscreen transitions are asynchronous. Keep requests in order
+    // on this page, independently of handoffs that await the page's resize.
+    const previous = page.resizing
+    const apply = () => {
+      if (previous) requireResizable()
+      return this.applyWindowSize(page, size, requireResizable)
+    }
+    const request = previous ? previous.then(apply, apply) : apply()
+    page.resizing = request
+    try { await request } finally { if (page.resizing === request) delete page.resizing }
+  }
+  private async applyWindowSize(page: Page, size: PanelSize, requireResizable: () => void) {
     const window = page.owner
     const shell = this.shells.get(window.webContents)!
     if (size.maximizable !== undefined) {

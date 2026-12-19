@@ -3,7 +3,7 @@ import type { ResolvedModelConfig } from '@shared/types'
 import { contextCompressionTriggerTokens } from '@shared/contextWindow'
 import { modelContextKey } from '@shared/modelConfig'
 import type { SummaryOutputLanguage } from '@shared/summaryPrompt'
-import type { ConversationMessage } from '../../runtime/conversationMessage'
+import type { ConversationMessage, DispatchedTools, ToolTextCut } from '../../runtime/conversationMessage'
 import { compactLatestToolResults } from '../../runtime/conversationHistory'
 import { prepareCompression, stageCompressionSummary, type CompressionTrackingCallbacks, type ManualContextCompression } from '../../runtime/compression'
 import { isModelContextOverflow, ModelRequestChangedError, ModelSelectionError } from '../../runtime/errors'
@@ -37,6 +37,7 @@ export interface ConversationCompressionOptions extends ConversationModelOptions
   compressionTracking: CompressionTrackingCallbacks
   saveToolResult(content: string): Promise<string>
   observe?: ObserveConversationProgress
+  onToolRequest?(request: DispatchedTools): void
   onRequest?(model: ResolvedModelConfig, context: Pick<PreparedConversationContext, 'messages' | 'systemMessage' | 'tools'>): void
 }
 
@@ -51,8 +52,8 @@ export async function invokeConversationWithCompression(model: ResolvedModelConf
   const tools = withResponseTools(context.tools, context.review ? [codeReviewToolDeclaration(context.review.id)] : [])
   const inputCapacityTokens = model.maxContextTokens - model.maxOutputTokens
   const threshold = contextCompressionTriggerTokens(model.maxContextTokens, model.maxOutputTokens, model.contextCompressionThreshold)
-  const invoke = async (messages: ConversationMessage[]) => {
-    const request = await prepareConversationModelCall(model, { ...context, messages, tools }, options)
+  const invoke = async (messages: ConversationMessage[], compactedTools?: Record<string, ToolTextCut>) => {
+    const request = await prepareConversationModelCall(model, { ...context, messages, tools }, { ...options, compactedTools })
     options.onRequest?.(model, { messages: request.messages, systemMessage: request.systemMessage, tools: request.tools })
     return request.invoke(options.observe)
   }
@@ -99,8 +100,13 @@ export async function invokeConversationWithCompression(model: ResolvedModelConf
           tools, { protocol: model.protocol, parameters: model.parameters }), options.saveToolResult)
       if (!replacements.length) throw new PreservedContextOverflowError()
       finalMessages = [...finalMessages]
-      for (const { index, content } of replacements) finalMessages[index] = { ...finalMessages[index], content }
-      try { result = await invoke(finalMessages) } catch (retryError) {
+      const compactedTools: Record<string, ToolTextCut> = Object.create(null)
+      for (const { index, content, cut } of replacements) {
+        const id = finalMessages[index].id
+        if (id) compactedTools[id] = cut
+        finalMessages[index] = { ...finalMessages[index], content }
+      }
+      try { result = await invoke(finalMessages, compactedTools) } catch (retryError) {
         if (isModelContextOverflow(retryError)) throw new PreservedContextOverflowError()
         throw retryError
       }

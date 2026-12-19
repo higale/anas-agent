@@ -5,7 +5,7 @@ import { encodeConversationMessage, decodeConversationMessage } from '../../runt
 import { createConversationModel } from './conversationModel'
 import { countConversationTokens, assertConversationFits, assertConversationSupported } from './conversationContext'
 import { conversationChatInput, conversationResponsesInput, conversationContentBlocks } from '../../providers/conversationInput'
-import { presentConversationMessage } from './conversationPresentation'
+import { presentConversationMessage, toolRequestOutput } from './conversationPresentation'
 import { filePatchDescription, filePatchSchema, parseFilePatch } from '../filePatch'
 import { fileToolDefinitions } from '../llm/fileTools'
 import codexPatchSpec from '../codexPatchSpec.json'
@@ -335,27 +335,37 @@ describe('native model protocol replay and media', () => {
         { type: 'text', text: 'first.png' }, { type: 'image', mimeType: 'image/png', data: 'AAAA' },
         { type: 'text', text: 'second.jpg' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } }
       ] }
+      const apps: ConversationMessage = { kind: 'tool', resultFor: 'apps', name: 'mcp__cua__list_apps',
+        content: [{ type: 'text', source_type: 'text', text: '1 installed', structuredContent: { apps: [{ launch_path: 'C:/Music.exe' }] } }] }
       const messages = [{ kind: 'user' as const, content: 'Inspect the pictures' }, { kind: 'assistant' as const, content: '', calls: [
+        { id: 'apps', name: 'mcp__cua__list_apps', args: {} },
         { id: 'images', name: 'view_multiple_images', args: { paths: ['first.png', 'second.jpg'] } },
         { id: 'text', name: 'read_file', args: { path: 'notes.txt' } }
-      ] }, images, { kind: 'tool' as const, resultFor: 'text', content: 'Notes' }]
+      ] }, apps, images, { kind: 'tool' as const, resultFor: 'text', content: 'Notes' }]
       const original = JSON.stringify(messages)
       const model = createConversationModel({ ...baseModel, protocol, stream }, { providerFetch })
       await model.invoke({ messages, tools: [], signal: new AbortController().signal })
+      const display = (tool: ConversationMessage) => toolRequestOutput(tool, messages[1], { protocol })
       expect(JSON.stringify(messages)).toBe(original)
       if (protocol === 'openai_responses') {
+        expect(display(apps)).toBe(sent.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'apps').output)
+        expect(display(images)).toEqual(sent.input.find((item: any) => item.type === 'function_call_output' && item.call_id === 'images').output)
         expect(sent.input.find((item: any) => item.call_id === 'images' && item.type === 'function_call_output').output).toEqual([
           { type: 'input_text', text: 'first.png' }, { type: 'input_image', image_url: 'data:image/png;base64,AAAA', detail: 'auto' },
           { type: 'input_text', text: 'second.jpg' }, { type: 'input_image', image_url: 'data:image/jpeg;base64,BBBB', detail: 'auto' }
         ])
       } else if (protocol === 'anthropic_messages') {
         const result = sent.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : []).find((block: any) => block.type === 'tool_result' && block.tool_use_id === 'images')
+        expect(display(apps)).toEqual(sent.messages.at(-1).content.find((block: any) => block.tool_use_id === 'apps').content)
+        expect(display(images)).toEqual(result.content)
         expect(result.content.filter((block: any) => block.type === 'image')).toEqual([
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
           { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'BBBB' } }
         ])
       } else {
         expect(sent.messages.slice(-3).map((message: any) => message.role)).toEqual(['tool', 'tool', 'user'])
+        expect(display(apps)).toEqual(sent.messages.at(-4).content)
+        expect(display(images)).toEqual([sent.messages.at(-3), sent.messages.at(-1)])
         expect(sent.messages.at(-1).content.filter((block: any) => block.type === 'image_url')).toEqual([
           { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
           { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBBB' } }

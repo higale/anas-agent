@@ -12,20 +12,24 @@ export function ProcessListPanel({ threadId, visible = true }: { threadId: strin
   const [loaded, setLoaded] = useState(false), [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0), [pages, setPages] = useState(1)
   const [more, setMore] = useState(false), [busy, setBusy] = useState(false), [stopping, setStopping] = useState('')
+  const terminationFailures = useRef(0)
+  const shouldRead = visible || !loaded
   const root = useRef<HTMLDivElement>(null)
   const scroll = usePanelScroll(root, loaded)
   usePanelReady(loaded, Boolean(error))
   useEffect(() => {
-    if (!visible && loaded) return
+    if (!shouldRead) return
     let active = true, timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
+      const failures = terminationFailures.current
       setBusy(true)
       try {
         const result: ProcessCallGroup[] = []
         let cursor: string | undefined
         for (let page = 0; page < pages; page++) {
           const value = await contentServices().agent.processes.list({ threadId, ...(cursor ? { cursor } : {}) })
-          if (!active) return
+          // Only a refresh started after a failed termination can clear it.
+          if (!active || failures !== terminationFailures.current) return
           result.push(...value.calls); cursor = value.nextCursor
           if (!cursor) break
         }
@@ -33,22 +37,24 @@ export function ProcessListPanel({ threadId, visible = true }: { threadId: strin
           setCalls(result.sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
           setMore(Boolean(cursor)); setLoaded(true); setError('')
         }
-      } catch (reason) { if (active) setError(panelError(reason, t)) }
+      } catch (reason) { if (active && failures === terminationFailures.current) setError(panelError(reason, t)) }
       finally {
         if (active) { setBusy(false); if (visible) timer = setTimeout(() => { void read() }, 2000) }
       }
     }
     void read()
     return () => { active = false; if (timer) clearTimeout(timer) }
-  }, [threadId, visible, refresh, pages, loaded, t])
+  }, [threadId, visible, refresh, pages, shouldRead, t])
 
   async function terminate(call: ProcessCallGroup, process: ObservedProcess) {
     setStopping(`${call.callId}:${process.pid}:${process.birth}`)
     try {
       await contentServices().agent.processes.terminate({ threadId, callId: call.callId, process })
       setRefresh(value => value + 1)
-    } catch (reason) { setError(panelError(reason, t)) }
-    finally { setStopping('') }
+    } catch (reason) {
+      terminationFailures.current++
+      setError(panelError(reason, t))
+    } finally { setStopping('') }
   }
   const shown = calls.map(call => ({ ...call, processes: call.snapshot.processes.filter(process => process.status !== 'exited') }))
     .filter(call => call.processes.length > 0)

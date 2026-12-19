@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentMessage, AgentRunActivity } from '@shared/agentTypes'
-import { AgentMessageList as MessageList, AgentSubagentPanel as SubagentPanel } from './AgentMessageList'
+import { AgentMessageList as MessageList, AgentSubagentPanel as SubagentPanel, ModelInputPanel } from './AgentMessageList'
+import { MarkdownWorkspaceProjectProvider } from '../chat/MarkdownText'
 import type { ComponentProps } from 'react'
 import { ActivityPreferences } from './ActivityPreferences'
 import { AgentSubagentActivityTrigger } from './AgentSubagentActivityDock'
@@ -754,6 +755,7 @@ describe('AgentMessageList tool disclosure', () => {
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></PanelViewState>)
     const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
     expand(card)
+    expect(serialize).not.toHaveBeenCalled()
     expand(card.querySelector<HTMLDetailsElement>('.agent-activity-result')!)
     expect(card.querySelector('pre')).toHaveTextContent('TOOL_BODY')
     expect(serialize).toHaveBeenCalledTimes(1)
@@ -844,7 +846,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].output = [{ type: 'image', mimeType: 'image/png', data: 'AA==' },
       { type: 'text', text: 'Captured twice' }, { type: 'image_url', image_url: { url: second } }]
     const payload = { args: { query: 'Full tool arguments' }, output: run.tools[0].output }
-    const detail = vi.fn().mockResolvedValue(payload)
+    const detail = vi.fn().mockImplementation(async ({ field }) => field === 'hasModelInput' ? { hasModelInput: true } : payload)
     if (deferred) {
       run.tools[0].detail = { threadId: 'thread', runId: run.runId, kind: 'tool', id: run.tools[0].call.id }
       delete run.tools[0].output
@@ -882,8 +884,7 @@ describe('AgentMessageList tool disclosure', () => {
       expand(args)
       expand(result)
       expect(images()).toHaveLength(2)
-      expect(detail).toHaveBeenCalledTimes(1)
-      expect(detail).toHaveBeenLastCalledWith({ ...run.tools[0].detail, field: undefined })
+      expect(detail.mock.calls.map(([input]) => input.field)).toEqual([undefined, 'hasModelInput'])
       const tool = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
       expand(tool)
       expect(tool.querySelector('pre')).toBeNull()
@@ -893,14 +894,14 @@ describe('AgentMessageList tool disclosure', () => {
       await screen.findAllByRole('button', { name: /^agent.view_tool_image/ })
       expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-arguments')!)
       expect(tool.querySelector('pre')).toHaveTextContent('Updated tool arguments')
-      expect(detail).toHaveBeenCalledTimes(2)
+      expect(detail).toHaveBeenCalledTimes(3)
     }
     view.unmount()
     render(<AgentMessageList {...props} activities={[run]} />)
     expand(document.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
     await screen.findAllByRole('button', { name: /^agent.view_tool_image/ })
     expect(images()).toHaveLength(2)
-    if (deferred) expect(detail).toHaveBeenCalledTimes(3)
+    if (deferred) expect(detail).toHaveBeenCalledTimes(4)
     fireEvent.click(images()[0])
     expect(document.querySelector('.yarl__slide_current img')).toHaveAttribute('src', first)
   })
@@ -1285,6 +1286,236 @@ describe('AgentMessageList tool disclosure', () => {
         expect(within(section).queryByRole('button', { name: 'common.copy' })).toBeNull()
         expect(section.querySelector('pre')).toBeNull()
       }
+    })
+    it.each(['same', 'next', 'child'])('refreshes an open result for the %s run and copies the complete structured output', async mode => {
+      const run = activity('completed')
+      const reference = { threadId: 'thread', runId: run.runId, kind: 'tool' as const, id: run.tools[0].call.id,
+        subagentId: mode === 'child' ? 'child' : undefined }
+      run.tools[0].detail = reference
+      const apps = Array.from({ length: 273 }, (_, i) => ({ running: i < 7, launch_path: `C:/Apps/${i}.exe` }))
+      const output = [{ type: 'text', text: '7 running', structuredContent: { apps } }]
+      const detail = vi.fn().mockResolvedValueOnce({ output, toolInputState: 'pending' })
+        .mockResolvedValue({ output, toolInputState: 'dispatched', hasModelInput: true })
+      let notify!: (event: unknown) => void
+      const service = vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { detail }, onEvent: (listener: typeof notify, synchronize: () => Promise<void>) => {
+          notify = listener
+          void synchronize()
+          return vi.fn()
+        }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      try {
+        const view = render(<MarkdownWorkspaceProjectProvider projectId="project"><AgentMessageList title="Thread" messages={[]} activities={[run]}
+          panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></MarkdownWorkspaceProjectProvider>)
+        expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+        await waitFor(() => expect(view.container.querySelector('.agent-activity-result')).not.toBeNull())
+        const section = view.container.querySelector<HTMLDetailsElement>('.agent-activity-result')!
+        expand(section)
+        const formatted = JSON.stringify(output, null, 2)
+        expect(section.querySelector('pre')?.textContent).toBe(formatted)
+        expect(section.textContent).toContain('agent.tool_input_pending')
+        expect(detail).toHaveBeenCalledTimes(1)
+        expect(within(section).queryByRole('button', { name: 'model input' })).toBeNull()
+        const changed = { type: 'tool_input_changed', threadId: reference.threadId, runId: reference.runId,
+          subagentId: reference.subagentId, callId: reference.id }
+        const receiver = { threadId: reference.threadId, runId: mode === 'next' ? 'next' : reference.runId }
+        notify({ ...changed, callId: 'other' })
+        notify({ ...changed, subagentId: 'other' })
+        notify({ ...receiver, type: 'model_started', model: { id: 'receiver', subagentId: reference.subagentId } })
+        await new Promise(resolve => setTimeout(resolve, 120))
+        expect(detail).toHaveBeenCalledTimes(1)
+        notify(changed)
+        await within(section).findByRole('button', { name: 'model input' })
+        expect(section.textContent).toContain('agent.tool_input_dispatched')
+        expect(section.textContent).not.toContain('agent.tool_input_pending')
+        notify({ ...receiver, type: 'model_delta', subagentId: reference.subagentId, modelId: 'receiver', delta: { type: 'text', text: 'Answer' } })
+        expect(section.querySelector('pre')?.textContent).toBe(formatted)
+        fireEvent.click(within(section).getByRole('button', { name: 'common.copy' }))
+        expect(writeText).toHaveBeenLastCalledWith(formatted)
+        await new Promise(resolve => setTimeout(resolve, 120))
+        expect(detail.mock.calls.map(([input]) => input.field)).toEqual([undefined, undefined])
+        expand(section)
+        expect(within(section).queryByRole('button', { name: 'model input' })).toBeNull()
+        expand(section)
+        expect(within(section).getByRole('button', { name: 'model input' })).toBeVisible()
+        expect(detail).toHaveBeenCalledTimes(2)
+        if (mode === 'next') {
+          const button = () => within(section).queryByRole('button', { name: 'model input' })
+          detail.mockResolvedValueOnce({ output, hasModelInput: true })
+          notify({ type: 'model_completed', threadId: reference.threadId, runId: 'next', model: { id: 'receiver' } })
+          await waitFor(() => expect(section.textContent).not.toContain('agent.tool_input_dispatched'))
+          expect(button()).toBeVisible()
+          detail.mockResolvedValueOnce({ output, toolInputState: 'pending' })
+          notify(changed)
+          await waitFor(() => expect(button()).toBeNull())
+          expect(section.textContent).toContain('agent.tool_input_pending')
+          expect(section.querySelector('pre')?.textContent).toBe(formatted)
+          notify(changed)
+          await waitFor(() => expect(button()).toBeVisible())
+        }
+      } finally { service.mockRestore() }
+    })
+    it('checks only expanded results, discards stale replies and opens the exact input before the image buttons', async () => {
+      const run = activity('completed')
+      const reference = { threadId: 'thread', runId: run.runId, kind: 'tool' as const, id: run.tools[0].call.id }
+      run.tools[0].detail = reference
+      const data = 'AAAA'.repeat(50_000)
+      const output = { content: [{ type: 'image', mimeType: 'image/png', data }] }
+      const modelInput = 'Model input\n'.repeat(15_000)
+      let resolveLate!: (value: { hasModelInput: boolean }) => void
+      const late = new Promise(resolve => { resolveLate = resolve })
+      const check = vi.fn().mockReturnValueOnce(late).mockResolvedValueOnce({ hasModelInput: false }).mockResolvedValue({ hasModelInput: true })
+      const detail = vi.fn(async ({ field }) => field === 'hasModelInput' ? check() : field === 'modelInput' ? { modelInput } : { output })
+      const open = vi.fn().mockResolvedValue(undefined)
+      const panels = vi.spyOn(contentServiceModule, 'panelApi').mockReturnValue({ open } as unknown as ReturnType<typeof contentServiceModule.panelApi>)
+      const service = vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { detail },
+        onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      try {
+        const view = render(<MarkdownWorkspaceProjectProvider projectId="project"><AgentMessageList title="Thread" messages={[]} activities={[run]}
+          panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></MarkdownWorkspaceProjectProvider>)
+        const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+        expect(detail).not.toHaveBeenCalled()
+        expand(card)
+        const image = await screen.findByRole('button', { name: 'agent.view_tool_image 1' })
+        const section = image.closest('details')!
+        const model = () => within(section).queryByRole('button', { name: 'model input' })
+        expect(detail).toHaveBeenCalledTimes(1)
+        expect(model()).toBeNull()
+        fireEvent.click(image)
+        await waitFor(() => expect(document.querySelector('.yarl__slide_current img')?.getAttribute('src') === 'data:image/png;base64,' + data).toBe(true))
+        fireEvent.click(screen.getByRole('button', { name: 'common.close' }))
+        await waitFor(() => expect(document.querySelector('.yarl__root')).toBeNull())
+        expect(section.open).toBe(false)
+        expand(section)
+        expect(check).toHaveBeenCalledTimes(1)
+        expand(section)
+        await act(async () => { resolveLate({ hasModelInput: true }); await late })
+        expect(model()).toBeNull()
+        expect(section.querySelector('.ui-code-file-editor')).toBeNull()
+        await act(async () => expand(section))
+        expect(check).toHaveBeenCalledTimes(2)
+        expect(model()).toBeNull()
+        expand(section)
+        expand(section)
+        const button = await within(section).findByRole('button', { name: 'model input' })
+        expect(button.nextElementSibling).toBe(image)
+        expect(section.querySelector('.ui-code-file-editor')).toHaveAttribute('data-readonly', 'true')
+        fireEvent.click(within(section).getByRole('button', { name: 'common.copy' }))
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(output, null, 2))
+        fireEvent.click(button)
+        expect(open).toHaveBeenCalledExactlyOnceWith({ kind: 'modelInput', projectId: 'project', threadId: reference.threadId,
+          runId: reference.runId, callId: reference.id })
+        expect(section.open).toBe(true)
+        expect(detail.mock.calls.some(([input]) => input.field === 'modelInput')).toBe(false)
+        const panel = render(<ModelInputPanel reference={reference} />)
+        const body = await within(panel.container).findByRole('region', { name: 'model input' })
+        expect(detail).toHaveBeenLastCalledWith({ ...reference, field: 'modelInput' })
+        expect(body.querySelector('.ui-code-file-editor')).toHaveAttribute('data-readonly', 'true')
+        expand(section)
+        expect(model()).toBeNull()
+        expect(section.querySelector('.ui-code-file-editor')).toBeNull()
+        expect(within(section).getByRole('button', { name: 'agent.view_tool_image 1' })).toBe(image)
+        fireEvent.click(within(body).getByRole('button', { name: 'common.copy' }))
+        expect(writeText).toHaveBeenLastCalledWith(modelInput)
+        panel.unmount()
+        expand(card)
+        expect(card.querySelector('.agent-activity-result')).toBeNull()
+      } finally { service.mockRestore(); panels.mockRestore() }
+    })
+    it('updates an open Chat image batch only for pending image tools and keeps the preview on the selected image', async () => {
+      const reference = { kind: 'tool' as const, threadId: 'thread', runId: 'run', id: 'first', subagentId: 'child' }
+      const images = ['AAAA', 'BBBB'].map(data => ({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + data } }))
+      const input = (content: typeof images) => [{ role: 'tool', content: [] }, { role: 'user', content }]
+      const pending = { toolInputState: 'dispatched', sharedImageCallIds: ['second'] }
+      const detail = vi.fn().mockResolvedValueOnce({ ...pending, modelInput: input(images) })
+        .mockResolvedValueOnce({ ...pending, modelInput: input(images.slice(1)) })
+        .mockResolvedValueOnce({ ...pending, modelInput: input(images.slice(0, 1)) })
+        .mockResolvedValue({ modelInput: input(images) })
+      let notify!: (event: unknown) => void
+      const service = vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { detail }, onEvent: (listener: typeof notify, synchronize: () => Promise<void>) => {
+          notify = listener
+          void synchronize()
+          return vi.fn()
+        }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      try {
+        render(<ModelInputPanel reference={reference} />)
+        const second = () => screen.queryByRole('button', { name: 'agent.view_tool_image 2' })
+        const change = { type: 'tool_input_changed', threadId: 'thread', runId: 'run', callId: 'second', subagentId: 'child' }
+        await waitFor(() => expect(second()).toBeVisible())
+        notify({ ...change, callId: 'text' })
+        notify({ ...change, subagentId: 'other' })
+        await new Promise(resolve => setTimeout(resolve, 120))
+        expect(detail).toHaveBeenCalledTimes(1)
+        fireEvent.click(second()!)
+        const preview = () => document.querySelector('.yarl__slide_current img')
+        await waitFor(() => expect(preview()).toHaveAttribute('src', images[1].image_url.url))
+        notify({ ...change, callId: 'first' })
+        await waitFor(() => expect(document.querySelector('.agent-model-input-panel pre')).not.toHaveTextContent('AAAA'))
+        await waitFor(() => expect(preview()).toHaveAttribute('src', images[1].image_url.url))
+        notify(change)
+        await waitFor(() => expect(document.querySelector('.yarl__root')).toBeNull())
+        expect(screen.getByRole('button', { name: 'agent.view_tool_image 1' })).toBeVisible()
+        notify(change)
+        await waitFor(() => expect(second()).toBeVisible())
+        expect(document.querySelector('.yarl__root')).toBeNull()
+        notify(change)
+        await new Promise(resolve => setTimeout(resolve, 120))
+        expect(detail).toHaveBeenCalledTimes(4)
+      } finally { service.mockRestore() }
+    })
+    it.each(['new sibling', 'known sibling', 'same tool'])('discards outdated Chat input after a change during a retry read (%s)', async mode => {
+      const reference = { kind: 'tool' as const, threadId: 'thread', runId: 'run', id: 'first' }
+      const change = { type: 'tool_input_changed', threadId: 'thread', runId: 'run' }
+      let notify!: (event: unknown) => void, finish!: () => void
+      const loading = new Promise<void>(resolve => { finish = resolve })
+      const shared = { toolInputState: 'dispatched', sharedImageCallIds: ['second'] }
+      const images = ['AAAA', 'BBBB'].map(data => ({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + data } }))
+      const detail = vi.fn().mockResolvedValueOnce(mode === 'new sibling'
+        ? { toolInputState: 'dispatched', modelInput: 'Images omitted' } : { ...shared, modelInput: images })
+        .mockImplementationOnce(async () => { await loading; return { ...shared, modelInput: images.slice(0, 1) } })
+        .mockResolvedValue({ ...shared, modelInput: [...images, { type: 'text', text: 'Latest input' }] })
+      const service = vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { detail }, onEvent: (listener: typeof notify, synchronize: () => Promise<void>) => {
+          notify = listener
+          void synchronize()
+          return vi.fn()
+        }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      try {
+        render(<ModelInputPanel reference={reference} />)
+        if (mode === 'new sibling') await screen.findByText('Images omitted')
+        else {
+          fireEvent.click(await screen.findByRole('button', { name: 'agent.view_tool_image 2' }))
+          await waitFor(() => expect(document.querySelector('.yarl__slide_current img')).toHaveAttribute('src', images[1].image_url.url))
+        }
+        notify({ ...change, callId: 'first' })
+        await waitFor(() => expect(detail).toHaveBeenCalledTimes(2))
+        notify({ ...change, callId: mode === 'same tool' ? 'first' : 'second' })
+        await act(async () => finish())
+        await screen.findByText(/Latest input/)
+        if (mode !== 'new sibling') expect(document.querySelector('.yarl__slide_current img')).toHaveAttribute('src', images[1].image_url.url)
+        expect(detail).toHaveBeenCalledTimes(3)
+      } finally { service.mockRestore() }
+    })
+    it('previews only the images in the model input and copies its formatted content', async () => {
+      const modelInput = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }]
+      const service = vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { detail: async () => ({ modelInput }) },
+        onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      try {
+        render(<ModelInputPanel reference={{ kind: 'tool', threadId: 'thread', runId: 'run', id: 'call', subagentId: 'child' }} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'agent.view_tool_image 1' }))
+        await waitFor(() => expect(document.querySelector('.yarl__slide_current img')).toHaveAttribute('src', 'data:image/png;base64,AAAA'))
+        fireEvent.click(screen.getByRole('button', { name: 'common.close' }))
+        await waitFor(() => expect(document.querySelector('.yarl__root')).toBeNull())
+        fireEvent.click(screen.getByRole('button', { name: 'common.copy' }))
+        expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(modelInput, null, 2))
+      } finally { service.mockRestore() }
     })
     it('copies a complete multiline result', async () => {
       const text = 'Unmodified tool output\n'.repeat(1_000)

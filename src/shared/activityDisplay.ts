@@ -28,7 +28,7 @@ export function displayTool(threadId: string, runId: string, tool: AgentToolActi
     ...(tool.call.name === 'wait_call' && typeof args?.timeout === 'number' ? { timeout: args.timeout } : {}),
     ...(typeof args?.description === 'string' ? { description: caption(args.description) } : {}) } },
     output: childId ? { subagent_id: childId } : undefined,
-    freeform: tool.call.name === 'apply_patch' && !!args && Object.keys(args).length === 1 && typeof args.input === 'string',
+    freeform: tool.freeform ?? (tool.call.name === 'apply_patch' && !!args && Object.keys(args).length === 1 && typeof args.input === 'string'),
     detail: activityReference(threadId, runId, 'tool', tool.call.id, tool.subagentId) }
 }
 
@@ -76,7 +76,7 @@ export function displayEvent(event: AgentRuntimeEvent): AgentRuntimeEvent {
     ? { type: 'text', text: '', hasText: hasVisibleModelText(event.delta) } : { ...event.delta, text: '' } }
   if (event.type === 'tool_started' || event.type === 'tool_completed' || event.type === 'tool_approval_requested') {
     const tool = displayTool(event.threadId, event.runId, { ...event, status: event.type === 'tool_completed' ? 'completed' : 'running' })
-    return { ...event, call: tool.call, ...('output' in event ? { output: tool.output } : {}) }
+    return { ...event, call: tool.call, ...(tool.freeform ? { freeform: true } : {}), ...('output' in event ? { output: tool.output } : {}) }
   }
   if (event.type === 'subagent_updated') return { ...event, subagent: { ...event.subagent, delegation: event.subagent.delegation && displayTool(event.threadId, event.runId, event.subagent.delegation), result: undefined,
     error: caption(event.subagent.error), detailsDeferred: true, detail: activityReference(event.threadId, event.runId, 'subagent', event.subagent.id) } }

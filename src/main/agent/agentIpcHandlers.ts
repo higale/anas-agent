@@ -143,7 +143,7 @@ function currentDatabase(threadId?: string): AgentApplicationReadModel {
 
 function currentRuntime(): NativeRuntimeCoordinator {
   if (!runtime) {
-    runtime = new NativeRuntimeCoordinator(currentStorage(), { push: publishAgentEvent })
+    runtime = new NativeRuntimeCoordinator(currentStorage(), { push: publishAgentEvent, historyCommitted: closeRemovedModelInputs })
     runtime.onMemoryChanged = notifyMemoryChanged
   }
   return runtime
@@ -237,8 +237,12 @@ function publishAgentEvent(event: AgentRuntimeEvent): void {
     event,
     replayActive
   }
-  const retainedEvent = displayEvent(event)
-  const retained = { ...envelope, event: 'snapshot' in retainedEvent ? { ...retainedEvent, snapshot: undefined } : retainedEvent }
+  const displayed = displayEvent(event)
+  // Tool details have a separate reader. Keep their bodies out of every
+  // renderer, including live subscribers. Speech still needs live model text.
+  const live = 'snapshot' in event || event.type === 'tool_started' || event.type === 'tool_approval_requested'
+    || event.type === 'tool_completed' || event.type === 'subagent_updated' ? { ...envelope, event: displayed } : envelope
+  const retained = { ...envelope, event: 'snapshot' in displayed ? { ...displayed, snapshot: undefined } : displayed }
   if (runId && replayActive) {
     const activeReplay = activeRunEventReplay.get(runId) ?? new Map([...agentEventReplay]
       .filter(([, candidate]) => agentEventRunId(candidate.event) === runId))
@@ -258,7 +262,7 @@ function publishAgentEvent(event: AgentRuntimeEvent): void {
       continue
     }
     try {
-      sender.send('agent:event', { ...envelope, event: 'snapshot' in event ? displayEvent(event) : event })
+      sender.send('agent:event', live)
     } catch (reason) {
       runtimeLog('warn', 'agent', 'Failed to forward an Agent event.', {
         error: reason
@@ -440,12 +444,21 @@ function beginAgentRuntimeClose(timeoutMs: number, preserveExpertSessions: boole
 export function validatePanelContext(content: BuiltinPanel): void {
   if (content.kind === 'document' || content.kind === 'memory' || content.kind === 'projectMemory' || !content.threadId) return
   withConversationLeaseScope(() => {
-    const database = currentDatabase(content.threadId!)
+    const connection = currentRuntime().databaseForThread(content.threadId!)
+    const database = connection.readModel
     const thread = database.getThread(content.threadId!)
     if (!thread || thread.projectId !== content.projectId) throw new Error('Panel conversation does not belong to this project.')
     if ('runId' in content && content.runId && database.getRun(content.runId)?.threadId !== content.threadId) throw new Error('Panel run does not belong to this conversation.')
     if (content.kind === 'subagent' && !database.getSubagentActivity(content.runId, content.subagentId)) throw new Error('Subagent activity was not found.')
+    if (content.kind === 'modelInput' && !connection.messages.toolInputSource(content.threadId, content.runId, content.callId, content.subagentId)) {
+      throw new Error('PANEL_TARGET_UNAVAILABLE')
+    }
   })
+}
+
+function closeRemovedModelInputs(threadId: string) {
+  panelPages.closeWhere(content => content.kind === 'modelInput' && content.threadId === threadId
+    && !currentRuntime().databaseForThread(threadId).messages.toolInputSource(threadId, content.runId, content.callId, content.subagentId))
 }
 
 export function registerAgentIpcHandlers(): void {
@@ -686,7 +699,7 @@ export function registerAgentIpcHandlers(): void {
   })
   handleAgentIpc('agent:threads:delete', async (_event, threadId: string): Promise<void> => {
     await currentRuntime().deleteThread(threadId)
-    panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent') && content.threadId === threadId)
+    panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent' || content.kind === 'modelInput') && content.threadId === threadId)
   })
   handleAgentIpc('agent:storage:getUsage', (): Promise<AgentStorageUsageSnapshot> => (
     currentRuntime().getStorageUsage()
@@ -722,7 +735,7 @@ export function registerAgentIpcHandlers(): void {
   handleAgentIpc('agent:activities:detail', (_event, input: unknown) => {
     const parsed = z.object({ ...activityScope, kind: z.enum(['model', 'tool', 'summary', 'memory', 'skill', 'subagent', 'message']),
       id: z.string().min(1), subagentId: z.string().min(1).optional(),
-      field: z.enum(['text', 'reasoning', 'args', 'output', 'result', 'error', 'message', 'imageLimitWarnings']).optional() }).strict().parse(input)
+      field: z.enum(['text', 'reasoning', 'args', 'output', 'hasModelInput', 'modelInput', 'result', 'error', 'message', 'imageLimitWarnings', 'toolInputState']).optional() }).strict().parse(input)
     const database = currentRuntime().databaseForThread(parsed.threadId)
     if (parsed.kind === 'message' || parsed.kind === 'skill') {
       const detail = database.messages.displayMessageDetail(parsed.threadId, parsed.runId, parsed.id)
@@ -735,6 +748,9 @@ export function registerAgentIpcHandlers(): void {
       return { text: detail.message.skillInvocation.promptText }
     }
     const detail = database.messages.activities.getDisplayDetail(parsed)
+    // Model input reads are already scoped to the requested field and its
+    // dispatch state, which the window follows through retries.
+    if (parsed.kind === 'tool' && (parsed.field === 'modelInput' || parsed.field === 'hasModelInput')) return detail
     return parsed.field ? { [parsed.field]: detail[parsed.field] } : detail
   })
   handleAgentIpc('agent:activities:subagent', (_event, input: AgentRunReferenceInput & { subagentId: string }): AgentSubagentActivity => {
@@ -913,7 +929,8 @@ export function registerAgentIpcHandlers(): void {
     if (!input || typeof input.threadId !== 'string' || !input.threadId || typeof input.runId !== 'string' || !input.runId
       || typeof input.expectedRevisionId !== 'string' || !input.expectedRevisionId || typeof input.withholdToolResults !== 'boolean') throw new Error('Invalid model retry request.')
     subscribeAgentEvents(event.sender)
-    return (await currentRuntime().retryModel(input)).run
+    const { run } = await currentRuntime().retryModel(input)
+    return run
   })
   handleAgentIpc('agent:runs:resume', async (
     event,
@@ -938,11 +955,16 @@ export function registerAgentIpcHandlers(): void {
   handleAgentIpc('agent:messages:truncate', async (
     _event,
     input: AgentMessageRangeInput
-  ): Promise<AgentThreadSnapshot> => currentRuntime().truncateMessages(input).then(displaySnapshot))
+  ): Promise<AgentThreadSnapshot> => {
+    return displaySnapshot(await currentRuntime().truncateMessages(input))
+  })
   handleAgentIpc('agent:messages:prepareEdit', async (
     _event,
     input: AgentMessageRangeInput
-  ): Promise<AgentMessageEditResult> => currentRuntime().prepareMessageEdit(input).then(result => ({ ...result, snapshot: displaySnapshot(result.snapshot) })))
+  ): Promise<AgentMessageEditResult> => {
+    const result = await currentRuntime().prepareMessageEdit(input)
+    return { ...result, snapshot: displaySnapshot(result.snapshot) }
+  })
   handleAgentIpc('agent:messages:regenerate', async (
     event,
     input: AgentMessageRegenerateInput
@@ -1039,7 +1061,7 @@ export async function deleteProjectThreadsLifecycle(projectId: string): Promise<
   return enqueueWorkspaceMutation(async () => {
     await recoverPendingProjectDeletion()
     const result = await currentRuntime().deleteProjectThreads(projectId)
-    panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent') && content.projectId === projectId && !!content.threadId)
+    panelPages.closeWhere(content => (content.kind === 'files' || content.kind === 'subagent' || content.kind === 'modelInput') && content.projectId === projectId && !!content.threadId)
     return result
   })
 }

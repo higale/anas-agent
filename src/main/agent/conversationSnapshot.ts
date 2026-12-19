@@ -25,6 +25,7 @@ function firstPreservedActivitySequence(
     }
   }
   if (boundaryRunId !== activity.runId) return undefined
+  if (summary.firstPreservedActivitySequence !== undefined) return summary.firstPreservedActivitySequence
 
   const message = messages[messageIndex]
   if (message.role === 'tool' && message.toolCallId) {

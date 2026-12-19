@@ -1,8 +1,9 @@
 import { projectModelImageLimits } from './conversationImageLimits'
+import { runtimeLog } from '../runtimeLogger'
 import type { ResolvedModelConfig } from '@shared/types'
 import type { CodeReviewSnapshot } from '@shared/codeReview'
 import { modelContextKey } from '@shared/modelConfig'
-import type { ConversationMessage } from '../../runtime/conversationMessage'
+import type { ConversationMessage, DispatchedTools, ToolTextCut } from '../../runtime/conversationMessage'
 import { contentText } from '../../runtime/inputContent'
 import { codeReviewToolDeclaration } from '../../runtime/codeReviewReport'
 import { InvalidModelToolCallError, ModelOutputLimitError, ModelRequestChangedError, ModelSelectionError, ProjectRulesError } from '../../runtime/errors'
@@ -35,11 +36,29 @@ export async function prepareConversationModelCall(model: ResolvedModelConfig, c
     signal: AbortSignal
     resolveModel(): Promise<ResolvedModelConfig>
     now?: () => string
+    compactedTools?: Record<string, ToolTextCut>
+    onToolRequest?(request: DispatchedTools): void
   }) {
   options.signal.throwIfAborted()
-  let messages = projectModelImageLimits(projectConversationToolImages(context.messages), model.imageLimits)
-  const imageLimitWarnings = messages.filter(message => message.kind === 'tool' || message.kind === 'user')
-    .flatMap(message => message.context?.imageLimitWarnings ?? [])
+  const beforeLimits = projectConversationToolImages(context.messages)
+  let messages = projectModelImageLimits(beforeLimits, model.imageLimits)
+  const imageLimitWarnings: string[] = []
+  const toolInputChanges: NonNullable<DispatchedTools['toolInputChanges']> = Object.assign(Object.create(null), options.compactedTools)
+  messages.forEach((message, index) => {
+    if (message.kind !== 'tool' && message.kind !== 'user') return
+    const warnings = message.context?.imageLimitWarnings
+    if (!warnings?.length) return
+    const original = beforeLimits[index].content
+    if (message.kind === 'tool' && message.id && Array.isArray(original) && Array.isArray(message.content)) {
+      let warning = imageLimitWarnings.length
+      const changes: Record<number, number> = {}
+      message.content.forEach((block, position) => {
+        if (block !== original[position]) changes[position] = warning++
+      })
+      if (warning > imageLimitWarnings.length) toolInputChanges[message.id] = changes
+    }
+    imageLimitWarnings.push(...warnings)
+  })
   const tools = withResponseTools(context.tools, context.review ? [codeReviewToolDeclaration(context.review.id)] : [])
   if (context.review) {
     const prompt = codeReviewPrompt(context.review)
@@ -88,7 +107,26 @@ export async function prepareConversationModelCall(model: ResolvedModelConfig, c
   if (selection !== JSON.stringify(await options.resolveModel())) throw new ModelRequestChangedError()
   options.signal.throwIfAborted()
   const requestKey = conversationRequestKey({ messages, systemMessage, tools, protocol: model.protocol })
-  const connection = createConversationModel(model, { ...options, requestId: options.requestId ?? options.runId })
+  // Replayed history must never replace what a previous response received.
+  const ids: string[] = []
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (message.kind === 'assistant' || message.kind === 'custom') break
+    if (message.kind === 'tool' && message.id) ids.push(message.id)
+  }
+  ids.reverse()
+  // An empty list is significant when a summary has replaced a pending batch.
+  const receipt: DispatchedTools = {
+    toolRequest: { protocol: model.protocol, ids },
+    ...(imageLimitWarnings.length ? { imageLimitWarnings } : {}),
+    ...(Object.keys(toolInputChanges).length ? { toolInputChanges } : {})
+  }
+  const connection = createConversationModel(model, { ...options, requestId: options.requestId ?? options.runId,
+    onDispatch: () => {
+      if (!ids.length) return
+      try { options.onToolRequest?.(receipt) }
+      catch (error) { runtimeLog('warn', 'agent', 'Failed to record pending tool inputs.', { runId: options.runId, error }) }
+    } })
   return { requestKey, systemMessage, messages, tools, async invoke(observe?: ObserveConversationProgress) {
     // The returned call can wait behind other preparation. Check selection at
     // dispatch as well; never discard a response because settings changed later.
@@ -107,7 +145,7 @@ export async function prepareConversationModelCall(model: ResolvedModelConfig, c
       throw new Error('The model ended the review without the required structured report. No completed review is available.')
     }
     return { ...result, message: { ...result.message, context: { ...result.message.context,
-      ...(imageLimitWarnings.length ? { imageLimitWarnings } : {}),
+      ...receipt,
       ...(rulesReceipt ? { projectRulesReceipt: rulesReceipt } : {}),
       modelContextKey: modelContextKey(model), requestKey, runId: options.runId, createdAt: (options.now ?? (() => new Date().toISOString()))() } } }
   } }

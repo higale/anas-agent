@@ -16,6 +16,9 @@ export class SubagentActivityProjection {
     private readonly activity: RunActivityProjection) {}
 
   projectEvent(call: AgentSubagentCallRecord, event: AgentRuntimeEvent): AgentRuntimeEvent | undefined {
+    if (event.type === 'tool_input_changed') {
+      return { ...event, runId: call.parentRunId, threadId: call.parentThreadId, subagentId: event.subagentId ?? call.id }
+    }
     if (event.type === 'model_started' || event.type === 'model_completed') {
       const subagentId = event.model.subagentId ?? call.id
       const model = subagentId === call.id

@@ -68,7 +68,7 @@ describe('native conversation history policies', () => {
     expect(returned).toBe(false)
     expect(save).toHaveBeenCalledExactlyOnceWith(source)
     saved('results/"quoted".txt')
-    const projected = await pending
+    const projected = (await pending)!.content
     expect(projected).toContain(JSON.stringify('results/"quoted".txt'))
     expect(projected).toContain('do not rerun the operation')
     expect(projected.length).toBeLessThanOrEqual(300)
@@ -80,7 +80,7 @@ describe('native conversation history policies', () => {
     await expect(compactedToolContent('x'.repeat(1000), 200, async () => { throw failure })).rejects.toBe(failure)
     const save = vi.fn(async () => 'unused')
     const content = [{ type: 'text', text: 'small' }]
-    await expect(compactedToolContent(content, 200, save)).resolves.toBe(JSON.stringify(content))
+    await expect(compactedToolContent(content, 200, save)).resolves.toBeUndefined()
     expect(save).not.toHaveBeenCalled()
   })
 

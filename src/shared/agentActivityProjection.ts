@@ -43,6 +43,7 @@ function reduceRunActivityEvent<T extends AgentRunActivity>(run: T, event: Agent
     case 'tool_approval_requested':
     case 'tool_completed': return { ...run, tools: upsert(run.tools, {
       call: event.call, sequence: event.sequence, status: event.type === 'tool_completed' ? 'completed' : 'running',
+      ...(event.freeform ? { freeform: true } : {}),
       subagentId: event.subagentId, startedAt: event.startedAt,
       ...(event.type === 'tool_approval_requested' ? { approval: event.approval } : {}),
       ...(event.type === 'tool_completed' ? { output: event.output, completedAt: event.completedAt } : {})

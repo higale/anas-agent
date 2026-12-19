@@ -2,12 +2,16 @@ import type Database from 'better-sqlite3'
 import type { AgentRun, AgentRunStatus, AgentRunActivity, AgentSubagentActivity, AgentModelActivity,
   AgentToolActivity, AgentToolCall, AgentContextSummary, AgentMemoryRecall } from '../../shared/agentTypes'
 import { hasMemoryRecallHistory, modelRoundSql, orderedMemoryRecallRows } from './runActivityMetadata'
-import type { AgentActivityDetailReference, AgentActivityDetail } from '../../shared/agentTypes'
+import type { AgentActivityDetailReference, AgentActivityDetail, AgentActivityDetailResult } from '../../shared/agentTypes'
 import { decodeExecutionValue } from '../../runtime/executionValue'
+import type { ActivityDirectoryItem } from '../../shared/activityDirectory'
+
+export type ToolDetail = 'output' | 'hasModelInput' | 'modelInput'
+type ToolInputDetail = Pick<AgentActivityDetailResult, 'modelInput' | 'hasModelInput' | 'toolInputState' | 'sharedImageCallIds'>
 
 export interface ActivityPayloadReader {
   model(runId: string, modelId: string, messageId: string | undefined, subagentId?: string): Pick<AgentModelActivity, 'text' | 'reasoning' | 'reasoningSummary' | 'toolCallIds' | 'recovery' | 'imageLimitWarnings'>
-  tool(runId: string, callId: string, name: string, subagentId?: string, summaryOnly?: boolean): { call: AgentToolCall; output?: unknown }
+  tool(runId: string, callId: string, name: string, subagentId?: string, detail?: ToolDetail): { call: AgentToolCall; output?: unknown } & ToolInputDetail
 }
 
 type ActivityRow = {
@@ -183,13 +187,13 @@ export class RunActivityReader {
     return this.database.prepare('SELECT status, report FROM agent_run_background_cleanup WHERE run_id=?').get(runId) as AgentRun['backgroundCleanup']
   }
 
-  getActivitiesForRuns(threadId: string, runIds: string[], options: {includeUnanchored?:number} = {}): AgentRunActivity[] {
+  getActivitiesForRuns(threadId: string, runIds: string[], options: { includeUnanchored?: number; displayOnly?: boolean } = {}): AgentRunActivity[] {
     const selected = new Set(runIds)
     if (options.includeUnanchored) {
       for (const row of this.database.prepare(`SELECT id FROM agent_runs WHERE thread_id=? AND operation='compression'
         ORDER BY sequence DESC LIMIT ?`).all(threadId,options.includeUnanchored) as Array<{id:string}>) selected.add(row.id)
     }
-    return this.readActivities(threadId,[...selected])
+    return this.readActivities(threadId, [...selected], { displayOnly: options.displayOnly })
   }
 
   getRunActivity(runId: string): AgentRunActivity|undefined {
@@ -197,24 +201,28 @@ export class RunActivityReader {
     return run ? this.readActivities(run.threadId, [runId], { includeMemoryHistory: true })[0] : undefined
   }
 
-  getRunActivityWindow(runId: string, options: { beforeSequence?: number } = {}): AgentRunActivity {
+  getRunActivityWindow(runId: string, options: { beforeSequence?: number; displayOnly?: boolean } = {}): AgentRunActivity {
     const run = this.requireRun(runId)
     const before = options.beforeSequence ?? Number.MAX_SAFE_INTEGER
     if (!Number.isSafeInteger(before) || before < 0) throw new Error('The activity window cursor is invalid.')
-    return this.readActivities(run.threadId, [runId], { beforeSequence: before })[0]
+    return this.readActivities(run.threadId, [runId], { beforeSequence: before, displayOnly: options.displayOnly })[0]
   }
 
-  getDisplayDetail(input: AgentActivityDetailReference): AgentActivityDetail {
+  getDisplayDetail(input: AgentActivityDetailReference & { field?: keyof AgentActivityDetail }): AgentActivityDetailResult {
     const run = this.requireRun(input.runId)
     if (run.threadId !== input.threadId) throw new Error('Activity run belongs to another conversation.')
     if (input.kind === 'model') {
       const model = this.getModelActivity(input.runId, input.id)
       if (model && model.subagentId === input.subagentId) return { text: model.text, reasoning: model.reasoning, ...(model.imageLimitWarnings?.length ? { imageLimitWarnings: model.imageLimitWarnings } : {}) }
     } else if (input.kind === 'tool') {
-      const tool = this.getToolActivity(input.runId, input.id, input.subagentId)
-      if (tool) return { args: tool.call.args, output: tool.output }
+      const field = input.field === 'hasModelInput' || input.field === 'modelInput' ? input.field : 'output'
+      const tool = this.getToolActivity(input.runId, input.id, input.subagentId, field)
+      if (tool) return { ...(field === 'output' ? { args: tool.call.args, output: tool.output,
+        ...(tool.hasModelInput === undefined ? {} : { hasModelInput: tool.hasModelInput }) } : { [field]: tool[field] }),
+        ...(tool.toolInputState ? { toolInputState: tool.toolInputState } : {}),
+        ...(tool.sharedImageCallIds ? { sharedImageCallIds: tool.sharedImageCallIds } : {}) }
     } else if (input.kind === 'subagent') {
-      const child = this.getSubagentActivity(input.runId, input.id)
+      const child = this.subagentRecord(input.runId, input.id)
       if (child) return { result: child.result, error: child.error }
     } else if (input.kind === 'summary' || (input.kind === 'memory' && this.hasMemoryRecallHistory)) {
       const query = input.kind === 'summary'
@@ -244,45 +252,70 @@ export class RunActivityReader {
     } : undefined
   }
 
-  getSubagentActivity(runId: string, subagentId: string): AgentSubagentActivity | undefined {
-    const row = this.database.prepare(`
-      SELECT activity.activity_id, activity.name, activity.sequence, activity.parent_subagent_id, activity.output_json,
-        timing.started_at, timing.completed_at, call.agent_name AS subagent_name, json_extract(call.config_json,'$.key') AS subagent_key, call.status AS subagent_status,
-        call.parent_subagent_id AS subagent_parent_id, call.result_text AS subagent_result_text,
-        call.error AS subagent_error, call.updated_at AS subagent_updated_at
-      FROM agent_activities activity LEFT JOIN agent_activity_timing timing
-        ON timing.run_id = activity.run_id AND timing.activity_key = activity.activity_key
-      LEFT JOIN agent_subagent_calls call ON call.id = activity.activity_id
-      WHERE activity.run_id = ? AND activity.kind = 'subagent' AND activity.activity_id = ?
-    `).get(runId, subagentId) as ActivityRow | undefined
-    if (!row) return undefined
-    const projected = parseSubagentActivityPayload(row.output_json)
-    const status = row.subagent_status ?? projected.status
-    const result = row.subagent_status ? row.subagent_result_text ?? undefined : projected.result
-    const error = row.subagent_status ? row.subagent_error ?? undefined : projected.error
-    const parent = this.database.prepare('SELECT parent_run_id FROM agent_subagent_calls WHERE id=?').get(subagentId) as { parent_run_id: string } | undefined
-    let delegation: AgentToolActivity | undefined
-    if (parent) for (const effect of this.database.prepare("SELECT call_id,resources_value FROM execution_effects WHERE run_id=? AND tool_name='start_subagent'").iterate(parent.parent_run_id) as Iterable<{ call_id: string; resources_value: Uint8Array }>) {
-      const resources = decodeExecutionValue(effect.resources_value) as { subagent?: string }
-      if (resources.subagent === subagentId) {
-        delegation = this.getToolActivity(runId, effect.call_id, row.subagent_parent_id ?? undefined)
-        break
+  /** The activity owns child identity even when it has no directory entry.
+   * Only the optional delegation needs the directory's display projection. */
+  getSubagentHeader(runId: string, subagentId: string): AgentSubagentActivity | undefined {
+    const child = this.subagentRecord(runId, subagentId, true)
+    if (!child) return
+    const json = this.database.prepare('SELECT item_json FROM agent_display_items WHERE run_id=? AND agent_id=? AND item_key=?')
+      .pluck().get(runId, child.parentSubagentId ?? '', `subagent:${subagentId}`) as string | undefined
+    if (json !== undefined) {
+      const entry = JSON.parse(json) as ActivityDirectoryItem
+      if (entry.type !== 'entry' || entry.item.type !== 'subagent' || entry.item.subagent.id !== subagentId) {
+        throw new Error('Subagent display entry belongs to another activity.')
       }
+      child.delegation = entry.item.subagent.delegation
     }
-    const activityCounts = this.database.prepare(`SELECT
+    return { ...child, detailsDeferred: true, activityCounts: this.subagentCounts(runId, subagentId) }
+  }
+
+  private subagentCounts(runId: string, subagentId: string) {
+    return this.database.prepare(`SELECT
       (SELECT COUNT(*) FROM agent_model_activities WHERE run_id=@runId AND subagent_id=@subagentId) AS modelCount,
       (SELECT COUNT(*) FROM agent_activities WHERE run_id=@runId AND kind='tool' AND parent_subagent_id=@subagentId) AS toolCount,
       (SELECT COUNT(*) FROM agent_activities WHERE run_id=@runId AND kind='subagent' AND parent_subagent_id=@subagentId) AS subagentCount,
       (SELECT MAX(sequence) FROM (SELECT sequence FROM agent_model_activities WHERE run_id=@runId UNION ALL SELECT sequence FROM agent_activities WHERE run_id=@runId)) AS lastSequence`)
       .get({ runId, subagentId }) as NonNullable<AgentSubagentActivity['activityCounts']>
+  }
+
+  private subagentRecord(runId: string, subagentId: string, displayOnly = false): AgentSubagentActivity | undefined {
+    const row = this.database.prepare(`
+      SELECT activity.activity_id, activity.name, activity.sequence, activity.parent_subagent_id, activity.output_json,
+        timing.started_at, timing.completed_at, call.agent_name AS subagent_name, json_extract(call.config_json,'$.key') AS subagent_key, call.status AS subagent_status,
+        call.parent_subagent_id AS subagent_parent_id, ${displayOnly ? 'NULL' : 'call.result_text'} AS subagent_result_text,
+        ${displayOnly ? 'substr(call.error,1,240)' : 'call.error'} AS subagent_error, call.updated_at AS subagent_updated_at
+      FROM agent_activities activity LEFT JOIN agent_activity_timing timing
+        ON timing.run_id = activity.run_id AND timing.activity_key = activity.activity_key
+      LEFT JOIN agent_subagent_calls call ON call.id = activity.activity_id
+      WHERE activity.run_id = ? AND activity.activity_key = ? AND activity.kind = 'subagent' AND activity.activity_id = ?
+    `).get(runId, `subagent:${subagentId}`, subagentId) as ActivityRow | undefined
+    if (!row) return undefined
+    const projected = parseSubagentActivityPayload(row.output_json)
+    const status = row.subagent_status ?? projected.status
+    const result = row.subagent_status ? row.subagent_result_text ?? undefined : projected.result
+    const error = row.subagent_status ? row.subagent_error ?? undefined : projected.error
     return {
-      delegation, activityCounts,
       id: subagentId, name: row.subagent_name ?? row.name, resourceKey: row.subagent_key ?? undefined, sequence: row.sequence, status,
       parentSubagentId: (row.subagent_status ? row.subagent_parent_id : row.parent_subagent_id) ?? undefined,
-      ...(result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }),
+      ...(displayOnly || result === undefined ? {} : { result }), ...(error === undefined ? {} : { error }),
       startedAt: row.started_at ?? undefined,
       completedAt: status === 'running' || status === 'interrupted' ? undefined : row.completed_at ?? row.subagent_updated_at ?? undefined
     }
+  }
+
+  getSubagentActivity(runId: string, subagentId: string): AgentSubagentActivity | undefined {
+    const record = this.subagentRecord(runId, subagentId)
+    if (!record) return undefined
+    const parent = this.database.prepare('SELECT parent_run_id FROM agent_subagent_calls WHERE id=?').get(subagentId) as { parent_run_id: string } | undefined
+    let delegation: AgentToolActivity | undefined
+    if (parent) for (const effect of this.database.prepare("SELECT call_id,resources_value FROM execution_effects WHERE run_id=? AND tool_name='start_subagent'").iterate(parent.parent_run_id) as Iterable<{ call_id: string; resources_value: Uint8Array }>) {
+      const resources = decodeExecutionValue(effect.resources_value) as { subagent?: string }
+      if (resources.subagent === subagentId) {
+        delegation = this.getToolActivity(runId, effect.call_id, record.parentSubagentId)
+        break
+      }
+    }
+    return { ...record, delegation, activityCounts: this.subagentCounts(runId, subagentId) }
   }
 
   listRootToolActivityIds(runId: string, status: 'running' | 'completed'): string[] {
@@ -323,7 +356,7 @@ export class RunActivityReader {
     return row?.sequence
   }
 
-  getToolActivity(runId: string, callId: string, subagentId?: string, summaryOnly = false): AgentToolActivity | undefined {
+  getToolActivity(runId: string, callId: string, subagentId?: string, detail?: ToolDetail): (AgentToolActivity & ToolInputDetail) | undefined {
     const row = this.database.prepare(`
       SELECT activity.sequence, activity.name, activity.status,
         timing.started_at, timing.completed_at,
@@ -339,7 +372,7 @@ export class RunActivityReader {
       'sequence' | 'name' | 'status' | 'started_at' | 'completed_at' | 'approval_interrupt_id' | 'approval_action_index'> | undefined
     if (!row) return undefined
     return {
-      ...this.payload.tool(runId, callId, row.name, subagentId, summaryOnly),
+      ...this.payload.tool(runId, callId, row.name, subagentId, detail),
       sequence: row.sequence,
       status: row.status,
       subagentId,
@@ -356,7 +389,7 @@ export class RunActivityReader {
   }
 
   private readActivities(threadId: string, runIds?: string[], options: {
-    beforeSequence?: number; includeMemoryHistory?: boolean
+    beforeSequence?: number; includeMemoryHistory?: boolean; displayOnly?: boolean
   } = {}): AgentRunActivity[] {
     const { beforeSequence = Number.MAX_SAFE_INTEGER } = options
     const includeMemoryHistory = options.includeMemoryHistory && this.hasMemoryRecallHistory
@@ -406,6 +439,13 @@ export class RunActivityReader {
       return { runId: run.run_id, start, before: beforeSequence }
     })
     const windowParameters = { threadId, runIds: runIds === undefined ? null : JSON.stringify(runIds), windows: JSON.stringify(windows) }
+    // Active runs still need normalization against their durable evidence.
+    // Finished runs already have counts, final reply and a separate detail directory.
+    const detailWindows = options.displayOnly ? windows.filter(({ runId }) => {
+      const status = runs.get(runId)!.status
+      return status === 'running' || status === 'interrupted'
+    }) : windows
+    const detailParameters = detailWindows === windows ? windowParameters : { ...windowParameters, windows: JSON.stringify(detailWindows) }
     const rows = this.database.prepare(`
       SELECT
         activity.run_id,
@@ -415,7 +455,7 @@ export class RunActivityReader {
         activity.parent_subagent_id,
         activity.name,
         activity.status,
-        activity.output_json,
+        CASE WHEN activity.kind='subagent' THEN activity.output_json END AS output_json,
         approval.interrupt_id AS approval_interrupt_id,
         approval.action_index AS approval_action_index,
         subagent.agent_name AS subagent_name,
@@ -443,7 +483,7 @@ export class RunActivityReader {
         AND subagent.id = activity.activity_id
       WHERE run.thread_id = @threadId AND (@runIds IS NULL OR run.id IN (SELECT value FROM json_each(@runIds)))
       ORDER BY run.rowid ASC, activity.sequence ASC
-    `).all(windowParameters) as ActivityRow[]
+    `).all(detailParameters) as ActivityRow[]
 
     for (const row of rows) {
       const run = runs.get(row.run_id)
@@ -519,7 +559,7 @@ export class RunActivityReader {
         AND message.model_id = model.model_id
       WHERE run.thread_id = @threadId AND (@runIds IS NULL OR run.id IN (SELECT value FROM json_each(@runIds)))
       ORDER BY run.rowid ASC, model.sequence ASC
-    `).all(windowParameters) as ModelActivityRow[]
+    `).all(detailParameters) as ModelActivityRow[]
     for (const row of modelRows) {
       const run = runs.get(row.run_id)
       if (!run) throw new Error(`Model activity run ${row.run_id} was not loaded.`)
@@ -568,10 +608,7 @@ export class RunActivityReader {
         summary.summary_id,
         summary.sequence,
         summary.status,
-        summary.summary_text,
-        summary.model_content,
-        summary.committed_checkpoint_id,
-        summary.cutoff_index,
+        ${options.displayOnly ? "''" : 'summary.summary_text'} AS summary_text,
         summary.activated_after_message_index,
         summary.covered_through_message_id,
         summary.first_preserved_message_id,
@@ -590,7 +627,13 @@ export class RunActivityReader {
       const run = runs.get(row.run_id)
       if (!run) throw new Error(`Context summary run ${row.run_id} was not loaded.`)
       const summaries = run.summaries ?? []
-      summaries.push(contextSummaryFromRow(row))
+      const summary = contextSummaryFromRow(row)
+      if (options.displayOnly && summary.firstPreservedMessageId && run.status !== 'running' && run.status !== 'interrupted') {
+        const sequence = this.getMessageActivitySequence(run.runId, summary.firstPreservedMessageId)
+        const start = run.activityWindow?.startSequence
+        if (sequence !== undefined && start != null && sequence >= start && sequence < beforeSequence) summary.firstPreservedActivitySequence = sequence
+      }
+      summaries.push(summary)
       run.summaries = summaries
     }
     for (const run of runs.values()) {

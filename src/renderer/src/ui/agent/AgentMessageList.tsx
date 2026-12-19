@@ -2,6 +2,7 @@ import type { AgentModelRetryState } from '@shared/agentTypes'
 import {
   Activity,
   AudioLines,
+  Bot,
   Braces,
   Check,
   ChevronRight,
@@ -53,7 +54,9 @@ import type { SelectedAttachment } from '@shared/types'
 import { AttachmentGrid } from '../chat/AttachmentGrid'
 import { ScrollBoundaryControls, useScrollBoundaryNavigation } from '../chat/ScrollBoundaryNavigation'
 import { FollowOutputContext } from '../chat/followOutput'
-import { MarkdownText } from '../chat/MarkdownText'
+import { MarkdownText, MarkdownWorkspaceProjectContext } from '../chat/MarkdownText'
+import { contentServices, panelApi } from '../panels/contentServices'
+import { panelError } from '../panels/panelError'
 import { ImageLightbox } from '../chat/ImageLightbox'
 import { toolResultImages } from './toolResultImages'
 import { CodeReviewResult } from './CodeReviewResult'
@@ -65,7 +68,7 @@ import {
 import type { AgentRunView } from './useAgentWorkspace'
 import type { AgentSpeechState } from '../speech/useAgentSpeech'
 import { notice } from '../notice'
-import { localizeAgentError } from './agentErrorMessage'
+import { agentActionError, localizeAgentError } from './agentErrorMessage'
 import { usePanelDisclosure, usePanelRef, usePanelScroll } from './PanelViewState'
 import { ActivityDetail } from './ActivityDetail'
 import { VirtualTimeline, type TimelineRow } from '../chat/VirtualTimeline'
@@ -399,6 +402,13 @@ function ContextSummaryItem({
   )
 }
 
+function reasoningTitleSummary(reasoning: string, summary: string | undefined): string | undefined {
+  const compactSummary = summary?.replace(/\s+/g, ' ').trim()
+  if (!compactSummary) return undefined
+  const compactReasoning = reasoning.replace(/\s+/g, ' ').trim()
+  return compactSummary === compactReasoning ? '...' : compactSummary
+}
+
 function formatTraceValue(value: unknown): string {
   if (value === undefined) return ''
   if (typeof value === 'string') {
@@ -408,10 +418,10 @@ function formatTraceValue(value: unknown): string {
       JSON.parse(source)
       // Validate JSON, then change only structural whitespace. Reserializing
       // parsed values would alter large numbers, duplicate keys and escapes.
-      const compact = source.replace(/("(?:\\.|[^"\\])*")|\s+/g, '$1')
+      const compact = source.replace(/("(?:[^"\\]+|\\.)*")|\s+/g, '$1')
       let depth = 0
-      const newline = () => '\n' + '  '.repeat(depth)
-      return compact.replace(/("(?:\\.|[^"\\])*")|[{}[\],:]/g, (token: string, quoted: string | undefined, offset: number) => {
+      const newline = () => '\n' + '  '.repeat(Math.min(depth, 32))
+      return compact.replace(/("(?:[^"\\]+|\\.)*")|[{}[\],:]/g, (token: string, quoted: string | undefined, offset: number) => {
         if (quoted) return token
         if (token === '{' || token === '[') {
           depth++
@@ -430,13 +440,6 @@ function formatTraceValue(value: unknown): string {
   } catch {
     return String(value)
   }
-}
-
-function reasoningTitleSummary(reasoning: string, summary: string | undefined): string | undefined {
-  const compactSummary = summary?.replace(/\s+/g, ' ').trim()
-  if (!compactSummary) return undefined
-  const compactReasoning = reasoning.replace(/\s+/g, ' ').trim()
-  return compactSummary === compactReasoning ? '...' : compactSummary
 }
 
 function ActivityDisclosure({
@@ -465,7 +468,7 @@ function ActivityDisclosure({
   className?: string
   bodyClassName?: string
   statusIndicator?: ReactNode
-  summaryActions?: ReactNode
+  summaryActions?(open: boolean): ReactNode
   children?: ReactNode | (() => ReactNode)
   disabled?: boolean
   renderWhenEmpty?: boolean
@@ -509,7 +512,7 @@ function ActivityDisclosure({
           )}
         </span>
         {!disabled && <ChevronRight className="agent-activity-disclosure-chevron" size={13} />}
-        {summaryActions}
+        {summaryActions?.(disclosure.open)}
       </summary>
       {body && (bodyClassName ? <div className={bodyClassName}>{body}</div> : body)}
     </details>
@@ -566,53 +569,84 @@ const ActivityTraceBody = memo(function ActivityTraceBody({ value, copyable = fa
   </div>
 })
 
-function ToolResultDisclosure({ tool, output }: { tool: AgentRunActivity['tools'][number]; output: unknown }) {
+function ToolImages({ output }: { output: unknown }) {
   const { t } = useTranslation()
   const images = useMemo(() => toolResultImages(output), [output])
-  const [imageIndex, setImageIndex] = useState<number>()
+  const [selected, setSelected] = useState<{ index: number; src: string }>()
+  // A retry can omit or restore earlier images in the shared Chat batch.
+  const imageIndex = !selected ? -1
+    : images[selected.index] === selected.src ? selected.index : images.indexOf(selected.src)
+  useEffect(() => {
+    if (selected && imageIndex < 0) setSelected(undefined)
+  }, [selected, imageIndex])
+  const selectImage = (index: number) => {
+    if (index !== imageIndex && images[index]) setSelected({ index, src: images[index] })
+  }
   const imageLabel = (index: number) => t('agent.view_tool_image', { index: index + 1 })
-  return (
-    <>
-      <ActivityDisclosure
-        stateKey={`result:${tool.call.id}`}
-        className="agent-activity-result"
-        icon={<CircleCheck size={13} />}
-        label="result"
-        renderWhenEmpty
-        summaryActions={images.length > 0 && (
-          <span className="ui-toolbar">
-            {images.map((_, index) => (
-              <button
-                key={index}
-                type="button"
-                className="ui-icon-button ui-icon-button-xs"
-                aria-label={imageLabel(index)}
-                data-tooltip={imageLabel(index)}
-                onClick={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setImageIndex(index)
-                }}
-              >
-                <ImageIcon size={13} />
-              </button>
-            ))}
-          </span>
-        )}
-      >
-        {() => <ActivityTraceBody value={output} copyable />}
-      </ActivityDisclosure>
-      {imageIndex !== undefined && (
-        <ImageLightbox
-          open
-          index={imageIndex}
-          slides={images.map((src, index) => ({ src, alt: imageLabel(index) }))}
-          onView={setImageIndex}
-          onClose={() => setImageIndex(undefined)}
-        />
-      )}
-    </>
-  )
+  if (!images.length) return null
+  return <>
+    {images.map((_, index) => <button key={index} type="button" className="ui-icon-button ui-icon-button-xs"
+      aria-label={imageLabel(index)} data-tooltip={imageLabel(index)}
+      onClick={event => { event.preventDefault(); event.stopPropagation(); selectImage(index) }}>
+      <ImageIcon size={13} />
+    </button>)}
+    {imageIndex >= 0 && <ImageLightbox open index={imageIndex}
+      slides={images.map((src, index) => ({ src, alt: imageLabel(index) }))}
+      onView={selectImage} onClose={() => setSelected(undefined)} />}
+  </>
+}
+
+function ModelInputButton({ reference, detail }: { reference: AgentActivityDetailReference; detail: AgentActivityDetail }) {
+  const { t } = useTranslation()
+  const projectId = useContext(MarkdownWorkspaceProjectContext)
+  const loadFailed = t('agent.load_activity_detail_failed')
+  const { threadId, runId, subagentId, id } = reference
+  // Retries can replace an in-flight request. A committed receipt is fixed.
+  const dispatch = detail.toolInputState === 'dispatched' ? detail : undefined
+  const known = detail.hasModelInput
+  const [available, setAvailable] = useState(false)
+  useEffect(() => {
+    let disposed = false
+    setAvailable(false)
+    if (known !== undefined) return
+    void contentServices().agent.activities.detail({ kind: 'tool', threadId, runId, subagentId, id, field: 'hasModelInput' })
+      .then(result => { if (!disposed) setAvailable(Boolean(result.hasModelInput)) })
+      .catch(error => { if (!disposed) notice.error(agentActionError(loadFailed, error)) })
+    return () => { disposed = true }
+  }, [threadId, runId, subagentId, id, dispatch, known, loadFailed])
+  if (!(known ?? available) || !projectId) return null
+  return <NoFocusButton type="button" className="ui-icon-button ui-icon-button-xs"
+    aria-label="model input" data-tooltip="model input" onClick={event => {
+      event.preventDefault()
+      event.stopPropagation()
+      void panelApi().open({ kind: 'modelInput', projectId, threadId, runId, subagentId, callId: id })
+        .catch(error => notice.error(panelError(error, t)))
+    }}><Bot size={13} /></NoFocusButton>
+}
+
+function ToolResultDisclosure({ tool, detail }: { tool: AgentRunActivity['tools'][number]; detail: AgentActivityDetail }) {
+  const { t } = useTranslation()
+  const state = detail.toolInputState
+  return <ActivityDisclosure stateKey={`result:${tool.call.id}`} className="agent-activity-result"
+    icon={<CircleCheck size={13} />}
+    label={<>result{state && <small> · {t(`agent.tool_input_${state}`)}</small>}</>}
+    summaryActions={open => <span className="ui-toolbar">
+      {open && tool.detail && (!state || state === 'dispatched') && <ModelInputButton reference={tool.detail} detail={detail} />}
+      <ToolImages output={detail.output} />
+    </span>}>
+    {() => <ActivityTraceBody value={detail.output} copyable />}
+  </ActivityDisclosure>
+}
+
+export function ModelInputPanel({ reference }: { reference: AgentActivityDetailReference }) {
+  const { t } = useTranslation()
+  return <ActivityDetail reference={reference} field="modelInput">{value => value === undefined
+    ? <p className="ui-detail-panel-empty">{t('agent.panel_unavailable')}</p>
+    : <section className="ui-document-reader agent-model-input-panel" aria-label="model input">
+        <div className="ui-document-toolbar ui-toolbar"><ToolImages output={value} /></div>
+        <div className="ui-document-panel"><ActivityTraceBody value={value} copyable /></div>
+      </section>}
+  </ActivityDetail>
 }
 
 function waitDeadline(tool: AgentRunActivity['tools'][number]): number | undefined {
@@ -709,7 +743,7 @@ function ToolActivityBody({ tool, detail }: { tool: AgentRunActivity['tools'][nu
         {() => <ActivityTraceBody value={detail.args} copyable />}
       </ActivityDisclosure>
     )}
-    {tool.status === 'completed' && <ToolResultDisclosure tool={tool} output={detail.output} />}
+    {tool.status === 'completed' && <ToolResultDisclosure tool={tool} detail={detail} />}
   </>
 }
 

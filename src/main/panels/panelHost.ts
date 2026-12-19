@@ -21,6 +21,7 @@ const builtinSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('document'), documentId: z.custom<keyof typeof helpDocuments>(isHelpDocumentId), anchor: z.string().max(2048).optional(), navigationId: id.optional() }).strict(),
   z.object({ kind: z.literal('files'), projectId: id, threadId: id.optional(), runId: id.optional(), navigationId: id.optional(), draft: z.object({ modelConfigId: id.optional(), modelParameterPresetId: id.nullable().optional(), accessMode: z.enum(['strict_approval', 'smart_approval', 'full_access']).optional() }).strict().optional() }).strict(),
   z.object({ kind: z.literal('subagent'), projectId: id, threadId: id, runId: id, subagentId: id, name: z.string().min(1).max(512) }).strict(),
+  z.object({ kind: z.literal('modelInput'), projectId: id, threadId: id, runId: id, subagentId: id.optional(), callId: id }).strict(),
   z.object({ kind: z.literal('memory') }).strict(),
   z.object({ kind: z.literal('projectMemory'), projectId: id }).strict(),
   z.object({ kind: z.literal('processes'), projectId: id, threadId: id }).strict(),
@@ -38,6 +39,7 @@ async function presentation(content: BuiltinPanel, project?: Project): Promise<P
     : content.kind === 'memory' ? panelLabel(language, 'memory_activity')
     : content.kind === 'processes' ? panelLabel(language, 'process_list')
     : content.kind === 'experts' ? panelLabel(language, 'loaded_experts')
+    : content.kind === 'modelInput' ? 'model input'
     : content.kind === 'subagent' ? content.name : `${panelLabel(language, content.kind === 'projectMemory' ? 'project_memory' : 'file_changes')} · ${currentProject!.name}` }
 }
 export async function updatePanelProject(project: Project): Promise<void> {
@@ -81,9 +83,10 @@ export async function openBuiltinPanel(value: unknown, location: PanelLocation =
     const content: BuiltinPanel = parsed.kind === 'files' ? { ...parsed, navigationId: randomUUID() } : parsed
     const project = content.kind !== 'document' && content.kind !== 'memory' ? await getProject(content.projectId) : undefined
     if (content.kind === 'projectMemory' && !project) throw new Error('Project memory requires a workspace project.')
-    validatePanelContext(content)
     await refreshPanelAppearance(content.kind === 'subagent' ? await getAppResourceAppearance() : undefined)
-    return { ready: panelPages.open({ content, location, locations: ['sidebar', 'window'], ownerId: 'builtin', ...await presentation(content, project) }) }
+    const windowOnly = content.kind === 'modelInput'
+    return { ready: panelPages.open({ content, location: windowOnly ? 'window' : location, locations: windowOnly ? ['window'] : ['sidebar', 'window'],
+      ownerId: 'builtin', validate: () => validatePanelContext(content), ...await presentation(content, project) }) }
   })
   const prepared = await (parsed.kind === 'files' ? prepareFiles(prepare) : prepare())
   await prepared.ready
@@ -146,7 +149,8 @@ export function registerPanelIpc(): void {
   ipcMain.handle('panel-window:move', event => panelPages.move(panelPages.fromShell(event).view.viewId, 'sidebar'))
   ipcMain.handle('panel-window:open', (event, input: unknown) => {
     const current = panelPages.fromShell(event).view.content, next = builtinSchema.parse(input)
-    if (!(current.kind === 'document' && next.kind === 'document') && !(current.kind === 'subagent' && next.kind === 'subagent'
+    if (!(current.kind === 'document' && next.kind === 'document') && !(current.kind === 'subagent'
+      && (next.kind === 'subagent' || next.kind === 'modelInput')
       && current.threadId === next.threadId && current.projectId === next.projectId && current.runId === next.runId)) throw new Error('Panel navigation must stay in its own context.')
     return openBuiltinPanel(next, 'window')
   })

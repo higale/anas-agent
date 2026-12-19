@@ -457,6 +457,22 @@ describe('page handoff', () => {
     expect(window.listenerCount('leave-full-screen')).toBe(listeners)
     expect(window.listenerCount('unmaximize')).toBe(maximizeListeners)
   })
+  it('keeps a later cap removal and resize when the earlier cap must wait for fullscreen to exit', async () => {
+    await open()
+    await manager.move(manager.list()[0].viewId, 'window')
+    const window = windows[1], { pageId } = manager.ownedPages(event(window))[0]
+    window.isFullScreen.mockReturnValue(true)
+    window.setFullScreen.mockImplementation(() => {})
+    const cap = { width: 640, height: 480 }
+    const applying = manager.resizeWindow(event(window), pageId, { ...cap, maximumSize: cap })
+    const clearing = manager.resizeWindow(event(window), pageId, { width: 900, height: 700, maximumSize: null })
+    window.isFullScreen.mockReturnValue(false)
+    window.emit('leave-full-screen')
+    await Promise.all([applying, clearing])
+    expect(window.getMaximumSize()).toEqual([0, 0])
+    expect(window.isFullScreenable()).toBe(true)
+    expect(window.getContentBounds()).toMatchObject({ width: 900, height: 700 })
+  })
   it('applies a cap on macOS when geometry is zoomed but unmaximize emits no completion', async () => {
     await open()
     await manager.move(manager.list()[0].viewId, 'window')
@@ -498,15 +514,30 @@ describe('page handoff', () => {
       expect(nativeMaximum).toEqual([208, 245])
     } finally { Object.defineProperty(process, 'platform', platform) }
   })
-  it('stops a pending restore when the window closes and releases its listeners', async () => {
+  it('lets the next resize retry a failed fullscreen transition', async () => {
+    await open()
+    await manager.move(manager.list()[0].viewId, 'window')
+    const window = windows[1], { pageId } = manager.ownedPages(event(window))[0]
+    window.isFullScreen.mockReturnValue(true)
+    window.setFullScreen.mockImplementationOnce(() => { throw new Error('Transition failed') })
+    const first = manager.resizeWindow(event(window), pageId, { width: 600, height: 400, restore: true })
+    const retry = manager.resizeWindow(event(window), pageId, { width: 900, height: 700, restore: true })
+    await expect(first).rejects.toThrow('Transition failed')
+    await retry
+    expect(window.getContentBounds()).toMatchObject({ width: 900, height: 700 })
+  })
+  it('stops pending and queued resizes when the window closes and releases its listeners', async () => {
     await open()
     await manager.move(manager.list()[0].viewId, 'window')
     const window = windows[1], page = manager.ownedPages(event(window))[0]
     window.isFullScreen.mockReturnValue(true)
     window.setFullScreen.mockImplementation(() => {})
     const resizing = manager.resizeWindow(event(window), page.pageId, { width: 800, height: 600, restore: true })
+    const queued = manager.resizeWindow(event(window), page.pageId, { width: 900, height: 700, maximumSize: null })
     window.destroy()
     await expect(resizing).rejects.toThrow('PANEL_CLOSED')
+    await expect(queued).rejects.toThrow('PANEL_CLOSED')
+    expect(window.setMaximumSize).not.toHaveBeenCalled()
     expect(window.setContentSize).not.toHaveBeenCalled()
     expect(window.listenerCount('leave-full-screen')).toBe(0)
   })
@@ -711,6 +742,20 @@ it.each(['ready', 'failed'])('settles repeated opens against the initial page wh
     expect(manager.list()).toEqual([])
     expect(manager.ownedPages(event(main))).toEqual([])
   }
+})
+
+it('does not reopen a model input invalidated while waiting for the previous window to close', async () => {
+  let available = true
+  const show = () => manager.open({ ownerId: 'builtin', name: () => 'model input', location: 'window', locations: ['window'],
+    content: { kind: 'modelInput', projectId: 'project', threadId: 'thread', runId: 'run', callId: 'tool' },
+    validate: () => { if (!available) throw new Error('PANEL_TARGET_UNAVAILABLE') } })
+  await show()
+  const closing = manager.close(manager.list()[0].viewId)
+  const opening = show()
+  available = false
+  await expect(opening).rejects.toThrow('PANEL_TARGET_UNAVAILABLE')
+  await closing
+  expect(manager.list()).toEqual([])
 })
 
 it('waits for pending disposal before reopening the same identity', async () => {

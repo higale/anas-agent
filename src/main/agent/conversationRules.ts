@@ -1,4 +1,5 @@
 import { requireObjectToolCall } from '../../runtime/toolInput'
+import { originalToolResult } from '../../runtime/toolResultMessage'
 import type { AgentAccessMode } from '@shared/agentTypes'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
 import type { ExecutionContext, ExecutionPendingCall } from '../../runtime/executionState'
@@ -140,5 +141,6 @@ export function conversationRuleResult(context: ExecutionContext, result: Conver
   const reason = context.projectRules?.blockedReason
   if (!reason?.includes('rule union')) return result
   const notice = `\n\nRule context notice: ${reason}`
-  return { ...result, content: typeof result.content === 'string' ? `${result.content}${notice}` : [...result.content, { type: 'text', text: notice.trimStart() }] }
+  return { ...result, rawResult: originalToolResult(result),
+    content: typeof result.content === 'string' ? `${result.content}${notice}` : [...result.content, { type: 'text', text: notice.trimStart() }] }
 }

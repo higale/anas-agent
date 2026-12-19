@@ -52,12 +52,12 @@ export class NativeSubagentService {
     if (this.host.isActive(childOwner(initial))) return
     const call = this.reconcile(initial)
     if (!live(call)) return
-    const state = this.database.runs.store.load(call.childThreadId)
     if (call.status === 'interrupted') {
-      // The UI snapshot suppresses requests already owned by saved responses.
-      if (this.host.readSnapshot(call.childThreadId).interrupts.length) return
-      this.launch(call, 'resume')
-    } else this.launch(call, state?.runId === call.childRunId ? 'continue' : 'input')
+      if (!this.database.runs.pendingInterrupts(childOwner(call)).length) this.launch(call, 'resume')
+      return
+    }
+    const state = this.database.runs.store.readHead(call.childThreadId)
+    this.launch(call, state?.runId === call.childRunId ? 'continue' : 'input')
   }
 
   private async snapshot(initial: AgentSubagentCallRecord): Promise<SubagentProcessSnapshot> {

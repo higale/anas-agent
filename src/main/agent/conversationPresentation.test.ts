@@ -1,12 +1,47 @@
 import boundarySamples from './fixtures/conversation-presentation.json'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
 import { conversationSummaryTranscript } from './conversationHistoryProjection'
-import { describe, expect, it } from 'vitest'
-import { presentConversationMessage } from './conversationPresentation'
+import { describe, expect, it, vi } from 'vitest'
+import { presentConversationMessage, toolInputDetail } from './conversationPresentation'
+import { originalToolResult } from '../../runtime/toolResultMessage'
+import * as encoders from '../../providers/conversationInput'
 import { projectConversationSkills } from './conversationContext'
 import { userMessageContent } from '../../runtime/messagePresentation'
 import { contentText } from '../../runtime/inputContent'
 import { conversationContentBlocks } from '../../providers/conversationInput'
+
+describe('model input visibility', () => {
+  it('checks known result shapes without building the protocol payload', () => {
+    const encode = vi.spyOn(encoders, 'conversationResponsesInput')
+    const image = { type: 'image', mimeType: 'image/png', data: 'AAAA' }
+    const tool: ConversationMessage = { kind: 'tool', resultFor: 'call', content: [image] }
+    const check = (value: ConversationMessage, change?: string | Record<number, string>) =>
+      toolInputDetail('hasModelInput', originalToolResult(value), value, undefined, { protocol: 'openai_responses', change })
+    try {
+      expect(check({ ...tool, content: 'normal' })).toEqual({ hasModelInput: false })
+      expect(check({ ...tool, content: 'normal' }, 'summary')).toEqual({ hasModelInput: true })
+      expect(check({ ...tool, content: 'normal' }, 'normal')).toEqual({ hasModelInput: false })
+      expect(check({ ...tool, rawResult: { content: [image] } })).toEqual({ hasModelInput: true })
+      expect(check({ ...tool, artifact: ['attachment'] })).toEqual({ hasModelInput: true })
+      expect(check(tool, { 0: 'not sent' })).toEqual({ hasModelInput: true })
+      expect(check({ ...tool, content: [{ type: 'text', text: 'same array as JSON' }] })).toEqual({ hasModelInput: false })
+      expect(encode).not.toHaveBeenCalled()
+      expect(check(tool)).toEqual({ hasModelInput: true })
+      expect(encode).toHaveBeenCalledOnce()
+    } finally { encode.mockRestore() }
+  })
+
+  it.each(['openai_chat_completions', 'anthropic_messages', 'openai_responses'] as const)(
+    'matches the full %s projection for native and transformed blocks', protocol => {
+      const blocks = [{ type: 'text', text: 'text' }, { type: 'text', text: 'text', source_type: 'text', meta: { key: 1 } },
+        { type: 'image', data: 'AAAA', mimeType: 'image/png' }]
+      for (const block of blocks) {
+        const tool: ConversationMessage = { kind: 'tool', resultFor: 'call', content: [block] }
+        const detail = (field: 'hasModelInput' | 'modelInput') => toolInputDetail(field, tool.content, tool, undefined, { protocol })
+        expect(detail('hasModelInput')).toEqual({ hasModelInput: detail('modelInput').modelInput !== undefined })
+      }
+    })
+})
 
 describe('agent message mapping', () => {
   it('sends the original request and exact Skill context as separate user messages without moving attachments', () => {

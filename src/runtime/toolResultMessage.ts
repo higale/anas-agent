@@ -6,7 +6,14 @@ export function toolResultMessage(result: ToolResult, context: { name: string; c
     && result.content.every(block => block !== null && typeof block === 'object' && 'type' in block)
     ? result.content : JSON.stringify(result.content) ?? ''
   return { kind: 'tool', name: context.name, resultFor: context.callId, content, artifact: result.artifact,
+    ...(result.rawResult !== undefined ? { rawResult: result.rawResult } : {}),
     resultMetadata: context.metadata, resultStatus: result.status ?? 'success' }
+}
+
+export function originalToolResult(message: ConversationMessage): unknown {
+  if (message.rawResult !== undefined) return message.rawResult
+  const { content, artifact } = message
+  return artifact === undefined || Array.isArray(artifact) && !artifact.length ? content : { content, artifact }
 }
 
 export function toolResultText(message: Pick<ConversationMessage, 'content'>): string {

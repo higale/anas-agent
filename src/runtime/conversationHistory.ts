@@ -1,3 +1,5 @@
+import type { ToolTextCut } from './conversationMessage'
+
 /** Read-only facts used to plan model history. These are not persisted messages. */
 export interface HistoryEntry {
   id?: string
@@ -128,9 +130,15 @@ function newestCausalSuffix(
   return { cutoffIndex, retainedTokens }
 }
 
-export async function compactedToolContent(content: string | unknown[], maxChars: number, save: (content: string) => Promise<string>): Promise<string> {
+export function applyToolTextCut(content: string | unknown[], [head, marker, tail]: ToolTextCut): string {
   const text = typeof content === 'string' ? content : JSON.stringify(content)
-  if (text.length <= maxChars) return text
+  if (head + tail >= text.length) throw new Error('Invalid compacted tool text range.')
+  return text.slice(0, head) + marker + text.slice(text.length - tail)
+}
+
+export async function compactedToolContent(content: string | unknown[], maxChars: number, save: (content: string) => Promise<string>) {
+  const text = typeof content === 'string' ? content : JSON.stringify(content)
+  if (text.length <= maxChars) return
   const path = await save(text)
   const marker = `\n\n[Tool result compacted for model context. Full result (${text.length} characters): ${JSON.stringify(path)}. Read this file for omitted details; do not rerun the operation.]\n\n`
   const retainedChars = Math.max(0, maxChars - marker.length)
@@ -138,7 +146,8 @@ export async function compactedToolContent(content: string | unknown[], maxChars
   let tailChars = retainedChars - headChars
   if (headChars > 0 && /[\uD800-\uDBFF]/.test(text[headChars - 1])) headChars--
   if (tailChars > 0 && /[\uDC00-\uDFFF]/.test(text[text.length - tailChars])) tailChars--
-  return text.slice(0, headChars) + marker + (tailChars > 0 ? text.slice(-tailChars) : '')
+  const cut: ToolTextCut = [headChars, marker, tailChars]
+  return { content: applyToolTextCut(text, cut), cut }
 }
 
 /** Shorten request-only results in the newest causal unit. Full content must
@@ -148,7 +157,7 @@ export async function compactLatestToolResults(
   inputCapacityTokens: number,
   countWithoutResults: (indices: readonly number[]) => number,
   save: (content: string) => Promise<string>
-): Promise<Array<{ index: number; content: string }>> {
+): Promise<Array<{ index: number; content: string; cut: ToolTextCut }>> {
   const latestUnit = causalUnits(messages, 0).at(-1)
   if (!latestUnit) return []
   const indices: number[] = []
@@ -162,10 +171,8 @@ export async function compactLatestToolResults(
   let failure: { reason: unknown } | undefined
   const results = await Promise.all(indices.map(async index => {
     try {
-      const original = messages[index].content
-      const content = await compactedToolContent(original, maxChars, save)
-      return content === (typeof original === 'string' ? original : JSON.stringify(original))
-        ? undefined : { index, content }
+      const replacement = await compactedToolContent(messages[index].content, maxChars, save)
+      return replacement && { index, ...replacement }
     } catch (reason) {
       failure ??= { reason }
       return undefined

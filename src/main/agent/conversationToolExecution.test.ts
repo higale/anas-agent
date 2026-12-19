@@ -378,7 +378,8 @@ describe('native capability dispatch and durable effects', () => {
     const settled = events[1]
     if (settled.kind !== 'settled') throw new Error('Expected settled observation')
     expect(settled.succeeded).toBe(true)
-    expect(JSON.parse(String(settled.output))).toEqual({ label: 'RAW', count: 0 })
+    expect(settled.output).toMatchObject({ artifact: { bytes: new Uint8Array([1, 2]) } })
+    expect(JSON.parse((settled.output as { content: string }).content)).toEqual({ label: 'RAW', count: 0 })
     const state = h.store.load('thread')!
     expect(state.phase).toBe('completed')
     expect(state.messages.find(message => message.value.kind === 'tool')!.value).toMatchObject({ resultFor: 'provider:call', artifact: { bytes: new Uint8Array([1, 2]) } })

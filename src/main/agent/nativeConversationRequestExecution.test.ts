@@ -97,7 +97,7 @@ describe('native request, model, loop and SQLite integration', () => {
         if (withDirection) expect(JSON.stringify(requests[1])).toContain('Then explain it')
         expect(JSON.stringify(requests[1])).toContain('provider-call')
         expect(JSON.stringify(requests[1])).not.toContain(state.messages[2].id.replace(/:result$/, ''))
-        expect(observer.model).toHaveBeenCalledWith(expect.objectContaining({ kind: 'completed', calls: [expect.objectContaining({ id: store.readModelCallIds('thread', state.messages[1].recordId)[0], name: 'read' })] }))
+        expect(observer.model).toHaveBeenCalledWith(expect.objectContaining({ kind: 'completed', calls: [expect.objectContaining({ id: store.readModelCallIds('thread', state.messages[1])[0], name: 'read' })] }))
         expect(requests.every(body => JSON.stringify(body).includes('Archived attachment content'))).toBe(true)
         expect(requests.every(body => JSON.stringify(body).includes('Remember &lt;project&gt; conventions.'))).toBe(true)
         expect(recall).toHaveBeenCalledWith({ kind: 'global' })

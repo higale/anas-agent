@@ -9,7 +9,10 @@ import type { RunActivityReader } from './runActivityReader'
 import type { RunActivityObservations } from './runActivityObservations'
 import { createCompressionTracking, type ContextSummaryStore } from './contextSummaryStore'
 
-export interface RunEventSink { push(event: AgentRuntimeEvent): void }
+export interface RunEventSink {
+  push(event: AgentRuntimeEvent): void
+  historyCommitted?(threadId: string): void
+}
 
 export function stateTodos(values: unknown): AgentThreadSnapshot['todos'] {
   if (!values || typeof values !== 'object') return []
@@ -113,6 +116,8 @@ export class RunActivityProjection {
       this.observations.appendModel(runId, id, event.channel, event.text, subagentId)
       queue.push({ type: 'model_delta', runId, threadId, modelId: id, subagentId,
         delta: { type: event.channel, text: event.text } })
+    } else if (event.kind === 'tool_input_changed') {
+      queue.push({ type: 'tool_input_changed', threadId, runId: event.toolRunId, callId: event.callId, subagentId })
     } else if (event.kind === 'tool_input') {
       const progress: Extract<AgentRuntimeEvent, { type: 'model_tool_calls' }> = {
         type: 'model_tool_calls', runId, threadId, modelId: id, subagentId, progress: event.progress

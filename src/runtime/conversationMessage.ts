@@ -1,4 +1,17 @@
 import type { ModelUsage } from './modelUsage'
+import type { ModelProtocol } from '../shared/types'
+
+/** Only results awaiting their first response, identified by application message ID. */
+export interface ToolRequest {
+  protocol: ModelProtocol
+  ids: string[]
+}
+
+/** UTF-16 slice lengths after preserving surrogate pairs, plus the exact inserted text. */
+export type ToolTextCut = [head: number, marker: string, tail: number]
+
+export type DispatchedTools = Pick<NonNullable<ConversationMessage['context']>, 'imageLimitWarnings' | 'toolInputChanges'>
+  & { toolRequest: ToolRequest }
 
 /** Lossless conversation data. UI blocks and provider requests are projections
  * of this record, not interchangeable replacements for it. No message methods,
@@ -18,6 +31,8 @@ export interface ConversationMessage {
   resultStatus?: 'success' | 'error'
   resultKind?: 'function' | 'custom' | 'computer'
   resultMetadata?: Record<string, unknown>
+  /** Original tool return when the stored model content has been transformed. Never part of a prompt. */
+  rawResult?: unknown
   artifact?: unknown
   usage?: ModelUsage
   source?: {
@@ -31,6 +46,10 @@ export interface ConversationMessage {
   }
   context?: {
     imageLimitWarnings?: string[]
+    toolRequest?: ToolRequest
+    /** Only request-time changes, keyed by tool message ID. Compacted text
+     * or the omitted image block positions and their imageLimitWarnings indices. */
+    toolInputChanges?: Record<string, string | ToolTextCut | Record<number, number>>
     runId?: unknown
     createdAt?: unknown
     displayText?: unknown

@@ -38,7 +38,7 @@ async function fixture(approval: boolean | ((childId: string) => number) = false
     host = new NativeRunHost(database, new ManagedCallService(database.managed, database.results), { push: event => events.push(event) })
     service = new NativeSubagentService(database, host, {
       configuration,
-      snapshot: threadId => database.readSnapshotWithPreviews(threadId, root),
+      snapshot: threadId => database.readSnapshotWithPreviews(threadId, async () => root),
       create: create = vi.fn<NativeSubagentServices['create']>(async call => {
         const services: ConversationExecutionServices = { store: database.runs.store, enter: database.execution.enter,
           prepareModel: async (state, request) => {

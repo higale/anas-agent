@@ -5,7 +5,7 @@ import type { PanelDefinition } from './panelPages'
 
 const mocks = vi.hoisted(() => ({
   settings: vi.fn(), snapshot: vi.fn(), setResourceIcons: vi.fn(), languages: vi.fn(), configure: vi.fn(), setPreferences: vi.fn(), open: vi.fn(),
-  project: vi.fn(), list: vi.fn(), updateContent: vi.fn(), updateProject: vi.fn(),
+  project: vi.fn(), list: vi.fn(), fromShell: vi.fn(), updateContent: vi.fn(), updateProject: vi.fn(),
   setLanguages: vi.fn(), handlers: new Map<string, (...args: unknown[]) => unknown>()
 }))
 vi.mock('electron', () => ({ app: { isPackaged: true }, BrowserWindow: {}, nativeTheme: { on: vi.fn(), shouldUseDarkColors: true },
@@ -18,7 +18,7 @@ vi.mock('../projectStore', () => ({ getProject: mocks.project }))
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 vi.mock('../ipcSecurity', () => ({ handleMainIpc: vi.fn() }))
 vi.mock('./panelRegistry', () => ({ panelLabel: () => 'Files', setPanelLanguages: mocks.setLanguages,
-  panelPages: { open: mocks.open, configure: mocks.configure, setResourceIcons: mocks.setResourceIcons, setPreferences: mocks.setPreferences, list: mocks.list, updateContent: mocks.updateContent, updateProject: mocks.updateProject } }))
+  panelPages: { open: mocks.open, fromShell: mocks.fromShell, configure: mocks.configure, setResourceIcons: mocks.setResourceIcons, setPreferences: mocks.setPreferences, list: mocks.list, updateContent: mocks.updateContent, updateProject: mocks.updateProject } }))
 
 function pending<T>() {
   let resolve!: (value: T) => void
@@ -33,6 +33,35 @@ beforeEach(() => {
   mocks.languages.mockResolvedValue(resources)
   mocks.project.mockImplementation(async (id: string) => ({ id, name: id, sourceFolders: [] }))
   mocks.list.mockReturnValue([])
+})
+
+it('rejects a model input whose receiving response disappeared while preparing the window', async () => {
+  const { openBuiltinPanel } = await import('./panelHost')
+  const { validatePanelContext } = await import('../agent/agentIpcHandlers')
+  const loading = pending<LanguageResourcesSnapshot>()
+  mocks.languages.mockReturnValueOnce(loading.promise)
+  mocks.open.mockImplementationOnce((definition: PanelDefinition) => definition.validate?.())
+  const opening = openBuiltinPanel({ kind: 'modelInput', projectId: 'project', threadId: 'thread', runId: 'run', callId: 'tool' })
+  await vi.waitFor(() => expect(mocks.languages).toHaveBeenCalled())
+  vi.mocked(validatePanelContext).mockImplementationOnce(() => { throw new Error('PANEL_TARGET_UNAVAILABLE') })
+  loading.resolve(resources)
+  try { await expect(opening).rejects.toThrow('PANEL_TARGET_UNAVAILABLE') }
+  finally { vi.mocked(validatePanelContext).mockReset() }
+})
+
+it('opens model input in its own window for the main page and subagent windows in the same run', async () => {
+  const { openBuiltinPanel, registerPanelIpc } = await import('./panelHost')
+  const content = { kind: 'modelInput', projectId: 'project', threadId: 'thread', runId: 'run', callId: 'tool' }
+  await openBuiltinPanel(content)
+  expect(mocks.open).toHaveBeenCalledWith(expect.objectContaining({ location: 'window', locations: ['window'], content }))
+  expect(mocks.open.mock.calls[0][0].name('zh-CN')).toBe('model input')
+  registerPanelIpc()
+  mocks.fromShell.mockReturnValue({ view: { content: { ...content, kind: 'subagent', subagentId: 'child' } } })
+  const open = mocks.handlers.get('panel-window:open')!
+  await open({}, { ...content, subagentId: 'child' })
+  expect(mocks.open).toHaveBeenCalledTimes(2)
+  expect(() => open({}, { ...content, runId: 'unrelated' })).toThrow('own context')
+  expect(() => open({}, { ...content, modelInput: 'body' })).toThrow()
 })
 
 describe('file panel follows the active workspace', () => {

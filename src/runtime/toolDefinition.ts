@@ -12,6 +12,8 @@ export interface ToolDefinition<Result = ToolResult> {
 /** Content is the model-visible value; artifacts retain non-prompt result data. */
 export interface ToolResult {
   content: unknown
+  /** The transport result before an adapter converted it to model content. */
+  rawResult?: unknown
   artifact?: unknown
   status?: 'success' | 'error'
 }

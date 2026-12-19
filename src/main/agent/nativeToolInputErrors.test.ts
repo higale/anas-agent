@@ -90,7 +90,7 @@ describe.each(protocols)('native parameter correction through %s', protocol => {
       expect(execute).toHaveBeenCalledOnce(); expect(execute.mock.calls[0][0]).toEqual({ target: 'available' })
       expect(h.database.readSnapshot(h.thread.id).activities[0].tools).toHaveLength(2)
       const callIds = state.messages.filter(record => record.value.calls?.length)
-        .flatMap(record => h.database.execution.store.readModelCallIds(h.thread.id, record.recordId))
+        .flatMap(record => h.database.execution.store.readModelCallIds(h.thread.id, record))
       expect(completedAtRequest).toEqual([[], [callIds[0]], callIds])
       expect(events.filter(event => event.type === 'tool_completed').map(event => event.call.id)).toEqual(callIds)
       expect(events.filter(event => event.type === 'model_started')).toHaveLength(3)

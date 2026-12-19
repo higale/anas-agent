@@ -3,6 +3,7 @@ import { customToolDefaults } from '@shared/customTools'
 import { seedBuiltinAgentRegistration, defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
 import { NativeSubagentService } from './nativeSubagentService'
 import { NativeRuntimeCoordinator } from './nativeRuntimeCoordinator'
+import { NativeExecutionStore } from './nativeExecutionStore'
 import { AgentStorage } from './agentStorage'
 import { codeReviewSnapshotId } from '../../runtime/codeReviewReport'
 import type { NativeRunSubmission } from './nativeRunHost'
@@ -117,6 +118,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
       projectStoreMocks.getProject.mockImplementation(async id => id === 'conversation-project'
         ? { ...project, id, capabilities: { ...project.capabilities, subagents: { mode: 'off', ids: [] } } } : project)
       const root = join(testPaths.root, 'native-product-' + protocol), events: AgentRuntimeEvent[] = [], requests: Record<string, unknown>[] = []
+      const dispatched: string[][] = []
       let mode: 'plain' | 'review' | 'delegate' = 'plain', parentRequests = 0, childRequests = 0, delegateRunId = ''
       const captured = { request: { kind: 'git' as const, projectId: project.id, sourceFolder: testPaths.root, scope: 'workspace' as const, version: 'a'.repeat(64) },
         projectId: project.id, capturedAt: '2026-10-27T00:00:00.000Z', description: 'Fixed review scope',
@@ -128,6 +130,11 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         let call: { id: string; name: string; args: Record<string, unknown> } | undefined
         if (mode === 'review') call = { id: 'report', name: 'anas_code_review_report', args: { scope_id: review.id, summary: 'Reviewed saved scope', findings: [], limitations: [] } }
         if (mode === 'delegate') {
+          if (!child && parentRequests > 0) {
+            // A non-streaming provider can wait indefinitely before replying.
+            // Open tool details must have been notified by the time it gets the request.
+            dispatched.push(events.flatMap(event => event.type === 'tool_input_changed' && event.runId === delegateRunId ? [event.callId] : []))
+          }
           if (child) childRequests++
           else if (++parentRequests === 1) call = { id: 'start', name: 'start_subagent', args: { agent: 'helper', description: 'Independent child' } }
           else if (parentRequests === 2) {
@@ -199,9 +206,27 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         mode = 'delegate'; delegateRunId = randomUUID()
         await finish(await runtime.submitRunWithAttachments({ threadId, runId: delegateRunId, submissionId: randomUUID(), text: 'Delegate and collect' }))
         expect(parentRequests).toBe(3); expect(childRequests).toBe(1)
+        const completed = events.flatMap(event => event.type === 'tool_completed' && event.runId === delegateRunId ? [event.call.id] : [])
+        expect(completed).toHaveLength(2)
+        expect(dispatched).toEqual([completed.slice(0, 1), completed])
         const children = runtime.databaseForThread(threadId).resources.listSubagentCallsForParentRun(delegateRunId)
         expect(children).toMatchObject([{ status: 'completed', result: 'Child completed' }])
         expect(runtime.forThread(children[0].childThreadId)).toBe(runtime.forThread(threadId))
+        // The panel opens with the parent summary and the selected child's
+        // header. Neither should load replies, delegation arguments or results.
+        const reads = vi.spyOn(NativeExecutionStore.prototype, 'readMessageRecord')
+        const parent = runtime.loadEarlierActivities({ threadId, runId: delegateRunId, beforeSequence: Number.MAX_SAFE_INTEGER })
+        const database = runtime.databaseForThread(threadId)
+        const selected = database.readModel.getSubagentActivity(delegateRunId, children[0].id)
+        expect(parent.display).toMatchObject({ modelCount: 3, toolCount: 2, subagentCount: 1 })
+        expect(selected).toMatchObject({ id: children[0].id, status: 'completed', detailsDeferred: true,
+          activityCounts: { modelCount: 1 }, delegation: { call: { name: 'start_subagent', args: { description: 'Independent child' } } } })
+        expect(selected?.result).toBeUndefined()
+        expect(database.messages.activities.getDisplayDetail({ threadId, runId: delegateRunId,
+          kind: 'subagent', id: children[0].id }).result).toBe('Child completed')
+        expect(reads).not.toHaveBeenCalled()
+        reads.mockRestore()
+        expect(database.messages.activities.getDisplayDetail(selected!.delegation!.detail!).args).toMatchObject({ description: 'Independent child' })
         mode = 'plain'
         const textChatId = randomUUID()
         await finish(await runtime.submitRunWithAttachments({ threadId: textChatId, runId: randomUUID(), submissionId: randomUUID(),
@@ -211,7 +236,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         snapshot.providers[0].models[0].maxContextTokens = 120_000
         expect(await runtime.getContextStatus(textChatId)).toMatchObject({ maxContextTokens: 120_000 })
         expect(runtime.loadEarlierActivities({ threadId: textChatId, runId: storage.conversationForThread(textChatId).messages.activities.getLatestRunForThread(textChatId)!.id,
-          beforeSequence: Number.MAX_SAFE_INTEGER }).models).toHaveLength(1)
+          beforeSequence: Number.MAX_SAFE_INTEGER }).display?.modelCount).toBe(1)
         expect((await runtime.loadEarlierMessages({ threadId: textChatId, beforeIndex: 0 })).messages).toHaveLength(2)
         expect(requests).toHaveLength(countBeforeInspection)
         expect(storage.listThreads()).toHaveLength(2)
@@ -310,7 +335,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         expect(reader.window(target.id).messages[1].id).toBe(`${runId}:direction:queued-follow-up`)
         expect(JSON.stringify(reader.window(target.id).messages.at(-1))).toContain('Done with follow-up')
         expect(new Set(reader.runMessages(runId).map(message => message.id))).toEqual(new Set(completed.messages.map(message => message.id)))
-        expect(observed.tool).toHaveBeenCalledWith(expect.objectContaining({ kind: 'settled', call: expect.objectContaining({ id: store.readModelCallIds(target.id, completed.messages[1].recordId)[1] }) }))
+        expect(observed.tool).toHaveBeenCalledWith(expect.objectContaining({ kind: 'settled', call: expect.objectContaining({ id: store.readModelCallIds(target.id, completed.messages[1])[1] }) }))
         expect(onContextStatus).toHaveBeenCalledTimes(3)
         expect(native.prepare("SELECT name FROM sqlite_schema WHERE name IN ('current_state','message_bodies','pending_writes')").all()).toEqual([])
         validateNativeExecutionStorage(native)
@@ -474,7 +499,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         expect(automatic.diagnostics).toEqual([])
         current.database.validate()
         const readModel = current.owner.store.readHistory('thread')!.messages.find(record => record.value.calls?.some(call => call.id === 'read-call'))!
-        const readCallId = current.owner.store.readModelCallIds('thread', readModel.recordId)[0]
+        const readCallId = current.owner.store.readModelCallIds('thread', readModel)[0]
         expect(events.filter(event => event.type === 'tool_completed' && event.call.id === readCallId)).toHaveLength(1)
         expect(events).toContainEqual(expect.objectContaining({ type: 'model_completed', runId: 'auto-compression', model: expect.objectContaining({ text: 'Answer 8' }) }))
         expect(bodies).toHaveLength(8)
@@ -512,7 +537,7 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         snapshot.providers[0].models.push({ ...snapshot.providers[0].models[0], id: 'child-model', model: 'child-specific-model' })
         const children: NativeSubagentService = new NativeSubagentService(current.database, current.host, {
           configuration: async () => snapshot,
-          snapshot: threadId => current.database.readSnapshotWithPreviews(threadId, testPaths.root),
+          snapshot: threadId => current.database.readSnapshotWithPreviews(threadId, async () => testPaths.root),
           create: (call, context) => createConversationInstance(current.resources.getThread(call.childThreadId)!, current.resources, snapshot,
             { ...context, prepareWorkspace: false, providerFetch, managedCalls: current.service, subagentCall: call,
               subagents: children.forRun({ threadId: call.childThreadId, runId: call.childRunId }) }, current.database.execution, project)

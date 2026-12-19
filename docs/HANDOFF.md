@@ -31,7 +31,7 @@
 
 ## 当前执行与数据
 
-原生文件工具 `document_to_markdown` 离线转换 PDF、DOCX、PPTX。Windows 上普通 EMF、WMF 图片的 PNG 预览使用系统 GDI+。用户的 Python 工具使用系统 Python 3 或显式配置的解释器。
+原生文件工具 `document_to_markdown` 离线转换 PDF、DOCX、PPTX。Windows 上普通 EMF、WMF 图片的 PNG 预览使用系统 GDI+。WMF 按文件标注的物理尺寸以 96 DPI 生成预览，尺寸不随屏幕缩放变化。用户的 Python 工具使用系统 Python 3 或显式配置的解释器。
 
 内置技能、自定义工具、子 Agent、示例、帮助和内置语言也直接读取程序包，源码 `data/` 各模块已去掉 `_system` 层；开发时示例使用 `out/examples/`。用户配置、导入包和自定义语言独立保存，旧副本不覆盖、不自动清理。备份恢复使用当前包内定义，无需携带内置资源副本；已有备份中的旧副本仍按原保全规则处理。目录与来源边界见[存储设计](CURRENT_STATE_STORAGE.md)。
 

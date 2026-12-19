@@ -1,13 +1,15 @@
 import type { ConversationMessage, ConversationToolCall } from './conversationMessage'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { decodeExecutionValue, encodeExecutionValue } from './executionValue'
+import { requireModelProtocol } from '../shared/modelConfig'
 
 type Fields = Record<string, unknown>
 const messageKeys: Record<keyof ConversationMessage, string> = {
   id: 'id', kind: 'kind', role: 'role', name: 'name', content: 'content', calls: 'calls',
   invalidCalls: 'invalid_calls', partial: 'partial', callFragments: 'call_fragments',
   resultFor: 'result_for', resultStatus: 'result_status', resultKind: 'result_kind', resultMetadata: 'result_metadata',
-  artifact: 'artifact', usage: 'usage', source: 'source', context: 'context'
+  rawResult: 'raw_result', artifact: 'artifact', usage: 'usage', source: 'source', context: 'context'
 }
 const callKeys: Record<keyof ConversationToolCall, string> = {
   id: 'id', name: 'name', args: 'args', kind: 'kind', itemId: 'item_id', extensions: 'extensions'
@@ -17,7 +19,7 @@ const sourceKeys: Record<keyof NonNullable<ConversationMessage['source']>, strin
   functionItemIds: 'function_item_ids', customItemIds: 'custom_item_ids'
 }
 const contextKeys: Record<keyof NonNullable<ConversationMessage['context']>, string> = {
-  imageLimitWarnings: 'image_limit_warnings',
+  imageLimitWarnings: 'image_limit_warnings', toolInputChanges: 'tool_input_changes', toolRequest: 'tool_request',
   runId: 'run_id', createdAt: 'created_at', displayText: 'display_text', directionAfterCallIds: 'direction_after_call_ids',
   skill: 'skill', reviewScope: 'review_scope', reviewReport: 'review_report', summaryId: 'summary_id', summary: 'summary',
   modelContextKey: 'model_context_key', requestKey: 'request_key', projectRulesReceipt: 'project_rules_receipt', memoryWriteSource: 'memory_write_source',
@@ -50,6 +52,7 @@ function validate(value: unknown): asserts value is ConversationMessage {
   if (typeof message.content !== 'string' && !Array.isArray(message.content)) invalid('missing content')
   for (const key of ['id', 'role', 'name', 'resultFor']) optionalString(message[key], key)
   if (message.kind === 'tool' && typeof message.resultFor !== 'string') invalid('missing tool call identity')
+  if (message.rawResult !== undefined && message.kind !== 'tool') invalid('unexpected raw tool result')
   if (message.resultStatus !== undefined && message.resultStatus !== 'success' && message.resultStatus !== 'error') invalid('invalid result status')
   if (message.resultKind !== undefined && !['function', 'custom', 'computer'].includes(String(message.resultKind))) invalid('invalid result kind')
   if (message.partial !== undefined && typeof message.partial !== 'boolean') invalid('invalid partial flag')
@@ -75,7 +78,28 @@ function validate(value: unknown): asserts value is ConversationMessage {
   }
   if (message.context !== undefined) {
     const context = record(message.context)
+    if (context.toolRequest !== undefined) {
+      const request = record(context.toolRequest)
+      requireModelProtocol(request.protocol, 'tool_request.protocol')
+      if (!Array.isArray(request.ids) || request.ids.some(id => typeof id !== 'string' || !id)
+        || new Set(request.ids).size !== request.ids.length) invalid('invalid tool request message IDs')
+    }
     if (context.imageLimitWarnings !== undefined && (!Array.isArray(context.imageLimitWarnings) || context.imageLimitWarnings.some(value => typeof value !== 'string'))) invalid('invalid image limit warnings')
+    if (context.toolInputChanges !== undefined) {
+      for (const change of Object.values(record(context.toolInputChanges))) {
+        if (typeof change === 'string') continue
+        if (Array.isArray(change)) {
+          const [head, marker, tail] = change
+          if (change.length !== 3 || !Number.isSafeInteger(head) || head < 0 || !Number.isSafeInteger(tail) || tail < 0
+            || typeof marker !== 'string') invalid('invalid compacted tool text')
+          continue
+        }
+        for (const [block, warning] of Object.entries(record(change))) {
+          if (!/^(0|[1-9]\d*)$/.test(block) || typeof warning !== 'number' || !Number.isSafeInteger(warning)
+            || !Array.isArray(context.imageLimitWarnings) || !Object.hasOwn(context.imageLimitWarnings, warning)) invalid('invalid tool image warning reference')
+        }
+      }
+    }
     if (context.memoryWriteSource !== undefined) {
       const source = record(context.memoryWriteSource)
       if (typeof source.generation !== 'string' || typeof source.recordId !== 'string') invalid('invalid memory write source')
@@ -103,15 +127,86 @@ function transform(value: unknown, read: boolean): Fields {
   return result
 }
 
+/** MCP keeps the complete return as well as the blocks used for replay.
+ * Share identical fields inside this message only. References live outside
+ * business JSON and are matched against known slots, never followed as paths. */
+function sharedMcpFields(stored: Fields, read: boolean): void {
+  if (read && !Object.hasOwn(stored, 'mcp_shared')) return
+  const raw = stored.raw_result as Fields | undefined
+  if (stored.kind !== 'tool' || typeof stored.name !== 'string' || !stored.name.startsWith('mcp__') || !raw || !Array.isArray(raw.content)) {
+    if (read) invalid('missing original MCP return')
+    return
+  }
+  const keys = read ? stored.mcp_shared : []
+  if (!Array.isArray(keys) || read && !keys.length) invalid('invalid shared MCP fields')
+  const shared = new Set<string>(keys)
+  if (shared.size !== keys.length) invalid('duplicate shared MCP field')
+  const share = (slot: string, block: Fields, key: string, source: unknown) => {
+    if (read) {
+      if (!shared.delete(slot)) return
+      if (source === undefined || block[key] !== null) invalid('invalid shared MCP field')
+      block[key] = source
+    } else if (source !== undefined && Object.hasOwn(block, key) && isDeepStrictEqual(block[key], source)) {
+      shared.add(slot)
+      block[key] = null
+    }
+  }
+  // Embedded resources become artifacts before a lone text block is unwrapped.
+  const blocks = raw.content.filter(block => block?.type !== 'resource')
+  if (blocks.length === 1 && blocks[0]?.type === 'text' && (typeof stored.content === 'string' || read && stored.content === null)) {
+    share('text', stored, 'content', blocks[0].text)
+  }
+  if (Array.isArray(stored.content)) {
+    stored.content = stored.content.map((item, index) => {
+      if (!item || !['text', 'image', 'audio'].includes(item.type) || item.type !== blocks[index]?.type) return item
+      const block = { ...item }
+      if (block.type === 'text') {
+        share(`text_${index}`, block, 'text', blocks[index].text)
+        share(`structured_content_${index}`, block, 'structuredContent', raw.structuredContent)
+        share(`meta_${index}`, block, 'meta', raw._meta)
+      } else if (block.type === 'image' || block.type === 'audio') {
+        share(`data_${index}`, block, 'data', blocks[index].data)
+      }
+      return block
+    })
+  }
+  if (Array.isArray(stored.artifact)) {
+    const resources = raw.content.filter(block => block?.type === 'resource').map(block => block.resource)
+    let file = 0
+    stored.artifact = stored.artifact.map((item, index) => {
+      if (item?.type === 'file') {
+        const resource = resources[file++]
+        if (!resource || typeof resource.uri !== 'string' || resource.uri !== item.metadata?.uri) return item
+        const block = { ...item }
+        if (block.source_type === 'text' && typeof resource.text === 'string') share(`file_text_${index}`, block, 'text', resource.text)
+        if (block.source_type === 'base64' && typeof resource.blob === 'string') share(`file_data_${index}`, block, 'data', resource.blob)
+        return block
+      }
+      if (item?.type !== 'mcp_structured_content' && item?.type !== 'mcp_meta') return item
+      const block = { ...item }
+      share(`artifact_${index}`, block, 'data', block.type === 'mcp_meta' ? raw._meta : raw.structuredContent)
+      return block
+    })
+  }
+  if (read) {
+    if (shared.size) invalid('unknown shared MCP field')
+    delete stored.mcp_shared
+  } else if (shared.size) stored.mcp_shared = [...shared]
+}
+
 /** Application fields have an explicit disk representation. Provider metadata,
  * original content and tool artifacts retain their own keys and typed values. */
 export function encodeConversationMessage(message: ConversationMessage): Uint8Array {
   validate(message)
-  return encodeExecutionValue(transform(message, false))
+  const stored = transform(message, false)
+  sharedMcpFields(stored, false)
+  return encodeExecutionValue(stored)
 }
 
 export function decodeConversationMessage(bytes: Uint8Array): ConversationMessage {
-  const message = transform(decodeExecutionValue(bytes), true)
+  const stored = record(decodeExecutionValue(bytes))
+  sharedMcpFields(stored, true)
+  const message = transform(stored, true)
   validate(message)
   return message
 }

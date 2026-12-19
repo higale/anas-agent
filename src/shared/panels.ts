@@ -15,6 +15,7 @@ export type BuiltinPanel =
   | { kind: 'document'; documentId: HelpDocumentId; anchor?: string; navigationId?: string }
   | { kind: 'files'; projectId: string; threadId?: string; runId?: string; navigationId?: string; draft?: Pick<AgentThreadCreate, 'modelConfigId' | 'modelParameterPresetId' | 'accessMode'> }
   | { kind: 'subagent'; projectId: string; threadId: string; runId: string; subagentId: string; name: string }
+  | { kind: 'modelInput'; projectId: string; threadId: string; runId: string; subagentId?: string; callId: string }
 export type PanelContent = BuiltinPanel | { kind: 'plugin'; pluginId: string; instanceId: string }
 export type FilesPanelContext = Pick<Extract<BuiltinPanel, { kind: 'files' }>, 'projectId' | 'threadId' | 'draft'>
 export interface PanelActivity { visible: boolean; active: boolean }
@@ -92,7 +93,7 @@ export interface PanelContentState extends PanelWindowState {
   preferences: PanelPreferencesSnapshot
 }
 export function panelScope(content: PanelContent): string | undefined {
-  return content.kind === 'subagent' || content.kind === 'processes' || content.kind === 'experts'
+  return content.kind === 'subagent' || content.kind === 'modelInput' || content.kind === 'processes' || content.kind === 'experts'
     ? workspacePanelScope(content.threadId, content.projectId) : undefined
 }
 export function workspacePanelScope(threadId: string | undefined, projectId: string): string {
@@ -108,5 +109,6 @@ export function panelIdentity(content: PanelContent): string {
     case 'document': return JSON.stringify([content.kind, content.documentId])
     case 'files': return JSON.stringify([content.kind])
     case 'subagent': return JSON.stringify([content.kind, content.threadId, content.runId, content.subagentId])
+    case 'modelInput': return JSON.stringify([content.kind, content.threadId, content.runId, content.subagentId, content.callId])
   }
 }

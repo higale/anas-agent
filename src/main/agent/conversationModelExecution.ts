@@ -3,7 +3,7 @@ import type { ResolvedModelConfig } from '@shared/types'
 import type { CodeReviewSnapshot } from '@shared/codeReview'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
 import type { ConversationExecutionServices } from '../../runtime/conversationExecution'
-import type { ExecutionState, ExecutionToolCall } from '../../runtime/executionState'
+import type { ExecutionMessageInput, ExecutionState, ExecutionToolCall } from '../../runtime/executionState'
 import { checkModelCallBudget } from '../../runtime/modelCallBudget'
 import { stageManualCompression } from '../../runtime/compression'
 import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
@@ -18,9 +18,10 @@ import { ToolArgumentProgress } from './toolArgumentProgress'
 import { presentConversationMessage } from './conversationPresentation'
 import { projectConversationSupervision, reconcileConversationSupervision, type ConversationSupervisionOptions } from './conversationSupervision'
 import { annotateModelFailure } from '../../runtime/modelRecoveryDiagnostics'
+import type { NativeExecutionStore } from './nativeExecutionStore'
 
-export interface ConversationModelExecutionOptions extends Omit<ConversationCompressionOptions, 'runId' | 'signal' | 'observe' | 'resolveModel'> {
-  store: Pick<ConversationExecutionServices['store'], 'readMessageRecord'>
+export interface ConversationModelExecutionOptions extends Omit<ConversationCompressionOptions, 'runId' | 'signal' | 'observe' | 'resolveModel' | 'onToolRequest'> {
+  store: Pick<NativeExecutionStore, 'readMessageRecord' | 'onToolRequest'>
   resolveModel(): Promise<ResolvedModelConfig>
   systemPrompt(model: ResolvedModelConfig): string
   tools(model: ResolvedModelConfig): readonly unknown[]
@@ -38,8 +39,8 @@ export interface ConversationModelExecutionOptions extends Omit<ConversationComp
   subagentId?: string
 }
 
-/** Read full authoritative history, including the exact active summary body. */
-export function conversationContextSource(state: Pick<ExecutionState, 'threadId' | 'messages' | 'context'>,
+/** Project the supplied history, including the exact active summary body. */
+export function conversationContextSource(state: Pick<ExecutionState, 'threadId' | 'context'> & { messages: readonly ExecutionMessageInput[] },
   store: Pick<ConversationExecutionServices['store'], 'readMessageRecord'>): ConversationContextSource {
   const summary = state.context.summary
   return { messages: state.messages.map(message => ({ ...message.value, id: message.id })),
@@ -104,6 +105,13 @@ export function createConversationModelPreparation(options: ConversationModelExe
           enabled: options.enabled,
           compressionTracking: options.compressionTracking, saveToolResult: options.saveToolResult,
           onRequest: options.onRequest,
+          onToolRequest: receipt => {
+            // The result may belong to a previous run. Publish only after its
+            // dispatch record has committed, including non-streaming requests.
+            for (const tool of options.store.onToolRequest?.(state.threadId, receipt) ?? []) {
+              observer.model({ kind: 'tool_input_changed', modelId, subagentId: options.subagentId, toolRunId: tool.runId, callId: tool.callId })
+            }
+          },
           observe: event => {
             if (event.kind === 'tool_input') progress.accept(event.progress)
             else {

@@ -5,6 +5,66 @@ import { decodeExecutionValue, encodeExecutionValue } from './executionValue'
 import { conversationAnthropicInput, conversationChatInput, conversationResponsesInput } from '../providers/conversationInput'
 
 describe('native conversation storage', () => {
+  it('shares a single MCP text result alongside matching embedded files', () => {
+    const text = 'embedded text '.repeat(8000), blob = 'SU1BR0U='.repeat(8000), content = 'file details '.repeat(8000)
+    const rawResult = { content: [
+      { type: 'resource', resource: { uri: 'file:a', text } }, { type: 'text', text: content },
+      { type: 'resource', resource: { uri: 'file:b', blob } }, { type: 'resource', resource: { uri: 'file:c', text: 'before' } }
+    ] }
+    const message: ConversationMessage = { kind: 'tool', name: 'mcp__test__files', resultFor: 'read', rawResult,
+      content, artifact: [
+        { type: 'file', source_type: 'text', metadata: { uri: 'file:a' }, text },
+        { type: 'file', source_type: 'base64', metadata: { uri: 'file:b' }, data: blob },
+        { type: 'file', source_type: 'text', metadata: { uri: 'file:c' }, text: 'after' }
+      ] }
+    const before = structuredClone(message), bytes = encodeConversationMessage(message)
+    expect(bytes.length).toBeLessThan(text.length + blob.length + content.length + 2000)
+    expect(message).toStrictEqual(before)
+    expect(decodeConversationMessage(bytes)).toStrictEqual(before)
+    const stored = decodeExecutionValue(bytes) as { raw_result: typeof rawResult }
+    stored.raw_result.content[2] = { type: 'resource', resource: { uri: 'file:other', blob } }
+    expect(() => decodeConversationMessage(encodeExecutionValue(stored))).toThrow('shared MCP field')
+  })
+
+  it('stores one copy of shared MCP values and preserves exact provider requests after reopening', () => {
+    const structuredContent = { apps: [{ path: 'C:/Music.exe', running: false }], mcp_shared: ['text'] }
+    const meta = { details: 'Full metadata' }
+    const message: ConversationMessage = {
+      kind: 'tool', name: 'mcp__cua__apps', resultFor: 'lookup',
+      rawResult: { content: [{ type: 'text', text: '7 running' }], structuredContent, _meta: meta },
+      content: [{ type: 'text', text: '7 running', source_type: 'text', structuredContent: structuredClone(structuredContent), meta }],
+      artifact: [{ type: 'mcp_structured_content', data: structuredContent }, { type: 'mcp_meta', data: meta }]
+    }
+    const original = structuredClone(message)
+    const bytes = encodeConversationMessage(message)
+    const encoded = Buffer.from(bytes).toString()
+    for (const value of ['C:/Music.exe', 'Full metadata', '7 running']) expect(encoded.split(value)).toHaveLength(2)
+    const restored = decodeConversationMessage(bytes)
+    expect(message).toStrictEqual(original)
+    expect(restored).toStrictEqual(original)
+    expect(encodeConversationMessage(restored)).toEqual(bytes)
+    const full = decodeConversationMessage(encodeExecutionValue({ kind: 'tool', name: message.name, result_for: 'lookup',
+      raw_result: message.rawResult, content: message.content, artifact: message.artifact }))
+    expect(conversationResponsesInput([restored], { model: 'fixture', zeroRetention: false }))
+      .toEqual(conversationResponsesInput([full], { model: 'fixture', zeroRetention: false }))
+    expect(conversationChatInput([restored])).toEqual(conversationChatInput([full]))
+    expect(conversationAnthropicInput([restored])).toEqual(conversationAnthropicInput([full]))
+  })
+
+  it('shares identical MCP media while retaining differing or withheld content and rejecting invalid references', () => {
+    const image = { type: 'image', mimeType: 'image/png', data: 'aW1hZ2U=' }
+    const message: ConversationMessage = { kind: 'tool', name: 'mcp__cua__view', resultFor: 'view',
+      rawResult: { content: [image, { type: 'text', text: 'original' }] },
+      content: [{ type: 'image', mime_type: image.mimeType, data: image.data }, { type: 'text', text: 'changed' }] }
+    const bytes = encodeConversationMessage(message)
+    expect(Buffer.from(bytes).toString().split(image.data)).toHaveLength(2)
+    expect(decodeConversationMessage(bytes)).toStrictEqual(message)
+    const withheld = { ...message, content: 'withheld' }
+    expect(decodeConversationMessage(encodeConversationMessage(withheld))).toStrictEqual(withheld)
+    const stored = decodeExecutionValue(bytes) as Record<string, unknown>
+    expect(() => decodeConversationMessage(encodeExecutionValue({ ...stored, mcp_shared: ['unknown'] }))).toThrow('shared MCP field')
+  })
+
   it('retains complete messages and request behavior across encoding without a message class', () => {
     const messages: ConversationMessage[] = [
       { id: 'input', kind: 'user', content: [{ type: 'text', text: 'inspect' }], context: { runId: 'run', displayText: '', attachmentBlockCount: 0 } },
@@ -49,6 +109,10 @@ describe('native conversation storage', () => {
     { kind: 'assistant', content: '', calls: [{ name: 'read' }] },
     { kind: 'user', content: '', unknown_field: true },
     { kind: 'user', content: '', context: { displayText: '' } },
+    { kind: 'assistant', content: '', context: { tool_request: { protocol: 'openai_responses', ids: ['one', 'one'] } } },
+    { kind: 'assistant', content: '', context: { tool_input_changes: { result: [-1, 'marker', 1] } } },
+    { kind: 'assistant', content: '', context: { tool_input_changes: { result: [0, null, 1] } } },
+    { kind: 'assistant', content: '', context: { tool_input_changes: { result: { 0: 1 } }, image_limit_warnings: ['one'] } },
     { kind: 'user', content: '', source: { metadata: {}, extras: {}, content_format: 'future' } }
   ])('reports malformed stored message %j instead of resetting it', value => {
     expect(() => decodeConversationMessage(encodeExecutionValue(value))).toThrow('Invalid conversation message')

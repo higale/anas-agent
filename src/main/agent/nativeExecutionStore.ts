@@ -12,6 +12,7 @@ import { projectRulesSchema } from '../../runtime/projectRules'
 import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
 import { authorizationInputHash } from '../../runtime/authorizationReceipts'
 import type { ManualContextCompression } from '../../runtime/compression'
+import type { DispatchedTools } from '../../runtime/conversationMessage'
 import { canonicalToolEffectJson, type ToolEffectArm, type ToolEffectRecoveryMode, type ToolEffectRecoveryRequest } from '../../runtime/toolEffects'
 import type { ExecutionApproval, ExecutionCommitScope, ExecutionContext, ExecutionMessageInput,
   ExecutionMessageRecord, ExecutionPhase, ExecutionState, ExecutionToolCall, ExecutionToolPreparation, ExecutionToolStateUpdate, ExecutionEffectKey, ExecutionEffectRecord } from '../../runtime/executionState'
@@ -309,6 +310,13 @@ function readCall(bytes: Uint8Array): ExecutionToolCall {
     ...(value.authorization === undefined ? {} : { authorization: readAuthorization(value.authorization) }) })
 }
 
+function storedCall(call: CallRow): ExecutionToolCall {
+  const value = readCall(call.call_value)
+  if (call.prepared === 1 && !call.result_record_id) requireObjectToolCall(value)
+  if (value.id !== call.call_id) throw new Error('Execution call identity does not match its body.')
+  return value
+}
+
 function validApprovals(approvals: ExecutionApproval[]): ExecutionApproval[] {
   if (!Array.isArray(approvals)) throw new Error('Invalid persisted execution approvals.')
   const ids = new Set<string>(), calls = new Set<string>()
@@ -388,7 +396,8 @@ export class NativeExecutionStore {
     private readonly onCommit?: (commit: NativeExecutionCommit) => void,
     /** The registered managed-call owner may finish its handoff while another
      * call waits for approval. This must query the same database ownership. */
-    private readonly detachedEffectRunning?: (effect: ExecutionEffectRecord) => boolean) {}
+    private readonly detachedEffectRunning?: (effect: ExecutionEffectRecord) => boolean,
+    readonly onToolRequest?: (threadId: string, request: DispatchedTools) => { runId: string; callId: string }[]) {}
 
   readMessageRecord(threadId: string, recordId: string): ExecutionMessageRecord {
     return this.requireBody(threadId, recordId)
@@ -396,8 +405,8 @@ export class NativeExecutionStore {
 
   /** Application identities belong to the immutable response, not just its
    * active batch. They remain available after completion, cancellation or edit. */
-  readModelCallIds(threadId: string, recordId: string): string[] {
-    const response = this.requireBody(threadId, recordId)
+  readModelCallIds(threadId: string, response: ExecutionMessageRecord): string[] {
+    const { recordId } = response
     const rows = this.database.prepare('SELECT call_index,call_id FROM execution_model_calls WHERE thread_id=? AND record_id=? ORDER BY call_index')
       .all(threadId, recordId) as { call_index: number; call_id: string }[]
     if (response.value.kind !== 'assistant' || rows.length !== (response.value.calls?.length ?? 0)
@@ -409,7 +418,7 @@ export class NativeExecutionStore {
     if (!calls.length) return
     const existing = this.database.prepare('SELECT 1 FROM execution_model_calls WHERE thread_id=? AND record_id=?').get(threadId, response.recordId)
     if (existing) {
-      if (!isDeepStrictEqual(this.readModelCallIds(threadId, response.recordId), calls.map(call => call.id))) throw new Error('Model response application call identities changed.')
+      if (!isDeepStrictEqual(this.readModelCallIds(threadId, response), calls.map(call => call.id))) throw new Error('Model response application call identities changed.')
       return
     }
     const insert = this.database.prepare('INSERT INTO execution_model_calls(thread_id,record_id,call_index,call_id) VALUES (?,?,?,?)')
@@ -470,15 +479,24 @@ export class NativeExecutionStore {
       context: readContext(row.context_value), approvals: readApprovals(row.approvals_value), responseRecordId: row.response_record_id }
   }
 
+  /** Capture only the current approvals and their calls inside the preview's
+   * read transaction. Path resolution never needs prior messages or results. */
+  readApprovalCalls(threadId: string) {
+    const head = this.readHead(threadId)
+    if (!head || head.phase === 'idle') return
+    const ids = head.approvals.flatMap(approval => approval.callIds)
+    const rows = ids.length ? this.database.prepare(`SELECT * FROM execution_calls
+      WHERE thread_id=? AND call_id IN (SELECT value FROM json_each(?))`).all(threadId, JSON.stringify(ids)) as CallRow[] : []
+    return { approvals: head.approvals, calls: rows.map(storedCall) }
+  }
+
   load(threadId: string): ExecutionState | undefined {
     return this.database.transaction(() => {
       const row = this.head(threadId)
       if (!row || row.phase === 'idle') return undefined
       const messages = this.historyMessages(threadId)
       const calls = this.callRows(threadId).map(call => {
-        const value = readCall(call.call_value)
-        if (call.prepared === 1 && !call.result_record_id) requireObjectToolCall(value)
-        if (value.id !== call.call_id) throw new Error('Execution call identity does not match its body.')
+        const value = storedCall(call)
         return { ...value, index: call.call_index, prepared: call.prepared === 1,
           ...(call.result_update_value ? { resultUpdate: this.readToolStateUpdate(call.result_update_value) } : {}),
           ...(call.result_record_id ? { result: this.requireBody(threadId, call.result_record_id) } : {}) }
@@ -500,14 +518,22 @@ export class NativeExecutionStore {
 
   /** Bounded body reads for context previews. The caller checks the head
    * revision across batches before publishing an asynchronously built result. */
-  readHistoryRange(threadId: string, startIndex: number, limit: number): ExecutionMessageRecord[] {
-    if (!Number.isSafeInteger(startIndex) || startIndex < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+  readHistoryRange(threadId: string, startIndex: number, limit: number, byteBudget = Infinity): ExecutionMessageRecord[] {
+    if (!Number.isSafeInteger(startIndex) || startIndex < 0 || !Number.isSafeInteger(limit) || limit < 1 || !(byteBudget > 0)) {
       throw new Error('Invalid history read range.')
     }
-    return (this.database.prepare(`SELECT m.record_id,m.message_id,b.value FROM execution_messages m
+    const rows = this.database.prepare(`SELECT m.record_id,m.message_id,b.value FROM execution_messages m
       LEFT JOIN execution_message_bodies b ON b.thread_id=m.thread_id AND b.record_id=m.record_id
-      WHERE m.thread_id=? AND m.position>=? ORDER BY m.position LIMIT ?`).all(threadId, startIndex, limit) as BodyRow[])
-      .map(body => this.readBody(body))
+      WHERE m.thread_id=? AND m.position>=? ORDER BY m.position LIMIT ?`).iterate(threadId, startIndex, limit) as Iterable<BodyRow>
+    const records: ExecutionMessageRecord[] = []
+    // End the SQLite iterator before yielding to other work. A large single
+    // body still makes progress and is always validated in full.
+    for (const row of rows) {
+      records.push(this.readBody(row))
+      byteBudget -= row.value.byteLength
+      if (byteBudget <= 0) break
+    }
+    return records
   }
 
   /** The product owner supplies its exact activity/history/task references in

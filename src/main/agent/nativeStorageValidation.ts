@@ -90,7 +90,7 @@ export function validateNativeExecutionStorage(database: Database.Database): voi
         || history.messages[position].value.context?.runId !== undefined && history.messages[position].value.context!.runId !== row.run_id)) fail('history index has invalid run ownership')
       for (const body of database.prepare('SELECT record_id FROM execution_message_bodies WHERE thread_id=?').all(thread.id) as Array<{ record_id: string }>) {
         const message = store.readMessageRecord(thread.id, body.record_id)
-        if (message.value.calls?.length && store.readModelCallIds(thread.id, body.record_id)?.length !== message.value.calls.length) fail('model body has no complete call identities')
+        if (message.value.calls?.length && store.readModelCallIds(thread.id, message)?.length !== message.value.calls.length) fail('model body has no complete call identities')
       }
     }
     for (const row of database.prepare('SELECT thread_id,message_id,run_id,record_id,body_sequence FROM agent_message_payloads').all() as Array<{
@@ -100,7 +100,7 @@ export function validateNativeExecutionStorage(database: Database.Database): voi
       const display = database.prepare('SELECT header_json FROM agent_display_headers WHERE thread_id=? AND message_id=?')
         .get(row.thread_id, row.message_id) as { header_json: string } | undefined
       if (!display || display.header_json !== JSON.stringify(activityMessageHeader(row.thread_id, row.run_id ?? '', row.message_id,
-        message.value, message.value.calls?.length ? store.readModelCallIds(row.thread_id, row.record_id) : []))) fail('display header differs from its message')
+        message.value, message.value.calls?.length ? store.readModelCallIds(row.thread_id, message) : []))) fail('display header differs from its message')
       if (message.id !== row.message_id || row.body_sequence === null || !Number.isSafeInteger(row.body_sequence) || row.body_sequence < 0
         || row.run_id !== null && !database.prepare('SELECT 1 FROM agent_runs WHERE id=? AND thread_id=?').get(row.run_id, row.thread_id)
         || message.value.context?.runId !== undefined && message.value.context.runId !== row.run_id) fail('activity body has invalid ownership or ordering')

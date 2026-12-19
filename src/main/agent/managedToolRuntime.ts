@@ -7,7 +7,8 @@ import type { ConversationMessage } from '../../runtime/conversationMessage'
 import type { ToolDefinition } from '../../runtime/toolDefinition'
 import { toolResultMessage, toolResultText, isManagedToolResultReference } from '../../runtime/toolResultMessage'
 import type { AgentManagedCallKind } from './managedCallStore'
-import type { ManagedCallService } from './managedCallService'
+import { callFailure, type ManagedCallService } from './managedCallService'
+import { McpToolResultError } from '../../mcp/toolResult'
 import { classifyAgentToolEffect } from './toolEffectClassification'
 import { toolLocalCommitStarted, withToolExecution } from './toolExecutionContext'
 
@@ -75,7 +76,13 @@ export function createManagedToolRuntime(definition: ToolDefinition, options: Ma
             const invoke = async () => {
               control.signal.throwIfAborted()
               await verifyCurrentToolAuthorization()
-              return definition.execute(args, { signal: control.signal, ...(typeof context.timeoutMs === 'number' ? { timeoutMs: context.timeoutMs } : {}) })
+              try {
+                return await definition.execute(args, { signal: control.signal, ...(typeof context.timeoutMs === 'number' ? { timeoutMs: context.timeoutMs } : {}) })
+              } catch (error) {
+                if (!(error instanceof McpToolResultError)) throw error
+                control.setOutcome({ remote_failure_confirmed: true, error: error.message })
+                return { content: callFailure(error), status: 'error' as const, rawResult: error.result }
+              }
             }
             const output = await (options.withResources ? options.withResources(args, invoke) : invoke())
             const message = toolResultMessage(output, { name: definition.name, callId, metadata: definition.metadata })

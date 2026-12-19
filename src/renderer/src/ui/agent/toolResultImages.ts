@@ -6,13 +6,18 @@ export function toolResultImages(output: unknown): string[] {
   if (block.type === 'json') return toolResultImages(block.value)
   if (Array.isArray(block.content)) return toolResultImages(block.content)
   if (block.type === 'image') {
+    if (block.source && typeof block.source === 'object') {
+      const source = block.source as Record<string, unknown>
+      if (source.type === 'base64') return toolResultImages({ type: 'image', data: source.data, mime_type: source.media_type })
+      if (source.type === 'url' && typeof source.url === 'string' && source.url) return [source.url]
+    }
     const mimeType = block.mimeType ?? block.mime_type
     if (typeof block.data === 'string' && block.data && typeof mimeType === 'string' && mimeType.startsWith('image/')) {
       return [`data:${mimeType};base64,${block.data}`]
     }
     return typeof block.url === 'string' && block.url ? [block.url] : []
   }
-  if (block.type === 'image_url' || block.type === 'input_image') {
+  if (block.type === 'image_url' || block.type === 'input_image' || block.type === 'computer_screenshot') {
     const image = block.image_url
     const url = image && typeof image === 'object' ? (image as Record<string, unknown>).url : image
     return typeof url === 'string' && url ? [url] : []

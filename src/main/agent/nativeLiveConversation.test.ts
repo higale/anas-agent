@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import type { ResolvedModelConfig } from '../../shared/types'
 import type { AgentRuntimeEvent } from '../../shared/agentTypes'
+import { displaySnapshot } from '../../shared/activityDisplay'
+import { NativeExecutionStore } from './nativeExecutionStore'
 import { conversationExecution, type ConversationExecutionServices } from '../../runtime/conversationExecution'
 import { createConversationMemoryProjector } from './conversationMemory'
 import { createConversationModelPreparation } from './conversationModelExecution'
@@ -83,6 +85,7 @@ it.each(['completed', 'failed', 'cancelled'] as const)('publishes native chat, m
     expect(types.indexOf('tool_completed')).toBeLessThan(types.lastIndexOf('model_started'))
     expect(events).toContainEqual(expect.objectContaining({ type: 'todos_updated', todos }))
     const live = host.readSnapshot(owner.threadId)
+    expect(displaySnapshot(database.readSnapshot(owner.threadId, { executingRunId: owner.runId, displayOnly: true }))).toEqual(displaySnapshot(live))
     expect(live.todos).toEqual(todos)
     expect(live.activities[0].memoryRecalls ?? []).toEqual([])
     expect(live.activities[0].models.at(-1)).toMatchObject({ status: 'running', text: '' })
@@ -110,6 +113,20 @@ it.each(['completed', 'failed', 'cancelled'] as const)('publishes native chat, m
     }
     await host.waitForIdle(); database.close(); database = NativeConversationDatabase.open(file, options); reopened = true
     expect(database.readSnapshot(owner.threadId)).toEqual(snapshot)
+    const reads = vi.spyOn(NativeExecutionStore.prototype, 'readMessageRecord')
+    try {
+      const lean = database.readSnapshot(owner.threadId, { displayOnly: true })
+      expect(displaySnapshot(lean)).toEqual(displaySnapshot(snapshot))
+      // A failed model call also needs the last complete batch to determine retry options.
+      if (outcome === 'failed') {
+        expect(lean.modelRetries).toMatchObject([{ canWithholdToolResults: true }])
+        expect(reads.mock.results.filter(result => result.value.id === 'plan-result')).toHaveLength(1)
+      } else expect(reads.mock.results.map(result => result.value.id)).toEqual(lean.messages.map(message => message.id))
+      reads.mockClear()
+      const tool = snapshot.activities[0].tools[0]
+      expect(database.messages.activities.getDisplayDetail({ ...owner, kind: 'tool', id: tool.call.id }).output).toBe('Plan saved')
+      expect(reads.mock.results.filter(result => result.value.id === 'plan-result')).toHaveLength(1)
+    } finally { reads.mockRestore() }
     database.validate()
   } finally { release.resolve(); if (!reopened) await host.waitForIdle(); database.close(); global.close(); rmSync(root, { recursive: true, force: true }) }
 })

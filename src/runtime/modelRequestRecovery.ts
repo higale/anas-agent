@@ -1,6 +1,7 @@
 import type { ConversationMessage } from './conversationMessage'
 import type { ExecutionState } from './executionState'
 import { planningToolSpec } from './planning'
+import { originalToolResult } from './toolResultMessage'
 
 export const withheldToolResultText = 'This tool call already has a recorded result. After the previous model request failed, the user chose to retry without returning this round of tool results to the model. The original result is withheld; any actions and effects of the tool remain unchanged.'
 
@@ -59,9 +60,9 @@ export function modelRetryTodos(messages: readonly ConversationMessage[]): Execu
   return todos
 }
 
-/** The user explicitly replaces the saved return value; the tool's execution status stays unchanged. */
+/** Replace the model content, retaining the tool's own return for inspection. */
 export function withholdToolResult(message: ConversationMessage): ConversationMessage {
   if (message.kind !== 'tool') throw new Error('Only tool results can be withheld.')
-  return { ...message, content: withheldToolResultText, artifact: undefined, resultMetadata: undefined,
+  return { ...message, rawResult: originalToolResult(message), content: withheldToolResultText, artifact: undefined, resultMetadata: undefined,
     context: { ...message.context, resultWithheld: true } }
 }

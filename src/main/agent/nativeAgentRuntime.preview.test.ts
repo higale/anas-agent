@@ -14,6 +14,8 @@ import { defaultCapabilities } from '../../shared/agentCapabilities'
 import type { AgentContextStatus } from '../../shared/agentTypes'
 import * as modelSelection from './modelSelection'
 import { conversationExecution, type ConversationExecutionServices } from '../../runtime/conversationExecution'
+import type { ExecutionToolCall } from '../../runtime/executionState'
+import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
 
 const previewMocks = vi.hoisted(() => ({
   captureAgentModelRequest: vi.fn(),
@@ -490,7 +492,22 @@ describe('NativeAgentRuntime system prompt preview', () => {
     expect(database.readSnapshot(h.owner.threadId).contextStatus).toBeUndefined()
   })
 
-  it('discards a compressed recall query when new input commits during its asynchronous read', async () => {
+  it('does not reopen covered user messages when only a summary remains', async () => {
+    const h = await contextFixture()
+    const summary = { id: 'summary', modelContent: 'Summary', summaryText: 'Summary',
+      cutoffIndex: 2, activatedAfterMessageIndex: 1, inputTokensBefore: 20, inputTokensAfter: 5 }
+    database.summaries.recordContextSummaryStarted(h.owner.runId, summary.id)
+    database.summaries.stageContextSummary(h.owner.runId, summary.id, summary)
+    database.runs.store.commitSummary(h.scope(), summary)
+    const read = vi.spyOn(database.runs.store, 'readHistoryRange')
+    expect(await h.runtime.getContextStatus(h.owner.threadId)).toEqual(h.status)
+    expect(previewMocks.projectConversationContextStatus.mock.calls[0][3]).toMatchObject({
+      messages: [], summary: { cutoffIndex: 0, message: { content: 'Summary' } }
+    })
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('discards a compressed preview when new input commits during its asynchronous read', async () => {
     const h = await contextFixture()
     const summary = { id: 'summary', modelContent: 'Summary', summaryText: 'Summary',
       cutoffIndex: 2, activatedAfterMessageIndex: 1, inputTokensBefore: 20, inputTokensAfter: 5 }
@@ -515,6 +532,33 @@ describe('NativeAgentRuntime system prompt preview', () => {
     expect(source.summary.cutoffIndex).toBe(0)
   })
 
+  it('continues after a large MCP file without retaining inspection data in the context preview', async () => {
+    const h = await contextFixture()
+    const store = database.runs.store
+    const call = { id: 'call', providerCallId: 'provider', name: 'mcp__test__read', args: {},
+      artifacts: Object.fromEntries(toolEffectArtifactPurposes.map(purpose => [purpose, `call:${purpose}`])) as ExecutionToolCall['artifacts'] }
+    store.acceptModel(h.scope(), { id: 'caller', value: { kind: 'assistant', content: '',
+      calls: [{ id: call.providerCallId, name: call.name, args: {} }] } }, [call], { modelCalls: 1, todos: [] })
+    store.prepareTools(h.scope(), [{ callId: call.id, args: {} }])
+    const text = 'x'.repeat(5 * 1024 * 1024)
+    store.settleCall(h.owner, call.id, { id: 'result', value: { kind: 'tool', name: call.name,
+      resultFor: call.providerCallId, content: 'file saved',
+      rawResult: { content: [{ type: 'resource', resource: { uri: 'file:test', text } }] },
+      artifact: [{ type: 'file', source_type: 'text', text, metadata: { uri: 'file:test' } }] } })
+    store.finishBatch(h.scope())
+    store.acceptModel(h.scope(), { id: 'final', value: { kind: 'assistant', content: 'Done' } }, [], { modelCalls: 2, todos: [] })
+    store.finish(h.scope(), 'completed')
+    const before = store.readHistory(h.owner.threadId)!.messages
+    const read = vi.spyOn(store, 'readHistoryRange')
+    expect(await h.runtime.getContextStatus(h.owner.threadId)).toEqual(h.status)
+    expect(read.mock.calls.length).toBeGreaterThan(1)
+    const messages = previewMocks.projectConversationContextStatus.mock.calls[0][3].messages
+    expect(messages.map((message: { id: string }) => message.id)).toEqual(before.map(record => record.id))
+    expect(messages.at(-2)).toEqual({ id: 'result', kind: 'tool', name: call.name, resultFor: call.providerCallId, content: 'file saved' })
+    expect(messages.at(-1).content).toBe('Done')
+    expect(store.readHistory(h.owner.threadId)!.messages).toEqual(before)
+  })
+
   it('reads saved context status from native history without preparing an agent or model', async () => {
     const h = await contextFixture()
     database.messages.observations.recordContextStatus(h.owner.threadId, h.status)
@@ -528,6 +572,11 @@ describe('NativeAgentRuntime system prompt preview', () => {
 
   it('rebuilds paused context during disposal and accepts one approval resume only after ownership is released', async () => {
     const h = await contextFixture()
+    const summary = { id: 'summary', modelContent: 'Summary', summaryText: 'Summary',
+      cutoffIndex: 1, activatedAfterMessageIndex: 1, inputTokensBefore: 20, inputTokensAfter: 5 }
+    database.summaries.recordContextSummaryStarted(h.owner.runId, summary.id)
+    database.summaries.stageContextSummary(h.owner.runId, summary.id, summary)
+    database.runs.store.commitSummary(h.scope(), summary)
     const cleanup = vi.spyOn(database.resources.fileEditStore, 'deleteFileEditRecordsForRequest')
     let finishDisposal!: () => void, markDisposing!: () => void, finishAssembly!: () => void
     const disposal = new Promise<void>(resolve => { finishDisposal = resolve }), disposing = new Promise<void>(resolve => { markDisposing = resolve })
@@ -548,8 +597,9 @@ describe('NativeAgentRuntime system prompt preview', () => {
         } }
       }, afterModel: async () => ({ kind: 'complete' }), prepareTools: async () => ({ calls: [] }),
       executeTool: async () => { throw new Error('No tool expected') }, directions: async () => [], drain: async () => {}, retry: { maxRetries: 0 } }
+    const projectedStatus = vi.fn(async () => ({ ...h.status, estimatedInputTokens: 10 }))
     const instance = { execution: conversationExecution(services),
-      context: { projectedStatus: async () => ({ ...h.status, estimatedInputTokens: 10 }) },
+      context: { projectedStatus },
       dispose: async () => { if (++disposals === 1) { markDisposing(); await disposal } } }
     try {
       const paused = h.runtime.start(h.owner, 'continue', async () => instance)
@@ -567,6 +617,9 @@ describe('NativeAgentRuntime system prompt preview', () => {
       expect(database.runs.store.load(h.owner.threadId)).toEqual(head)
       expect(h.runtime.readSnapshot(h.owner.threadId).interrupts).toHaveLength(1)
       finishDisposal(); expect((await paused.completed).status).toBe('interrupted'); await paused.drained
+      expect(projectedStatus).toHaveBeenCalledWith(expect.objectContaining({
+        messages: [expect.objectContaining({ content: 'Current task' })], summary: expect.objectContaining({ cutoffIndex: 0 })
+      }))
       expect(cleanup.mock.calls.filter(([id]) => id === h.owner.runId)).toEqual([])
       await expect(h.runtime.submitRunWithAttachments({ threadId: h.owner.threadId, runId: randomUUID(), submissionId: randomUUID(), text: 'Do not overlap' }, create)).rejects.toThrow()
       await expect(h.runtime.startCompression(h.owner.threadId, create)).rejects.toThrow()

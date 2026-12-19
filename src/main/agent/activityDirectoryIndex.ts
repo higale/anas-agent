@@ -118,7 +118,7 @@ export function rebuildActivityDirectory(database: Database.Database): boolean {
     }[]) {
       const record = store.readMessageRecord(row.thread_id, row.record_id)
       writeActivityMessageHeader(database, row.thread_id, row.run_id, row.message_id, record.value,
-        record.value.calls?.length ? store.readModelCallIds(row.thread_id, row.record_id) : [])
+        record.value.calls?.length ? store.readModelCallIds(row.thread_id, record) : [])
     }
     for (const row of database.prepare(`SELECT input.run_id,input.input_json,run.thread_id FROM agent_run_input_intents input
       JOIN agent_runs run ON run.id=input.run_id`).all() as { run_id: string; input_json: string; thread_id: string }[]) {

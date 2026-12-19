@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
+import type { ExecutionMessageInput, ExecutionState } from '../../runtime/executionState'
 import type { AgentRun, AgentRuntimeEvent, AgentSubagentActivity } from '../../shared/agentTypes'
 import type { RunExecution, RunExecutionCommand } from '../../runtime/runExecution'
 import type { ModelRecoveryEvent } from '../../runtime/modelRecoveryDiagnostics'
@@ -231,7 +233,7 @@ export class NativeRunHost {
     const state = this.database.runs.store.readHead(threadId)
     let command: RunExecutionCommand = state?.runId === run.id ? 'continue' : 'input'
     if (state?.runId === run.id && (state.phase === 'waiting' || state.phase === 'waiting_context')) {
-      if (this.readSnapshot(threadId).interrupts.length) return undefined
+      if (this.database.runs.pendingInterrupts({ threadId, runId: run.id }).length) return undefined
       command = 'resume'
     }
     return this.start({ threadId, runId: run.id }, command, create, { newUserTurn: false })
@@ -244,14 +246,22 @@ export class NativeRunHost {
       throw new Error('Conversation history was not changed because background work is still executing. Wait for it to stop before trying again.')
     }
     await this.cancelChildren(() => this.database.background.listDescendantSubagentCalls(revision.threadId, runIds))
-    const result = this.database.history.commit(revision)
-    // The visible ledger changed with the history transaction. Physical cleanup
-    // may fail or be deferred; neither it nor a display callback owns this commit.
-    for (const runId of runIds) {
-      try { this.database.resources.fileChanges.notifyChanged(runId) } catch (error) {
-        runtimeLog('warn', 'agent', 'Failed to publish a committed history file-change notification.', { runId, error: detail(error) })
+    const { threadId } = revision
+    const result = this.database.history.commit(revision, pendingTools => {
+      try { this.events.historyCommitted?.(threadId) } catch (error) {
+        runtimeLog('warn', 'agent', 'Failed to publish a committed history change.', { threadId, error: detail(error) })
       }
-    }
+      for (const call of pendingTools) {
+        try { this.events.push({ type: 'tool_input_changed', threadId, ...call }) } catch (error) {
+          runtimeLog('warn', 'agent', 'Failed to publish a committed tool input change.', { threadId, error: detail(error) })
+        }
+      }
+      for (const runId of runIds) {
+        try { this.database.resources.fileChanges.notifyChanged(runId) } catch (error) {
+          runtimeLog('warn', 'agent', 'Failed to publish a committed history file-change notification.', { runId, error: detail(error) })
+        }
+      }
+    })
     await this.cleanupResources()
     return result
   }
@@ -259,7 +269,7 @@ export class NativeRunHost {
   truncateMessages(input: AgentMessageRangeInput) {
     return this.withConversationMutation(input.threadId, async () => {
       await this.commitHistory(this.database.history.prepare({ ...input, kind: 'truncate' }))
-      return this.readSnapshot(input.threadId)
+      return this.readSnapshot(input.threadId, { displayOnly: true })
     })
   }
 
@@ -269,7 +279,7 @@ export class NativeRunHost {
       const attachments = this.database.resources.listAttachmentsForMessages(input.threadId, [input.messageId])
       const draft = await prepareMessageEditDraft(attachments, this.database.resourceCleanup.storage.dataDir, temporaryRoot, async () => {
         await this.commitHistory(revision)
-        return this.readSnapshot(input.threadId)
+        return this.readSnapshot(input.threadId, { displayOnly: true })
       })
       if (revision.editSkillPath) draft.skillPath = revision.editSkillPath
       return draft
@@ -300,20 +310,48 @@ export class NativeRunHost {
       settlingRunId: active?.settling ? active.runId : undefined, backgroundCleanup: active?.backgroundCleanup, activeSubagentIds }
   }
 
-  readSnapshot(threadId: string, startIndex?: number) { return this.database.readSnapshot(threadId, this.snapshotOptions(threadId, startIndex)) }
+  readSnapshot(threadId: string, options: { startIndex?: number; displayOnly?: boolean } = {}) {
+    return this.database.readSnapshot(threadId, { ...this.snapshotOptions(threadId, options.startIndex), displayOnly: options.displayOnly })
+  }
+
+  protected async readContextSource(threadId: string, head: Pick<ExecutionState, 'revisionId' | 'context'>) {
+    const store = this.database.runs.store
+    // A status preview needs only the effective context. Read in batches so
+    // an uncompressed long conversation does not monopolize startup IPC.
+    const messages: ExecutionMessageInput[] = [], start = head.context.summary?.cutoffIndex ?? 0, count = store.messageCount(threadId)
+    if (start > count) throw new Error('The summary boundary is outside this conversation history.')
+    let offset = start
+    do {
+      await yieldToEventLoop()
+      if (store.readHead(threadId)?.revisionId !== head.revisionId) return
+      if (offset === count) break
+      const batch = store.readHistoryRange(threadId, offset, Math.min(100, count - offset), 4 * 1024 * 1024)
+      if (!batch.length) throw new Error('Missing history while reading context status.')
+      offset += batch.length
+      for (const record of batch) {
+        if (record.value.kind !== 'tool') { messages.push(record); continue }
+        // Do not pin inspection-only files and raw MCP returns for the
+        // lifetime of the whole preview. The model still receives all blocks.
+        const { rawResult: _raw, artifact: _artifact, ...value } = record.value
+        messages.push({ id: record.id, value })
+      }
+    } while (offset < count)
+    return conversationContextSource({ threadId, messages, context: { ...head.context,
+      ...(head.context.summary ? { summary: { ...head.context.summary, cutoffIndex: 0 } } : {}) } }, store)
+  }
 
   readActivityWindow(threadId: string, runId: string, beforeSequence: number) {
-    return this.database.readActivityWindow(threadId, runId, beforeSequence, this.snapshotOptions(threadId))
+    return this.database.readActivityWindow(threadId, runId, beforeSequence, { ...this.snapshotOptions(threadId), displayOnly: true })
   }
 
   loadActivityDirectory(input: import('../../shared/activityDirectory').ActivityDirectoryInput, signal: AbortSignal) {
     return this.database.activityDirectory.read(input, signal)
   }
 
-  async readSnapshotWithPreviews(threadId: string, primaryFolder?: string, startIndex?: number) {
+  async readSnapshotWithPreviews(threadId: string, resolveFolder: (projectId: string) => Promise<string | undefined>, startIndex?: number) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const options = this.snapshotOptions(threadId, startIndex)
-      const snapshot = await this.database.readSnapshotWithPreviews(threadId, primaryFolder, options)
+      const snapshot = await this.database.readSnapshotWithPreviews(threadId, resolveFolder, { ...options, displayOnly: true })
       if (isDeepStrictEqual(options, this.snapshotOptions(threadId, startIndex))) return snapshot
     }
     throw new Error('Conversation execution changed while its approval paths were being read. Read the snapshot again.')
@@ -555,11 +593,14 @@ export class NativeRunHost {
       try {
         let restored = false
         for (let attempt = 0; attempt < 3; attempt++) {
-          const history = database.runs.store.readHistory(threadId)
-          if (!history || !instance?.context) break
-          const status = await instance.context.projectedStatus(conversationContextSource({ threadId, ...history }, database.runs.store))
+          if (!instance?.context) break
+          const head = database.runs.store.readHead(threadId)
+          if (!head) break
+          const source = await this.readContextSource(threadId, head)
+          if (!source) continue
+          const status = await instance.context.projectedStatus(source)
           if (active.controller.signal.aborted) database.runs.completeCancellation(active)
-          if (database.runs.store.readHead(threadId)?.revisionId !== history.revisionId) continue
+          if (database.runs.store.readHead(threadId)?.revisionId !== head.revisionId) continue
           database.messages.observations.recordContextStatus(threadId, status)
           emit({ type: 'context_status_updated', threadId, runId, status })
           restored = true
@@ -614,7 +655,7 @@ export class NativeRunHost {
       if (active.backgroundCleanup) run = { ...run, backgroundCleanup: active.backgroundCleanup }
       if (run.status === 'completed') {
         let snapshot: ReturnType<NativeRunHost['readSnapshot']> | undefined
-        try { snapshot = this.readSnapshot(threadId) } catch (error) { active.diagnostics.push(error) }
+        try { snapshot = this.readSnapshot(threadId, { displayOnly: true }) } catch (error) { active.diagnostics.push(error) }
         emit({ type: 'run_completed', run, snapshot })
       }
       else if (run.status === 'cancelled') emit({ type: 'run_cancelled', run })
@@ -622,7 +663,7 @@ export class NativeRunHost {
     } else if (run.status === 'interrupted' && failure === undefined) {
       const interrupts = database.runs.readInterrupts(active)
       let snapshot: ReturnType<NativeRunHost['readSnapshot']> | undefined
-      try { snapshot = this.readSnapshot(threadId) } catch (error) { active.diagnostics.push(error) }
+      try { snapshot = this.readSnapshot(threadId, { displayOnly: true }) } catch (error) { active.diagnostics.push(error) }
       emit({ type: 'run_interrupted', run, interrupts, snapshot })
     } else {
       // Assembly/refused entry has not consumed the saved intent. Report it as

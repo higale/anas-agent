@@ -139,7 +139,7 @@ function boundedInteger(
     : fallback
 }
 
-function callFailure(reason: unknown): string {
+export function callFailure(reason: unknown): string {
   return JSON.stringify({ ok: false, error: errorText(reason) })
 }
 

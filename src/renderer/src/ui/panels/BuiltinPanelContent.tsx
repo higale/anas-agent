@@ -9,7 +9,7 @@ import type { BuiltinPanel } from '@shared/panels'
 import type { PanelPageContext } from '@shared/panelLifecycle'
 import { HelpDocumentPanel } from '../agent/HelpDocumentPanel'
 import { FileChangesPanel } from '../agent/FileChangesPanel'
-import { AgentSubagentPanel } from '../agent/AgentMessageList'
+import { AgentSubagentPanel, ModelInputPanel } from '../agent/AgentMessageList'
 import { ActivityPreferences } from '../agent/ActivityPreferences'
 import { ResourceIcons } from '../agent/ResourceActivityIcon'
 import { resourceIconCatalog } from '@shared/iconChoice'
@@ -46,6 +46,8 @@ export function BuiltinPanelContent({ state }: { state: PanelPageContext }) {
         : content.kind === 'processes' ? <ProcessListPanel key={content.threadId} threadId={content.threadId} visible={state.view.activity?.visible !== false} />
         : content.kind === 'experts' ? <LoadedExpertsPanel key={content.threadId} threadId={content.threadId} visible={state.view.activity?.visible !== false} />
         : content.kind === 'document' ? <HelpDocumentPanel request={content} onOpen={open} />
+        : content.kind === 'modelInput' ? <ModelInputPanel reference={{ kind: 'tool', threadId: content.threadId, runId: content.runId,
+            subagentId: content.subagentId, id: content.callId }} />
         : content.kind === 'files' ? <FileChangesPanel project={project} request={content}
             onReview={request => api.review(state.pageId, request, content.navigationId!)} />
           : content.kind === 'subagent' ? <SubagentContent content={content} open={open} /> : null}

@@ -63,7 +63,8 @@ async function verifyModelRetry(launchApplication) {
           .flatMap(item => item.type === 'entry' && item.item.type === 'tool' ? [item.item.tool] : [])
       }))
       return Promise.all(pages.flat().map(async tool => ({ ...tool,
-        ...(await globalThis.gale.agent.activities.detail({ ...tool.detail, field: 'output' })) })))
+        ...(await globalThis.gale.agent.activities.detail({ ...tool.detail, field: 'output' })),
+        ...(await globalThis.gale.agent.activities.detail({ ...tool.detail, field: 'modelInput' })) })))
     }, { threadId: snapshot.thread.id, runIds: snapshot.activities.map(activity => activity.runId) })
     page.setDefaultTimeout(20_000)
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible()
@@ -104,9 +105,17 @@ async function verifyModelRetry(launchApplication) {
     const firstTool = page.locator('.agent-activity-tool').first()
     await firstTool.locator(':scope > summary').click()
     await firstTool.locator('.agent-activity-result > summary').click()
-    await expect(firstTool.locator('.agent-activity-result pre')).toContainText('user chose to retry without returning')
-    await expect(firstTool.locator('.agent-activity-result pre')).not.toContainText('PRIVATE_RESULT_')
+    const original = tools(requests[1])[0].content
+    const withheld = tools(requests[3])[0].content
+    assert.notEqual(original, withheld)
+    const result = firstTool.locator('.agent-activity-result')
+    await expect(result.locator('pre')).toHaveText(original)
     await page.screenshot({ path: resolve('tmp/model-retry/saved-tool-return.png') })
+    const opened = application.waitForEvent('window')
+    await result.getByRole('button', { name: 'model input' }).click()
+    const panel = await opened
+    await expect(panel.locator('.agent-model-input-panel pre')).toHaveText(withheld)
+    await panel.close()
     await closeElectronTestApplication(application)
     application = await launchApplication(profile)
     page = await application.firstWindow()
@@ -125,10 +134,8 @@ async function verifyModelRetry(launchApplication) {
     assert.equal(snapshot.messages.filter(message => message.role === 'user').length, 1)
     const savedTools = await readToolActivities(snapshot)
     assert.equal(savedTools.length, 2, 'Retry must not execute tools again.')
-    for (const tool of savedTools) {
-      assert.match(String(tool.output), /user chose to retry without returning/)
-      assert.doesNotMatch(String(tool.output), /PRIVATE_RESULT_/)
-    }
+    assert.deepEqual(savedTools.map(tool => tool.output), tools(requests[1]).map(result => result.content))
+    assert.deepEqual(savedTools.map(tool => tool.modelInput), tools(requests[4]).map(result => result.content))
     assert.equal(snapshot.modelRetries, undefined)
 
     // A subsequent user input establishes a new failure boundary. Even if the
@@ -185,7 +192,9 @@ async function verifyModelRetry(launchApplication) {
     assert.equal(afterRollback.messages.filter(message => message.role === 'user').length, 2)
     const rollbackTools = await readToolActivities(afterRollback)
     assert.equal(rollbackTools.length, 4, 'Historical retry must not repeat tools.')
-    for (const tool of rollbackTools) assert.match(String(tool.output), /user chose to retry without returning/)
+    const originals = [...tools(requests[1]), ...tools(requests[6]).filter(result => result.tool_call_id.endsWith('-5'))]
+    assert.deepEqual(rollbackTools.map(tool => tool.output), originals.map(result => result.content))
+    assert.deepEqual(rollbackTools.map(tool => tool.modelInput), tools(requests[9]).map(result => result.content))
 
     // Reproduce deleting a later failed user turn: idle history still offers retry.
     await page.locator('[data-agent-composer-input]').fill('Test retry after deleting later messages.')
@@ -211,8 +220,26 @@ async function verifyModelRetry(launchApplication) {
     await expect(retry()).toHaveCount(0)
     await expect(dialog).toHaveCount(0)
     assert.deepEqual(tools(requests[13]), tools(requests[11]))
+
+    // Keep one window from each of the first two turns open across deletion.
+    const openInput = async tool => {
+      const { threadId, runId, id } = tool.detail
+      const [window] = await Promise.all([application.waitForEvent('window'),
+        page.evaluate(content => globalThis.gale.panels.open(content),
+          { kind: 'modelInput', projectId: afterRollback.thread.projectId, threadId, runId, callId: id })])
+      await expect(window.locator('.agent-model-input-panel pre')).toHaveText(tool.modelInput)
+      return window
+    }
+    const kept = await openInput(rollbackTools[0])
+    const removed = await openInput(rollbackTools[2])
+    const secondTurn = afterRollback.messages.filter(message => message.role === 'user')[1]
+    await page.evaluate(input => globalThis.gale.agent.messages.truncate(input),
+      { threadId: afterRollback.thread.id, messageId: secondTurn.id })
+    await expect.poll(() => removed.isClosed()).toBe(true)
+    await expect(kept.locator('.agent-model-input-panel pre')).toHaveText(rollbackTools[0].modelInput)
+    await kept.close()
     assert.deepEqual(errors, [])
-    console.log('Model retry Electron E2E passed: ordinary/withholding retries, persistence after restart, historical confirmation/cancel/rollback, and retry after deleting later messages; no repeated tools.')
+    console.log('Model retry Electron E2E passed: ordinary/withholding retries, persistence after restart, historical confirmation/cancel/rollback, retry after deletion and model input window cleanup; no repeated tools.')
   } finally {
     await closeElectronTestApplication(application)
     server.closeAllConnections()

@@ -45,6 +45,18 @@ describe('activity display ownership', () => {
     expect(displayEvent(displayEvent(completed))).toMatchObject({ call: { args: { summary: 'research, code-review' } }, output: undefined })
     expect(source).toEqual(original)
   })
+  it.each([true, false])('keeps the patch format in live and replayed tool headers (freeform: %s)', freeform => {
+    const source = run()
+    const call = { id: 'patch', name: 'apply_patch', args: freeform ? { input: 'PATCH_BODY' } : { patch: 'PATCH_BODY' } }
+    const started: AgentRuntimeEvent = { type: 'tool_started', threadId: 'thread', runId: 'r', sequence: 1, call }
+    const completed: AgentRuntimeEvent = { ...started, type: 'tool_completed', output: 'OUTPUT_BODY' }
+    for (const event of [started, completed]) {
+      const replay = displayEvent(displayEvent(event))
+      expect(JSON.stringify(replay)).not.toContain('_BODY')
+      const view = boundedDisplayRun('thread', applyRunActivityEvent(source, replay))
+      expect(view.tools.find(tool => tool.call.id === call.id)).toMatchObject({ freeform, detail: { id: 'patch' } })
+    }
+  })
   it.each([undefined, 10, 75, 300])('preserves the wait timeout %s in pages and replay without retaining other arguments', (timeout) => {
     const source = run()
     source.status = 'running'

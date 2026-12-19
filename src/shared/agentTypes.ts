@@ -434,6 +434,11 @@ export interface AgentActivityDetailReference extends AgentRunReferenceInput {
 }
 
 export interface AgentActivityDetail {
+  toolInputState?: 'pending' | 'unsent' | 'dispatched' | 'unknown'
+  /** Returned with the result when known, otherwise queried on expansion. */
+  hasModelInput?: boolean
+  /** Present only when a dispatched payload differs from the original output. */
+  modelInput?: unknown
   imageLimitWarnings?: string[]
   message?: AgentMessage
   text?: string
@@ -442,6 +447,11 @@ export interface AgentActivityDetail {
   output?: unknown
   result?: unknown
   error?: string
+}
+
+/** Dependencies of an open input window, never part of its displayed payload. */
+export interface AgentActivityDetailResult extends AgentActivityDetail {
+  sharedImageCallIds?: string[]
 }
 
 export interface AgentMessageEditResult {
@@ -581,7 +591,7 @@ export interface AgentApi {
   activities: {
     directory(input: import('./activityDirectory').ActivityDirectoryInput): Promise<import('./activityDirectory').ActivityDirectoryResult>
     cancel(requestId: string): Promise<void>
-    detail(input: AgentActivityDetailReference & { field?: keyof AgentActivityDetail }): Promise<AgentActivityDetail>
+    detail(input: AgentActivityDetailReference & { field?: keyof AgentActivityDetail }): Promise<AgentActivityDetailResult>
     get(input: AgentRunReferenceInput): Promise<AgentRunActivity>
     subagent(input: AgentRunReferenceInput & { subagentId: string }): Promise<AgentSubagentActivity>
   }
@@ -605,6 +615,7 @@ type AgentModelDelta =
 
 export type AgentRuntimeEvent =
   | { type: 'file_changes'; runId: string; threadId: string }
+  | { type: 'tool_input_changed'; threadId: string; runId: string; callId: string; subagentId?: string }
   | { type: 'run_started'; run: AgentRun; newUserTurn: true; userMessage: AgentMessage }
   | { type: 'run_started'; run: AgentRun; newUserTurn: false; userMessage?: AgentMessage }
   | { type: 'run_interrupted'; run: AgentRun; interrupts: AgentInterrupt[]; snapshot?: AgentThreadSnapshot }
@@ -619,9 +630,9 @@ export type AgentRuntimeEvent =
   | { type: 'model_delta'; runId: string; threadId: string; modelId: string; subagentId?: string; delta: AgentModelDelta }
   | { type: 'model_tool_calls'; runId: string; threadId: string; modelId: string; subagentId?: string; progress: AgentToolCallProgress[] }
   | { type: 'model_completed'; runId: string; threadId: string; model: AgentModelActivity }
-  | { type: 'tool_started'; runId: string; threadId: string; call: AgentToolCall; sequence: number; subagentId?: string; startedAt?: string }
-  | { type: 'tool_approval_requested'; runId: string; threadId: string; call: AgentToolCall; approval: AgentToolApproval; sequence: number; subagentId?: string; startedAt?: string }
-  | { type: 'tool_completed'; runId: string; threadId: string; call: AgentToolCall; sequence: number; output: unknown; subagentId?: string; startedAt?: string; completedAt?: string }
+  | { type: 'tool_started'; runId: string; threadId: string; call: AgentToolCall; freeform?: boolean; sequence: number; subagentId?: string; startedAt?: string }
+  | { type: 'tool_approval_requested'; runId: string; threadId: string; call: AgentToolCall; freeform?: boolean; approval: AgentToolApproval; sequence: number; subagentId?: string; startedAt?: string }
+  | { type: 'tool_completed'; runId: string; threadId: string; call: AgentToolCall; freeform?: boolean; sequence: number; output: unknown; subagentId?: string; startedAt?: string; completedAt?: string }
   | { type: 'todos_updated'; runId: string; threadId: string; todos: AgentTodo[] }
   | { type: 'subagent_updated'; runId: string; threadId: string; subagent: AgentSubagentActivity }
   | { type: 'context_compression_started'; runId: string; threadId: string; summary: AgentContextSummary }

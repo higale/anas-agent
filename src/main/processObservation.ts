@@ -58,7 +58,14 @@ function nativeInspector(): Inspector {
           return result
         } finally { close(value) }
       },
-      inspect: pid => withProcess(pid, 0, value => identity(value, pid)),
+      inspect: pid => withProcess(pid, 0, value => {
+        try { return identity(value, pid) } catch (reason) {
+          // A short-lived process can exit during the lookup. Check the
+          // same handle so a reused PID cannot affect the observation.
+          if (wait(value, 0) === 0) return undefined
+          throw reason
+        }
+      }),
       terminate(info) {
         withProcess(info.pid, 1, value => {
           if (identity(value, info.pid).birth !== info.birth) throw new Error('The process identity has changed. Refresh the list.')

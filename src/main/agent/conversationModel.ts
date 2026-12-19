@@ -33,12 +33,18 @@ export interface ConversationModel {
 
 /** One prepared model request. The application loop owns selection, retries,
  * budgets and durable results; this service never dispatches tools or saves state. */
-export function createConversationModel(config: ResolvedModelConfig, options: ConversationModelOptions = {}): ConversationModel {
+export function createConversationModel(config: ResolvedModelConfig, options: ConversationModelOptions & { onDispatch?(): void } = {}): ConversationModel {
   try {
     const { protocol, model, apiKey, parameters, providerFetch } = prepareModelConnection(config, options)
     const streaming = options.streaming ?? config.stream
     const maxOutputTokens = config.maxOutputTokens > 0 ? config.maxOutputTokens : undefined
-    const client = { apiKey, fetch: providerFetch, ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}) }
+    // The SDK has encoded the body at this point. Preparation errors and
+    // selection changes must not be recorded as requests that went out.
+    const dispatch: typeof fetch = (input, init) => {
+      options.onDispatch?.()
+      return providerFetch(input, init)
+    }
+    const client = { apiKey, fetch: dispatch, ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}) }
     let invoke: (request: ConversationModelRequest, observe: ObserveConversationProgress) => Promise<ConversationResponse>
     if (protocol === 'anthropic_messages') {
       const settings = { model, maxOutputTokens, streaming, parameters: anthropicModelParameters(parameters) }

@@ -17,7 +17,7 @@ type MarkdownPreProps = ComponentProps<'pre'> & { node?: unknown }
 type MarkdownAnchorProps = ComponentProps<'a'> & { node?: unknown }
 type MarkdownImageProps = ImgHTMLAttributes<HTMLImageElement> & { node?: unknown }
 
-const MarkdownWorkspaceProjectContext = createContext<string | undefined>(undefined)
+export const MarkdownWorkspaceProjectContext = createContext<string | undefined>(undefined)
 const MarkdownNavigationContext = createContext<((href: string) => void | Promise<void>) | undefined>(undefined)
 
 export function MarkdownWorkspaceProjectProvider({

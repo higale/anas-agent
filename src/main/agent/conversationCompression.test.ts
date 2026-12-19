@@ -13,6 +13,8 @@ import { NativeExecutionStore, nativeExecutionSchema } from './nativeExecutionSt
 import * as compressionModel from './compressionModel'
 import { countConversationTokens, conversationRequestKey, conversationContextTokens } from './conversationContext'
 import { modelContextKey } from '../../shared/modelConfig'
+import { toolInputChange, toolRequestOutput } from './conversationPresentation'
+import { decodeConversationMessage, encodeConversationMessage } from '../../runtime/conversationStorage'
 
 vi.mock('../config/apiKeys', () => ({ resolveModelApiKey: (model: ResolvedModelConfig) => model.apiKey }))
 vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
@@ -138,8 +140,33 @@ describe('native automatic compression', () => {
     expect(requests).toHaveLength(2)
     expect(JSON.stringify(requests[1])).toContain('/fixture/full-result.txt')
     expect(JSON.stringify(requests[1])).toContain('do not rerun the operation')
+    const restored = decodeConversationMessage(encodeConversationMessage(result.message))
+    expect(JSON.stringify(restored.context?.toolInputChanges).length).toBeLessThan(500)
+    expect(toolRequestOutput(history.at(-1)!, history.at(-2), { protocol: restored.context!.toolRequest!.protocol,
+      change: toolInputChange(restored.context, history.at(-1)!.id) }))
+      .toBe((requests[1].messages as { content: string }[]).at(-1)!.content)
     expect(JSON.stringify(requests[1])).toContain('Keep this current goal')
     expect(history).toEqual(before)
+  })
+
+  it('keeps the compacted text actually dispatched even when the provider rejects it', async () => {
+    const history = messages()
+    const tool: ConversationMessage = { id: 'result', kind: 'tool', resultFor: 'call', content: 'Long result '.repeat(7000) }
+    history.push({ id: 'caller', kind: 'assistant', content: '', calls: [{ id: 'call', name: 'read', args: {} }] }, tool)
+    const config = options()
+    let sent: string | undefined, displayed: unknown
+    config.onToolRequest = receipt => {
+      displayed = toolRequestOutput(tool, history.at(-2), { protocol: receipt.toolRequest.protocol, change: toolInputChange(receipt, tool.id) })
+    }
+    config.providerFetch = async (_url, init) => {
+      const message = JSON.parse(String(init?.body)).messages.at(-1)
+      if (message.role !== 'tool') return response('Summary')
+      sent = message.content
+      return Response.json({ error: { message: 'Rejected compacted result' } }, { status: 400 })
+    }
+    await expect(invokeConversationWithCompression(model, context(history), config)).rejects.toThrow('Rejected compacted result')
+    expect(sent).toContain('/fixture/full-result.txt')
+    expect(displayed).toBe(sent)
   })
 
   it.each(['code', 'message', 'local'] as const)('compresses once after a %s capacity failure below the local trigger', async kind => {

@@ -412,7 +412,8 @@
   to { mask-position: 0% 0; }
 }
 
-.agent-activity-disclosure pre {
+.agent-activity-disclosure pre,
+.agent-model-input-panel pre {
   box-sizing: border-box;
   max-width: 100%;
   margin: 5px 0 0;
@@ -442,10 +443,17 @@
   background: color-mix(in srgb, var(--bg-surface) 72%, var(--bg-panel));
 }
 
-.agent-activity-disclosure .agent-activity-trace-body pre {
+.agent-activity-trace-body pre {
   margin: 0;
   background: transparent;
 }
+
+.agent-activity-result > summary > .ui-toolbar:empty,
+.agent-model-input-panel .ui-document-toolbar:empty { display: none; }
+
+.agent-model-input-panel .agent-activity-trace-body { min-height: 100%; margin: 0; }
+.agent-model-input-panel .agent-activity-trace-body:has(.ui-code-file-editor),
+.agent-model-input-panel .ui-code-file-editor { height: 100%; }
 
 .agent-activity-trace-copy {
   position: absolute;

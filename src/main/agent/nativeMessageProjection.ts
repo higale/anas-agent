@@ -3,7 +3,7 @@ import { withholdToolResult } from '../../runtime/modelRequestRecovery'
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { NativeExecutionStore, type NativeExecutionCommit } from './nativeExecutionStore'
-import { orderedMemoryRecallRows, RunActivityMetadata } from './runActivityMetadata'
+import { orderedMemoryRecallRows, pendingToolInputs, RunActivityMetadata } from './runActivityMetadata'
 import { NativeMessageReader } from './nativeMessageReader'
 import { writeActivityMessageHeader } from './activityDirectoryIndex'
 
@@ -62,7 +62,7 @@ export class NativeMessageProjection {
       .all(threadId, runId) as { call_id: string; model_message_id: string | null; tool_message_id: string | null }[]
     const links = records.flatMap(record => {
       if (!record.value.calls?.length) return []
-      const ids = this.store.readModelCallIds(threadId, record.recordId)
+      const ids = this.store.readModelCallIds(threadId, record)
       return record.value.calls.map((call, index) => ({ id: ids[index], providerId: call.id ?? ids[index],
         name: call.name, modelId: record.id, position: record.position, index,
         resultId: previous.find(link => link.call_id === ids[index] && link.model_message_id === record.id)?.tool_message_id ?? null }))
@@ -235,10 +235,25 @@ export class NativeMessageProjection {
           this.database.prepare('INSERT INTO agent_message_payloads(thread_id,message_id,run_id,record_id,body_sequence) VALUES (?,?,?,?,?)')
             .run(commit.threadId, record.id, commit.runId, record.recordId, order.next)
         }
-        const native = record.value.calls?.length ? this.store.readModelCallIds(commit.threadId, record.recordId) : undefined
+        const native = record.value.calls?.length ? this.store.readModelCallIds(commit.threadId, record) : undefined
         writeActivityMessageHeader(this.database, commit.threadId, commit.runId, record.id, record.value, native ?? [])
+        if (!existing && (record.value.kind === 'assistant' || record.value.kind === 'custom')) {
+          // The next response closes the whole preceding batch, including
+          // results sent on a failed attempt but omitted by a later summary.
+          const ids: string[] = []
+          const previous = this.database.prepare(`SELECT m.message_id, json_extract(h.header_json, '$.kind') AS kind
+            FROM execution_messages m JOIN agent_display_headers h USING(thread_id,message_id)
+            WHERE m.thread_id=? AND m.position < (SELECT position FROM execution_messages WHERE thread_id=? AND message_id=?)
+            ORDER BY m.position DESC`).iterate(commit.threadId, commit.threadId, record.id) as Iterable<{ message_id: string; kind: string }>
+          for (const row of previous) {
+            if (row.kind === 'assistant' || row.kind === 'custom') break
+            if (row.kind === 'tool') ids.push(row.message_id)
+          }
+          if (ids.length) pendingToolInputs(this.database, commit.threadId, ids)
+        }
         // The tool already completed; changing its saved return value does not execute or complete it again.
         if (replacedToolResult) {
+          pendingToolInputs(this.database, commit.threadId, [record.id])
           if (!existing || !this.database.prepare('SELECT 1 FROM agent_tool_messages WHERE thread_id=? AND run_id=? AND tool_message_id=?')
             .get(commit.threadId, commit.runId, record.id)) throw new Error('The replaced result has no owned tool call.')
           continue

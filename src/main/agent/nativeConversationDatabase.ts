@@ -49,6 +49,7 @@ export interface NativeConversationDatabaseOptions {
 
 export interface NativeSnapshotOptions {
   startIndex?: number
+  displayOnly?: boolean
   executingRunId?: string
   settlingRunId?: string
   backgroundCleanup?: AgentBackgroundCleanup
@@ -115,7 +116,7 @@ export class NativeConversationDatabase {
       new FileChangeLedger(database, options.onFileChanges, (threadId, runId) => this.messages.roundSummary(threadId, runId)), options.fileEditStore)
     this.resourceCleanup = new ResourceCleanupStore(database, storage, this.resources.fileChanges)
     this.readModel = { fileChanges: this.resources.fileChanges, getThread: id => this.resources.getThread(id),
-      getRun: id => this.messages.activities.getRun(id), getSubagentActivity: (runId, id) => this.messages.activities.getSubagentActivity(runId, id) }
+      getRun: id => this.messages.activities.getRun(id), getSubagentActivity: (runId, id) => this.messages.activities.getSubagentHeader(runId, id) }
     this.background = new BackgroundTaskStore(database, this.managed, this.resources, () => this.notifyChanged())
     this.execution = {
       store: this.runs.store, results: this.results, configuration: this.runs,
@@ -176,7 +177,7 @@ export class NativeConversationDatabase {
     return this.database.transaction(() => {
       const run = this.messages.activities.getRun(runId)
       if (!run || run.threadId !== threadId) throw new Error(`Run ${runId} was not found in thread ${threadId}.`)
-      const activity = this.messages.activities.getRunActivityWindow(runId, { beforeSequence })
+      const activity = this.messages.activities.getRunActivityWindow(runId, { beforeSequence, displayOnly: options.displayOnly })
       const normalized = normalizeRootActivityProjection(activity, rootActivityEvidence(this.messages.activityMessages(runId, activity), runId),
         options.executingRunId === runId, new RunActivityMetadata(this.database).canonicalChildren(runId), options.activeSubagentIds)
       return this.decorateActivity(normalized, options)
@@ -212,15 +213,15 @@ export class NativeConversationDatabase {
       const savedRun = this.messages.activities.getLatestRunForThread(threadId)
       const latestRun = savedRun && { ...savedRun, backgroundCleanup: this.cleanupReport(savedRun.id, savedRun.backgroundCleanup, options) }
       const window = this.messages.window(threadId, options.startIndex, initialAgentMessageWindow)
-      const waitingForResume = latestRun && this.database.prepare('SELECT 1 FROM agent_run_resume_intents WHERE run_id=?').get(latestRun.id)
-      const interrupts = latestRun && !waitingForResume ? this.runs.readInterrupts({ threadId, runId: latestRun.id }) : []
+      const interrupts = latestRun ? this.runs.pendingInterrupts({ threadId, runId: latestRun.id }) : []
       const metadata = new RunActivityMetadata(this.database)
       const head = this.runs.store.readHead(threadId)
       const snapshot = conversationSnapshot({ thread, latestRun, messages: window.messages, window, interrupts,
         todos: head?.context.todos ?? [], contextStatus: window.contextStatus,
         settling: latestRun?.id === options.settlingRunId
       }, {
-        activities: runIds => this.messages.activities.getActivitiesForRuns(threadId, runIds, { includeUnanchored: initialAgentMessageWindow }),
+        activities: runIds => this.messages.activities.getActivitiesForRuns(threadId, runIds, {
+          includeUnanchored: initialAgentMessageWindow, displayOnly: options.displayOnly }),
         attachments: messageIds => this.resources.listAttachmentsForMessages(threadId, messageIds),
         normalizeActivity: activity => normalizeRootActivityProjection(activity,
           rootActivityEvidence(this.messages.activityMessages(activity.runId, activity), activity.runId),
@@ -242,18 +243,26 @@ export class NativeConversationDatabase {
     return JSON.stringify([thread, run, this.runs.store.readHead(threadId)?.revisionId, answers])
   }
 
-  async readSnapshotWithPreviews(threadId: string, primaryFolder: string | undefined, options: NativeSnapshotOptions = {}): Promise<AgentThreadSnapshot> {
+  async readSnapshotWithPreviews(threadId: string, resolveFolder: (projectId: string) => Promise<string | undefined>,
+    options: NativeSnapshotOptions = {}): Promise<AgentThreadSnapshot> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const captured = this.database.transaction(() => ({ snapshot: this.readSnapshot(threadId, options),
-        state: this.runs.store.load(threadId), identity: this.snapshotIdentity(threadId) }))()
+      const captured = this.database.transaction(() => {
+        const snapshot = this.readSnapshot(threadId, options)
+        const preview = snapshot.interrupts.length
+          ? { state: this.runs.store.readApprovalCalls(threadId), identity: this.snapshotIdentity(threadId) } : undefined
+        return { snapshot, preview }
+      })()
+      if (!captured.preview) return captured.snapshot
+      const { state, identity } = captured.preview
+      const primaryFolder = await resolveFolder(captured.snapshot.thread.projectId)
       const interrupts = await projectInterruptPathPreviews(captured.snapshot.interrupts, primaryFolder, (action, { interrupt, actionIndex }) => {
-        const approval = captured.state?.approvals.find(item => item.id === interrupt.id)
+        const approval = state?.approvals.find(item => item.id === interrupt.id)
         if (!approval || approval.kind === 'subagent' || approval.kind === 'context_read') return undefined
-        const call = captured.state!.calls.find(item => item.id === approval.callIds[actionIndex]), receipt = call?.authorization?.patch
+        const call = state!.calls.find(item => item.id === approval.callIds[actionIndex]), receipt = call?.authorization?.patch
         return receipt && call?.name === action.name && receipt.id === call.id && receipt.name === action.name
           && receipt.inputHash === authorizationInputHash(action.args) ? receipt.targets : undefined
       })
-      if (this.database.transaction(() => this.snapshotIdentity(threadId))() === captured.identity) return { ...captured.snapshot, interrupts }
+      if (this.database.transaction(() => this.snapshotIdentity(threadId))() === identity) return { ...captured.snapshot, interrupts }
     }
     throw new Error('Conversation changed while its approval paths were being read. Read the snapshot again.')
   }

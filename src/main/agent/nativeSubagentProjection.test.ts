@@ -64,6 +64,10 @@ it('rolls a descendant tool projection back across every ancestor before publish
     h.db.subagentProjection.recordProjectedModelActivity('grandchild', 'root', { id: 'model', messageId: 'canonical-model', subagentId: 'grandchild',
       status: 'completed', text: 'Ignored notification copy', reasoning: '', toolCallIds: [native.id] })
     h.db.subagentProjection.recordProjectedToolActivity('grandchild', 'root', observed, 'completed', 'grandchild', 'Ignored notification copy')
+    const changed = h.db.subagentProjection.projectEvent(h.db.runs.subagents.require('grandchild', 'root'),
+      { type: 'tool_input_changed', ...h.owner, callId: native.id })
+    expect(h.db.subagentProjection.projectEvent(h.db.runs.subagents.require('child', 'root'), changed!))
+      .toEqual({ type: 'tool_input_changed', threadId: 'root', runId: 'root-run', subagentId: 'grandchild', callId: native.id })
     for (const run of ['child-run', 'root-run']) {
       const activity = h.db.messages.activities.getRunActivity(run)!
       expect(activity.models).toMatchObject([{ id: 'model', subagentId: 'grandchild', status: 'completed', text: 'Nested model output', reasoning: 'Need both files', reasoningSummary: 'Read both files' }])
@@ -72,7 +76,15 @@ it('rolls a descendant tool projection back across every ancestor before publish
     expect(h.sql.prepare("SELECT thread_id,count(*) AS count FROM execution_message_bodies WHERE message_id IN ('canonical-model','canonical-result') GROUP BY thread_id").all())
       .toEqual([{ thread_id: 'grandchild', count: 2 }])
     expect(h.sql.prepare("SELECT output_json FROM agent_activities WHERE kind='tool'").all()).toEqual([{ output_json: null }, { output_json: null }, { output_json: null }])
+    const source = (runId: string, subagentId: string) => h.db.messages.toolInputSource('root', runId, native.id, subagentId)
+    expect(source('root-run', 'grandchild')).toBeUndefined()
+    h.db.runs.store.acceptModel(h.scope(), { id: 'reply', value: { kind: 'assistant', content: 'Done',
+      context: { toolRequest: { ids: ['canonical-result'], protocol: 'openai_responses' } } } }, [], { modelCalls: 2, todos: [] })
     h.reopen()
+    expect(source('root-run', 'grandchild')).toEqual(h.db.messages.toolInputSource('grandchild', 'grandchild-run', native.id))
+    expect(source('root-run', 'grandchild')).toHaveProperty('next')
+    expect(source('root-run', 'sibling')).toBeUndefined()
+    expect(source('sibling-run', 'grandchild')).toBeUndefined()
     for (const run of ['child-run', 'root-run']) expect(h.db.messages.activities.getRunActivity(run)?.models[0].reasoningSummary).toBe('Read both files')
   } finally { h.close() }
 })

@@ -34,4 +34,12 @@ describe('tool result images', () => {
       expect(toolResultImages(output)).toEqual([])
     }
   })
+
+  it('keeps previews for model-specific image sources and screenshots', () => {
+    expect(toolResultImages([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+      { type: 'image', source: { type: 'url', url: 'https://fixture.invalid/image' } },
+      { type: 'computer_screenshot', image_url: src }
+    ])).toEqual([src, 'https://fixture.invalid/image', src])
+  })
 })

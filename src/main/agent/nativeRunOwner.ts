@@ -1,4 +1,5 @@
 import { displayTransaction } from './activityDisplayProjection'
+import { pendingToolInputs } from './runActivityMetadata'
 import { requireObjectToolCall } from '../../runtime/toolInput'
 import { collectNativeMessageBodies } from './nativeMessageCleanup'
 import { handoffNativeFileEdits } from './nativeFileEditCleanup'
@@ -74,7 +75,8 @@ export class NativeRunOwner {
         committed?.(commit)
       })()
     }, effect => Boolean(database.prepare(`SELECT 1 FROM agent_managed_calls WHERE id=? AND thread_id=? AND run_id=?
-      AND detached_at IS NOT NULL AND status IN ('preparing','running')`).get(effect.artifacts['managed-call'], effect.threadId, effect.runId)))
+      AND detached_at IS NOT NULL AND status IN ('preparing','running')`).get(effect.artifacts['managed-call'], effect.threadId, effect.runId)),
+    (threadId, request) => pendingToolInputs(database, threadId, request.toolRequest.ids, request))
   }
 
   /** Submission preserves the product's lock, deduplication and attachment
@@ -254,6 +256,11 @@ export class NativeRunOwner {
           .run(owner.runId, serialized, display ? JSON.stringify(display) : null)
       })()
     })()
+  }
+
+  pendingInterrupts(owner: RunOwner) {
+    return this.database.prepare('SELECT 1 FROM agent_run_resume_intents WHERE run_id=?').get(owner.runId)
+      ? [] : this.readInterrupts(owner)
   }
 
   readInterrupts(owner: RunOwner) {

@@ -22,6 +22,9 @@ export function ActivityDetail({ reference, field, children }: {
   const { threadId, runId, kind, id, subagentId } = reference
   useEffect(() => {
     let disposed = false, reading = false, dirty = false
+    let awaitingToolResponse = kind === 'tool'
+    let sharedImageCallIds: string[] | undefined
+    let changedDuringRead: Set<string> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     setState({})
     const refresh = async () => {
@@ -29,24 +32,52 @@ export function ActivityDetail({ reference, field, children }: {
       reading = true
       try {
         const result = await contentServices().agent.activities.detail({ threadId, runId, kind, id, subagentId, field })
+        // Publishing an obsolete batch can close the selected image. A retry
+        // may also introduce siblings that were unknown when the read began.
+        if (field === 'modelInput' && (dirty || result.sharedImageCallIds?.some(callId => changedDuringRead?.has(callId)))) {
+          dirty = true
+          return
+        }
+        awaitingToolResponse = kind === 'tool' && (result.toolInputState === 'pending' || result.toolInputState === 'dispatched')
+        sharedImageCallIds = result.sharedImageCallIds
         if (!disposed) setState({ value: result })
       } catch (error) {
-        if (!disposed) setState({ error })
+        if (!disposed && !(field === 'modelInput' && dirty)) setState({ error })
       } finally {
         reading = false
+        changedDuringRead = undefined
         if (!disposed && dirty) { dirty = false; schedule() }
       }
     }
-    const schedule = () => { timer ??= setTimeout(() => { timer = undefined; void refresh() }, 80) }
+    const schedule = () => {
+      if (reading && field === 'modelInput') { dirty = true; return }
+      timer ??= setTimeout(() => { timer = undefined; void refresh() }, 80)
+    }
     const stop = contentServices().agent.onEvent(event => {
       const owner = 'run' in event ? event.run.threadId : event.threadId
       const ownerRun = 'run' in event ? event.run.id : 'runId' in event ? event.runId : undefined
-      if (owner !== threadId || ownerRun !== runId) return
+      if (owner !== threadId) return
+      // Dispatch targets the original call. Only the receiving response
+      // (possibly in a later run) can finalize the pending batch.
+      if (awaitingToolResponse && (event.type === 'model_completed' && event.model.subagentId === subagentId
+        || event.type === 'run_settled')) schedule()
+      if (ownerRun !== runId) return
+      if (event.type === 'tool_input_changed' && kind === 'tool' && event.subagentId === subagentId) {
+        if (event.callId === id || sharedImageCallIds?.includes(event.callId)) {
+          awaitingToolResponse = true
+          schedule()
+        } else if (reading && field === 'modelInput') {
+          changedDuringRead ??= new Set()
+          changedDuringRead.add(event.callId)
+        }
+      }
       if (kind === 'model' && ((event.type === 'model_delta' || event.type === 'model_tool_calls') && event.modelId === id && event.subagentId === subagentId
         || (event.type === 'model_started' || event.type === 'model_completed') && event.model.id === id && event.model.subagentId === subagentId)) schedule()
       else if (kind === 'tool' && (event.type === 'tool_started' || event.type === 'tool_completed' || event.type === 'tool_approval_requested')
-        && event.call.id === id && event.subagentId === subagentId) schedule()
-      else if (kind === 'subagent' && event.type === 'subagent_updated' && event.subagent.id === id) schedule()
+        && event.call.id === id && event.subagentId === subagentId) {
+        awaitingToolResponse = true
+        schedule()
+      } else if (kind === 'subagent' && event.type === 'subagent_updated' && event.subagent.id === id) schedule()
       else if (event.type.startsWith('run_') || event.type === 'context_compression_completed') schedule()
     }, refresh, error => { if (!disposed) setState({ error }) })
     return () => { disposed = true; clearTimeout(timer); stop() }

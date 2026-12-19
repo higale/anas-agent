@@ -6,6 +6,7 @@ import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate'
 import { convertDocument, documentTool } from './documentTool'
 import { stageDocument } from './convert'
+import { DocumentImages } from './documentImages'
 import { prepareToolPathAuthorization } from '../agent/toolAuthorization'
 import { supportsApprovalParameter } from '../../runtime/smartApproval'
 import { modelToolJsonSchema } from '../../runtime/toolSchema'
@@ -83,6 +84,32 @@ describe('native document conversion', () => {
       expect(await readFile(join(dir, 'image-1.' + extension))).toEqual(content)
       expect(md).toMatch(/(?<!!)\[[^\]]*\]\(\.\/picture_images\/image-1\.(?:emf|wmf)\)/)
     }
+  })
+
+  it.runIf(process.platform === 'win32')('respects WMF units per inch and bounds the rasterized preview', async () => {
+    const images = new DocumentImages(root, 'images')
+    const rectangle = await readFile(source('rectangle.wmf'))
+    function placeable(units: number, width = 60, height = 28) {
+      const bytes = Buffer.from(rectangle)
+      // The placeable WMF header ends with the XOR of its first ten words.
+      bytes.writeInt16LE(bytes.readInt16LE(6) + width, 10)
+      bytes.writeInt16LE(bytes.readInt16LE(8) + height, 12)
+      bytes.writeUInt16LE(units, 14)
+      let checksum = 0
+      for (let offset = 0; offset < 20; offset += 2) checksum ^= bytes.readUInt16LE(offset)
+      bytes.writeUInt16LE(checksum, 20)
+      return bytes
+    }
+    for (const [units, w, h, width, height] of [[48, 60, 28, 120, 56], [96, 60, 28, 60, 28],
+      [192, 60, 28, 30, 14], [1440, 7200, 4800, 480, 320]]) {
+      const file = images.save(placeable(units, w, h), 'image/x-wmf')
+      const preview = await loadImage(await readFile(join(root, file)))
+      expect([preview.width, preview.height]).toEqual([width, height])
+    }
+    const oversized = placeable(1, 100, 60)
+    const file = images.save(oversized, 'image/x-wmf')
+    expect(file).toMatch(/\.wmf$/)
+    expect(await readFile(join(root, file))).toEqual(oversized)
   })
 
   it('preserves Word text styles, an inline equation, tables and inline images', async () => {

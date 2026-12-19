@@ -15,6 +15,7 @@ export interface ModelToolInputProgress {
 export type ModelRunObservation = { modelId: string; subagentId?: string } & (
   | { kind: 'delta'; channel: 'text' | 'reasoning'; text: string }
   | { kind: 'tool_input'; progress: AgentToolCallProgress[] }
+  | { kind: 'tool_input_changed'; toolRunId: string; callId: string }
   | { kind: 'incomplete' }
   | { kind: 'recovering'; recovery: import('../shared/modelRecovery').ModelRecoveryState }
   | { kind: 'completed'; message: AgentMessage; calls: AgentToolCall[]; streamedText: string; streamedReasoning: string;

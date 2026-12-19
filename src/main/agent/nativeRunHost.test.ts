@@ -34,7 +34,7 @@ function fixture(displayText?: string) {
   database.runs.createThreadAndRun({ ...owner, thread: {}, submissionId: 'submission',
     message: { id: 'run:input', value: { id: 'run:input', kind: 'user', content: 'Task', context: { runId: 'run', ...(displayText === undefined ? {} : { displayText }) } } } })
   const managed = new ManagedCallService(database.managed, database.results), events: AgentRuntimeEvent[] = []
-  const sink = { push: vi.fn((event: AgentRuntimeEvent) => { events.push(event) }) }
+  const sink = { push: vi.fn((event: AgentRuntimeEvent) => { events.push(event) }), historyCommitted: vi.fn() }
   const recoveryLog = vi.fn()
   const host = new NativeRunHost(database, managed, sink, recoveryLog)
   const services: ConversationExecutionServices = { store: database.runs.store, enter: database.execution.enter,
@@ -568,6 +568,7 @@ it.each([false, true])('retries only the failed model request, withholding resul
     if (state.context.modelCalls && fail) throw Object.assign(new Error('Invalid provider request'), { status: 400 })
     const pending = state.context.modelCalls ? [] : calls
     return { message: { id: `answer-${state.context.modelCalls}`, value: { id: `answer-${state.context.modelCalls}`, kind: 'assistant', content: pending.length ? '' : 'Done',
+      context: { toolRequest: { protocol: 'openai_responses', ids: state.messages.filter(item => item.value.kind === 'tool').map(item => item.id) } },
       calls: pending.map(call => ({ id: call.providerCallId, name: call.name, args: call.args })) } },
       calls: pending, context: { ...state.context, modelCalls: state.context.modelCalls + 1 } }
   } })
@@ -599,6 +600,15 @@ it.each([false, true])('retries only the failed model request, withholding resul
     const retained = h.database.runs.store.load('thread')!.messages.slice(0, saved.length)
     expect(retained.map(record => record.value)).toEqual(saved.map(record => withholdToolResults && record.value.kind === 'tool' ? withholdToolResult(record.value) : record.value))
     if (withholdToolResults) expect(h.host.readSnapshot('thread').activities.flatMap(activity => activity.tools).map(tool => tool.output)).toEqual([withheldToolResultText, withheldToolResultText])
+    for (const call of calls) {
+      const ref = { threadId: 'thread', runId: 'run', kind: 'tool' as const, id: call.id }
+      const detail = h.database.messages.activities.getDisplayDetail(ref)
+      expect(detail.output).toEqual(requests[1].find(message => message.resultFor === call.providerCallId)!.content)
+      expect(detail).not.toHaveProperty('modelInput')
+      expect(h.database.messages.activities.getDisplayDetail({ ...ref, field: 'hasModelInput' }).hasModelInput).toBe(true)
+      expect(h.database.messages.activities.getDisplayDetail({ ...ref, field: 'modelInput' }).modelInput).toEqual(withholdToolResults
+        ? withheldToolResultText : [{ type: 'input_image', detail: 'auto', image_url: 'data:image/png;base64,original-image-bytes' }])
+    }
     expect(h.events.filter(event => event.type === 'run_started').map(event => event.newUserTurn)).toEqual([true, false])
     expect(h.host.readSnapshot('thread').modelRetries).toBeUndefined()
     expect(h.recoveryLog).toHaveBeenCalledWith(expect.objectContaining({ event: 'manual_rejected', error: expect.any(Error),
@@ -675,6 +685,7 @@ it.each([false, true])('confirms historical retry and retains the failed tool ba
       try {
         sql.exec("CREATE TRIGGER reject_history_retry BEFORE UPDATE OF record_id ON agent_message_payloads BEGIN SELECT RAISE(ABORT,'replacement failed'); END")
         await expect(h.host.retryModel({ ...request, discardLaterMessages: true }, async () => h.instance)).rejects.toThrow('replacement failed')
+        expect(h.sink.historyCommitted).not.toHaveBeenCalled()
         expect(h.database.runs.store.readHistory('thread')).toEqual(before)
         expect(h.database.readModel.getRun('later')?.status).toBe('failed')
         expect(h.database.readModel.getRun('run')?.status).toBe('failed')
@@ -692,6 +703,7 @@ it.each([false, true])('confirms historical retry and retains the failed tool ba
         calls: [], context: { ...state.context, modelCalls: 2 } }) }
     }
     const handle = await h.host.retryModel({ ...request, discardLaterMessages: true }, async () => h.instance)
+    expect(h.sink.historyCommitted).toHaveBeenCalledExactlyOnceWith('thread')
     expect((await handle.completed).status).toBe('completed'); await handle.drained
     expect(h.database.readModel.getRun('later')).toBeNull()
     expect(h.preferences.cursor('thread')).toBe(h.database.runs.store.readHistory('thread')!.messages[original.length - 1].recordId)
@@ -700,6 +712,18 @@ it.each([false, true])('confirms historical retry and retains the failed tool ba
     expect(executeTool).not.toHaveBeenCalled()
     expect(h.host.readSnapshot('thread').todos).toEqual(todos)
     expect(h.host.readSnapshot('thread').modelRetries).toBeUndefined()
+  } finally { await h.close() }
+})
+
+it('publishes a committed history change even if the subsequent cleanup fails', async () => {
+  const h = fixture()
+  try {
+    const handle = h.host.start(h.owner, 'input', async () => h.instance)
+    await handle.drained
+    vi.spyOn(h.host, 'cleanupResources').mockRejectedValueOnce(new Error('cleanup failed'))
+    await expect(h.host.truncateMessages({ threadId: 'thread', messageId: 'run:input' })).rejects.toThrow('cleanup failed')
+    expect(h.database.readModel.getRun('run')).toBeNull()
+    expect(h.sink.historyCommitted).toHaveBeenCalledExactlyOnceWith('thread')
   } finally { await h.close() }
 })
 

@@ -1,15 +1,19 @@
 import type Database from 'better-sqlite3'
-import type { AgentContextStatus, AgentRunActivity } from '../../shared/agentTypes'
+import { originalToolResult } from '../../runtime/toolResultMessage'
+import { isToolImageBlock } from '../../runtime/conversationHistory'
+import type { ModelProtocol } from '../../shared/types'
+import type { AgentActivityDetailResult, AgentContextStatus, AgentRunActivity } from '../../shared/agentTypes'
+import { requireModelProtocol } from '../../shared/modelConfig'
 import { NativeExecutionStore } from './nativeExecutionStore'
 import { directionBatch } from './directionBatch'
-import { presentConversationMessage } from './conversationPresentation'
+import { presentConversationMessage, sentTool, toolInputChange, toolInputDetail } from './conversationPresentation'
+import type { ConversationMessage } from '../../runtime/conversationMessage'
 import type { ExecutionMessageRecord } from '../../runtime/executionState'
 import { rootActivityEvidence } from '../../runtime/runActivities'
-import { RunActivityReader, type ActivityPayloadReader } from './runActivityReader'
-import { presentToolResult, traceReasoningSummary } from '../../runtime/messagePresentation'
+import { RunActivityReader, type ActivityPayloadReader, type ToolDetail } from './runActivityReader'
+import { traceReasoningSummary } from '../../runtime/messagePresentation'
 import { RunActivityObservations } from './runActivityObservations'
 import { decodeExecutionInput } from '../../runtime/executionInput'
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 
 /** Reads product projections of native execution records.
  * History positions and activity payloads can retain different body versions;
@@ -63,7 +67,7 @@ export class NativeMessageReader {
     this.observations = new RunActivityObservations(database)
     this.activities = new RunActivityReader(database, {
       model: (runId, modelId, messageId, subagentId) => this.modelPayload(runId, modelId, messageId, subagentId),
-      tool: (runId, callId, name, subagentId, summaryOnly) => this.toolPayload(runId, callId, name, subagentId, summaryOnly)
+      tool: this.toolPayload
     })
   }
 
@@ -127,17 +131,102 @@ export class NativeMessageReader {
     }
   }
 
-  private toolPayload: ActivityPayloadReader['tool'] = (runId, callId, name, subagentId, summaryOnly) => {
+  private toolPayload: ActivityPayloadReader['tool'] = (runId, callId, name, subagentId, detail) => {
     const source = this.activitySource(runId, subagentId)
     const link = this.database.prepare('SELECT model_message_id,tool_message_id FROM agent_tool_messages WHERE thread_id=? AND run_id=? AND call_id=?')
       .get(source.threadId, source.runId, callId) as { model_message_id: string | null; tool_message_id: string | null } | undefined
-    const model = link?.model_message_id ? this.payloadRecord(source.threadId, link.model_message_id, source.runId) : undefined
-    const call = model ? this.present(source.threadId, model).toolCalls?.find(call => call.id === callId) : undefined
-    const readResult = !summaryOnly || name === 'start_subagent'
-    const result = readResult && link?.tool_message_id ? this.payloadRecord(source.threadId, link.tool_message_id, source.runId) : undefined
+    const argsNeeded = !detail || detail === 'output'
+    const model = argsNeeded && link?.model_message_id ? this.payloadRecord(source.threadId, link.model_message_id, source.runId) : undefined
+    const index = model?.value.calls?.length ? this.store.readModelCallIds(source.threadId, model).indexOf(callId) : -1
+    const requested = model?.value.calls?.[index]
     const pending = this.observations.pendingTool(runId, callId, subagentId)
-    return { call: { id: callId, name: call?.name ?? name, args: call?.args ?? pending?.call.args ?? {} },
-      output: result ? presentToolResult(this.present(source.threadId, result).content) : readResult ? pending?.output : undefined }
+    const call = { id: callId, name: requested?.name ?? name, args: requested?.args ?? pending?.call.args ?? {} }
+    const result = link?.tool_message_id ? this.payloadRecord(source.threadId, link.tool_message_id, source.runId) : undefined
+    if (!detail) return { call, output: result ? result.value.content : pending?.output }
+    if (!result) return { call, output: pending?.output, toolInputState: 'pending' }
+    const output = originalToolResult(result.value)
+    return { call, output, ...this.dispatchedTool(source, callId, link?.model_message_id ?? null, model, result, output, detail) }
+  }
+
+  private chatImageBatch(threadId: string, runId: string, callerId: string, tool: ConversationMessage,
+    sharedImageCallIds: string[], receiver?: ConversationMessage) {
+    const rows = this.database.prepare(`SELECT link.tool_message_id AS id, link.call_id, history.record_id, activity.output_json
+      FROM agent_tool_messages link
+      JOIN execution_messages history ON history.thread_id=link.thread_id AND history.message_id=link.tool_message_id
+      JOIN agent_activities activity ON activity.run_id=link.run_id AND activity.activity_key='tool:root:' || link.call_id
+      WHERE link.thread_id=? AND link.run_id=? AND link.model_message_id=? ORDER BY history.position`)
+      .all(threadId, runId, callerId) as { id: string; call_id: string; record_id: string; output_json: string | null }[]
+    const byId = new Map(rows.map(row => [row.id, row]))
+    const ids = receiver?.context?.toolRequest?.ids ?? rows.filter(row => row.output_json).map(row => row.id)
+    return ids.flatMap(id => {
+      const row = byId.get(id)
+      if (!row) throw new Error('Dispatched image batch is missing a tool result.')
+      const record = id === tool.id ? undefined : this.store.readMessageRecord(threadId, row.record_id)
+      if (record && (record.id !== id || record.value.kind !== 'tool')) throw new Error('Invalid tool image batch identity.')
+      const original = record?.value ?? tool
+      // Only image-bearing results contribute to the shared user message.
+      // A retry may restore an omitted image, so check before applying the cut.
+      if (!Array.isArray(original.content) || !original.content.some(isToolImageBlock)) return []
+      if (!receiver && id !== tool.id) sharedImageCallIds.push(row.call_id)
+      const change = receiver ? toolInputChange(receiver.context, id) : JSON.parse(row.output_json!).change
+      return [sentTool({ ...original, id }, change)]
+    })
+  }
+
+  /** The receiving response can belong to a later run removed by an edit.
+   * Resolve the binding without loading either message body. */
+  toolInputSource(threadId: string, runId: string, callId: string, subagentId?: string) {
+    if (subagentId) {
+      // The window identifies an ancestor's activity. Its dispatch belongs
+      // to the child and is valid only while projected into this run.
+      const child = this.database.prepare(`SELECT c.child_thread_id, c.child_run_id FROM agent_activities a
+        JOIN agent_subagent_calls c ON c.id=a.parent_subagent_id
+        JOIN agent_runs r ON r.id=a.run_id
+        WHERE r.thread_id=? AND a.run_id=? AND a.activity_key=? AND a.kind='tool' AND c.id=?`)
+        .get(threadId, runId, `tool:${subagentId}:${callId}`, subagentId) as { child_thread_id: string; child_run_id: string } | undefined
+      if (!child) return undefined
+      threadId = child.child_thread_id
+      runId = child.child_run_id
+    }
+    const next = this.database.prepare(`SELECT m.record_id FROM execution_messages m
+      JOIN agent_display_headers h USING(thread_id,message_id)
+      WHERE m.thread_id=@threadId AND m.position > (
+        SELECT history.position FROM agent_tool_messages link
+        JOIN agent_message_payloads p ON p.thread_id=link.thread_id AND p.message_id=link.tool_message_id
+        JOIN execution_messages history ON history.thread_id=p.thread_id AND history.message_id=p.message_id AND history.record_id=p.record_id
+        WHERE link.thread_id=@threadId AND link.run_id=@runId AND link.call_id=@callId)
+      AND json_extract(h.header_json,'$.kind') IN ('assistant','custom') ORDER BY m.position LIMIT 1`)
+      .pluck().get({ threadId, runId, callId }) as string | undefined
+    if (next) return { next }
+    const saved = this.database.prepare("SELECT output_json FROM agent_activities WHERE run_id=? AND activity_key=? AND kind='tool'")
+      .pluck().get(runId, `tool:root:${callId}`) as string | null
+    return saved ? { saved } : undefined
+  }
+
+  private dispatchedTool(source: { threadId: string; runId: string }, callId: string, callerId: string | null,
+    model: ExecutionMessageRecord | undefined, result: ExecutionMessageRecord, output: unknown,
+    field: ToolDetail): AgentActivityDetailResult {
+    const tool = { ...result.value, id: result.id }
+    const detail = (protocol: ModelProtocol, change: ReturnType<typeof toolInputChange>, receiver?: ConversationMessage) => {
+      const caller = model ?? (protocol === 'openai_responses' && callerId && Array.isArray(tool.content)
+        ? this.payloadRecord(source.threadId, callerId, source.runId) : undefined)
+      const sharedImageCallIds: string[] = []
+      const input = toolInputDetail(field, output, tool, caller?.value, { protocol, change,
+        chatBatch: field === 'modelInput' && callerId && receiver?.context?.toolRequest?.ids.length !== 1
+          ? () => this.chatImageBatch(source.threadId, source.runId, callerId, tool, sharedImageCallIds, receiver) : undefined })
+      return sharedImageCallIds.length ? { ...input, sharedImageCallIds } : input
+    }
+    const binding = this.toolInputSource(source.threadId, source.runId, callId)
+    if (!binding) return { toolInputState: 'pending' }
+    if (binding.saved !== undefined) {
+      const input = JSON.parse(binding.saved)
+      return { toolInputState: 'dispatched', ...detail(requireModelProtocol(input.protocol, 'tool input'), input.change) }
+    }
+    const receiver = this.store.readMessageRecord(source.threadId, binding.next).value
+    const request = receiver.context?.toolRequest
+    if (receiver.context?.reviewReport !== undefined || request && !request.ids.includes(result.id)) return { toolInputState: 'unsent' }
+    if (!request) return { toolInputState: 'unknown' }
+    return detail(request.protocol, toolInputChange(receiver.context, result.id), receiver)
   }
 
   runMessages(runId: string) { return this.selectedMessages(runId) }
@@ -153,7 +242,7 @@ export class NativeMessageReader {
 
   private present(threadId: string, record: ExecutionMessageRecord) {
     const message = record.value
-    const ids = message.calls?.length ? this.store.readModelCallIds(threadId, record.recordId) : undefined
+    const ids = message.calls?.length ? this.store.readModelCallIds(threadId, record) : undefined
     const result = message.kind === 'tool' ? this.database.prepare(
       'SELECT call_id FROM agent_tool_messages WHERE thread_id=? AND tool_message_id=?'
     ).get(threadId, record.id) as { call_id: string } | undefined : undefined
@@ -199,29 +288,6 @@ export class NativeMessageReader {
       if (message.runId !== undefined && message.runId !== runId) throw new Error('Activity body belongs to another run.')
       return { ...message, runId }
     })
-  }
-
-  /** A compressed preview still recalls memory from the original last user
-   * input. Search visible indexes backwards without loading tool-result bodies. */
-  async latestUserMessageBefore(threadId: string, beforeIndex: number, revisionId: string): Promise<ExecutionMessageRecord | undefined> {
-    let cursor = beforeIndex
-    while (cursor > 0) {
-      await yieldToEventLoop()
-      if (this.store.readHead(threadId)?.revisionId !== revisionId) return undefined
-      const rows = this.database.prepare(`SELECT position,record_id,message_id FROM agent_message_index
-        WHERE thread_id=? AND visible=1 AND position<? ORDER BY position DESC LIMIT 100`)
-        .all(threadId, cursor) as { position: number; record_id: string; message_id: string }[]
-      if (!rows.length) return undefined
-      for (const row of rows) {
-        const record = this.store.readHistoryRange(threadId, row.position, 1)[0]
-        if (!record || record.recordId !== row.record_id || record.id !== row.message_id) {
-          throw new Error('History index differs from the execution history.')
-        }
-        if (record.value.kind === 'user') return record
-      }
-      cursor = rows[rows.length - 1].position
-    }
-    return undefined
   }
 
   window(threadId: string, startIndex?: number, limit = 100) {

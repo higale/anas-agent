@@ -1,6 +1,6 @@
 import { createProviderRequestCaptureFetch } from './providerRequestCapture'
 import { encodeConversationMessage, decodeConversationMessage } from '../../runtime/conversationStorage'
-import { presentConversationMessage } from './conversationPresentation'
+import { presentConversationMessage, toolInputChange, toolRequestOutput } from './conversationPresentation'
 import { describe, expect, it, vi } from 'vitest'
 import type { ResolvedModelConfig } from '@shared/types'
 import type { CodeReviewSnapshot } from '@shared/codeReview'
@@ -47,7 +47,8 @@ describe('native prepared conversation request', () => {
     expect(requests[0].messages).toEqual([
       { role: 'system', content: 'Instructions' }, { role: 'user', content: '/review' }, { role: 'user', content: '<skill>\nReview carefully.\n</skill>' }
     ])
-    expect(result.message.context).toEqual({ runId: 'run', createdAt: '2026-10-27T00:00:00.000Z', modelContextKey: modelContextKey(model), requestKey: call.requestKey })
+    expect(result.message.context).toEqual({ runId: 'run', createdAt: '2026-10-27T00:00:00.000Z', modelContextKey: modelContextKey(model),
+      requestKey: call.requestKey, toolRequest: { protocol: model.protocol, ids: [] } })
     expect(conversationContextTokens({ ...source, messages: [...source.messages, result.message], protocol: model.protocol, modelContextKey: modelContextKey(model) }))
       .toBe(9000 + countConversationTokens([result.message], [], { protocol: model.protocol }))
     expect(conversationRequestKey({ ...source, messages: projectConversationSkills(source.messages), protocol: model.protocol })).toBe(call.requestKey)
@@ -175,12 +176,20 @@ describe('image limits in prepared protocol requests', () => {
     const source = context()
     source.messages = [{ kind: 'user', content: [{ type: 'image', data: 'SU1BR0U=', mimeType: 'image/png' }] },
       { kind: 'assistant', content: '', calls: [{ id: 'call', name: 'capture', args: {} }] },
-      { kind: 'tool', resultFor: 'call', content: [{ type: 'image', data: 'SU1BR0U=', mimeType: 'image/png' }] }]
-    const prepared = await prepareConversationModelCall(selected, source, { ...options(), resolveModel: async () => selected })
+      { kind: 'tool', id: 'capture-result', resultFor: 'call', content: [{ type: 'image', data: 'SU1BR0U=', mimeType: 'image/png' }] }]
+    let sent: unknown
+    const prepared = await prepareConversationModelCall(selected, source, { ...options(), resolveModel: async () => selected,
+      providerFetch: async (_url, init) => {
+        sent = JSON.parse(String(init?.body)).messages.at(-1).content
+        return response()
+      } })
     const result = await prepared.invoke()
     const restored = decodeConversationMessage(encodeConversationMessage(result.message))
     expect(presentConversationMessage(restored, 'response').imageLimitWarnings).toEqual([
       expect.stringContaining('Attachment'), expect.stringContaining('Tool')])
+    expect(toolRequestOutput(source.messages[2], source.messages[1], { protocol: restored.context!.toolRequest!.protocol,
+      change: toolInputChange(restored.context, source.messages[2].id) })).toEqual(sent)
+    expect(JSON.stringify(sent)).not.toContain('SU1BR0U=')
     expect(source.messages[0].content).toEqual(source.messages[2].content)
   })
 

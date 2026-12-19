@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ProcessListPanel } from './ProcessListPanel'
 import type { ProcessCallGroup } from '@shared/processes'
@@ -17,6 +17,7 @@ it('shows a child after its Shell completed and terminates the exact selected id
   const view = render(<ProcessListPanel threadId="thread" />)
   await screen.findByText('QQMusic.exe')
   expect(screen.getByText('process_list.call_completed')).toBeInTheDocument()
+  expect(list).toHaveBeenCalledTimes(1)
   expect(list).toHaveBeenCalledWith({ threadId: 'thread' })
   fireEvent.click(screen.getByRole('button', { name: 'process_list.terminate QQMusic.exe (1234)' }))
   await waitFor(() => expect(terminate).toHaveBeenCalledExactlyOnceWith({ threadId: 'thread', callId: 'call', process: call.snapshot.processes[0] }))
@@ -42,5 +43,23 @@ it('keeps the selected process visible and localizes a failed termination', asyn
   expect(await screen.findByRole('alert')).toHaveTextContent('panels.operation_failed')
   expect(screen.queryByText('Cannot terminate process')).not.toBeInTheDocument()
   expect(screen.getByText('QQMusic.exe')).toBeInTheDocument()
+  view.unmount()
+})
+it('does not clear a termination failure with an older in-flight refresh', async () => {
+  terminate.mockRejectedValue(new Error('Cannot terminate process'))
+  const view = render(<ProcessListPanel threadId="thread" />)
+  await screen.findByText('QQMusic.exe')
+  const refresh = screen.getByRole('button', { name: 'process_list.refresh' })
+  await waitFor(() => expect(refresh).toBeEnabled())
+  let finish!: () => void
+  list.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ calls: [call] }) }))
+  fireEvent.click(refresh)
+  expect(refresh).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'process_list.terminate QQMusic.exe (1234)' }))
+  await screen.findByRole('alert')
+  await act(async () => finish())
+  expect(screen.getByRole('alert')).toHaveTextContent('panels.operation_failed')
+  fireEvent.click(refresh)
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   view.unmount()
 })

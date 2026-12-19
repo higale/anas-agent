@@ -3,6 +3,7 @@ import { loadExpertSpec } from '../../runtime/expert'
 import type { ExpertSnapshot } from '@shared/expert'
 import type { ExpertMcpDiscovery } from '@shared/expertMcp'
 import { requireObjectToolCall } from '../../runtime/toolInput'
+import { originalToolResult } from '../../runtime/toolResultMessage'
 import { randomUUID } from 'node:crypto'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
 import type { ConversationExecutionServices } from '../../runtime/conversationExecution'
@@ -26,8 +27,6 @@ import { conversationRuleResult, conversationRuleToolRejection } from './convers
 import { conversationToolError, type ConversationToolPreparationOptions } from './conversationToolPreparation'
 import { toolAuthorizationDiagnostic, withPatchAuthorization, withShellAuthorization, withToolAuthorization } from './toolAuthorizationRuntime'
 import type { NativeExecutionStore } from './nativeExecutionStore'
-import { presentToolResult } from '../../runtime/messagePresentation'
-import { presentConversationMessage } from './conversationPresentation'
 import { ConversationSubagentApprovalRequired, conversationSubagentDecisions } from './conversationSubagentApproval'
 
 interface ManagedResults {
@@ -135,8 +134,7 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
           const result = shell?.toolName === call.name
             ? await withShellAuthorization(call.authorization?.shell, call, shell, authorized) : await authorized()
           const message = toInput(options.preparation.includeRules ? conversationRuleResult(current.context, result) : result)
-          observer.tool({ kind: 'settled', call: observedCall,
-            output: presentToolResult(presentConversationMessage(result, message.id).content), succeeded: true })
+          observer.tool({ kind: 'settled', call: observedCall, output: originalToolResult(message.value), succeeded: true })
           return message
         } catch (error) {
           if (started && !(error instanceof ConversationSubagentApprovalRequired)) observer.tool({ kind: 'settled', call: observedCall, succeeded: false, output: { status: 'error', error: error instanceof Error ? error.message : String(error) } })

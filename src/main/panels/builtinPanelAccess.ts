@@ -2,6 +2,12 @@ import type { BuiltinPanel } from '@shared/panels'
 
 /** Bind data reads to the page's own context, independently of main-window selection. */
 export function builtinPanelCanInvoke(panel: BuiltinPanel, channel: string, args: unknown[]): boolean {
+  const input = args[0] as Record<string, unknown> | undefined
+  if (panel.kind === 'modelInput') {
+    if (channel === 'files:saveImage' || channel === 'agent:events:subscribe') return true
+    return channel === 'agent:activities:detail' && input?.kind === 'tool' && input.field === 'modelInput'
+      && input.threadId === panel.threadId && input.runId === panel.runId && input.subagentId === panel.subagentId && input.id === panel.callId
+  }
   if (panel.kind === 'memory') return ['memory:document:read', 'memory:activity'].includes(channel)
   if (['app:readHelp', 'app:openExternalUrl', 'files:readFileIcon', 'files:saveImage'].includes(channel)) return true
   if (channel === 'files:readAttachmentPreview' || channel === 'files:showItemInFolder') {
@@ -14,7 +20,6 @@ export function builtinPanelCanInvoke(panel: BuiltinPanel, channel: string, args
     return (channel === 'memory:document:read' || channel === 'memory:document:save') && scope?.kind === 'project' && scope.projectId === panel.projectId
   }
   if (panel.kind === 'document') return false
-  const input = args[0] as Record<string, unknown> | undefined
   if (panel.kind === 'experts') return ['agent:experts:list', 'agent:experts:clear'].includes(channel) && input?.threadId === panel.threadId
   if (panel.kind === 'processes') return ['agent:processes:list', 'agent:processes:terminate'].includes(channel) && input?.threadId === panel.threadId
   if (channel === 'agent:events:subscribe' || channel === 'agent:changes:cancelRead') return true

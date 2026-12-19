@@ -5,6 +5,18 @@ import type { BuiltinPanel } from '@shared/panels'
 const files: BuiltinPanel = { kind: 'files', projectId: 'project-a', threadId: 'thread-a' }
 const subagent: BuiltinPanel = { kind: 'subagent', projectId: 'project-a', threadId: 'thread-a', runId: 'run-a', subagentId: 'child', name: 'Child' }
 describe('built-in panel context boundaries', () => {
+  it('limits the model input window to its own tool and input field', () => {
+    const panel = { kind: 'modelInput', projectId: 'project', threadId: 'thread', runId: 'run', subagentId: 'child', callId: 'call' } as const
+    const input = { threadId: 'thread', runId: 'run', subagentId: 'child', kind: 'tool', id: 'call', field: 'modelInput' }
+    expect(builtinPanelCanInvoke(panel, 'agent:activities:detail', [input])).toBe(true)
+    for (const key of Object.keys(input)) {
+      expect(builtinPanelCanInvoke(panel, 'agent:activities:detail', [{ ...input, [key]: 'other' }])).toBe(false)
+    }
+    expect(builtinPanelCanInvoke(panel, 'agent:activities:detail', [{ ...input, field: undefined }])).toBe(false)
+    expect(builtinPanelCanInvoke(panel, 'agent:activities:get', [input])).toBe(false)
+    expect(builtinPanelCanInvoke(panel, 'agent:threads:get', ['thread'])).toBe(false)
+    expect(builtinPanelCanInvoke(panel, 'files:saveImage', [])).toBe(true)
+  })
   it('allows image export through the native destination picker in shared content pages', () => {
     for (const panel of [files, subagent, { kind: 'document', documentId: 'USER_GUIDE.en.md' } as const]) {
       expect(builtinPanelCanInvoke(panel, 'files:saveImage', ['data:image/png;base64,AA=='])).toBe(true)

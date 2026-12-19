@@ -131,6 +131,10 @@ function wrapMcpTool(
       // Preserve the confirmed outcome before replacing an error for display.
       const message = mcpErrorMessage(error, httpHeaders)
       if (message !== mcpErrorMessage(error)) throw new Error(message)
+      if (error instanceof McpToolResultError && Object.keys(httpHeaders).length) {
+        const result = JSON.stringify(error.result)
+        if (mcpErrorMessage(result, httpHeaders) !== result) throw new Error(message)
+      }
       throw error
     } finally {
       leave()

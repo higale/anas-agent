@@ -230,7 +230,7 @@ export function mcpToolDefinitions(server: string, client: Pick<Client, 'callToo
         const output = await projectMcpToolResult(CallToolResultSchema.parse(result), { server, tool: definition.name, client,
           signal: context.signal, imageFormat: options.imageFormat })
         failed = false
-        return { content: output.content, artifact: output.artifacts }
+        return { content: output.content, artifact: output.artifacts, rawResult: result }
       } finally {
         await options.afterToolCall?.({ ...invocation, failed })
       }

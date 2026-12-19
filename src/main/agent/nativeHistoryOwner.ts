@@ -180,7 +180,7 @@ export class NativeHistoryOwner {
     })()
   }
 
-  commit(revision: NativeHistoryRevision): { run?: AgentRun } {
+  commit(revision: NativeHistoryRevision, onCommitted?: (pendingTools: { runId: string; callId: string }[]) => void): { run?: AgentRun } {
     const contains = (recordId: string) => this.owner.store.recordPosition(revision.threadId, recordId) !== undefined
     let staged = false
     const result = displayTransaction(this.database, () => {
@@ -242,14 +242,27 @@ export class NativeHistoryOwner {
         this.memory!.stageCursorEdit(revision.threadId, cursor, this.owner.store.historyTail(revision.threadId)?.record_id ?? null)
         staged = true
       }
-      if (!revision.replacement) return {}
+      // A retained tool can lose its receiving response when a later turn
+      // is removed. Only the batch after the last retained response can change.
+      const idsToRefresh: string[] = []
+      for (let i = revision.retainedCount - 1; i >= 0; i--) {
+        const record = history.messages[i]
+        if (record.value.kind === 'assistant' || record.value.kind === 'custom') break
+        if (record.value.kind === 'tool') idsToRefresh.push(record.id)
+      }
+      const pendingTools = idsToRefresh.length ? this.database.prepare(`SELECT run_id AS runId,call_id AS callId
+        FROM agent_tool_messages WHERE thread_id=? AND tool_message_id IN (SELECT value FROM json_each(?))`)
+        .all(revision.threadId, JSON.stringify(idsToRefresh)) as { runId: string; callId: string }[] : []
+      if (!revision.replacement) return { run: undefined, pendingTools }
       const run = this.owner.createRun({ threadId: revision.threadId, runId: revision.replacement.runId, operation: 'agent', message: revision.replacement.message })
       this.resources.restoreAttachments(plan, run.id)
-      return { run }
+      return { run, pendingTools }
     })()
-    // Resolve the separate memory database's intent only after both history
-    // and its display projection have committed. Failure leaves it retryable.
-    if (staged) this.memory?.cursor(revision.threadId, contains)
-    return result
+    // The separate memory database may still need to retry its intent.
+    // Either way the conversation and its display projection are committed.
+    try {
+      if (staged) this.memory?.cursor(revision.threadId, contains)
+    } finally { onCommitted?.(result.pendingTools) }
+    return { run: result.run }
   }
 }

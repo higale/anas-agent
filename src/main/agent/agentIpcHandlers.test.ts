@@ -199,6 +199,43 @@ describe('agent IPC recovery', () => {
     expect(runtime.submitRunWithAttachments).not.toHaveBeenCalled()
   })
 
+  it('closes only model inputs whose source was removed by a committed history change', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    const content = { kind: 'modelInput' as const, threadId: 'thread', projectId: 'project', runId: 'run', callId: 'removed' }
+    const windows = [content, { ...content, callId: 'kept' }, { ...content, threadId: 'other' },
+      { ...content, subagentId: 'child', runId: 'removed' }, { ...content, subagentId: 'kept' }]
+    const { panelPages } = await import('../panels/panelRegistry')
+    const closed = vi.spyOn(panelPages, 'closeWhere').mockImplementation(predicate => {
+      for (const item of [...windows]) if (predicate(item)) windows.splice(windows.indexOf(item), 1)
+    })
+    const database = { getThread: () => ({ projectId: 'project' }), getRun: (id: string) => id === 'run' ? { threadId: 'thread' } : undefined,
+      messages: { toolInputSource: (_thread: string, run: string, id: string, child?: string) =>
+        run === 'run' && (child ?? id) === 'kept' ? { next: 'response' } : undefined } }
+    let committed!: (threadId: string) => void
+    const truncateMessages = vi.fn(async () => { committed('thread'); throw new Error('snapshot failed') })
+      .mockRejectedValueOnce(new Error('busy'))
+    vi.doMock('../ipcSecurity', () => ({ handleMainIpc: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) }))
+    vi.doMock('./agentStorage', () => ({ AgentStorage: { openNative: () => conversationStorage(database) } }))
+    vi.doMock('./nativeRuntimeCoordinator', () => ({ NativeRuntimeCoordinator: vi.fn(function (storage, events) {
+      committed = events.historyCommitted
+      return runtimeForStorage(storage, { truncateMessages })
+    }) }))
+    vi.doMock('../config/appConfig', () => ({ onAppConfigChanged: vi.fn() }))
+    try {
+      const module = await import('./agentIpcHandlers')
+      module.registerAgentIpcHandlers()
+      const truncate = () => handlers.get('agent:messages:truncate')!({}, { threadId: 'thread', messageId: 'message' })
+      await expect(truncate()).rejects.toThrow('busy')
+      expect(closed).not.toHaveBeenCalled()
+      await expect(truncate()).rejects.toThrow('snapshot failed')
+      expect(windows).toEqual([{ ...content, callId: 'kept' }, { ...content, threadId: 'other' }, { ...content, subagentId: 'kept' }])
+      expect(() => module.validatePanelContext(content)).toThrow('PANEL_TARGET_UNAVAILABLE')
+      expect(() => module.validatePanelContext({ ...content, subagentId: 'child' })).toThrow('PANEL_TARGET_UNAVAILABLE')
+      expect(() => module.validatePanelContext({ ...content, callId: 'kept' })).not.toThrow()
+      expect(() => module.validatePanelContext({ ...content, subagentId: 'kept' })).not.toThrow()
+    } finally { closed.mockRestore() }
+  })
+
   it('validates activity cursors and confines subagent details to the selected run and thread', async () => {
     const handlers = new Map<string, (...args: unknown[]) => unknown>()
     const handle = vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => { handlers.set(channel, handler) })
@@ -206,7 +243,10 @@ describe('agent IPC recovery', () => {
     const loadActivityDirectory = vi.fn((_input: unknown, _signal: AbortSignal): Promise<typeof result> => Promise.resolve(result))
     const database = {
       listAttachmentsForMessages: (threadId: string, ids: string[]) => threadId === 'thread' && ids[0] === 'direction' ? [{ name: 'notes.txt' }] : [],
-      messages: { displayMessageDetail: (_threadId: string, runId: string, id: string) => ({
+      messages: { activities: { getDisplayDetail: vi.fn(({ field }: { field?: string }) =>
+        field === 'hasModelInput' ? { hasModelInput: true } : field === 'modelInput' ? { modelInput: 'Omitted', toolInputState: 'dispatched' }
+          : { output: { content: [{ type: 'image', data: 'A'.repeat(250000), mimeType: 'image/png' }] } }) },
+      displayMessageDetail: (_threadId: string, runId: string, id: string) => ({
         message: { id, runId, content: [], skillInvocation: id === 'plain' ? undefined : { promptText: id === 'direction' ? 'Queued skill' : 'Full skill instructions' } }
       }) },
       getRun: vi.fn((id: string) => id === 'run' ? { threadId: 'thread' } : undefined),
@@ -264,6 +304,12 @@ describe('agent IPC recovery', () => {
     expect(() => detail({}, { ...input, subagentId: 'missing' })).toThrow('not found')
     expect(database.getSubagentActivity).toHaveBeenCalledTimes(2)
     const skill = handlers.get('agent:activities:detail')!
+    const ref = { threadId: 'thread', runId: 'run', kind: 'tool', id: 'capture', subagentId: 'child' }
+    expect(skill(event, ref)).toEqual({
+      output: { content: [{ type: 'image', data: 'A'.repeat(250000), mimeType: 'image/png' }] }
+    })
+    expect(skill(event, { ...ref, field: 'hasModelInput' })).toEqual({ hasModelInput: true })
+    expect(skill(event, { ...ref, field: 'modelInput' })).toEqual({ modelInput: 'Omitted', toolInputState: 'dispatched' })
     expect(skill({}, { threadId: 'thread', runId: 'run', kind: 'message', id: 'direction' })).toMatchObject({
       message: { attachments: [{ name: 'notes.txt' }], skillInvocation: { promptText: '', detail: {
         threadId: 'thread', runId: 'run', kind: 'skill', id: 'direction' } } }
@@ -545,6 +591,50 @@ describe('agent IPC recovery', () => {
       'agent:event',
       expect.objectContaining({ event: forwardedEvent })
     )
+  })
+
+  it('sends the same bounded tool headers live and on replay while keeping the original result in the host', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    let publish!: (event: AgentRuntimeEvent) => void
+    vi.doMock('../ipcSecurity', () => ({ handleMainIpc: (name: string, handler: (...args: unknown[]) => unknown) => handlers.set(name, handler) }))
+    vi.doMock('./agentStorage', () => ({ AgentStorage: { openNative: () => conversationStorage({}) } }))
+    vi.doMock('./nativeRuntimeCoordinator', () => ({ NativeRuntimeCoordinator: vi.fn(function (storage, sink) {
+      publish = sink.push
+      return runtimeForStorage(storage, { recoverRun: () => true })
+    }) }))
+    vi.doMock('../config/appConfig', () => ({ onAppConfigChanged: vi.fn() }))
+    const module = await import('./agentIpcHandlers')
+    module.registerAgentIpcHandlers()
+    const subscriber = () => ({ isDestroyed: () => false, send: vi.fn(), once: vi.fn() })
+    const main = subscriber(), panel = subscriber()
+    const subscribe = handlers.get('agent:events:subscribe')!
+    handlers.get('agent:runs:recover')!({ sender: main }, 'thread')
+    subscribe({ sender: panel })
+    const data = 'AAAA'.repeat(65536), args = { summary: 'View image', input: data }
+    const output = { content: [{ type: 'image', mimeType: 'image/png', data }], _meta: { path: 'hidden' } }
+    const common = { threadId: 'thread', runId: 'run', sequence: 1, call: { name: 'mcp__test__view', id: 'view', args } }
+    publish({ ...common, type: 'tool_started' })
+    publish({ ...common, type: 'tool_approval_requested', approval: { status: 'pending_approval', interruptId: 'approve', actionIndex: 0 } })
+    publish({ ...common, type: 'tool_completed', output })
+    publish({ ...common, type: 'tool_completed', sequence: 2, call: { name: 'start_subagent', id: 'start', args: {} },
+      output: { subagent_id: 'child', result: data } })
+    publish({ threadId: 'thread', runId: 'run', type: 'subagent_updated',
+      subagent: { id: 'child', name: 'Worker', sequence: 3, status: 'completed', result: data } })
+    const { replay } = subscribe({ sender: subscriber() }, { afterRevision: 0 }) as { replay: unknown[] }
+    expect(replay).toMatchObject([
+      { event: { type: 'tool_started', call: { args: { summary: 'View image' } } } },
+      { event: { type: 'tool_approval_requested', approval: { interruptId: 'approve' } } },
+      { event: { type: 'tool_completed', call: { id: 'view' }, output: undefined } },
+      { event: { type: 'tool_completed', output: { subagent_id: 'child' } } },
+      { event: { type: 'subagent_updated', subagent: { id: 'child', detailsDeferred: true, result: undefined } } }
+    ])
+    for (const { send } of [main, panel]) {
+      const events = send.mock.calls.map(([, envelope]) => envelope)
+      expect(JSON.stringify(events).length).toBeLessThan(2048)
+      expect(events).toEqual(replay)
+    }
+    expect(output.content[0].data).toBe(data)
+    expect(common.call.args.input).toBe(data)
   })
 
   it('continues forwarding an existing run to a replacement renderer subscriber', async () => {

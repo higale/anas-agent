@@ -15,6 +15,16 @@ import { NativeMessageReader } from './nativeMessageReader'
 import { NativeExecutionStore } from './nativeExecutionStore'
 import { validateNativeConversationSchema } from './nativeDatabaseSchema'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
+import { conversationAnthropicInput, conversationChatInput, conversationResponsesInput } from '../../providers/conversationInput'
+import type { ConversationMessage } from '../../runtime/conversationMessage'
+import type { ResolvedModelConfig } from '../../shared/types'
+import { createConversationModelPreparation } from './conversationModelExecution'
+import { pendingToolInputs } from './runActivityMetadata'
+import { withheldToolResultText } from '../../runtime/modelRequestRecovery'
+import { runtimeLog } from '../runtimeLogger'
+
+vi.mock('../config/apiKeys', () => ({ resolveModelApiKey: () => 'fixture' }))
+vi.mock('../runtimeLogger', () => ({ runtimeLog: vi.fn() }))
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'anas-native-message-projection-'))
@@ -38,6 +48,265 @@ function call(id: string, provider = true): ExecutionToolCall & { args: { path: 
 }
 
 describe('native message publication transaction', () => {
+  it('keeps the shared Chat image message in dispatch order while pending and after reopening', async () => {
+    const h = fixture()
+    try {
+      await h.owner.enter('input', h.identity)
+      const calls = ['first', 'text', 'last'].map(id => call(id))
+      h.owner.store.acceptModel(h.scope(), { id: 'caller', value: { kind: 'assistant', content: '',
+        calls: calls.map(item => ({ id: item.providerCallId, name: item.name, args: item.args })) } }, calls, { modelCalls: 1, todos: [] })
+      h.owner.store.prepareTools(h.scope(), calls.map(item => ({ callId: item.id, args: item.args })))
+      for (const item of [...calls].reverse()) {
+        const content = item.id === 'text' ? 'plain' : [{ type: 'text', text: item.id },
+          { type: 'image', mimeType: 'image/png', data: item.id === 'first' ? 'AAAA' : 'BBBB' }]
+        h.owner.store.settleCall(h.identity, item.id, { id: 'result-' + item.id,
+          value: { kind: 'tool', name: item.name, resultFor: item.providerCallId, content } })
+      }
+      h.owner.store.finishBatch(h.scope())
+      const history = h.owner.store.readHistory(h.identity.threadId)!.messages
+      const ids = history.filter(item => item.value.kind === 'tool').map(item => item.id)
+      const request = { toolRequest: { protocol: 'openai_chat_completions' as const, ids } }
+      const sent = conversationChatInput(history.map(item => item.value))
+      const user = sent.at(-1)
+      expect(user?.role).toBe('user')
+      expect(user).toEqual({ role: 'user', content: [
+        { type: 'text', text: 'Images returned by tool call provider:first (read_file):' },
+        { type: 'text', text: 'first' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+        { type: 'text', text: 'Images returned by tool call provider:last (read_file):' },
+        { type: 'text', text: 'last' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,BBBB' } }
+      ] })
+      const check = () => {
+        for (const item of calls) {
+          const detail = (field?: 'modelInput') => h.reader().activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: item.id, field })
+          expect(detail().hasModelInput).toBe(item.id !== 'text')
+          const message = sent.find(entry => entry.role === 'tool' && entry.tool_call_id === item.providerCallId)
+          expect(detail('modelInput').modelInput).toEqual(item.id === 'text' ? undefined : [message, user])
+        }
+      }
+      pendingToolInputs(h.database, h.identity.threadId, ids, request)
+      check()
+      const first = () => h.reader().activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: 'first', field: 'modelInput' })
+      // Chat appends a single user message for both image tools. Retrying
+      // the second image alone also changes what the first window displays.
+      expect(first().sharedImageCallIds).toEqual(['last'])
+      const omitted = { ...request, imageLimitWarnings: ['Omitted'], toolInputChanges: { 'result-last': { 1: 0 } } }
+      expect(pendingToolInputs(h.database, h.identity.threadId, ids, omitted)).toEqual([{ runId: h.identity.runId, callId: 'last' }])
+      const retry = first()
+      expect(JSON.stringify(retry.modelInput)).toContain('AAAA')
+      expect(JSON.stringify(retry.modelInput)).not.toContain('BBBB')
+      expect(retry.sharedImageCallIds).toEqual(['last'])
+      pendingToolInputs(h.database, h.identity.threadId, ids, request)
+      h.owner.store.acceptModel(h.scope(), { id: 'answer', value: { kind: 'assistant', content: 'Done', context: request } }, [], { modelCalls: 2, todos: [] })
+      h.reopen()
+      check()
+      expect(first().sharedImageCallIds).toBeUndefined()
+    } finally { h.dispose() }
+  })
+
+  it.each(['next-chat', 'next-responses', 'chat-extra-output', 'omitted-on-failure', 'omitted-then-withheld', 'unsupported-audio',
+    'next-summarized', 'dispatch-write-failed'])(
+    'keeps the tool detail aligned with the SDK request (%s)', async scenario => {
+      const h = fixture()
+      try {
+        await h.owner.enter('input', h.identity)
+        const requested = { ...call('apps'), name: 'mcp__test', providerCallId: 'list' }
+        const audio = scenario === 'unsupported-audio', omitted = scenario.startsWith('omitted-')
+        const withhold = scenario === 'omitted-then-withheld'
+        const caller: ConversationMessage = { kind: 'assistant', content: '',
+          calls: [{ name: requested.name, id: requested.providerCallId, args: requested.args }],
+          source: { provider: audio ? 'anthropic' : 'openai', extras: {},
+            metadata: scenario === 'next-chat' ? { object: 'response', output: [] } : {} } }
+        h.owner.store.acceptModel(h.scope(), { id: 'caller', value: caller }, [requested], { modelCalls: 1, todos: [] })
+        h.owner.store.prepareTools(h.scope(), [{ callId: requested.id, args: requested.args }])
+        const image = { type: 'image', data: 'SU1BR0U=', mimeType: 'image/png' }
+        const content = audio ? [{ type: 'audio', source_type: 'base64', data: 'QUFBQQ==', mime_type: 'audio/wav' }]
+          : omitted ? [image, image] : [{ type: 'text', text: '1 installed', source_type: 'text', structuredContent: { path: 'C:/Music.exe' } }]
+        h.owner.store.settleCall(h.identity, requested.id, { id: 'result', value: {
+          kind: 'tool', name: requested.name, resultFor: requested.providerCallId, content } })
+        h.owner.store.finishBatch(h.scope())
+        const detail = (field?: 'modelInput' | 'hasModelInput') => h.reader().activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: requested.id, field })
+        let identity = h.identity
+        if (scenario.startsWith('next-')) {
+          if (scenario === 'next-summarized') {
+            pendingToolInputs(h.database, identity.threadId, ['result'], {
+              toolRequest: { protocol: 'openai_responses', ids: ['result'] } })
+            expect(detail().toolInputState).toBe('dispatched')
+          }
+          h.owner.store.finish(h.scope(), 'failed', 'Model call limits exceeded')
+          identity = { ...identity, runId: 'next' }
+          h.owner.createRun({ ...identity, operation: 'agent', message: { id: 'continue', value: {
+            id: 'continue', kind: 'user', content: 'Continue', context: { runId: identity.runId } } } })
+          await h.owner.enter('input', identity)
+        }
+        const scope = () => ({ ...identity, expectedRevisionId: h.owner.store.load(identity.threadId)!.revisionId })
+        if (scenario === 'next-summarized') {
+          const summary = { id: 'summary', summaryText: 'Earlier work', modelContent: 'Summary of earlier work',
+            cutoffIndex: 3, activatedAfterMessageIndex: 3, coveredThroughMessageId: 'result', firstPreservedMessageId: 'continue',
+            inputTokensBefore: 120, inputTokensAfter: 40 }
+          h.product.summaries.recordContextSummaryStarted(identity.runId, summary.id)
+          h.product.summaries.stageContextSummary(identity.runId, summary.id, summary)
+          h.owner.store.commitSummary(scope(), summary)
+        }
+        if (scenario === 'dispatch-write-failed') {
+          h.database.exec(`CREATE TRIGGER reject_dispatch BEFORE UPDATE OF output_json ON agent_activities
+            WHEN NEW.kind='tool' AND NEW.output_json IS NOT NULL BEGIN SELECT RAISE(ABORT,'projection failed'); END`)
+        }
+        const model: ResolvedModelConfig = {
+          id: 'test', displayName: '', providerId: 'provider', providerName: 'Fixture',
+          protocol: audio ? 'anthropic_messages' : scenario === 'next-responses' ? 'openai_responses' : 'openai_chat_completions',
+          baseUrl: 'https://fixture.invalid/v1', model: 'fixture', apiKey: '', parameters: {}, parameterPresetMode: 'none',
+          capabilities: { vision: true, toolUse: true }, stream: false, maxContextTokens: 128000, maxOutputTokens: 16000,
+          contextCompressionThreshold: 0.8, contextCompressionEnabled: true, imageLimits: { maxCount: 1 }
+        }
+        let sent: unknown, requests = 0
+        const invoke = async (reject: boolean) => {
+          const changes: { runId: string; callId: string }[] = []
+          const prepare = createConversationModelPreparation({ store: h.owner.store, resolveModel: async () => model,
+            systemPrompt: () => 'Test', tools: () => [], requiresTools: () => true, maxModelCalls: 0,
+            outputLanguage: { code: 'en', name: 'English' }, compressionTracking: {}, saveToolResult: vi.fn(),
+            providerFetch: async (_url, init) => {
+              requests++
+              const body = JSON.parse(String(init?.body))
+              if (body.input) {
+                sent = body.input.find((item: { type: string }) => item.type === 'function_call_output').output
+                return Response.json({ id: 'resp', object: 'response', status: 'completed', model: 'fixture', output: [] })
+              }
+              const tool = body.messages.find((item: { role: string }) => item.role === 'tool')
+              sent = body.messages.at(-1).role === 'user' && omitted ? [tool, body.messages.at(-1)] : tool?.content
+              if (reject) return Response.json({ error: { message: 'Provider rejected' } }, { status: 400 })
+              return Response.json({ object: 'chat.completion', id: 'chat', created: 1, model: 'fixture',
+                ...(scenario === 'chat-extra-output' ? { output: [] } : {}),
+                choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'Answer' } }] })
+            } })
+          const step = await prepare(h.owner.store.load(identity.threadId)!, { ...identity, signal: new AbortController().signal }, {
+            started: vi.fn(), startModel: () => 'model', discardModel: vi.fn(), tool: vi.fn(), approval: vi.fn(), committed: vi.fn(),
+            model: event => {
+              if (event.kind === 'tool_input_changed') changes.push({ runId: event.toolRunId, callId: event.callId })
+            } })
+          if (step.kind !== 'model') throw new Error('Expected model request')
+          const result = await step.invoke()
+          // Even after continuing in another run, invalidate the original
+          // result only when its dispatch was actually saved.
+          expect(changes).toEqual(scenario === 'next-summarized' || scenario === 'dispatch-write-failed'
+            ? [] : [{ runId: h.identity.runId, callId: requested.id }])
+          h.owner.store.acceptModel(scope(), result.message, result.calls, result.context)
+          h.owner.store.finish(scope(), 'completed')
+        }
+        if (audio || omitted) {
+          await expect(invoke(true)).rejects.toThrow(audio ? /audio/i : /Provider rejected/)
+          h.owner.store.finish(scope(), 'failed', 'Request failed', { modelRequestFailed: true })
+          h.reopen()
+          if (audio) {
+            expect(sent).toBeUndefined()
+            expect(detail()).toMatchObject({ args: requested.args, output: content, toolInputState: 'pending' })
+            expect(detail('hasModelInput').hasModelInput).toBeFalsy()
+            expect(detail('modelInput').modelInput).toBeUndefined()
+            return
+          }
+          expect(JSON.stringify(sent)).toContain('was not sent')
+          expect(detail()).toMatchObject({ output: content, toolInputState: 'dispatched' })
+          expect(detail()).not.toHaveProperty('modelInput')
+          expect(detail('hasModelInput')).toEqual({ hasModelInput: true, toolInputState: 'dispatched' })
+          expect(detail('modelInput')).toEqual({ modelInput: sent, toolInputState: 'dispatched' })
+          h.owner.retryModel({ ...scope(), withholdToolResults: withhold })
+          if (withhold) expect(detail()).toMatchObject({ output: content, toolInputState: 'pending' })
+          model.imageLimits = { maxCount: 2 }
+        }
+        await invoke(false)
+        h.reopen()
+        if (scenario === 'next-summarized') {
+          expect(requests).toBe(1)
+          expect(sent).toBeUndefined()
+          expect(detail()).toMatchObject({ args: requested.args, output: content, toolInputState: 'unsent' })
+          expect(h.database.prepare("SELECT output_json FROM agent_activities WHERE kind='tool'").pluck().get()).toBeNull()
+          expect(detail('hasModelInput').hasModelInput).toBeFalsy()
+          expect(detail('modelInput').modelInput).toBeUndefined()
+          return
+        }
+        if (scenario === 'dispatch-write-failed') {
+          expect(requests).toBe(1)
+          expect(runtimeLog).toHaveBeenCalledWith('warn', 'agent', expect.any(String),
+            expect.objectContaining({ error: expect.objectContaining({ message: 'projection failed' }) }))
+        }
+        if (scenario === 'next-responses') expect(sent).toContain('C:/Music.exe')
+        else if (withhold) expect(sent).toBe(withheldToolResultText)
+        else if (omitted) expect(JSON.stringify(sent)).toContain('SU1BR0U=')
+        else expect(sent).toEqual([{ type: 'text', text: '1 installed' }])
+        expect(detail().output).toEqual(content)
+        expect(detail()).not.toHaveProperty('modelInput')
+        expect(detail('hasModelInput')).toEqual({ hasModelInput: scenario !== 'next-responses' })
+        expect(detail('modelInput').modelInput).toEqual(scenario === 'next-responses' ? undefined : sent)
+        expect(detail().toolInputState).toBeUndefined()
+        expect(h.reader().payload(identity.threadId, 'result')?.content).toEqual(withhold ? withheldToolResultText : content)
+        if (scenario === 'next-chat') {
+          const { history } = h.product
+          const committed = vi.fn()
+          history.commit(history.prepare({ kind: 'truncate', threadId: identity.threadId, messageId: 'continue' }), committed)
+          expect(committed).toHaveBeenCalledExactlyOnceWith([{ runId: h.identity.runId, callId: requested.id }])
+          expect(detail()).toMatchObject({ output: content, toolInputState: 'pending' })
+          expect(detail('modelInput').modelInput).toBeUndefined()
+        }
+      } finally { h.dispose() }
+    })
+
+  it.each(['responses', 'chat', 'anthropic', 'unknown'])('shows the exact %s tool input after reopening the run', async protocol => {
+    const h = fixture()
+    try {
+      await h.owner.enter('input', h.identity)
+      const requested = { ...call('apps'), name: 'mcp__cua__list_apps', providerCallId: 'list' }
+      const caller: ConversationMessage = { kind: 'assistant', content: '',
+        calls: [{ name: requested.name, id: requested.providerCallId, args: requested.args }],
+        source: { provider: 'openai', metadata: { output: [{ type: 'function_call', call_id: 'list' }] }, extras: {} } }
+      h.owner.store.acceptModel(h.scope(), { id: 'caller', value: caller }, [requested], { modelCalls: 1, todos: [] })
+      h.owner.store.prepareTools(h.scope(), [{ callId: requested.id, args: requested.args }])
+      const rawResult = { content: [{ type: 'text', text: '1 installed' }],
+        structuredContent: { apps: [{ running: false, launch_path: 'C:/Music.exe' }] }, _meta: { private: 'not in request' } }
+      const tool: ConversationMessage = { kind: 'tool', name: requested.name, resultFor: 'list', rawResult,
+        content: [{ type: 'text', source_type: 'text', text: '1 installed',
+          structuredContent: { apps: [{ running: false, launch_path: 'C:/Music.exe' }] } }],
+        artifact: { private: 'not in request' } }
+      const live = h.reader()
+      live.observations.recordTool('run', requested, 'completed', undefined, rawResult)
+      expect(live.activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: requested.id }))
+        .toMatchObject({ output: rawResult, toolInputState: 'pending' })
+      h.owner.store.settleCall(h.identity, requested.id, { id: 'result', value: tool })
+      h.owner.store.finishBatch(h.scope())
+      const detail = (field?: 'modelInput' | 'hasModelInput') => h.reader().activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: requested.id, field })
+      expect(detail().output).toEqual(rawResult)
+      expect(detail('modelInput').modelInput).toBeUndefined()
+      const history = h.owner.store.load(h.identity.threadId)!.messages.map(record => record.value)
+      const responsesOutput = JSON.stringify(history.at(-1)!.content)
+      expect(responsesOutput).toContain('C:/Music.exe')
+      expect(responsesOutput).not.toContain('private')
+      expect(conversationResponsesInput(history, { model: 'gpt-5', zeroRetention: false }).at(-1))
+        .toMatchObject({ type: 'function_call_output', output: responsesOutput })
+      h.owner.store.acceptModel(h.scope(), { id: 'receiver', value: { kind: 'assistant', content: 'Done',
+        context: protocol === 'unknown' ? undefined : { toolRequest: { ids: ['result'], protocol:
+          protocol === 'chat' ? 'openai_chat_completions' : protocol === 'responses' ? 'openai_responses' : 'anthropic_messages' } },
+        source: { provider: protocol === 'anthropic' ? 'anthropic' : 'openai',
+          metadata: protocol === 'responses' ? { output: [] } : {}, extras: {} } } }, [], { modelCalls: 2, todos: [] })
+      h.reopen()
+      expect(detail().output).toEqual(rawResult)
+      expect(detail()).not.toHaveProperty('modelInput')
+      if (protocol === 'unknown') {
+        expect(detail().toolInputState).toBe('unknown')
+        expect(detail('hasModelInput').hasModelInput).toBeFalsy()
+        expect(detail('modelInput').modelInput).toBeUndefined()
+        return
+      }
+      expect(detail().hasModelInput).toBe(true)
+      expect(detail('hasModelInput')).toEqual({ hasModelInput: true })
+      const displayed = detail('modelInput').modelInput
+      if (protocol === 'responses') expect(displayed).toEqual(responsesOutput)
+      else {
+        expect(displayed).toEqual([{ type: 'text', text: '1 installed' }])
+        if (protocol === 'chat') expect(conversationChatInput(history).at(-1)).toMatchObject({ content: displayed })
+        else expect(conversationAnthropicInput(history).messages.at(-1)?.content).toMatchObject([{ type: 'tool_result', content: displayed }])
+      }
+      expect(h.reader().payload(h.identity.threadId, 'result')).toEqual(tool)
+    } finally { h.dispose() }
+  })
+
   it('displays transport observations until exact durable bodies supersede them, without using the cache as execution evidence', async () => {
     const h = fixture()
     try {
@@ -162,6 +431,8 @@ describe('native message publication transaction', () => {
         ]
       })
       expect(activities.getToolActivity('run', calls[0].id, child.id)?.output).toBe('Saved child result')
+      expect(activities.getDisplayDetail({ ...h.identity, kind: 'tool', id: calls[0].id, subagentId: child.id }).output)
+        .toBe('Saved child result')
       expect(activities.getSubagentActivity('run', grandchild.id)?.parentSubagentId).toBe(child.id)
     } finally { h.dispose() }
   })
@@ -343,7 +614,7 @@ describe('native message publication transaction', () => {
       h.database.exec('DROP TRIGGER fail_call_identity'); accept()
       const state = h.owner.store.load(h.identity.threadId)!
       h.owner.store.finish(h.scope(), 'cancelled'); h.reopen()
-      expect(h.owner.store.readModelCallIds(h.identity.threadId, state.response!.recordId)).toEqual(['first', 'second'])
+      expect(h.owner.store.readModelCallIds(h.identity.threadId, state.response!)).toEqual(['first', 'second'])
       expect(h.reader().rootActivityEvidence(h.identity.runId).tools).toEqual([])
       h.database.prepare('DELETE FROM execution_model_calls WHERE call_index=1').run()
       expect(() => h.reader().rootActivityEvidence(h.identity.runId)).toThrow('no complete application call identities')
@@ -370,8 +641,8 @@ describe('native message publication transaction', () => {
       const prepared = h.owner.store.load(h.identity.threadId)!.response!
       expect(prepared.recordId).not.toBe(original.recordId)
       expect(h.owner.store.readMessageRecord(h.identity.threadId, original.recordId)).toEqual(original)
-      expect(h.owner.store.readModelCallIds(h.identity.threadId, original.recordId)).toEqual([requested.id])
-      expect(h.owner.store.readModelCallIds(h.identity.threadId, prepared.recordId)).toEqual([requested.id])
+      expect(h.owner.store.readModelCallIds(h.identity.threadId, original)).toEqual([requested.id])
+      expect(h.owner.store.readModelCallIds(h.identity.threadId, prepared)).toEqual([requested.id])
       h.owner.store.finish(h.scope(), 'cancelled'); h.reopen()
       expect(h.reader().rootActivityEvidence(h.identity.runId).models).toMatchObject([
         { messageId: 'response', toolCalls: [{ id: requested.id, name: requested.name, args }] }

@@ -52,6 +52,8 @@ it.each(['schema', 'referenced_schema', 'server'])('returns MCP %s argument erro
     ])
     expect(JSON.stringify(responses[0].content)).toContain(source === 'server' ? 'Unknown name' : 'name')
     expect(JSON.stringify(responses[1].content)).toContain('Found available')
+    if (source === 'server') expect(responses[0].rawResult).toEqual({ isError: true, content: [{ type: 'text', text: 'Unknown name. Choose available.' }] })
+    expect(responses[1].rawResult).toEqual({ content: [{ type: 'text', text: 'Found available' }] })
     expect(received).toEqual(source === 'server' ? ['missing', 'available'] : ['available'])
     expect(h.database.runs.store.load(h.thread.id)?.approvals).toEqual([])
   } finally {
@@ -104,6 +106,8 @@ it.each([false, true])('keeps MCP identity, cancellation and late image lifetime
     await vi.advanceTimersByTimeAsync(1)
     const result = await service.readResult(handles[1].call_id, thread.id)
     expect(result?.resultFor).toBe('two')
+    expect(result?.rawResult).toEqual({ content: [{ type: 'text', text: 'finished' }, { type: 'image', data: 'AA==', mimeType: 'image/png' }],
+      structuredContent: { finished: true } })
     expect(result?.content).toEqual(expect.arrayContaining([expect.objectContaining({ type: useStandardContentBlocks ? 'image' : 'image_url' })]))
     expect(result?.artifact).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'mcp_structured_content' })]))
     const read = managedCallToolDefinitions({ managedCalls: service, threadId: thread.id })

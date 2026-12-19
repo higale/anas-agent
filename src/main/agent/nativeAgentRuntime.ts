@@ -21,12 +21,9 @@ import type { AgentRunSubmissionExecutionInput, AgentMessageRegenerateExecutionI
 import { earlierAgentMessagePageSize } from '../../shared/agentMessageWindow'
 import { resolveAgentPreviewTarget } from './agentPreviewTarget'
 import { captureAgentSystemPrompt, captureAgentModelRequest, projectConversationContextStatus } from './conversationPreview'
-import { conversationContextSource } from './conversationModelExecution'
 import { createAgentModelResolver } from './modelSelection'
 import { modelContextKey } from '../../shared/modelConfig'
 import { isDeepStrictEqual } from 'node:util'
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
-import type { ExecutionMessageRecord } from '../../runtime/executionState'
 import { recordModelRecovery } from './modelRecoveryDiagnostics'
 
 export interface NativeAgentRuntimeOptions {
@@ -179,12 +176,11 @@ export class NativeAgentRuntime extends NativeRunHost {
     const ownerId = this.connection.resources.getSubagentCallByChildThreadId(input.threadId)?.ownerThreadId ?? input.threadId
     return super.prepareMessageEdit(input, temporaryRoot ?? getAgentConversationTempDir(ownerId, this.dataDir))
   }
-  async getSnapshot(threadId: string, startIndex?: number) {
-    const snapshot = this.readSnapshot(threadId, startIndex)
-    if (!snapshot.interrupts.length) return snapshot
-    const project = await getProject(snapshot.thread.projectId)
-    const [primaryFolder] = await resolveProjectSourceFolders(project)
-    return this.readSnapshotWithPreviews(threadId, primaryFolder, startIndex)
+  getSnapshot(threadId: string, startIndex?: number) {
+    return this.readSnapshotWithPreviews(threadId, async projectId => {
+      const [primaryFolder] = await resolveProjectSourceFolders(await getProject(projectId))
+      return primaryFolder
+    }, startIndex)
   }
 
   loadEarlierMessages(input: AgentMessageWindowInput) {
@@ -211,34 +207,15 @@ export class NativeAgentRuntime extends NativeRunHost {
       const thread = this.connection.getThread(threadId), head = store.readHead(threadId)
       if (!thread) throw new Error(`Thread ${threadId} was not found.`)
       if (!head) return undefined
-      // A status preview needs only the effective context. Read in batches so
-      // an uncompressed long conversation does not monopolize startup IPC.
-      const messages: ExecutionMessageRecord[] = [], start = head.context.summary?.cutoffIndex ?? 0, count = store.messageCount(threadId)
-      if (start > count) throw new Error('The summary boundary is outside this conversation history.')
-      for (let offset = start; offset < count; offset += 100) {
-        await yieldToEventLoop()
-        if (store.readHead(threadId)?.revisionId !== head.revisionId) break
-        const batch = store.readHistoryRange(threadId, offset, Math.min(100, count - offset))
-        messages.push(...batch)
-      }
-      if (store.readHead(threadId)?.revisionId !== head.revisionId) continue
-      if (!messages.length && !head.context.summary) return undefined
-      let summaryOffset = 0
-      if (start > 0 && !messages.some(record => record.value.kind === 'user')) {
-        const query = await this.connection.messages.latestUserMessageBefore(threadId, start, head.revisionId)
-        if (store.readHead(threadId)?.revisionId !== head.revisionId) continue
-        // Keep the recall query before the local summary boundary: it is
-        // available to memory projection, but never counted as model history.
-        if (query) { messages.unshift(query); summaryOffset = 1 }
-      }
-      const history = { revisionId: head.revisionId, messages, context: { ...head.context,
-        ...(head.context.summary ? { summary: { ...head.context.summary, cutoffIndex: summaryOffset } } : {}) } }
+      const source = await this.readContextSource(threadId, head)
+      if (!source || store.readHead(threadId)?.revisionId !== head.revisionId) continue
+      if (!source.messages.length && !source.summary) return undefined
       const run = this.connection.messages.activities.getLatestRunForThread(threadId)
       const continuation = run && ['running', 'interrupted'].includes(run.status) ? { threadId, runId: run.id } : undefined
       const subagentCall = this.connection.resources.getSubagentCallByChildThreadId(threadId)
       const scope = continuation && !subagentCall ? this.connection.runs.readRunInput(continuation)?.value.context?.reviewScope : undefined
       const status = await projectConversationContextStatus(thread, this.connection.resources, await getAppConfigSnapshot(),
-        conversationContextSource({ threadId, ...history }, this.connection.runs.store), {
+        source, {
           requestId: continuation?.runId, managedCalls: this.managedCalls, subagentCall,
           configuration: continuation ? this.connection.runs.getRunConfiguration(continuation) : undefined,
           loadedExpert: continuation ? head.context.loadedExpert : undefined,
@@ -248,13 +225,13 @@ export class NativeAgentRuntime extends NativeRunHost {
           parentConfiguration: subagentCall ? (() => {
             const { parentThreadId: threadId, parentRunId: runId } = subagentCall
             const base = this.connection.runs.getRunConfiguration({ threadId, runId })
-            const state = this.connection.runs.store.load(threadId)
+            const state = this.connection.runs.store.readHead(threadId)
             return base ? effectiveExpertConfiguration(base, state?.runId === runId ? state.context.loadedExpert ?? [] : [], state?.runId === runId ? state.context.expertResourceDiscoveries : []) : undefined
           })() : undefined,
           review: scope === undefined ? undefined : validateCodeReviewSnapshot(scope)
         })
       const model = await createAgentModelResolver(threadId, this.connection.resources)()
-      if (this.connection.runs.store.readHead(threadId)?.revisionId === history.revisionId
+      if (this.connection.runs.store.readHead(threadId)?.revisionId === head.revisionId
         && isDeepStrictEqual(this.connection.getThread(threadId), thread)
         && isDeepStrictEqual(this.connection.messages.activities.getLatestRunForThread(threadId), run)
         && status.modelContextKey === modelContextKey(model)) return status

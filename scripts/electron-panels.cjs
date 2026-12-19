@@ -291,7 +291,8 @@ async function verifyUnifiedPanels() {
         assert.ok(await restored.evaluate(() => globalThis.anas.getContext().then(value => value.windowResizeRevision)) > before)
         // Verify the actual Win32 drag ceiling, including invisible resize
         // borders. Electron's rounded DIP bounds can hide surplus space.
-        const slack = await application.evaluate(({ BrowserWindow }) => {
+        const titlebar = await target.locator('.panel-window-titlebar').evaluate(node => node.getBoundingClientRect().height)
+        const { slack, maximum, scaleFactor } = await application.evaluate(({ BrowserWindow, screen }) => {
           const window = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('panel-window'))
           const koffi = globalThis.__panelFixture.nativeRequire('koffi'), user32 = koffi.load('user32.dll')
           const getRect = user32.func('bool __stdcall GetWindowRect(uintptr_t hwnd, _Out_ int32_t *rect)')
@@ -299,10 +300,32 @@ async function verifyUnifiedPanels() {
           const hwnd = window.getNativeWindowHandle().readBigUInt64LE(), rect = [0, 0, 0, 0], limits = Buffer.alloc(40)
           if (!getRect(hwnd, rect)) throw new Error('Cannot read panel window rectangle')
           send(hwnd, 0x24, 0, limits) // WM_GETMINMAXINFO
-          return [limits.readInt32LE(32) - rect[2] + rect[0], limits.readInt32LE(36) - rect[3] + rect[1]]
+          return {
+            slack: [limits.readInt32LE(32) - rect[2] + rect[0], limits.readInt32LE(36) - rect[3] + rect[1]],
+            maximum: window.getMaximumSize(), scaleFactor: screen.getDisplayMatching(window.getBounds()).scaleFactor
+          }
         })
-        assert.deepEqual(slack, [0, 0], 'Fitted size must reach the native drag ceiling')
-        await restored.evaluate(() => globalThis.anas.resizeWindow({ width: 900, height: 600, maximumSize: null }))
+        assert.deepEqual(maximum, [900, Math.round(600 + titlebar)])
+        // Windows rounds the two edges separately. Only a fractional physical
+        // size can leave a pixel between the fitted rect and the drag ceiling.
+        slack.forEach((gap, axis) => {
+          const pixels = maximum[axis] * scaleFactor
+          assert.ok(gap >= 0 && gap <= Math.ceil(pixels) - Math.floor(pixels), `Native drag ceiling gap on axis ${axis}: ${gap}px`)
+        })
+        // Reload the plugin only. The same native window must still track
+        // titlebar changes even when the new document never sets a cap.
+        const previous = await restored.evaluate(() => globalThis.identity)
+        await restored.evaluate(() => globalThis.location.reload())
+        await restored.waitForFunction(old => globalThis.identity && globalThis.identity !== old, previous)
+        const taller = Math.round(titlebar) + 12
+        await target.locator('.panel-window-titlebar').evaluate((node, height) => { node.style.height = height + 'px' }, taller)
+        await expect.poll(() => application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+          .find(window => window.webContents.getURL().includes('panel-window')).getMaximumSize())).toEqual([900, 600 + taller])
+        await target.getByRole('button', { name: 'Fit window to content', exact: true }).click()
+        await expect.poll(() => restored.evaluate(async () => (await globalThis.anas.getContext()).viewport)).toEqual({ width: 900, height: 600 })
+        await restored.evaluate(() => globalThis.anas.resizeWindow({ width: 960, height: 640, maximumSize: null }))
+        await target.locator('.panel-window-titlebar').evaluate(node => node.style.removeProperty('height'))
+        await expect.poll(() => restored.evaluate(async () => (await globalThis.anas.getContext()).viewport.width)).toBeGreaterThan(900)
         assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
           .find(window => window.webContents.getURL().includes('panel-window')).isMaximizable()), false)
         await target.locator('.panel-window-titlebar > strong').dblclick()

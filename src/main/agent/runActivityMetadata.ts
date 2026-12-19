@@ -1,8 +1,28 @@
 import { displayTransaction } from './activityDisplayProjection'
 import type Database from 'better-sqlite3'
 import type { AgentModelActivity, AgentToolCall } from '../../shared/agentTypes'
+import type { DispatchedTools } from '../../runtime/conversationMessage'
+import { toolInputChange } from './conversationPresentation'
 
 import type { CanonicalChildActivityEvidence, DurableRootActivityEvidence } from '../../runtime/runActivities'
+
+/** The activity owns the dispatch information only until a response takes it
+ * over. Keep it on the original thread, never on ancestor projections. */
+export function pendingToolInputs(database: Database.Database, threadId: string, ids: string[], request?: DispatchedTools) {
+  return displayTransaction(database, () => {
+    const changes: { runId: string; callId: string }[] = []
+    const update = database.prepare(`UPDATE agent_activities SET output_json=?
+      WHERE (run_id,activity_key)=(SELECT run_id,'tool:root:' || call_id FROM agent_tool_messages
+        WHERE thread_id=? AND tool_message_id=?) AND kind='tool' AND output_json IS NOT ?
+      RETURNING run_id AS runId,activity_id AS callId`)
+    for (const id of ids) {
+      const value = request ? JSON.stringify({ protocol: request.toolRequest.protocol, change: toolInputChange(request, id) }) : null
+      const changed = update.get(value, threadId, id, value) as typeof changes[number] | undefined
+      if (changed) changes.push(changed)
+    }
+    return changes
+  })()
+}
 
 interface ActivityWriter {
   recordModel(runId: string, model: Omit<AgentModelActivity, 'sequence' | 'startedAt' | 'completedAt'>): void
