@@ -1,11 +1,12 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { ChevronRight, Plus } from 'lucide-react'
+import { ChevronRight, ExternalLink, Plus } from 'lucide-react'
 import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { modelTemplateTree } from '@shared/modelTemplates'
 import type { ModelTemplateTreeNode } from '@shared/modelTemplates'
 import type { AppConfigSnapshot } from '@shared/types'
 import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuSubContent, DropdownMenuTrigger } from '../DropdownMenuShell'
+import { notice } from '../notice'
 import { SettingsSelectionActions } from '../settings/SettingsListActions'
 import { ProviderIcon } from './ProviderIcon'
 import { providerProtocolLabel } from './providerProtocol'
@@ -24,7 +25,6 @@ interface ModelListPaneProps {
 
 interface ModelTemplateMenuNodesProps {
   nodes: ModelTemplateTreeNode[]
-  depth?: number
   onCreateModel: (templateId: string) => void | Promise<void>
 }
 
@@ -34,7 +34,24 @@ function templateNodeIcon(node: ModelTemplateTreeNode): string | undefined {
   return icons.every((icon) => icon === icons[0]) ? icons[0] : undefined
 }
 
-function ModelTemplateMenuNodes({ nodes, depth = 0, onCreateModel }: ModelTemplateMenuNodesProps) {
+function ProviderWebsiteItem({ website }: { website: string }) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <DropdownMenu.Separator className="ui-menu-separator" />
+      <DropdownMenu.Item
+        className="ui-menu-item ui-menu-item-row"
+        data-tooltip={website}
+        onSelect={() => void window.gale.app.openExternalUrl(website).catch(() => notice.error(t('chat.failed_open_link')))}
+      >
+        <span>{t('settings.provider_website')}</span>
+        <ExternalLink className="model-template-chevron" aria-hidden="true" size={14} />
+      </DropdownMenu.Item>
+    </>
+  )
+}
+
+function ModelTemplateMenuNodes({ nodes, onCreateModel }: ModelTemplateMenuNodesProps) {
   return nodes.map((node) => {
     if (node.type === 'template') {
       return (
@@ -44,12 +61,11 @@ function ModelTemplateMenuNodes({ nodes, depth = 0, onCreateModel }: ModelTempla
           onSelect={() => void onCreateModel(node.template.templateId)}
           textValue={node.label}
         >
-          {depth === 1 && <ProviderIcon iconData={node.template.iconData} />}
           <span>{node.label}</span>
         </DropdownMenu.Item>
       )
     }
-    const iconData = depth === 1 ? templateNodeIcon(node) : undefined
+    const iconData = node.website ? templateNodeIcon(node) : undefined
     return (
       <DropdownMenu.Sub key={node.id}>
         <DropdownMenu.SubTrigger className="model-template-group ui-menu-item ui-menu-item-row">
@@ -64,7 +80,8 @@ function ModelTemplateMenuNodes({ nodes, depth = 0, onCreateModel }: ModelTempla
             collisionPadding={10}
             sideOffset={4}
           >
-            <ModelTemplateMenuNodes nodes={node.children} depth={depth + 1} onCreateModel={onCreateModel} />
+            <ModelTemplateMenuNodes nodes={node.children} onCreateModel={onCreateModel} />
+            {node.website && <ProviderWebsiteItem website={node.website} />}
           </DropdownMenuSubContent>
         </DropdownMenu.Portal>
       </DropdownMenu.Sub>

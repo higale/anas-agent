@@ -1,4 +1,5 @@
-import OpenAI, { type ClientOptions } from 'openai'
+import type OpenAI from 'openai'
+import { OpenAiModelClient, type OpenAiModelOptions } from './openAiClient'
 import { consumeProviderStream } from './providerStream'
 import { collectChatCompletion } from './chatCompletionStream'
 import { IncompleteModelResponseError } from '../runtime/errors'
@@ -9,8 +10,8 @@ type ChatRequest = Omit<OpenAI.Chat.ChatCompletionCreateParams, 'stream'>
 export class OpenAiChatCompletions {
   private readonly client: OpenAI
 
-  constructor(options: ClientOptions) {
-    this.client = new OpenAI({ ...options, maxRetries: 0 })
+  constructor(options: OpenAiModelOptions) {
+    this.client = new OpenAiModelClient(options)
   }
 
   async complete(request: ChatRequest, options: OpenAI.RequestOptions = {}): Promise<OpenAI.Chat.ChatCompletion> {

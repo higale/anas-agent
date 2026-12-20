@@ -3,6 +3,7 @@ import pluginDefaults from '../../data/config/plugins.json'
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
+import { normalizeAnthropicUseBearer } from '@shared/modelConfig'
 import { mcpTimeoutSeconds } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
 import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
@@ -315,7 +316,10 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     } else if (file === 'models.json') {
       for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
         const path = `providers[${index}]`
-        repair.fill(provider, { ...modelDefaults.provider_defaults, models: [], api_key: '', model_list_url: '' }, path)
+        const bearerPath = `${path}.anthropic_use_bearer`
+        repair.fill(provider, { ...modelDefaults.provider_defaults, models: [], api_key: '', model_list_url: '' }, path, {
+          [bearerPath]: value => normalizeAnthropicUseBearer(value, bearerPath)
+        })
         try { iconChoiceFromRaw(provider.icon_choice) } catch { repair.replace(provider, 'icon_choice', repairIconChoice(provider.icon_choice), `${path}.icon_choice`) }
         if (provider.usage !== undefined) {
           const defaults = usageToRaw(normalizeUsageSettings(undefined, provider.base_url as string))!

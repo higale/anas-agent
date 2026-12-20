@@ -183,6 +183,124 @@ describe('preload Agent event subscription', () => {
     await vi.waitFor(() => expect(afterTerminal).toEqual(['synchronized']))
   })
 
+  it('skips only events covered by a detail read and keeps updates during the read', async () => {
+    const ipc = new FakeAgentEventIpc()
+    ipc.invoke.mockResolvedValue({ revision: 1, replay: [envelope(1, startedEvent())], replayComplete: true })
+    const history = vi.fn()
+    const stopHistory = subscribeAgentRuntimeEvents(ipc, history)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledOnce())
+    ipc.emit(envelope(2, deltaEvent('before read')))
+
+    const read = deferred<void>()
+    const received: AgentRuntimeEvent[] = []
+    const stopDetail = subscribeAgentRuntimeEvents(ipc, event => received.push(event), {
+      synchronize: () => read.promise, replay: 'sinceSyncStart'
+    })
+    ipc.emit(envelope(3, deltaEvent('during read')))
+    expect(received).toEqual([])
+    read.resolve()
+    await read.promise
+    ipc.emit(envelope(4, deltaEvent('live')))
+    expect(received).toEqual([deltaEvent('during read'), deltaEvent('live')])
+    expect(history).toHaveBeenCalledTimes(4)
+    stopDetail()
+    stopHistory()
+  })
+
+  it('takes a fresh detail snapshot boundary when reconnecting after a revision gap', async () => {
+    const ipc = new FakeAgentEventIpc()
+    const missing = envelope(2, deltaEvent('missing'))
+    const later = envelope(3, deltaEvent('later'))
+    ipc.invoke
+      .mockResolvedValueOnce({ revision: 0, replay: [], replayComplete: true })
+      .mockResolvedValueOnce({ revision: 3, replay: [missing, later], replayComplete: true })
+    const read = deferred<void>()
+    const synchronize = vi.fn().mockResolvedValueOnce(undefined).mockReturnValueOnce(read.promise)
+    const received: AgentRuntimeEvent[] = []
+    const stop = subscribeAgentRuntimeEvents(ipc, event => received.push(event), { synchronize, replay: 'sinceSyncStart' })
+    await vi.waitFor(() => expect(synchronize).toHaveBeenCalledOnce())
+    ipc.emit(envelope(1, startedEvent()))
+    ipc.emit(later)
+    await vi.waitFor(() => expect(synchronize).toHaveBeenCalledTimes(2))
+    ipc.emit(envelope(4, deltaEvent('during reconnect')))
+    read.resolve()
+    await read.promise
+    expect(received).toEqual([startedEvent(), deltaEvent('during reconnect')])
+    stop()
+  })
+
+  it('refreshes a pending detail read once after incomplete replays and keeps updates during the refresh', async () => {
+    const ipc = new FakeAgentEventIpc()
+    const later = envelope(3, deltaEvent('after first gap'))
+    const latest = envelope(5, deltaEvent('after second gap'))
+    ipc.invoke
+      .mockResolvedValueOnce({ revision: 1, replay: [envelope(1, startedEvent())], replayComplete: true })
+      .mockResolvedValueOnce({ revision: 3, replay: [later], replayComplete: false })
+      .mockResolvedValueOnce({ revision: 5, replay: [latest], replayComplete: false })
+    const history = vi.fn()
+    const stopHistory = subscribeAgentRuntimeEvents(ipc, history)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledOnce())
+
+    const first = deferred<void>()
+    const refresh = deferred<void>()
+    const synchronize = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(refresh.promise)
+    const received: AgentRuntimeEvent[] = []
+    const stopDetail = subscribeAgentRuntimeEvents(ipc, event => received.push(event), {
+      synchronize, replay: 'sinceSyncStart'
+    })
+    const cancelled = vi.fn(() => first.promise)
+    const stopCancelled = subscribeAgentRuntimeEvents(ipc, vi.fn(), {
+      synchronize: cancelled, replay: 'sinceSyncStart'
+    })
+
+    ipc.emit(later)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(2))
+    ipc.emit(latest)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(3))
+    expect(synchronize).toHaveBeenCalledOnce()
+    stopCancelled()
+    first.resolve()
+    await first.promise
+    expect(cancelled).toHaveBeenCalledOnce()
+    expect(synchronize).toHaveBeenCalledTimes(2)
+    ipc.emit(envelope(6, deltaEvent('during refresh')))
+    expect(received).toEqual([])
+    refresh.resolve()
+    await refresh.promise
+    ipc.emit(envelope(7, deltaEvent('live')))
+    expect(received).toEqual([deltaEvent('during refresh'), deltaEvent('live')])
+    expect(synchronize).toHaveBeenCalledTimes(2)
+    stopDetail()
+    stopHistory()
+  })
+
+  it('uses complete replay to catch up a pending detail read without reading again', async () => {
+    const ipc = new FakeAgentEventIpc()
+    const missing = envelope(2, deltaEvent('missing'))
+    const later = envelope(3, deltaEvent('later'))
+    ipc.invoke
+      .mockResolvedValueOnce({ revision: 1, replay: [envelope(1, startedEvent())], replayComplete: true })
+      .mockResolvedValueOnce({ revision: 3, replay: [missing, later], replayComplete: true })
+    const history = vi.fn()
+    const stopHistory = subscribeAgentRuntimeEvents(ipc, history)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledOnce())
+
+    const read = deferred<void>()
+    const synchronize = vi.fn(() => read.promise)
+    const received: AgentRuntimeEvent[] = []
+    const stopDetail = subscribeAgentRuntimeEvents(ipc, event => received.push(event), {
+      synchronize, replay: 'sinceSyncStart'
+    })
+    ipc.emit(later)
+    await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(3))
+    read.resolve()
+    await read.promise
+    expect(synchronize).toHaveBeenCalledOnce()
+    expect(received).toEqual([missing.event, later.event])
+    stopDetail()
+    stopHistory()
+  })
+
   it('repairs a live revision gap before delivering later events', async () => {
     const ipc = new FakeAgentEventIpc()
     const missing = envelope(2, deltaEvent('missing'))

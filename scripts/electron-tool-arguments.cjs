@@ -24,6 +24,7 @@ async function verifyToolArguments(launchApplication) {
         activities: [], todos: [], interrupts: [], messageWindow: { startIndex: 0, shown: 1, total: 1, remaining: 0 } }
       globalThis.__toolArgumentEvents = []
       globalThis.__toolArgumentDirectoryReads = 0
+      globalThis.__toolBodyReads = 0
       const activity = { runId: 'arguments-run', operation: 'agent', status: 'running', createdAt: now, updatedAt: now,
         models: [], tools: [], subagents: [] }
       const upsert = (items, item, id) => { const index = items.findIndex(id); if (index < 0) items.push(item); else items[index] = item }
@@ -85,6 +86,7 @@ async function verifyToolArguments(launchApplication) {
             return { reasoningPreview: lines.map(line => ({ text: line[0], offset: start + line.index,
               paragraphStart: start && !line.index ? model.reasoning.lastIndexOf('\n', start - 1) + 1 : undefined })) }
           }
+          if (input.kind === 'tool' && input.id === 'tool' && !input.field) globalThis.__toolBodyReads++
           const tool = activity.tools.find(item => item.call.id === input.id)
           return { args: tool.call.args, output: tool.output }
         }],
@@ -145,8 +147,8 @@ async function verifyToolArguments(launchApplication) {
     if (process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT) await page.screenshot({ path: process.env.ANAS_E2E_MODEL_WAITING_SCREENSHOT })
     model.reasoning = '自然换行'.repeat(1023) + '最末尾'
     await send({ ...common, type: 'model_delta', modelId: model.id, delta: { type: 'reasoning', text: model.reasoning } })
-    await expect(roundHeader).toHaveText('round 1')
-    assert.equal(await roundHeader.evaluate(element => element.getAnimations().length), 0, 'The round stops shimmering at the first output, while the model is still running.')
+    await expect(roundHeader).toHaveCount(0)
+    await expect(panel.locator('.agent-activity-disclosure')).toHaveCount(1)
     const preview = page.locator('.agent-reasoning-preview')
     await expect(page.locator('.agent-activity-reasoning')).not.toHaveAttribute('open')
     await expect(preview).toContainText('末尾')
@@ -192,6 +194,10 @@ async function verifyToolArguments(launchApplication) {
     await appendReasoning(2048, '甲')
     await page.locator('.agent-activity-reasoning > summary').click()
     await expect(preview).toHaveCount(0)
+    await expect(roundHeader).toHaveText('round 1')
+    assert.equal(await roundHeader.evaluate(element => element.getAnimations().length), 0, 'The round stops shimmering at the first output.')
+    await expect(panel.locator('.agent-activity-disclosure')).toHaveCount(1)
+    await expect(panel.locator('.agent-activity-trace-copy')).toBeVisible()
     await page.locator('.agent-activity-reasoning[open] > summary').evaluate(row => row.click())
     await checkWrapping()
     const modelSection = page.locator('.agent-activity-model')
@@ -302,6 +308,9 @@ async function verifyToolArguments(launchApplication) {
     const progress = { index: 0, name: 'apply_patch', characterCount: 1, complete: false }
     await send({ ...common, type: 'model_tool_calls', modelId: model.id, progress: [progress] })
     await expect(preview).toHaveCount(0)
+    await expect(page.locator('.agent-activity-process > summary')).toContainText('apply_patch')
+    await expect(page.locator('.agent-activity-process')).not.toHaveAttribute('open')
+    await page.locator('.agent-activity-process > summary').click()
     await expect(page.locator('.agent-activity-process[open]')).toBeVisible()
     const card = page.locator('.agent-activity-tool')
     const summary = card.locator(':scope > summary')
@@ -331,11 +340,33 @@ async function verifyToolArguments(launchApplication) {
     await page.mouse.wheel(0, 200)
     await send({ ...common, type: 'model_completed', model: { ...model, status: 'completed',
       completedAt: new Date(Date.parse(now) + 1900).toISOString(), toolCallIds: ['tool'] } })
-    await expect(roundHeader).toContainText('1.9 s')
     const reasoning = page.locator('[data-activity-item="model:root:model"] .agent-activity-reasoning')
+    await expect(reasoning.locator('summary')).toHaveText(/^(进行了思考|Thought)$/)
+    await expect(panel.locator('.agent-activity-disclosure')).toHaveCount(1)
+    await reasoning.locator('summary').click()
+    await expect(roundHeader).toContainText('1.9 s')
+    const originalBody = await reasoning.locator('pre').elementHandle()
+    await expect(reasoning.locator('pre')).toBeVisible()
+    await reasoning.evaluate(row => {
+      const panel = row.closest('.agent-message-panel')
+      panel.scrollTop += row.getBoundingClientRect().top - panel.getBoundingClientRect().top + 250
+      panel.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll()
+    const readingOffset = () => reasoning.evaluate(row => row.closest('.agent-message-panel').getBoundingClientRect().top
+      - row.closest('[data-timeline-row]').getBoundingClientRect().top)
+    const beforePromotion = await readingOffset()
+    assert.ok(beforePromotion >= 240 && beforePromotion <= 265)
     const call = { id: 'tool', name: 'apply_patch', args: { patch: 'FULL_ARGUMENT_BEGIN' + 'x'.repeat(100_000) + 'FULL_ARGUMENT_END' } }
     await send({ ...common, type: 'tool_started', call, sequence: 1, startedAt: now })
+    await expect(page.locator('.agent-activity-process[open] > summary')).toContainText('apply_patch')
+    await settleScroll()
+    assert.ok(Math.abs(await readingOffset() - beforePromotion) < 3, 'Promotion must preserve the paused reading position.')
+    await expect(reasoning).toHaveAttribute('open')
+    assert.ok(await originalBody.evaluate(body => body.isConnected), 'An inspected thought must stay mounted as the tool arrives.')
+    await reasoning.locator('summary').evaluate(row => row.click())
     await expect(summary).not.toHaveAttribute('aria-disabled')
+    await expect(roundHeader).toContainText('1.9 s')
     await expect(card).toHaveCount(1)
     await expect(card.locator(':scope.agent-activity-running > summary')).toHaveText('apply_patch')
     assert.equal(await card.locator(':scope.agent-activity-running > summary').evaluate(element => element.getAnimations().filter(animation => animation.animationName === 'agent-activity-shimmer').length), 1)
@@ -441,6 +472,8 @@ async function verifyToolArguments(launchApplication) {
     await reasoning.locator('summary').click()
     await expect(reasoning.locator('pre')).toHaveCount(0)
     await expect(reasoning.getByRole('button', { name: /^(复制|Copy)$/ })).toHaveCount(0)
+    const toolBodyReads = () => app.evaluate(() => globalThis.__toolBodyReads)
+    assert.equal(await toolBodyReads(), 0)
     await summary.click()
     const args = card.locator('.agent-activity-arguments')
     await expect(args.locator('pre')).toHaveCount(0)
@@ -448,6 +481,7 @@ async function verifyToolArguments(launchApplication) {
     await args.locator('summary').click()
     await expect(args.locator('pre')).toHaveText(JSON.stringify(call.args, null, 2))
     await copyTrace(args, JSON.stringify(call.args, null, 2))
+    assert.equal(await toolBodyReads(), 1, 'Opening the tool must not reread its arguments for historical events.')
     const shellResult = { ok: true, command: 'bl --version', exitCode: 0, stdout: 'bl 2.3.0\n', stderr: 'Warning: fixture\n' }
     await send({ ...common, type: 'tool_completed', call, sequence: 1, startedAt: now, completedAt: now, output: JSON.stringify(shellResult) })
     await expect(card.locator('.agent-activity-result')).toBeVisible()

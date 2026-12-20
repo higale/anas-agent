@@ -205,6 +205,14 @@ describe('model draft configuration', () => {
       .toBe('settings.model_parameters_invalid_json')
   })
 
+  it('enables Bearer authentication only for the four Anthropic presets that need it', () => {
+    expect(emptyModelDraft().anthropicUseBearer).toBe(false)
+    const enabled = modelTemplates.filter(template => buildProviderPayload(modelTemplateToDraft(template))?.anthropicUseBearer)
+    expect(enabled.map(template => template.templateId).sort()).toEqual([
+      'china/longcat/anthropic', 'local/sglang/anthropic', 'local/vllm/anthropic', 'united-states/openrouter/anthropic'
+    ])
+  })
+
   it('copies every connection field from a model template', () => {
     const template = modelTemplates[0]
     expect(modelTemplateToDraft(template)).toMatchObject({
@@ -245,9 +253,19 @@ describe('model draft configuration', () => {
     }
   )
 
+  it.each(['openai', 'responses', 'anthropic'])('only enables M Plan queries for the MiniMax subscription template (%s)', id => {
+    const payg = modelTemplateToDraft(getModelTemplate(`china/minimax/payg-api/${id}`)!)
+    const plan = modelTemplateToDraft(getModelTemplate(`china/minimax/m-plan/${id}`)!)
+    expect(plan.baseUrl).toBe(id === 'anthropic' ? 'https://api.minimax.cn/anthropic' : 'https://api.minimax.cn/v1')
+    expect(payg.baseUrl).toBe(plan.baseUrl)
+    expect(payg.name).not.toBe(plan.name)
+    expect(buildProviderPayload(payg)?.usage?.enabled).toBe(false)
+    expect(buildProviderPayload(plan)?.usage?.enabled).toBe(true)
+  })
+
   it('copies MiniMax OpenAI provider parameters without applying them to Anthropic', () => {
-    const openAiTemplate = getModelTemplate('china/minimax/openai')
-    const anthropicTemplate = getModelTemplate('china/minimax/anthropic')
+    const openAiTemplate = getModelTemplate('china/minimax/payg-api/openai')
+    const anthropicTemplate = getModelTemplate('china/minimax/payg-api/anthropic')
     if (!openAiTemplate || !anthropicTemplate) throw new Error('Expected MiniMax provider templates.')
 
     expect(modelTemplateToDraft(openAiTemplate)).toMatchObject({

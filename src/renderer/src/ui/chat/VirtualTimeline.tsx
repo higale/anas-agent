@@ -4,6 +4,8 @@ import { scrollLayoutEvent } from './ScrollBoundaryNavigation'
 
 export interface TimelineRow {
   key: string
+  /** Shared scroll identity when a single detail replaces its group heading. */
+  anchorKey?: string
   content: ReactNode
   className?: string
   parentKey?: string
@@ -52,7 +54,7 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, measured])
   const latest = useRef({ layout, rows }); latest.current = { layout, rows }
-  const anchor = useRef<{ key: string; offset: number; index: number; parent?: string; keys: string[] } | undefined>(undefined)
+  const anchor = useRef<{ key: string; anchorKey: string; offset: number; index: number; parent?: string; keys: string[] } | undefined>(undefined)
   const measure = useCallback((key: string, height: number) => {
     const previous = heights.current.get(key)
     if (height >= 0 && (previous === undefined || Math.abs(previous - height) > 0.5)) {
@@ -68,8 +70,9 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
     if (!panel?.clientHeight || !root.current?.getClientRects().length) return
     const { layout: current, rows: entries } = latest.current
     const top = Math.max(0, panel.scrollTop - origin()), index = rowAt(current.offsets, top)
-    anchor.current = current.keys[index] ? { key: current.keys[index], offset: top - current.offsets[index], index,
-      parent: entries[index]?.parentKey, keys: current.keys } : undefined
+    const row = entries[index]
+    anchor.current = row ? { key: row.key, anchorKey: row.anchorKey ?? row.key, offset: top - current.offsets[index], index,
+      parent: row.parentKey, keys: current.keys } : undefined
     setViewport(previous => Math.abs(previous.top - top) < 0.5 && previous.height === panel.clientHeight ? previous : { top, height: panel.clientHeight })
   }, [origin, panelRef])
   useLayoutEffect(() => {
@@ -80,10 +83,14 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
     if (!panel?.clientHeight || !root.current?.getClientRects().length) return
     if (followOutput.current) panel.scrollTop = panel.scrollHeight
     else if (saved) {
+      // Prefer the original member when a group grows. Only use the shared
+      // heading if toggling between a summary and a single detail replaced it.
+      const findAnchor = (key: string) => latest.current.rows.findIndex(row => row.key === key || row.anchorKey === key)
       let index = current.keys.indexOf(saved.key), offset = saved.offset
+      if (index < 0) index = findAnchor(saved.anchorKey)
       if (index < 0) {
         offset = 0
-        index = saved.parent ? current.keys.indexOf(saved.parent) : -1
+        index = saved.parent ? findAnchor(saved.parent) : -1
         for (let distance = 1; index < 0 && distance <= saved.keys.length; distance++) {
           index = current.keys.indexOf(saved.keys[saved.index - distance])
           if (index < 0) index = current.keys.indexOf(saved.keys[saved.index + distance])

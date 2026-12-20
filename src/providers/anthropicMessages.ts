@@ -9,12 +9,23 @@ type MessageRequest = Omit<Anthropic.Messages.MessageCreateParams, 'stream'> & {
 type NativeMessage = Anthropic.Message | Anthropic.Beta.BetaMessage
 type NativeEvent = Anthropic.MessageStreamEvent | Anthropic.Beta.BetaRawMessageStreamEvent
 
+type MessagesOptions = Omit<ClientOptions, 'authToken' | 'apiKey'> & { apiKey: string; useBearer?: boolean }
+
+class MessagesClient extends Anthropic {
+  constructor({ apiKey, useBearer = false, ...options }: MessagesOptions) {
+    // The SDK reads both credentials and merges ANTHROPIC_CUSTOM_HEADERS independently.
+    // Only the credentials and headers selected for this provider belong on its requests.
+    super({ ...options, maxRetries: 0, apiKey: useBearer ? null : apiKey, authToken: useBearer ? apiKey : null })
+    this._options.defaultHeaders = options.defaultHeaders
+  }
+}
+
 /** Native Messages transport; invocation policy and execution state belong to the runtime. */
 export class AnthropicMessages {
   private readonly client: Anthropic
 
-  constructor(options: ClientOptions) {
-    this.client = new Anthropic({ ...options, maxRetries: 0 })
+  constructor(options: MessagesOptions) {
+    this.client = new MessagesClient(options)
   }
 
   async complete(request: MessageRequest, options: Anthropic.RequestOptions = {}): Promise<NativeMessage> {

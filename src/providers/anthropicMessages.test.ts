@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AnthropicMessages } from './anthropicMessages'
 import { IncompleteModelResponseError, isModelContextOverflow } from '../runtime/errors'
 
@@ -22,7 +22,44 @@ const events = [
 const sse = (values: typeof events) => values.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
 
 describe('native Anthropic Messages transport', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it.each([
+    ['https://openrouter.ai/api', undefined],
+    ['https://openrouter.ai/api', false],
+    ['https://api.longcat.chat/anthropic', true],
+    ['http://127.0.0.1:8123', true],
+    ['http://127.0.0.1:8123', false]
+  ] as const)('sends only the configured credentials to %s (Bearer=%s)', async (baseURL, useBearer) => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'ambient-key')
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'ambient-token')
+    vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'X-Ambient: unrelated\naUtHoRiZaTiOn: Bearer unrelated\nX-API-Key: unrelated')
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json(message))
+    const provider = new AnthropicMessages({ apiKey: 'selected', baseURL, useBearer, fetch, defaultHeaders: { 'X-Configured': 'expected' } })
+    await provider.complete(request)
+    const headers = new Headers(fetch.mock.calls[0][1]?.headers)
+    expect(headers.get('authorization')).toBe(useBearer ? 'Bearer selected' : null)
+    expect(headers.get('x-api-key')).toBe(useBearer ? null : 'selected')
+    expect(headers.has('x-ambient')).toBe(false)
+    expect(headers.get('x-configured')).toBe('expected')
+  })
+
+  it('sends OpenRouter Messages with Bearer authentication and preserves streamed tool events', async () => {
+    const provider = new AnthropicMessages({ apiKey: 'fixture', useBearer: true, baseURL: 'https://openrouter.ai/api/',
+      fetch: async (url, init) => {
+        expect(String(url)).toBe('https://openrouter.ai/api/v1/messages')
+        const headers = new Headers(init?.headers)
+        expect(headers.get('authorization')).toBe('Bearer fixture')
+        expect(headers.has('x-api-key')).toBe(false)
+        return new Response(sse(events), { headers: { 'content-type': 'text/event-stream' } })
+      } })
+    const received = []
+    for await (const event of await provider.openStream(request)) received.push(event)
+    expect(received).toEqual(events)
+  })
+
   it.each([false, true])('preserves request, beta headers, reasoning, tools and zero usage (beta=%s)', async beta => {
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'ambient-token')
     const requests: { url: string; body: unknown; headers: Headers }[] = []
     const provider = new AnthropicMessages({ apiKey: 'fixture-key', baseURL: 'https://fixture.invalid/v1',
       fetch: async (url, init) => {
@@ -35,6 +72,7 @@ describe('native Anthropic Messages transport', () => {
     expect(requests[0].body).toEqual({ ...request, temperature: 0, stop_sequences: [], metadata: { user_id: '' }, stream: false })
     expect(requests[0].url).toContain('/v1/messages')
     expect(requests[0].headers.get('x-api-key')).toBe('fixture-key')
+    expect(requests[0].headers.has('authorization')).toBe(false)
     expect(requests[0].headers.get('x-request-id')).toBe('fixture-id')
     expect(requests[0].headers.get('anthropic-beta')).toBe(beta ? 'interleaved-thinking-2025-05-14' : null)
   })

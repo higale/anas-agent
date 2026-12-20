@@ -58,6 +58,6 @@ export const contentServices: ContentServices = {
       get: input => ipcRenderer.invoke('agent:activities:get', input),
       subagent: input => ipcRenderer.invoke('agent:activities:subagent', input)
     },
-    onEvent: (listener, synchronize, onError) => subscribeAgentRuntimeEvents(ipcRenderer, listener, { synchronize, onError })
+    onEvent: (listener, synchronize, onError, replay) => subscribeAgentRuntimeEvents(ipcRenderer, listener, { synchronize, onError, replay })
   }
 }

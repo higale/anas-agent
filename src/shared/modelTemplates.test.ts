@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { resolveModelListEndpoint } from './modelListEndpoint'
+import { usageEndpoint } from './usageMeter'
 import { findModelTemplate, findModelTemplateIcon, getModelTemplate, modelTemplateTree, modelTemplates } from './modelTemplates'
 
 describe('bundled model templates', () => {
@@ -9,8 +10,12 @@ describe('bundled model templates', () => {
     expect(findModelTemplateIcon(` ${template.baseUrl}/// `)).toEqual({ type: 'image', data: template.iconData })
     expect(findModelTemplateIcon('https://unknown-provider.example/v1')).toBeUndefined()
     expect(findModelTemplateIcon('')).toBeUndefined()
-    expect(findModelTemplateIcon('http://localhost:8080/v1')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/openai')?.iconData })
-    expect(findModelTemplateIcon('http://localhost:8080')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/anthropic')?.iconData })
+    expect(findModelTemplateIcon('http://localhost:8080/v1', ' llama.cpp ')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/openai')?.iconData })
+    expect(findModelTemplateIcon('http://localhost:8080', 'custom')).toBeUndefined()
+    expect(findModelTemplateIcon('http://localhost:8000/v1')).toBeUndefined()
+    for (const template of modelTemplates) {
+      expect(findModelTemplateIcon(template.baseUrl, template.name)).toEqual({ type: 'image', data: template.iconData })
+    }
   })
 
   it('uses one brand icon across protocols and distinct artwork for each supported brand', () => {
@@ -21,6 +26,7 @@ describe('bundled model templates', () => {
       if (country.type !== 'group') continue
       for (const brand of country.children) {
         if (brand.type !== 'group') continue
+        expect(brand.website).toMatch(/^https:\/\//)
         const templates = modelTemplates.filter((template) => template.templateId.startsWith(`${country.id}/${brand.id}/`))
         expect(new Set(templates.map((template) => template.iconData)).size).toBe(1)
       }
@@ -62,7 +68,11 @@ describe('bundled model templates', () => {
       'xAI / Grok',
       'Groq',
       'OpenRouter',
-      'Together AI'
+      'Together AI',
+      'Vercel AI Gateway',
+      'Ollama Cloud',
+      'NVIDIA NIM',
+      'Synthetic'
     ])
 
     const france = modelTemplateTree.find((node) => node.id === 'france')
@@ -82,7 +92,11 @@ describe('bundled model templates', () => {
       'Kimi',
       'GLM',
       'MIMO',
-      'StepFun'
+      'StepFun',
+      'LongCat',
+      'SiliconFlow',
+      'Ant Ling',
+      'Baidu Qianfan'
     ])
   })
 
@@ -118,7 +132,7 @@ describe('bundled model templates', () => {
       modelListUrl: 'https://api.anthropic.com/v1/models',
     },
     {
-      templateId: 'united-states/gemini',
+      templateId: 'united-states/gemini/openai',
       protocol: 'openai_chat_completions',
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       modelListUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
@@ -130,7 +144,7 @@ describe('bundled model templates', () => {
       modelListUrl: 'https://api.x.ai/v1/language-models',
     },
     {
-      templateId: 'france/mistral',
+      templateId: 'france/mistral/openai',
       protocol: 'openai_chat_completions',
       baseUrl: 'https://api.mistral.ai/v1',
       modelListUrl: 'https://api.mistral.ai/v1/models',
@@ -142,13 +156,25 @@ describe('bundled model templates', () => {
       modelListUrl: 'https://api.groq.com/openai/v1/models',
     },
     {
+      templateId: 'united-states/openrouter/anthropic',
+      protocol: 'anthropic_messages',
+      baseUrl: 'https://openrouter.ai/api',
+      modelListUrl: 'https://openrouter.ai/api/v1/models',
+    },
+    {
       templateId: 'united-states/openrouter/openai',
       protocol: 'openai_chat_completions',
       baseUrl: 'https://openrouter.ai/api/v1',
       modelListUrl: 'https://openrouter.ai/api/v1/models',
     },
     {
-      templateId: 'united-states/together-ai',
+      templateId: 'united-states/nvidia/openai',
+      protocol: 'openai_chat_completions',
+      baseUrl: 'https://integrate.api.nvidia.com/v1',
+      modelListUrl: 'https://integrate.api.nvidia.com/v1/models',
+    },
+    {
+      templateId: 'united-states/together-ai/openai',
       protocol: 'openai_chat_completions',
       baseUrl: 'https://api.together.ai/v1',
       modelListUrl: 'https://api.together.ai/v1/models',
@@ -162,18 +188,18 @@ describe('bundled model templates', () => {
     ['local/ollama', 'http://localhost:11434/v1', '{origin}/v1/models'],
     ['local/llama-cpp', 'http://localhost:8080/v1', '{origin}/v1/models'],
     ['local/vllm', 'http://localhost:8000/v1', '{origin}/v1/models'],
-    ['china/qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'],
+    ['china/qwen/payg-api', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'],
     ['china/qwen/token-plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models'],
     ['china/deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/models'],
-    ['china/minimax', 'https://api.minimax.cn/v1', 'https://api.minimax.cn/v1/models'],
-    ['china/volcengine', 'https://ark.cn-beijing.volces.com/api/v3', 'https://ark.cn-beijing.volces.com/api/v3/models'],
-    ['china/kimi', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/v1/models'],
+    ['china/minimax/payg-api', 'https://api.minimax.cn/v1', 'https://api.minimax.cn/v1/models'],
+    ['china/volcengine/payg-api', 'https://ark.cn-beijing.volces.com/api/v3', 'https://ark.cn-beijing.volces.com/api/v3/models'],
+    ['china/kimi/payg-api', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/v1/models'],
     ['china/glm', 'https://open.bigmodel.cn/api/v1', 'https://open.bigmodel.cn/api/paas/v4/models'],
-    ['china/mimo', 'https://api.xiaomimimo.com/v1', 'https://api.xiaomimimo.com/v1/models'],
-    ['china/tencent/tokenhub/guangzhou', 'https://tokenhub.tencentmaas.com/v1', 'https://tokenhub.tencentmaas.com/v1/models'],
-    ['china/tencent/tokenhub/singapore', 'https://tokenhub-intl.tencentmaas.com/v1', 'https://tokenhub-intl.tencentmaas.com/v1/models'],
-    ['china/tencent/token-plan/guangzhou', 'https://tokenhub.tencentmaas.com/plan/v3', 'https://tokenhub.tencentmaas.com/v1/models'],
-    ['china/tencent/token-plan/singapore', 'https://tokenhub-intl.tencentmaas.com/plan/v3', 'https://tokenhub-intl.tencentmaas.com/v1/models'],
+    ['china/mimo/payg-api', 'https://api.xiaomimimo.com/v1', 'https://api.xiaomimimo.com/v1/models'],
+    ['china/tencent/tokenhub-guangzhou', 'https://tokenhub.tencentmaas.com/v1', 'https://tokenhub.tencentmaas.com/v1/models'],
+    ['china/tencent/tokenhub-singapore', 'https://tokenhub-intl.tencentmaas.com/v1', 'https://tokenhub-intl.tencentmaas.com/v1/models'],
+    ['china/tencent/token-plan-guangzhou', 'https://tokenhub.tencentmaas.com/plan/v3', 'https://tokenhub.tencentmaas.com/v1/models'],
+    ['china/tencent/token-plan-singapore', 'https://tokenhub-intl.tencentmaas.com/plan/v3', 'https://tokenhub-intl.tencentmaas.com/v1/models'],
     ['united-states/openai', 'https://api.openai.com/v1', 'https://api.openai.com/v1/models'],
     ['united-states/xai', 'https://api.x.ai/v1', 'https://api.x.ai/v1/language-models'],
     ['united-states/groq', 'https://api.groq.com/openai/v1', 'https://api.groq.com/openai/v1/models'],
@@ -198,9 +224,11 @@ describe('bundled model templates', () => {
   })
 
   it.each([
-    ['china/stepfun', 'StepFun', 'https://api.stepfun.com'],
-    ['china/stepfun/step-plan', 'StepFun (Step Plan)', 'https://api.stepfun.com/step_plan'],
-  ])('uses the correct API root for each %s protocol', (path, name, root) => {
+    ['china/kimi/kimi-code', 'Kimi Code', 'https://api.kimi.com/coding', 'https://api.kimi.com/coding/v1/models'],
+    ['china/kimi/kimi-code-global', 'Kimi Code (Global)', 'https://api.kimi.ai/coding', 'https://api.kimi.ai/coding/v1/models'],
+    ['china/stepfun/payg-api', 'StepFun', 'https://api.stepfun.com', 'https://api.stepfun.com/v1/models'],
+    ['china/stepfun/step-plan', 'StepFun (Step Plan)', 'https://api.stepfun.com/step_plan', 'https://api.stepfun.com/v1/models'],
+  ])('uses the correct API root for each %s protocol', (path, name, root, modelListUrl) => {
     for (const [id, protocol, baseUrl] of [
       ['responses', 'openai_responses', `${root}/v1`],
       ['openai', 'openai_chat_completions', `${root}/v1`],
@@ -208,9 +236,26 @@ describe('bundled model templates', () => {
     ] as const) {
       const templateId = `${path}/${id}`
       const template = getModelTemplate(templateId)
-      expect(template).toMatchObject({ name, protocol, baseUrl, modelListUrl: 'https://api.stepfun.com/v1/models' })
+      expect(template).toMatchObject({ name, protocol, baseUrl, modelListUrl })
       expect(findModelTemplate(protocol, `${baseUrl}/`)?.templateId).toBe(templateId)
       expect(findModelTemplateIcon(baseUrl)).toEqual({ type: 'image', data: template?.iconData })
+    }
+  })
+
+  it.each([
+    ['mimo/token-plan-china', 'https://token-plan-cn.xiaomimimo.com', '/v1', '/anthropic'],
+    ['mimo/token-plan-singapore', 'https://token-plan-sgp.xiaomimimo.com', '/v1', '/anthropic'],
+    ['mimo/token-plan-europe', 'https://token-plan-ams.xiaomimimo.com', '/v1', '/anthropic'],
+    ['volcengine/agent-plan', 'https://ark.cn-beijing.volces.com/api/plan', '/v3', ''],
+    ['volcengine/coding-plan', 'https://ark.cn-beijing.volces.com/api/coding', '/v3', '']
+  ])('keeps %s inference and discovery on the chosen plan', (path, root, openai, anthropic) => {
+    for (const id of ['responses', 'openai', 'anthropic']) {
+      const template = getModelTemplate(`china/${path}/${id}`)!
+      expect(template.baseUrl).toBe(root + (id === 'anthropic' ? anthropic : openai))
+      expect(resolveModelListEndpoint(template.baseUrl, template.modelListUrl)).toBe(root + openai + '/models')
+      if (path.startsWith('mimo/')) {
+        expect(usageEndpoint(template.baseUrl)).toMatchObject({ kind: 'plan', url: root + '/v1/platform/token_plan' })
+      } else expect(template.usage?.enabled).toBe(false)
     }
   })
 
@@ -248,12 +293,12 @@ describe('bundled model templates', () => {
       label: 'Anthropic Messages',
       name: 'Anthropic',
     })
-    expect(getModelTemplate('china/qwen/openai')).toMatchObject({
+    expect(getModelTemplate('china/qwen/payg-api/openai')).toMatchObject({
       label: 'OpenAI Chat Completions',
       name: 'Bailian',
       protocol: 'openai_chat_completions'
     })
-    expect(getModelTemplate('china/qwen/anthropic')).toMatchObject({
+    expect(getModelTemplate('china/qwen/payg-api/anthropic')).toMatchObject({
       label: 'Anthropic Messages',
       name: 'Bailian',
     })
@@ -262,11 +307,11 @@ describe('bundled model templates', () => {
   it('configures provider-level parameters only for the MiniMax OpenAI protocol', () => {
     expect(modelTemplates.filter((template) => Object.keys(template.parameters).length > 0)
       .map((template) => template.templateId))
-      .toEqual(['china/minimax/openai'])
-    expect(getModelTemplate('china/minimax/openai')).toMatchObject({
+      .toEqual(['china/minimax/payg-api/openai', 'china/minimax/m-plan/openai'])
+    expect(getModelTemplate('china/minimax/payg-api/openai')).toMatchObject({
       parameters: { reasoning_split: true }
     })
-    expect(getModelTemplate('china/minimax/anthropic')).toMatchObject({
+    expect(getModelTemplate('china/minimax/payg-api/anthropic')).toMatchObject({
       parameters: {}
     })
   })
@@ -276,14 +321,16 @@ describe('bundled model templates', () => {
     expect(local).toMatchObject({ type: 'group', label: 'Local' })
     if (!local || local.type !== 'group') throw new Error('Expected the Local template group.')
 
-    expect(local.children.map((node) => node.label)).toEqual(['LM Studio', 'Ollama', 'LLaMA', 'vLLM'])
+    expect(local.children.map((node) => node.label)).toEqual([
+      'LM Studio', 'Ollama', 'llama.cpp', 'vLLM', 'Strata', 'Magnitude', 'Basalt', 'Colibri', 'oMLX', 'Splash', 'SGLang', 'ds4'
+    ])
     expect(getModelTemplate('local/ollama/openai')).toMatchObject({
       name: 'Ollama',
       protocol: 'openai_chat_completions',
       baseUrl: 'http://localhost:11434/v1'
     })
     expect(getModelTemplate('local/llama-cpp/openai')).toMatchObject({
-      name: 'LLaMA',
+      name: 'llama.cpp',
       protocol: 'openai_chat_completions',
       baseUrl: 'http://localhost:8080/v1'
     })
@@ -293,13 +340,46 @@ describe('bundled model templates', () => {
     const localTemplates = modelTemplates.filter((template) => template.baseUrl.startsWith('http://localhost:'))
     const cloudTemplates = modelTemplates.filter((template) => !template.baseUrl.startsWith('http://localhost:'))
 
-    expect(localTemplates).toHaveLength(12)
-    expect(localTemplates.every((template) => template.modelListUrl === '{origin}/v1/models')).toBe(true)
-    expect(localTemplates.every((template) => resolveModelListEndpoint(
-      template.baseUrl.replace('localhost', '127.0.0.1'),
-      template.modelListUrl
-    ).startsWith('http://127.0.0.1:'))).toBe(true)
-    expect(cloudTemplates.every((template) => template.modelListUrl.trim().length > 0)).toBe(true)
+    expect(localTemplates).toHaveLength(35)
+    for (const template of localTemplates) {
+      const address = new URL(template.baseUrl)
+      address.host = '192.168.1.4:8091'
+      const prefix = template.name === 'Magnitude' ? '/inference' : ''
+      expect(resolveModelListEndpoint(address.href, template.modelListUrl)).toBe(`http://192.168.1.4:8091${prefix}/v1/models`)
+      expect(findModelTemplate(template.protocol, template.baseUrl)?.modelListUrl).toBe(template.modelListUrl)
+    }
+    expect(cloudTemplates.every(template => new URL(template.modelListUrl).origin === new URL(template.baseUrl).origin)).toBe(true)
+  })
+
+  it.each([
+    ['local/strata', 'http://localhost:8080/v1', 'http://localhost:8080'],
+    ['local/magnitude', 'http://localhost:10100/inference/v1', 'http://localhost:10100/inference/anthropic'],
+    ['local/basalt', 'http://localhost:8080/v1', 'http://localhost:8080'],
+    ['local/colibri', 'http://localhost:8000/v1', 'http://localhost:8000'],
+    ['local/omlx', 'http://localhost:8000/v1', 'http://localhost:8000'],
+    ['local/splash', 'http://localhost:8000/v1', 'http://localhost:8000'],
+    ['local/sglang', 'http://localhost:30000/v1', 'http://localhost:30000'],
+    ['local/ds4', 'http://localhost:8000/v1', 'http://localhost:8000'],
+    ['china/longcat', 'https://api.longcat.chat/openai/v1', 'https://api.longcat.chat/anthropic'],
+    ['china/siliconflow/china', 'https://api.siliconflow.cn/v1', 'https://api.siliconflow.cn'],
+    ['china/siliconflow/global', 'https://api.siliconflow.com/v1', 'https://api.siliconflow.com'],
+    ['china/ant-ling', 'https://api.ant-ling.com/v1', 'https://api.ant-ling.com/anthropic'],
+    ['china/qianfan/payg-api', 'https://qianfan.baidubce.com/v2', 'https://qianfan.baidubce.com/anthropic'],
+    ['china/qianfan/token-plan-personal', 'https://qianfan.baidubce.com/v2/tokenplan/personal', 'https://qianfan.baidubce.com/anthropic/tokenplan/personal'],
+    ['china/qianfan/token-plan-team', 'https://qianfan.baidubce.com/v2/tokenplan/team', 'https://qianfan.baidubce.com/anthropic/tokenplan/team'],
+    ['united-states/vercel', 'https://ai-gateway.vercel.sh/v1', 'https://ai-gateway.vercel.sh'],
+    ['united-states/ollama-cloud', 'https://ollama.com/v1', 'https://ollama.com'],
+    ['united-states/synthetic', 'https://api.synthetic.new/openai/v1', 'https://api.synthetic.new/anthropic']
+  ])('connects %s to the matching protocol and catalog', (path, openai, anthropic) => {
+    const catalog = openai + '/models' + (path === 'united-states/vercel' ? '?type=language' : '')
+    const protocols = ['openai', 'anthropic']
+    if (!/colibri|siliconflow|ant-ling|synthetic/.test(path)) protocols.push('responses')
+    const presets = modelTemplates.filter(t => t.templateId.startsWith(path + '/'))
+    expect(presets.map(preset => preset.templateId.split('/').at(-1)).sort()).toEqual(protocols.sort())
+    for (const template of presets) {
+      expect(template.baseUrl).toBe(template.protocol === 'anthropic_messages' ? anthropic : openai)
+      expect(resolveModelListEndpoint(template.baseUrl, template.modelListUrl)).toBe(catalog)
+    }
   })
 
   it('finds a template by protocol and normalized Base URL', () => {

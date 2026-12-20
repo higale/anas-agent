@@ -4,11 +4,12 @@
 
 ## 配置与生命周期
 
-- API Key 标签右侧提供“显示用量信息”。按 URL 的精确主机、路径和地域识别，支持类型默认开启，不支持或无效地址关闭且禁用；从不支持切回支持类型默认开启，同一类型保留手动选择。
+- API Key 标签右侧提供“显示用量信息”。按 URL 的精确主机、路径和地域识别，支持类型默认开启，不支持或无效地址关闭且禁用。从不支持切回支持类型默认开启，同一类型保留手动选择。模板可用 `usage_enabled` 指定新供应商的开关初值。MiniMax 按量模板关闭套餐查询，M Plan 开启。模板 ID 不参与持久化和运行时识别。
 - 腾讯、百炼在 API Key 标签同行提供额外查询凭据设置按钮，关闭显示仍可编辑。凭据按供应商隔离，切换类型不删除。弹窗取消不保存，保存沿用供应商的串行自动保存和失败重试；查询密钥仅输入聚焦时显示，失焦遮蔽，悬停不显示；遮蔽不代表加密。
 - 腾讯设置及中英文手册说明：为查询凭据对应的腾讯云用户添加 `ReadOnlyAccess` 权限，再填写 SecretId 和 SecretKey。
-- `config/models.json` v0 的供应商可选 `usage` 分组保存 `enabled`、`display_mode`、`tencent_secret_id`、`tencent_secret_key`、`tencent_show_balance`、`bailian_access_key_id`、`bailian_access_key_secret`、`bailian_show_balance`。百炼余额开关缺失默认关闭，腾讯缺失默认开启；显式 false 保留，不升级格式或回写已有文件。缺失默认支持地址开启、紧凑显示、空凭据；读取不回写。查询凭据不附加到模型执行快照。
+- `config/models.json` v0 的供应商可选 `usage` 分组保存 `enabled`、`display_mode`、`glm_query`、`tencent_secret_id`、`tencent_secret_key`、`tencent_show_balance`、`bailian_access_key_id`、`bailian_access_key_secret`、`bailian_show_balance`。缺省为支持地址开启、紧凑显示、空凭据。百炼余额默认关闭，腾讯默认开启。`glm_query` 可取 `balance`（默认）或 `plan`。保留显式 false，不升级格式或回写已有文件。查询设置不附加到模型执行快照。
 - 侧栏跟随当前模型。窗口可见且仪表活动时每分钟读取，成功数据缓存五分钟；手动刷新绕过缓存。展示、语言与字号变化不触发网络查询。普通接口失败保留同一上下文的成功数据，百炼失败清空。请求去重、有界缓存、响应上限 1 MiB；普通接口限时 15 秒，百炼完整链路限时 30 秒。
+- 同时最多执行 32 项接口查询。本地限流提示独立于供应商错误，切换语言时仍可显示，实际查询结束后清除。跳过刷新不会覆盖配置提示、增加失败次数或缩短失败后的等待时间。没有失败记录的跳过项可在下次读取时重试。空闲缓存按最近使用顺序保留最多 32 项。仍在读取的条目不占用空闲名额，包括已完成但还在等待另一项结果的条目。
 - 模型配置或凭据变化使旧上下文失效；关闭显示、恢复数据和退出会取消相关工作，包括一个并行请求失败后的其他请求；恢复期间尚在加载配置的旧请求不会再启动网络查询，迟到结果不能发布到新上下文。查询不持有应用数据锁等待网络。临时令牌和读数仅在内存，不需要持久化用量数据库。
 - 模型 Key 环境变量缺失时，仅依赖该 Key 的查询提示配置错误；腾讯账户查询和已开启的阿里云余额查询继续使用各自凭据。查询账户优先使用现有身份响应的昵称、用户名，缺失时显示账号 ID，不单独请求名称。
 
@@ -16,17 +17,24 @@
 
 | 厂商 | 查询及显示边界 |
 | --- | --- |
-| MiniMax | `GET /v1/token_plan/remains`，使用 `general` 或旧 `MiniMax-M*` 共享额度；5 小时和周额度独立。周剩余比例包含 `weekly_boost_permille` 加成，进度表示剩余／实际总量。重置不等于订阅到期。 |
-| GLM／Z.ai | Coding Plan 路径查询 `/api/monitor/usage/quota/limit`，原始 Key 放入 Authorization；国内普通 API 查询 `/api/biz/account/query-customer-account-report` 余额，国际普通 API 不支持。余额不包含资源包或套餐，缺失明细不补零。 |
+| MiniMax | [国内](https://platform.minimax.cn/docs/m-plan/usage-rules) `api.minimax.cn` 和[国际](https://platform.minimax.io/docs/m-plan/usage-rules.md) `api.minimax.io` 使用订阅 Key 请求 `GET /backend/account/token_plan/remains_percent`。读取 `general` 中 5 小时与周窗口的总量和已用百分数字符串。状态 1 显示总量减已用，2 显示耗尽，3 跳过。进度条以实际总量为分母。重置时间仅适用于对应窗口。 |
+| GLM／Z.ai | 国内[通用地址](https://docs.bigmodel.cn/cn/coding-plan/notice/api-key-management) `/api/anthropic`、`/api/v1` 按 `glm_query` 查账户余额或套餐。`/api/paas/v4` 固定查国内余额，`/api/coding/paas/v4` 固定查套餐。查询路径分别为 `/api/biz/account/query-customer-account-report`、`/api/monitor/usage/quota/limit`，Authorization 直接传 Key。国际普通 API 不支持。查询不影响计费，不代表符合[套餐使用条件](https://docs.bigmodel.cn/cn/coding-plan/faq)。 |
 | DeepSeek | `/user/balance`，按币种分别显示可用、赠金和充值余额。 |
 | Moonshot | `/v1/users/me/balance`，中国站 CNY、国际站 USD，可用余额不自行由分项补算。 |
-| MiMo | `/v1/platform/balance` 使用整数分扣除冻结金额；中国、新加坡、欧洲套餐主机查询 `/v1/platform/token_plan`，按实际周期显示 Credits 和订阅信息。 |
+| Kimi Code | [会员接入](https://www.kimi.com/help/kimi-code/models)使用国内 `api.kimi.com` 或海外 `api.kimi.ai`。以当前模型的 Bearer Key 在同站查询 `GET /coding/v1/usages`，显示账户共享额度。 |
+| MiMo | `/v1/platform/balance` 使用整数分扣除冻结金额。[日用量](https://mimo.mi.com/docs/zh-CN/api/asset/consumption-get) `/v1/platform/usage/daily` 按 UTC 当天查询，使用百万分之一货币单位分币种汇总模型与插件消费，保留请求数和模型 Token 数。脱敏 Key 不用于归属判断。中国、新加坡、欧洲套餐仅在同地域查询 `/v1/platform/token_plan`。 |
 | StepFun | 普通 API 通过 [`/v1/accounts`](https://platform.stepfun.com/docs/zh/api-reference/accounts/get) 显示账户可用余额，累计充值和赠送仅作明细。Step Plan 通过 [`/step_plan/v1/usage`](https://platform.stepfun.com/docs/zh/step-plan/usage) 查询账户套餐，按来源分别显示剩余 Credit 比例、重置与到期时间。两个接口都使用当前模型的 Bearer Key。 |
-| OpenRouter | `/api/v1/key`，当前 Key 剩余额度和消费；无额度上限不意味着账户有余额，不查询需要管理密钥的账户总余额。 |
+| OpenRouter | 使用同一 Bearer Key 分别查询 `/api/v1/key` 的当前 Key 额度和消费、[`/api/v1/credits`](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) 的账户已购积分与消费之差。有效赠额及已用赠额独立列出。组织账户查询受权限限制，不额外索取管理凭据。 |
+| Vercel AI Gateway | 使用模型 Key 请求 [`/v1/credits`](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance)，分别显示团队余额、[Token Pass](https://vercel.com/docs/ai-gateway/token-pass) 剩余额度和可选的 5 小时窗口余量，单位为美元。累计消费仅作明细。无套餐时隐藏套餐行，套餐余额为 `null` 时提示暂不可读。 |
+| Synthetic | OpenAI 和 Anthropic 模板用同一模型 Key 查询 [`/v2/quotas`](https://dev.synthetic.new/docs/synthetic/quotas)。通过 `subscription.limit` 和 `subscription.requests` 计算剩余请求额度，按 `renewsAt` 显示重置时间。 |
 | 腾讯 | “显示余额”控制独立 `DescribeAccountBalance` 请求，缺失默认开启；关闭后保留支持的用量和套餐请求，仅余额地址隐藏仪表。余额开启时排在用量前面。TC3 签名查询云账户余额、广州／新加坡普通 TokenHub 当月用量和广州个人 General／Hy Token Plan。历史与当天统计使用不重叠区间；不标成当前模型 Key 用量，不查询企业套餐，新加坡套餐和 Coding Plan 只显示余额。 |
 | 百炼 | 下述 RAM AccessKey 直接 HTTP 链路；个人套餐、当前模型免费额度和完整匹配 Key 的近七天在线统计。 |
 
-厂商响应解析保留既有行为测试；接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
+MiMo 余额与日用量、OpenRouter 密钥额度与账户积分分别缓存、重试及取消。单项临时失败时保留同一上下文的上次读数，详情标明失败项、原因及缓存时间。认证或权限被拒后清除对应项，附加查询无权限时不要求重新配置模型。日用量缓存按 UTC 日期隔离。紧凑模式以 `!` 提示异常，多项金额在空间不足时换行。多项额度优先显示标签和数值，空间不足时仅显示数值，仍放不下时按项换行。接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
+
+Kimi Code 用量查询参考[官方客户端实现](https://github.com/MoonshotAI/kimi-code/blob/main/packages/account/src/managed-usage.ts)。从 `usages` 独立读取 `limit_5h`、`limit_7d`、`limit_month_total`，按 `1 - used_ratio` 显示剩余比例。跳过比例缺失或无效的周期，无可识别周期时报错。重置时间 `reset_time` 缺失或无效时仍显示比例。`limit_month_code` 仅作月总额度的已用明细。未使用网页登录凭据或 CLI 登录状态。
+
+针对[部分账户已用比例误报为零](https://github.com/MoonshotAI/kimi-code/issues/3908)，仅在同一响应已有对应周期且重置时间相差不足两秒时，用 300 分钟的 `limits[].detail` 或周额度的 `usage` 核对零值并在详情说明。计数须满足 `0 < used <= limit`。额度耗尽时接口可能省略 `remaining`，提供时须等于 `limit - used`。
 
 Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算总量、剩余量和已用量，进度为剩余量除以总量。总量为零时只显示数量。额度到期和订阅到期分别读取。当前不可调用时提示受限，`no_active_subscription` 显示“暂无有效套餐”，不沿用上一份套餐读数。快照不提供单个 Key 的调用明细。
 
@@ -64,6 +72,8 @@ Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算�
 ## 配置与验证
 
 经用户明确要求，新功能只读取 `models.json` 的供应商用量设置，不接续旧插件的开关、凭据或显示偏好；专用迁移、修复和保全逻辑已移除。缺失新设置时采用默认值，已有新设置继续有效。旧插件文件存在或损坏均不影响启动、模型配置修复与备份恢复，不生成转换标记或专用原件副本。旧 `plugins/_system` 代码原样保留且不再加载、覆盖或清理；通用插件 widget 与用户插件保持可用。
+
+Vercel AI Gateway 与 Synthetic 的用量展示按官方文档和模拟响应验证，未使用真实订阅密钥验收。
 
 行为测试位于 `src/main/usage/`、`src/shared/usageMeter.test.ts` 及现有模型修复／备份测试；Windows 原生界面检查使用 `npm run test:e2e -- --usage-only`，隔离数据与受控 HTTP 响应，截图位于忽略的 `tmp/native-usage/`。真实接口验证只证明上述账户与范围，不等同于所有厂商、跨平台或公开发布验收。
 

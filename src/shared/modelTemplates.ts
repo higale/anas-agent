@@ -5,9 +5,11 @@ import rawModelTemplates from '../../data/config/model-templates.json'
 import {
   defaultModelProviderConfig,
   modelReservedParameterKeys,
+  normalizeAnthropicUseBearer,
   requireModelProtocol
 } from './modelConfig'
 import type { ModelProtocol, ModelProviderConfigSave } from './types'
+import { normalizeUsageSettings } from './usageMeter'
 
 requireDataVersion(rawModelTemplates, 0, 'model templates')
 
@@ -21,6 +23,7 @@ export interface ModelTemplateGroupNode {
   type: 'group'
   id: string
   label: string
+  website?: string
   children: ModelTemplateTreeNode[]
 }
 
@@ -39,6 +42,8 @@ const modelTemplateConfigKeys = new Set([
   'protocol',
   'base_url',
   'model_list_url',
+  'anthropic_use_bearer',
+  'usage_enabled',
   'parameters'
 ])
 
@@ -85,13 +90,16 @@ function parseTemplateConfig(
   if (reserved.length > 0) {
     throw new Error(`Bundled config value ${path}.parameters contains reserved keys: ${reserved.join(', ')}.`)
   }
+  const baseUrl = requireString(config.base_url, `${path}.base_url`)
   return {
     templateId,
     label,
     name: requireString(config.name, `${path}.name`),
     ...iconFieldsFromChoice(iconChoiceFromRaw(config.icon_choice)),
     protocol: requireModelProtocol(config.protocol, `${path}.protocol`),
-    baseUrl: requireString(config.base_url, `${path}.base_url`),
+    anthropicUseBearer: normalizeAnthropicUseBearer(config.anthropic_use_bearer, `${path}.anthropic_use_bearer`),
+    baseUrl,
+    usage: normalizeUsageSettings({ enabled: config.usage_enabled }, baseUrl),
     modelListUrl: requireString(config.model_list_url, `${path}.model_list_url`),
     apiKey: '',
     parameters
@@ -109,12 +117,20 @@ function parseTemplateNodes(values: unknown[], parentPath: string[], configPath:
     siblingIds.add(id)
     const label = requireString(node.label, `${path}.label`).trim()
     const templatePath = [...parentPath, id]
+    const isProvider = parentPath.length === 1
+    if (isProvider && node.type !== 'group') throw new Error(`Expected a provider group at ${path}.`)
     if (node.type === 'group') {
       if ('config' in node) throw new Error(`Bundled config value ${path} cannot contain both config and children.`)
+      const website = isProvider ? requireString(node.website, `${path}.website`) : undefined
+      if (website) {
+        const url = new URL(website)
+        if (url.protocol !== 'https:' || url.username || url.password) throw new Error(`Invalid provider website at ${path}.`)
+      }
       return {
         type: 'group',
         id,
         label,
+        website,
         children: parseTemplateNodes(
           requireArray(node.children, `${path}.children`),
           templatePath,
@@ -161,12 +177,19 @@ function normalizeTemplateBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
 }
 
-export function findModelTemplateIcon(baseUrl: string): IconChoice | undefined {
+export function findModelTemplateIcon(baseUrl: string, providerName?: string): IconChoice | undefined {
   const normalizedBaseUrl = normalizeTemplateBaseUrl(baseUrl)
   if (!normalizedBaseUrl) return undefined
-  const template = modelTemplates.find((template) => (
+  const matches = modelTemplates.filter((template) => (
     normalizeTemplateBaseUrl(template.baseUrl) === normalizedBaseUrl
   ))
+  const [first] = matches
+  if (!first) return undefined
+  // Multiple local servers share a port. A custom name cannot identify their brand.
+  const name = providerName?.trim().toLowerCase()
+  const template = matches.every(item => item.iconData === first.iconData)
+    ? first
+    : matches.find(item => item.name.toLowerCase() === name)
   return template && iconChoiceFromFields(template)
 }
 

@@ -194,6 +194,13 @@
 
 .usage-meter { max-height: 50vh; overflow: auto; }
 .usage-meter-header > [tabindex] { flex: 1; }
+.usage-meter .usage-meter-readings,
+.usage-meter section .ui-row-between { flex-wrap: wrap; row-gap: 0; }
+.usage-meter .usage-meter-readings { display: flex; column-gap: 1em; overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.usage-meter-readings > span { position: relative; }
+/* A separator in the gap before an item falls outside the row when that item wraps. */
+.usage-meter-readings > span > span { position: absolute; inset-inline-start: -1em; width: 1em; text-align: center; }
+.usage-meter section .ui-numeric { margin-inline-start: auto; white-space: normal; overflow-wrap: anywhere; }
 .usage-meter-refresh { flex: none; }
 .usage-meter-refresh > svg { grid-area: 1 / 1; }
 .usage-meter-refresh-icon { opacity: 0; }

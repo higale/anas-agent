@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ModelApiKeyEnvironmentVariable, ModelProviderConfigDetail } from '@shared/types'
 import { modelApiKeyEnvironmentName } from '@shared/modelConfig'
+import { CheckboxField } from '../CheckboxField'
 import { CommitTextInput } from '../CommitTextField'
 import { SearchableOptionPicker } from '../SearchableOptionPicker'
 import { ModelDetailsDialog } from './ModelDetailsDialog'
@@ -134,7 +135,17 @@ export function ModelEditor({
           />
         </label>
         <div className="ui-field-stack">
-          <div className="ui-row-between usage-key-label"><span>{t('settings.api_key')}</span>
+          <div className="ui-row-between usage-key-label">
+            <div className="ui-row">
+              <span>{t('settings.api_key')}</span>
+              {modelDraft.protocol === 'anthropic_messages' && (
+                <CheckboxField
+                  label={t('settings.anthropic_use_bearer')}
+                  checked={modelDraft.anthropicUseBearer}
+                  onChange={anthropicUseBearer => onUpdateDraft({ anthropicUseBearer })}
+                />
+              )}
+            </div>
             <UsageSettingsField key={modelDraft.baseUrl} baseUrl={modelDraft.baseUrl} value={modelDraft.usage} onChange={usage => onUpdateDraft({ usage })} />
           </div>
           <SearchableOptionPicker

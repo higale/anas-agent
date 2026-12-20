@@ -4,6 +4,44 @@ import templates from '../../data/config/model-templates.json'
 import { modelTemplates } from './modelTemplates'
 
 const supported = 'https://api.deepseek.com/v1'
+it.each([
+  { provider: 'vercel', count: 3, kind: 'credits', url: 'https://ai-gateway.vercel.sh/v1/credits' },
+  { provider: 'synthetic', count: 2, kind: 'plan', url: 'https://api.synthetic.new/v2/quotas' }
+])('matches $provider across its protocols and keeps manual usage settings', ({ provider, count, kind, url }) => {
+  const presets = modelTemplates.filter(t => t.templateId.startsWith('united-states/' + provider + '/'))
+  expect(presets).toHaveLength(count)
+  const first = presets[0].baseUrl
+  const off = normalizeUsageSettings({ enabled: false }, first)
+  for (const { baseUrl, usage } of presets) {
+    expect(usageEndpoint(baseUrl + '/')).toEqual({ provider, kind, url })
+    expect(usage?.enabled).toBe(true)
+    expect(changeUsageEndpoint(off, first, baseUrl).enabled).toBe(false)
+  }
+  const { host, pathname } = new URL(first)
+  for (const prefix of ['http://' + host, 'https://' + host + '.example', 'https://' + host + ':8443', 'https://test@' + host]) {
+    expect(usageEndpoint(prefix + pathname)).toBeUndefined()
+  }
+  expect(usageEndpoint(first + '/models')).toBeUndefined()
+})
+
+it('keeps Kimi Code membership queries on the selected regional API and separate from Moonshot balances', () => {
+  const presets = modelTemplates.filter(template => template.templateId.startsWith('china/kimi/kimi-code'))
+  expect(presets).toHaveLength(6)
+  for (const { templateId, baseUrl } of presets) {
+    const host = templateId.includes('-global/') ? 'api.kimi.ai' : 'api.kimi.com'
+    expect(usageEndpoint(`${baseUrl}/`)).toEqual({ provider: 'kimi', kind: 'plan', url: `https://${host}/coding/v1/usages` })
+    expect(normalizeUsageSettings(undefined, baseUrl).enabled).toBe(true)
+  }
+  const base = 'https://api.kimi.com/coding'
+  const off = normalizeUsageSettings({ enabled: false }, base)
+  expect(changeUsageEndpoint(off, base, base + '/v1').enabled).toBe(false)
+  expect(changeUsageEndpoint(off, base, 'https://api.moonshot.cn/v1').enabled).toBe(true)
+  for (const url of ['http://api.kimi.com/coding', 'https://api.kimi.ai:8443/coding', 'https://api.kimi.com/v1',
+    'https://api.kimi.com.example/coding', 'https://api.moonshot.cn/coding/v1', base + '/v2', base + '/v1/models']) {
+    expect(usageEndpoint(url)).toBeUndefined()
+  }
+})
+
 it('matches all StepFun templates and keeps account and Step Plan settings distinct', () => {
   const presets = modelTemplates.filter(template => template.templateId.startsWith('china/stepfun/'))
   expect(presets).toHaveLength(6)
@@ -64,5 +102,5 @@ it('distinguishes provider paths and regions without guessing proxy URLs', () =>
 })
 it('rejects invalid settings while preserving false, empty fields and display preferences', () => {
   expect(normalizeUsageSettings({ enabled: false, displayMode: 'detailed', bailianAccessKeySecret: '' }, supported)).toMatchObject({ enabled: false, displayMode: 'detailed', bailianAccessKeySecret: '' })
-  for (const value of [null, [], { enabled: 0 }, { tencentSecretKey: 123 }, { displayMode: 'other' }, { bailianShowBalance: 'true' }, { tencentShowBalance: 0 }]) expect(() => normalizeUsageSettings(value, supported)).toThrow()
+  for (const value of [null, [], { enabled: 0 }, { tencentSecretKey: 123 }, { displayMode: 'other' }, { glmQuery: 'auto' }, { glmQuery: null }, { bailianShowBalance: 'true' }, { tencentShowBalance: 0 }]) expect(() => normalizeUsageSettings(value, supported)).toThrow()
 })

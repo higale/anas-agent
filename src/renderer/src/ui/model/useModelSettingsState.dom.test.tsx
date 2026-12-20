@@ -238,8 +238,8 @@ describe('model settings state', () => {
       providers: [{
         ...config.providers[0],
         name: 'MiniMax',
-        baseUrl: 'https://api.minimaxi.com/v1',
-        modelListUrl: 'https://api.minimaxi.com/v1/models',
+        baseUrl: 'https://api.minimax.cn/v1',
+        modelListUrl: 'https://api.minimax.cn/v1/models',
         parameters: { reasoning_split: true },
         models: []
       }]
@@ -256,10 +256,11 @@ describe('model settings state', () => {
       t: ((key: string) => key) as TFunction
     }))
 
-    await act(async () => result.current.createModelDraft('china/minimax/openai'))
+    await act(async () => result.current.createModelDraft('china/minimax/payg-api/openai'))
 
     expect(saveModelProvider).toHaveBeenCalledWith(expect.objectContaining({
       protocol: 'openai_chat_completions',
+      usage: expect.objectContaining({ enabled: false }),
       parameters: { reasoning_split: true }
     }))
   })
@@ -477,11 +478,13 @@ describe('model settings state', () => {
   })
 
   it.each([{ iconData: '', iconEmoji: '🍍' }, { iconData: '', icon: 'heart', iconColor: 'red' }] as const)('restores the failed provider draft and appearance after switching back: %j', async appearance => {
-    const initial = structuredClone(config)
+    const initial: AppConfigSnapshot = structuredClone(config)
+    initial.providers[0].protocol = 'anthropic_messages'
+    initial.providers[0].anthropicUseBearer = true
     initial.providers.push({ ...initial.providers[0], id: 'provider-2', index: 1, name: 'Other provider' })
     const saved = structuredClone(initial)
     saved.providers[0].name = 'Changed provider'
-    Object.assign(saved.providers[0], appearance)
+    Object.assign(saved.providers[0], appearance, { anthropicUseBearer: false })
     const saveModelProvider = vi.fn().mockRejectedValueOnce(new Error('save failed')).mockResolvedValue(saved)
     vi.stubGlobal('gale', { config: { saveModelProvider } })
     const { result } = renderHook(() => useModelSettingsState({
@@ -495,7 +498,8 @@ describe('model settings state', () => {
     }))
 
     await waitFor(() => expect(result.current.editingProvider?.id).toBe('provider-1'))
-    act(() => result.current.updateModelDraft({ name: 'Changed provider', ...appearance }))
+    expect(result.current.modelDraft.anthropicUseBearer).toBe(true)
+    act(() => result.current.updateModelDraft({ name: 'Changed provider', ...appearance, anthropicUseBearer: false }))
     await waitFor(() => expect(notice.error).toHaveBeenCalledWith(
       'settings.failed_save_model',
       expect.objectContaining({ id: 'settings-model-status' })
@@ -510,12 +514,12 @@ describe('model settings state', () => {
     expect(result.current.modelDraft.name).toBe('Other provider')
     await act(async () => { await result.current.editModel(0) })
     expect(result.current.modelDraft.name).toBe('Changed provider')
-    expect(result.current.modelDraft).toMatchObject(appearance)
+    expect(result.current.modelDraft).toMatchObject({ ...appearance, anthropicUseBearer: false })
     expect(saveModelProvider).toHaveBeenCalledOnce()
     const action = vi.mocked(notice.error).mock.calls.at(-1)?.[1]?.action as unknown as { onClick: () => void }
     await act(async () => action.onClick())
     await waitFor(() => expect(saveModelProvider).toHaveBeenCalledTimes(2))
-    expect(saveModelProvider).toHaveBeenLastCalledWith(expect.objectContaining(appearance))
+    expect(saveModelProvider).toHaveBeenLastCalledWith(expect.objectContaining({ ...appearance, anthropicUseBearer: false }))
     await act(async () => { expect(await result.current.selectProviderModel(1)).toBe(true) })
   })
   it('saves all model fields in one request and leaves the original state intact on failure', async () => {

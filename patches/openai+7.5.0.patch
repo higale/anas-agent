@@ -1,0 +1,52 @@
+diff --git a/node_modules/openai/client.d.mts b/node_modules/openai/client.d.mts
+index e5d7034..db45b2d 100644
+--- a/node_modules/openai/client.d.mts
++++ b/node_modules/openai/client.d.mts
+@@ -128,6 +128,8 @@ export interface ClientOptions {
+      * header to `null` in request options.
+      */
+     defaultHeaders?: HeadersLike | undefined;
++    /** Set to false to skip reading OPENAI_CUSTOM_HEADERS. */
++    useCustomHeadersFromEnv?: boolean;
+     /**
+      * Default query parameters to include with every request to the API.
+      *
+diff --git a/node_modules/openai/client.d.ts b/node_modules/openai/client.d.ts
+index 7fe3faf..599a2c9 100644
+--- a/node_modules/openai/client.d.ts
++++ b/node_modules/openai/client.d.ts
+@@ -128,6 +128,8 @@ export interface ClientOptions {
+      * header to `null` in request options.
+      */
+     defaultHeaders?: HeadersLike | undefined;
++    /** Set to false to skip reading OPENAI_CUSTOM_HEADERS. */
++    useCustomHeadersFromEnv?: boolean;
+     /**
+      * Default query parameters to include with every request to the API.
+      *
+diff --git a/node_modules/openai/client.js b/node_modules/openai/client.js
+index 1da03a3..3298eee 100644
+--- a/node_modules/openai/client.js
++++ b/node_modules/openai/client.js
+@@ -196,7 +196,7 @@ class OpenAI {
+         this.maxRetries = options.maxRetries ?? 2;
+         this.fetch = options.fetch ?? Shims.getDefaultFetch();
+         tslib_1.__classPrivateFieldSet(this, _OpenAI_encoder, Opts.FallbackEncoder, "f");
+-        const customHeadersEnv = provider ? undefined : (0, env_1.readEnv)('OPENAI_CUSTOM_HEADERS');
++        const customHeadersEnv = provider || clientOptions.useCustomHeadersFromEnv === false ? undefined : (0, env_1.readEnv)('OPENAI_CUSTOM_HEADERS');
+         if (customHeadersEnv) {
+             const parsed = {};
+             for (const line of customHeadersEnv.split('\n')) {
+diff --git a/node_modules/openai/client.mjs b/node_modules/openai/client.mjs
+index 594d62d..9feddf8 100644
+--- a/node_modules/openai/client.mjs
++++ b/node_modules/openai/client.mjs
+@@ -193,7 +193,7 @@ export class OpenAI {
+         this.maxRetries = options.maxRetries ?? 2;
+         this.fetch = options.fetch ?? Shims.getDefaultFetch();
+         __classPrivateFieldSet(this, _OpenAI_encoder, Opts.FallbackEncoder, "f");
+-        const customHeadersEnv = provider ? undefined : readEnv('OPENAI_CUSTOM_HEADERS');
++        const customHeadersEnv = provider || clientOptions.useCustomHeadersFromEnv === false ? undefined : readEnv('OPENAI_CUSTOM_HEADERS');
+         if (customHeadersEnv) {
+             const parsed = {};
+             for (const line of customHeadersEnv.split('\n')) {

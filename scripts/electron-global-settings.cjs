@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict')
-const { mkdir, mkdtemp, rm } = require('node:fs/promises')
+const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { expect } = require('playwright/test')
@@ -28,12 +28,16 @@ async function verifyGlobalSettings(launchApplication) {
   const root = await mkdtemp(join(tmpdir(), 'anas-global-settings-'))
   let application
   try {
+    const projectSkills = join(root, 'project-skills')
     const extraFolder = join(root, 'extra')
-    await mkdir(extraFolder)
+    for (const [directory, name] of [[join(root, 'skills'), 'user-search'], [projectSkills, 'project-search'], [extraFolder, 'project-extra-search']]) {
+      await mkdir(join(directory, name), { recursive: true })
+      await writeFile(join(directory, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Search skill\n---\nSearch the project.\n`)
+    }
     application = await launchApplication(root)
     const page = await application.firstWindow()
     await page.waitForSelector('[data-agent-composer-input]')
-    const projectNames = await page.evaluate(async (root) => {
+    const projectNames = await page.evaluate(async ({ root, projectSkills }) => {
       await globalThis.gale.config.updateSettings({ language: 'en' })
       const project = (await globalThis.gale.projects.list()).find((item) => item.id === 'default-workspace')
       const capabilities = {
@@ -41,24 +45,11 @@ async function verifyGlobalSettings(launchApplication) {
         skills: { ...project.capabilities.skills, mode: 'off' }, mcp: { defaultMode: 'selected', servers: [] }
       }
       const first = await globalThis.gale.projects.create({ ...project, name: 'Custom workspace', capabilities })
-      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [{ id: '111111111111', name: 'Root', path: root }] })
+      const second = await globalThis.gale.projects.create({ ...project, name: 'Other workspace', sourceFolders: [root], skillDirectories: [{ id: '111111111111', name: 'Root', path: projectSkills }] })
       if (first.status !== 'ok' || second.status !== 'ok') throw new Error('Project fixture setup failed.')
       return [first.value.name, second.value.name]
-    }, root)
+    }, { root, projectSkills })
     await application.evaluate(({ ipcMain }, extraFolder) => {
-      ipcMain.removeHandler('skills:get')
-      ipcMain.handle('skills:get', (_event, { projectId, skillDirectories } = {}) => {
-        const roots = ['system', 'user', ...(projectId && skillDirectories?.length ? ['project'] : []), ...(skillDirectories?.length > 1 ? ['project-extra'] : [])].map((id) => ({
-          id, kind: id.startsWith('project') ? 'project' : id, name: `${id} directory`,
-          path: `/skills/${id}`, removable: false, available: true
-        }))
-        return { projectId, roots, skills: roots.map((source) => ({
-          id: `${source.id}:search`, rootId: source.id, name: `${source.id}-search`, description: 'Search skill',
-          enabled: true, linked: false, dirPath: `${source.path}/search`,
-          relativePath: 'search', source: source.kind, rootName: source.name,
-          shortcut: `/${source.id}-search`
-        })) }
-      })
       ipcMain.removeHandler('projects:chooseSourceFolders')
       ipcMain.handle('projects:chooseSourceFolders', () => ({ status: 'ok', value: [extraFolder] }))
       ipcMain.removeHandler('projects:chooseSkillDirectories')
@@ -92,9 +83,11 @@ async function verifyGlobalSettings(launchApplication) {
           'Project editing must be centered between the title bar and the bottom inset.')
         await dialog.getByRole('button', { name: 'Add folders', exact: true }).click()
         await expect(dialog.locator('.project-folder-item')).toHaveCount(2)
-        const addSkills = dialog.getByRole('button', { name: 'Add skill directories', exact: true })
+        const skills = dialog.getByRole('region', { name: 'Skills', exact: true })
+        await skills.getByRole('button', { name: 'Skills', exact: true }).click()
+        const addSkills = skills.getByRole('button', { name: 'Add skill directories', exact: true })
         await addSkills.click()
-        await expect(dialog.locator('.ui-capability-resource-group[aria-label="/skills/project-extra"]')).toHaveCount(1)
+        await expect(skills.getByRole('region', { name: extraFolder, exact: true })).toBeVisible()
         await expect(addSkills).toBeEnabled()
         await dialog.locator('button[type="submit"]').click()
         await expect(dialog).not.toBeVisible()
@@ -149,9 +142,13 @@ async function verifyGlobalSettings(launchApplication) {
       await page.locator('[data-settings-tab="skills"]').click()
       await page.getByRole('button', { name: /^All Skills/ }).click()
       await page.getByRole('button', { name: 'Expand group “All Skills”', exact: true }).click()
-      await expect(page.locator('.settings-skill-tree-split:not(.settings-skill-tree-root) .settings-skill-tree-select')).toHaveCount(2)
-      await expect(page.locator('.settings-skill-tree:visible')).not.toContainText('project-search')
-      await expect(page.locator('.settings-skill-tree:visible')).not.toContainText('Project')
+      const skillTree = page.locator('.settings-skill-tree:visible')
+      const globalSkills = await page.evaluate(async () => (await globalThis.gale.skills.get()).skills)
+      await expect(skillTree.locator('.settings-skill-tree-split:not(.settings-skill-tree-root) .settings-skill-tree-select')).toHaveCount(globalSkills.length)
+      await expect(skillTree).toContainText('user-search')
+      await expect(skillTree).not.toContainText('project-search')
+      await expect(skillTree).not.toContainText('project-extra-search')
+      await expect(skillTree).not.toContainText('Project')
       await page.locator('[data-settings-tab="memory"]').click()
       const memory = page.locator('.settings-global-memory')
       if (globalPreferences) await expect(memory).toContainText(globalPreferences)

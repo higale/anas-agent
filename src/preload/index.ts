@@ -4,9 +4,8 @@ import { contentServices } from './contentServices'
 import type { HelpDocumentId } from '@shared/helpDocuments'
 import type { ProjectOperationResult } from '@shared/projectOperation'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentRuntimeEvent, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
+import type { AgentAccessMode, AgentMessageEditResult, AgentMessageRangeInput, AgentMessageRegenerateInput, AgentMessageWindowInput, AgentModelRequestPreview, AgentModelRequestPreviewInput, AgentQueuedInput, AgentQueuedInputCreate, AgentModelRetryInput, AgentResumeInput, AgentRun, AgentRunCancellationResult, AgentRunDirectionInput, AgentRunDirectionReferenceInput, AgentRunReferenceInput, AgentRunSubmission, AgentRunSubmissionInput, AgentStorageUsageSnapshot, AgentSystemContextPreview, AgentSystemContextPreviewInput, AgentThread, AgentThreadSnapshot, AgentThreadUpdate, AgentWorkspaceState } from '@shared/agentTypes'
 import type { AppAvatar, AppBuildInfo, AppConfigSnapshot, AppDataStorageUsageSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, DataBackupResult, DataCleanupRequest, DataCleanupResult, DataRestoreResult, EnvFileSnapshot, FileIconImage, FileIconSize, GaleApi, InputHistorySnapshot, LanguageResourcesSnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectDeleteResult, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, RuntimeToolStatus, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechGenerateRequest, SpeechRendererDiagnostics, SpeechRendererWarningKind, SpeechReplyConfig, SpeechVoiceInfo, SubagentConfigSave, SystemEnvironmentDetection } from '@shared/types'
-import { subscribeAgentRuntimeEvents } from './agentEventSubscription'
 import type { FilesPanelContext, PanelRequest, PanelState } from '@shared/panels'
 
 const api: GaleApi = {
@@ -160,14 +159,7 @@ const api: GaleApi = {
       saveModelRequest: (content: string): Promise<string | null> =>
         ipcRenderer.invoke('agent:context:saveModelRequest', content)
     },
-    onEvent: (
-      listener: (event: AgentRuntimeEvent) => void,
-      subscribed?: () => void | Promise<void>,
-      subscriptionError?: (message: string) => void
-    ): (() => void) => subscribeAgentRuntimeEvents(ipcRenderer, listener, {
-      synchronize: subscribed,
-      onError: subscriptionError
-    })
+    onEvent: contentServices.agent.onEvent
   },
   projects: {
     getDefaultDirectory: (): Promise<string> => ipcRenderer.invoke('projects:getDefaultDirectory'),

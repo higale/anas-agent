@@ -50,6 +50,7 @@ export function createConversationModel(config: ResolvedModelConfig, options: Co
       const settings = { model, maxOutputTokens, streaming, parameters: anthropicModelParameters(parameters) }
       anthropicRequestParameters(settings)
       const provider = new AnthropicMessages({ ...client,
+        useBearer: config.anthropicUseBearer,
         baseURL: config.baseUrl || process.env.ANTHROPIC_API_URL || process.env.ANTHROPIC_BASE_URL })
       invoke = async (request, observe) => {
         const body = { ...anthropicRequestParameters(settings, { tools: request.tools.map(tool => modelToolDeclaration(tool, protocol)),

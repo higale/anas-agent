@@ -552,6 +552,9 @@ export interface AgentEventSubscription {
   replayComplete: boolean
 }
 
+/** Snapshot readers already cover events received before synchronization starts. */
+export type AgentEventReplayMode = 'history' | 'sinceSyncStart'
+
 export interface AgentApi {
   experts: import('./conversationExperts').ConversationExpertsApi
   processes: import('./processes').ProcessListApi
@@ -619,7 +622,8 @@ export interface AgentApi {
   onEvent(
     listener: (event: AgentRuntimeEvent) => void,
     subscribed?: () => void | Promise<void>,
-    subscriptionError?: (message: string) => void
+    subscriptionError?: (message: string) => void,
+    replay?: AgentEventReplayMode
   ): () => void
 }
 

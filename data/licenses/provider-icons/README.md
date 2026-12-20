@@ -3,8 +3,11 @@
 图标嵌入 `data/config/model-templates.json`，以 Base64 SVG 保存。品牌标识属于各自权利人，用于识别对应服务。
 Icons are embedded as Base64 SVG in `data/config/model-templates.json`. Brand marks belong to their respective owners and identify the corresponding services.
 
-LobeHub 图标采用 MIT（见 `lobe-LICENSE`）；Ollama 采用 MIT（见 `ollama-LICENSE`）。LM Studio 和 vLLM 使用官方品牌资源；LLaMA 模板使用 Llama 官网的标识。
-LobeHub icons use MIT (see `lobe-LICENSE`); Ollama uses MIT (see `ollama-LICENSE`). LM Studio and vLLM use their official brand assets; the LLaMA templates use the mark from the Llama website.
+LobeHub 图标采用 MIT（见 `lobe-LICENSE`）；Ollama 采用 MIT（见 `ollama-LICENSE`）。LM Studio 和 vLLM 使用官方品牌资源；llama.cpp 模板使用 Llama 官网的标识。
+LobeHub icons use MIT (see `lobe-LICENSE`); Ollama uses MIT (see `ollama-LICENSE`). LM Studio and vLLM use their official brand assets. The llama.cpp templates use the mark from the Llama website.
+
+Magnitude、Colibri、Splash 和 SGLang 使用 [Apache 2.0](../codex/LICENSE) 许可。相关图标按下述说明移除了固定尺寸和元数据，适配应用主题或重绘。
+Magnitude, Colibri, Splash and SGLang use [Apache 2.0](../codex/LICENSE). Changes include removing fixed dimensions and metadata, adapting colors to the theme or redrawing the mark as noted below.
 
 单色图标添加了深浅主题样式；Ollama、Kimi 和 Llama 字形的固定填充改为跟随该样式。SVG 已清理冗余元数据并精简可等价优化的路径，保留品牌颜色、渐变和动态主题样式。
 Monochrome icons include light/dark theme styles; fixed glyph fills in Ollama, Kimi, and Llama follow those styles. SVGs have redundant metadata removed and equivalent paths simplified, preserving brand colors, gradients, and dynamic theme styles.
@@ -33,3 +36,19 @@ Monochrome icons include light/dark theme styles; fixed glyph fills in Ollama, K
 - together-ai: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/together-color.svg)
 - mistral: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/mistral-color.svg)
 - vllm: [official](https://raw.githubusercontent.com/vllm-project/media-kit/main/vLLM-Logo.svg)
+- strata: [official](https://raw.githubusercontent.com/Niko1221/Strata/main/app/host/public/brand/strata-mark-light.svg) · [dark](https://raw.githubusercontent.com/Niko1221/Strata/main/app/host/public/brand/strata-mark-dark.svg) · [MIT](strata-LICENSE)
+- magnitude: [official](https://raw.githubusercontent.com/magnitudedev/magnitude/main/assets/brand/icon-light.svg)
+- basalt: [official](https://raw.githubusercontent.com/jesdga95/basalt/main/assets/basalt-mark.svg) · [MIT](basalt-LICENSE)
+- colibri: [official](https://raw.githubusercontent.com/JustVugg/colibri/main/assets/colibri-icon.svg) · [NOTICE](colibri-NOTICE)
+- omlx: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/omlx.svg)
+- splash: [official](https://raw.githubusercontent.com/incoai/splash/main/server/favicon.svg)
+- sglang: [official](https://raw.githubusercontent.com/sgl-project/sglang/main/assets/logo_square.svg) · 参照原标识重绘，去除嵌入位图。 / Redrawn in vector form without the embedded bitmap.
+- ds4: [official](https://raw.githubusercontent.com/antirez/ds4/main/logo.svg) · [MIT](ds4-LICENSE) · 仅保留图形。 / Symbol only.
+- longcat: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/longcat-color.svg)
+- siliconflow: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/siliconcloud-color.svg)
+- ant-ling: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/ling-color.svg)
+- qianfan: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/baiducloud-color.svg)
+- vercel: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/vercel.svg)
+- nvidia: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/nvidia-color.svg)
+- ollama-cloud: 基于上方 Ollama 官方图标添加云标记。 / The official Ollama icon above with an added cloud badge.
+- synthetic: [官网标识 / Website logo](https://synthetic.new/)，描边适配深浅主题。 / Stroke color follows the theme.

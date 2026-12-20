@@ -80,11 +80,11 @@ import { VirtualTimeline, type TimelineRow } from '../chat/VirtualTimeline'
 import { DelayedLoading } from '../DelayedLoading'
 import { useActivityDirectories } from './useActivityDirectories'
 import { ActivityDirectoryStore, directoryScopeKey, type DirectoryScope } from './activityDirectoryStore'
-import { activityAtomsFromItems, ActivityGroupBuilder, compareActivityPositions, isProcessAtom, type ActivityGroup, type ActivityViewItem } from '@shared/activityView'
+import { activityAtomsFromItems, ActivityGroupBuilder, compareActivityPositions, type ActivityGroup, type ActivityViewItem } from '@shared/activityView'
 import { CodeFileEditor, largeTextThreshold } from '../CodeFileEditor'
 import type { AgentActivityDetailReference, AgentActivityDetail } from '@shared/agentTypes'
 import { ActivityPreferences } from './ActivityPreferences'
-import { scopeIsRunning, useActivityDisclosures, type ActivityDisclosures } from './useActivityDisclosures'
+import { scopeIsRunning, useActivityDisclosures, type ActivityDisclosures, type MemberDisclosure, type SingleDetailRange } from './useActivityDisclosures'
 import { RoundChangesButton, useRoundChangeAvailability } from './RoundChangesButton'
 import type { RoundChangeAvailabilityStore } from './roundChangeAvailabilityStore'
 
@@ -447,30 +447,10 @@ function formatTraceValue(value: unknown): string {
   }
 }
 
-function ActivityDisclosure({
-  stateKey,
-  icon,
-  label,
-  text = '',
-  defaultOpen = false,
-  phase,
-  className = '',
-  bodyClassName = '',
-  statusIndicator,
-  summaryActions,
-  collapsedPreview,
-  children,
-  disabled = false,
-  renderWhenEmpty = false,
-  detail,
-  field = 'text'
-}: {
-  stateKey: string
+interface ActivityDisclosureProps {
   icon: ReactNode
   label: ReactNode
   text?: string
-  defaultOpen?: boolean
-  phase?: boolean
   className?: string
   bodyClassName?: string
   statusIndicator?: ReactNode
@@ -481,8 +461,23 @@ function ActivityDisclosure({
   renderWhenEmpty?: boolean
   detail?: AgentActivityDetailReference
   field?: keyof AgentActivityDetail
+}
+
+function ActivityDisclosure(props: ActivityDisclosureProps & ({ stateKey: string } | { disclosure: MemberDisclosure })) {
+  return 'stateKey' in props ? <PanelDisclosure {...props} /> : <DisclosureView {...props} />
+}
+
+function PanelDisclosure({ stateKey, ...props }: ActivityDisclosureProps & { stateKey: string }) {
+  const disclosure = usePanelDisclosure(stateKey, false)
+  return <DisclosureView {...props} disclosure={disclosure} />
+}
+
+function DisclosureView({
+  disclosure, icon, label, text = '', className = '', bodyClassName = '', statusIndicator,
+  summaryActions, collapsedPreview, children, disabled = false, renderWhenEmpty = false, detail, field = 'text'
+}: ActivityDisclosureProps & {
+  disclosure: ReturnType<typeof usePanelDisclosure> | MemberDisclosure
 }) {
-  const disclosure = usePanelDisclosure(stateKey, defaultOpen, phase)
   if (!renderWhenEmpty && !detail && !text.trim() && !children) return null
   const body = !disabled && disclosure.open ? (
     <>
@@ -499,14 +494,17 @@ function ActivityDisclosure({
   const details = (
     <details
       className={`agent-activity-disclosure ${className}`.trim()}
-      {...disclosure}
+      onToggle={'onToggle' in disclosure ? disclosure.onToggle : undefined}
       open={disabled ? false : disclosure.open}
     >
       <summary
         tabIndex={-1}
         aria-disabled={disabled || undefined}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={(event) => { if (disabled) event.preventDefault() }}
+        onClick={event => {
+          if (disabled || 'onExpanded' in disclosure) event.preventDefault()
+          if (!disabled && 'onExpanded' in disclosure) disclosure.onExpanded(!disclosure.open)
+        }}
         onKeyDown={(event) => {
           if (disabled && (event.key === 'Enter' || event.key === ' ')) event.preventDefault()
         }}
@@ -687,9 +685,11 @@ function WaitCountdown({ deadline }: { deadline: number }) {
   </small>
 }
 
+interface StandaloneProcess { rounds: ModelItem[] }
+
 interface ToolDisclosureInput {
-  standalone?: boolean
-  processActive?: boolean
+  disclosure?: MemberDisclosure
+  standalone?: StandaloneProcess
   tool: AgentRunActivity['tools'][number]
   progress?: import('@shared/agentTypes').AgentToolCallProgress
   active: boolean
@@ -713,16 +713,15 @@ function ToolActivityLabel({ tool, progress, active }: Pick<ToolDisclosureInput,
   </>
 }
 
-function ToolActivityDisclosure({ tool, progress, active, standalone = false, processActive }: ToolDisclosureInput) {
+function ToolActivityDisclosure({ tool, progress, active, standalone, disclosure }: ToolDisclosureInput) {
   const waitingForApproval = tool.approval?.status === 'pending_approval'
   const executing = active && tool.status === 'running' && !tool.completedAt && !progress && !waitingForApproval
   const shimmer = active && tool.status === 'running' && !tool.completedAt && !waitingForApproval && tool.call.name !== 'request_user_input'
   const deadline = executing ? waitDeadline(tool) : undefined
   return (
     <ActivityDisclosure
-      stateKey={`tool:${tool.call.id}`}
-      phase={processActive}
-      className={`agent-activity-tool${shimmer ? ' agent-activity-running' : ''}`}
+      {...(disclosure ? { disclosure } : { stateKey: `tool:${tool.call.id}` })}
+      className={`agent-activity-tool${standalone ? ' agent-activity-process' : ''}${shimmer ? ' agent-activity-running' : ''}`}
       bodyClassName="agent-activity-tool-body"
       disabled={Boolean(progress)}
       icon={standalone && tool.call.name !== 'load_expert' && (!active || tool.status !== 'running') ? <Activity size={13} /> : toolActivityIcon(tool.call.name, tool.expertKey)}
@@ -732,9 +731,12 @@ function ToolActivityDisclosure({ tool, progress, active, standalone = false, pr
       label={<ToolActivityLabel tool={tool} progress={progress} active={executing} />}
       renderWhenEmpty
     >
-      {() => tool.detail
-        ? <ActivityDetail reference={tool.detail}>{detail => <ToolActivityBody tool={tool} detail={detail} />}</ActivityDetail>
-        : <ToolActivityBody tool={tool} detail={{ args: tool.call.args, output: tool.output }} />}
+      {() => <>
+        {standalone && <ProcessRounds rounds={standalone.rounds} />}
+        {tool.detail
+          ? <ActivityDetail reference={tool.detail}>{detail => <ToolActivityBody tool={tool} detail={detail} />}</ActivityDetail>
+          : <ToolActivityBody tool={tool} detail={{ args: tool.call.args, output: tool.output }} />}
+      </>}
     </ActivityDisclosure>
   )
 }
@@ -788,24 +790,40 @@ function activeProcessItem(group: ActivityGroup, run: AgentRunActivity) {
     : candidate?.type === 'model' && modelIsActive(run, candidate.model) ? candidate : undefined
 }
 
-function ModelActivityDetails({ item, run }: { item: ModelItem; run: AgentRunActivity }) {
+function ModelRound({ item, children }: { item: ModelItem; children?: ReactNode }) {
+  const duration = activityDuration(item.model.startedAt, item.model.completedAt)
+  return <header>
+    <span>{item.round === undefined ? 'round' : `round ${item.round}`}</span>
+    {children}
+    {duration && <small>· {duration}</small>}
+  </header>
+}
+
+function ProcessRounds({ rounds }: { rounds: ModelItem[] }) {
+  const { showModelRounds } = useContext(ActivityPreferences)
+  return showModelRounds && rounds.length ? <div className="agent-activity-model">
+    {rounds.map(item => <ModelRound key={item.key} item={item} />)}
+  </div> : null
+}
+
+function ModelActivityDetails({ item, run, standalone, disclosure }: {
+  item: ModelItem; run: AgentRunActivity; standalone?: StandaloneProcess; disclosure: MemberDisclosure
+}) {
   const { t } = useTranslation()
   const { showModelRounds } = useContext(ActivityPreferences)
-  const duration = activityDuration(item.model.startedAt, item.model.completedAt)
-  const active = modelIsActive(run, item.model)
+  const active = modelIsActive(run, item.model) && !hasVisibleModelText(item.model)
+  const recovery = active && item.model.recovery
   const waiting = active && !item.model.recovery
     && !item.model.hasText && !item.model.text && !item.model.hasReasoning && !item.model.reasoning
     && !item.model.hasToolCalls && !item.model.toolCallIds.length && !item.model.toolCallProgress?.length
   return (
     <section className={`agent-activity-model${waiting ? ' agent-activity-running' : ''}`}>
-      {showModelRounds && <header>
-        <span>{item.round === undefined ? 'round' : `round ${item.round}`}</span>
+      {!standalone && showModelRounds && <ModelRound item={item}>
         {waiting && <small>· {t('agent.process_waiting')}</small>}
-        {duration && <small>· {duration}</small>}
-        {item.model.recovery && active && item.model.id === run.models.at(-1)?.id && (
-          <small role="status">{t(`agent.model_recovery_${item.model.recovery.reason}`, { count: item.model.recovery.attempts })}</small>
+        {recovery && item.model.id === run.models.at(-1)?.id && (
+          <small role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</small>
         )}
-      </header>}
+      </ModelRound>}
       {(item.model.hasImageLimitWarnings || item.model.imageLimitWarnings?.length) && <ActivityDisclosure
         stateKey={`image-limits:${item.model.id}`} icon={<Activity size={13} />} label={t('agent.image_limits_omitted')}>
         {() => item.model.detail
@@ -814,16 +832,22 @@ function ModelActivityDetails({ item, run }: { item: ModelItem; run: AgentRunAct
       </ActivityDisclosure>}
       {(item.model.reasoning || item.model.hasReasoning) && (
         <ActivityDisclosure
-          stateKey={`reasoning:${item.model.id}`}
-          className="agent-activity-reasoning"
-          phase={item.model.status === 'running'}
+          disclosure={disclosure}
+          className={standalone ? 'agent-activity-process agent-activity-reasoning' : 'agent-activity-reasoning'}
           collapsedPreview={active && <ReasoningPreview model={item.model} />}
-          icon={<ReasoningIcon size={13} />}
-          label={<ReasoningActivityLabel model={item.model} />}
+          statusIndicator={standalone && active && <LoaderCircle className="agent-spin" size={13} />}
+          icon={standalone && recovery ? <RotateCcw size={13} /> : <ReasoningIcon size={13} />}
+          label={standalone && !active ? t('agent.process_thought') : <>
+            <ReasoningActivityLabel model={item.model} />
+            {standalone && recovery && <small role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</small>}
+          </>}
         >
-          {() => item.model.detail
-            ? <ActivityDetail reference={item.model.detail} field="reasoning">{value => <ActivityTraceBody value={value} plainText copyable />}</ActivityDetail>
-            : <ActivityTraceBody value={item.model.reasoning} plainText copyable />}
+          {() => <>
+            {standalone && <ProcessRounds rounds={standalone.rounds} />}
+            {item.model.detail
+              ? <ActivityDetail reference={item.model.detail} field="reasoning">{value => <ActivityTraceBody value={value} plainText copyable />}</ActivityDetail>
+              : <ActivityTraceBody value={item.model.reasoning} plainText copyable />}
+          </>}
         </ActivityDisclosure>
       )}
     </section>
@@ -844,18 +868,10 @@ function ProcessGroup({ group, run, expanded, onExpanded }: { group: ActivityGro
   if (recovery) icon = <RotateCcw size={13} />
   else if (active?.type === 'tool') icon = active.tool.approval ? <ShieldAlert size={13} /> : toolActivityIcon(active.tool.call.name, active.tool.expertKey)
   else if (active?.type === 'model') icon = thinking ? <ReasoningIcon size={13} /> : <Clock size={13} />
-  const details = <details className="agent-activity-disclosure agent-activity-process" open={expanded}
-    onToggle={event => { if (event.target === event.currentTarget && event.currentTarget.open !== expanded) onExpanded(event.currentTarget.open) }}>
-    <summary tabIndex={-1} onMouseDown={event => event.preventDefault()}>
-      <span className="agent-activity-summary-content">
-        <span className="agent-activity-summary-icon">{icon}</span>
-        <span className="agent-activity-summary-label">{recovery ? <span role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</span> : label}</span>
-        <span className="agent-activity-summary-status">{deadline !== undefined ? <WaitCountdown deadline={deadline} /> : active && <LoaderCircle className="agent-spin" size={13} />}</span>
-      </span>
-      <ChevronRight className="agent-activity-disclosure-chevron" size={13} />
-    </summary>
-  </details>
-  return <>{details}{!expanded && thinking && <ReasoningPreview model={active.model} />}</>
+  return <ActivityDisclosure disclosure={{ open: expanded, onExpanded }} className="agent-activity-process" renderWhenEmpty icon={icon}
+    label={recovery ? <span role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</span> : label}
+    statusIndicator={deadline !== undefined ? <WaitCountdown deadline={deadline} /> : active && <LoaderCircle className="agent-spin" size={13} />}
+    collapsedPreview={thinking && <ReasoningPreview model={active.model} />} />
 }
 
 function SkillDisclosure({ stateKey, invocation }: { stateKey: string; invocation: AgentSkillInvocation }) {
@@ -874,8 +890,8 @@ function DirectionMessage({ message }: { message: AgentMessage }) {
   </>
 }
 
-function ActivityViewNode({ node, run, standalone, processActive, onOpenSubagent }: {
-  node: Exclude<ActivityViewItem, ActivityGroup>; run: AgentRunActivity; standalone?: boolean; processActive?: boolean
+function ActivityViewNode({ node, run, standalone, disclosure, onOpenSubagent }: {
+  node: Exclude<ActivityViewItem, ActivityGroup>; run: AgentRunActivity; standalone?: StandaloneProcess; disclosure?: MemberDisclosure
   onOpenSubagent?(runId: string, subagentId: string): void
 }) {
   if (node.type === 'reply') return <div className="message-sequence assistant agent-activity-model-message">
@@ -885,8 +901,8 @@ function ActivityViewNode({ node, run, standalone, processActive, onOpenSubagent
     </div></article>
   </div>
   const item = node.item
-  if (item.type === 'model') return <ModelActivityDetails item={item} run={run} />
-  if (item.type === 'tool') return <ToolActivityDisclosure tool={item.tool} progress={item.progress} active={toolIsActive(run, item.tool)} standalone={standalone} processActive={processActive} />
+  if (item.type === 'model') return <ModelActivityDetails item={item} run={run} standalone={standalone} disclosure={disclosure!} />
+  if (item.type === 'tool') return <ToolActivityDisclosure tool={item.tool} progress={item.progress} active={toolIsActive(run, item.tool)} standalone={standalone} disclosure={disclosure} />
   if (item.type === 'direction') return item.detail
     ? <ActivityDetail reference={item.detail}>{value => value.message && <DirectionMessage message={value.message} />}</ActivityDetail>
     : <DirectionMessage message={item.message} />
@@ -909,18 +925,68 @@ const activityRowKey = (scope: DirectoryScope, key: string) => `${scope.runId}:$
 const messageRowKey = (message: AgentMessage) => message.activityModelId && message.runId
   ? activityRowKey({ runId: message.runId }, `text:model:root:${message.activityModelId}`) : `message:${message.id}`
 
+function firstMember(group: ActivityGroup): Exclude<ActivityViewItem, ActivityGroup> {
+  return { type: 'entry', item: group.first, position: group.start, key: group.first.key, start: group.start, end: group.start }
+}
+
+// A model round accompanying a tool adds metadata, not another disclosure.
+// Keep warnings and a separate live waiting/recovery step reachable.
+function singleProcessDetail(members: readonly ActivityViewItem[], range: SingleDetailRange) {
+  if (members[0]?.key !== range.startKey) return
+  // A draft can keep its key while moving to the executed tool's position.
+  const end = members.at(-1)?.key === range.end.key ? undefined : range.end
+  const rounds: ModelItem[] = []
+  let detail: Extract<ActivityViewItem, { type: 'entry' }> | undefined
+  for (const member of members) {
+    if (end && compareActivityPositions(member.start, end) > 0) break
+    if (member.type !== 'entry') return
+    const { item } = member
+    if (item.type === 'model') {
+      if (item.model.hasImageLimitWarnings || item.model.imageLimitWarnings?.length) return
+      rounds.push(item)
+      if (!item.model.hasReasoning && !item.model.reasoning) continue
+    } else if (item.type !== 'tool') return
+    if (detail || range.kind !== item.type || (range.activeKey && range.activeKey !== item.key)) return
+    detail = member
+  }
+  return detail && { detail, rounds }
+}
+
 function activitySource(scope: DirectoryScope, run: AgentRunActivity, store?: ActivityDirectoryStore, messages: AgentMessage[] = []) {
   // Optimistic previews without a persisted conversation use the same grouping
   // contract. All persisted activity comes exclusively from the directory API.
   const atoms = store ? [] : activityAtomsFromItems(projectRunActivityItems(run, new Map(), messages, scope.subagentId))
   const builder = new ActivityGroupBuilder()
+  const atomIndex = new Map(atoms.map((atom, index) => [atom.position.key, index]))
   const nodes = store ? store.view(scope).items : [...atoms.flatMap(atom => builder.push(atom)), ...builder.finish()]
   // Reply boundaries are already in the outline. No member or body reads.
   const lastReply = nodes.filter(node => node.type === 'reply').at(-1)?.start
   const running = scopeIsRunning(run, scope)
-  const groups = nodes.flatMap(node => node.type === 'process' ? [{ scope, key: node.key,
-    active: running && (!lastReply || compareActivityPositions(node.end, lastReply) > 0) }] : [])
-  return { scope, run, store, atoms, nodes, groups }
+  const groups = nodes.flatMap(node => {
+    if (node.type !== 'process') return []
+    const direct = node.start.key === node.end.key
+    const childScope = { ...scope, parentId: node.key }
+    const view = !direct && store ? store.view(childScope) : undefined
+    const members = direct ? [firstMember(node)] : view ? view.items : atoms.slice(atomIndex.get(node.start.key), atomIndex.get(node.end.key)! + 1)
+      .map(atom => ({ ...atom, key: atom.position.key, start: atom.position, end: atom.position }))
+    // The outline and members refresh independently. Keep a pending click
+    // until both describe the same range, even if the members already loaded.
+    const resolved = members[0]?.key === node.start.key && members.at(-1)?.key === node.end.key
+    const range: SingleDetailRange | undefined = node.hasThought === node.hasTools ? undefined : {
+      startKey: node.start.key, end: node.end, kind: node.hasTools ? 'tool' : 'model', activeKey: activeProcessItem(node, run)?.key
+    }
+    const single = resolved && range ? singleProcessDetail(members, range) : undefined
+    // Classify the whole group for layout, but only the clicked range for
+    // opening a detail. Later steps may have joined before the first read.
+    const resolveSingle = resolved ? (clicked: SingleDetailRange) => {
+      const target = singleProcessDetail(members, clicked)?.detail
+      if (target?.item.type === 'tool' && target.item.progress) return
+      return target?.key
+    } : undefined
+    return [{ scope, key: node.key, childScope, members, direct, single, range, resolveSingle,
+      initialized: !view || view.initialized, active: running && (!lastReply || compareActivityPositions(node.end, lastReply) > 0) }]
+  })
+  return { scope, run, store, nodes, groups }
 }
 
 /** Expansion projects a complete directory into flat rows. Every row in a
@@ -931,10 +997,10 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
   parentKey?: string; omitted?: ReadonlySet<string>; onOpenSubagent?(runId: string, id: string): void
 }): TimelineRow[] {
   const rows: TimelineRow[] = []
-  const { scope, run, store, atoms, nodes, groups } = source
-  const activeGroups = new Set(groups.filter(group => group.active).map(group => group.key))
+  const { scope, run, store, nodes, groups } = source
+  const processes = new Map(groups.map(group => [group.key, group]))
   if (store) { scopes.push(scope); rows.push({ key: `directory:${directoryScopeKey(scope)}`, content: <DirectoryStatus store={store} scope={scope} />, estimatedHeight: 0, parentKey }) }
-  const add = (node: Exclude<ActivityViewItem, ActivityGroup>, parent: string | undefined, group?: ActivityGroup) => {
+  const add = (node: Exclude<ActivityViewItem, ActivityGroup>, parent: string | undefined, group?: ActivityGroup, standalone?: StandaloneProcess) => {
     const key = activityRowKey(scope, node.key)
     if (omitted?.has(key)) return
     // Live model status belongs to the group title. Hidden rounds must not
@@ -942,15 +1008,15 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
     if (!showModelRounds && node.type === 'entry' && node.item.type === 'model'
       && !node.item.model.hasReasoning && !node.item.model.reasoning
       && !node.item.model.hasImageLimitWarnings && !node.item.model.imageLimitWarnings?.length) return
-    const single = group?.start.key === group?.end.key && group?.first.type === 'tool'
+    const disclosure = group && disclosures.member(scope, group.key, node.key, Boolean(standalone),
+      node.type === 'entry' && node.item.type === 'model' && node.item.model.status === 'running')
     rows.push({ key, activityKey: node.key, parentKey: parent, estimatedHeight: node.type === 'reply' ? 120 : 40,
-      className: group && !single ? 'agent-timeline-member' : undefined,
+      anchorKey: group && standalone ? activityRowKey(scope, group.key) : undefined,
+      className: group && !standalone ? 'agent-timeline-member' : undefined,
       content: <div onClickCapture={event => {
         const target = event.target instanceof Element ? event.target.closest('summary') : null
-        if (group && !single && target && target.getAttribute('aria-disabled') !== 'true') disclosures.set(scope, group.key, true)
-      }} onToggle={event => {
-        if (single && event.target instanceof HTMLDetailsElement && event.target.classList.contains('agent-activity-tool')) disclosures.set(scope, group!.key, event.target.open)
-      }}><ActivityViewNode node={node} run={run} standalone={single} processActive={group ? activeGroups.has(group.key) : undefined} onOpenSubagent={onOpenSubagent} /></div> })
+        if (group && !standalone && target && target.getAttribute('aria-disabled') !== 'true') disclosures.set(scope, group.key, true)
+      }}><ActivityViewNode node={node} run={run} standalone={standalone} disclosure={disclosure} onOpenSubagent={onOpenSubagent} /></div> })
   }
   for (const node of nodes) {
     if (node.type !== 'process') { add(node, parentKey); continue }
@@ -958,24 +1024,27 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
     // before selecting member scopes, without reading their members or bodies.
     if (!showModelRounds && !node.hasThought && !node.hasTools && !activeProcessItem(node, run)
       && !(node.first.type === 'model' && (node.first.model.hasImageLimitWarnings || node.first.model.imageLimitWarnings?.length))) continue
-    const key = activityRowKey(scope, node.key), single = node.start.key === node.end.key && node.first.type === 'tool'
-    const running = activeGroups.has(node.key)
-    const open = disclosures.open(scope, node.key, running && (runningProcessDisplay === 'expanded' || Boolean(node.attention)))
-    if (single) {
-      add({ type: 'entry', item: node.first, position: node.start, key: node.first.key, start: node.start, end: node.end }, parentKey, node)
-      continue
+    const key = activityRowKey(scope, node.key)
+    const { active, direct, childScope, single, members, initialized, range } = processes.get(node.key)!
+    const open = disclosures.open(scope, node.key, active && (runningProcessDisplay === 'expanded' || Boolean(node.attention)))
+    const standalone = direct || open ? single : undefined
+    if (!standalone) {
+      // A click on a draft may reveal the group, never the tool body, even
+      // when the actual call replaces the draft before the members arrive.
+      const draft = node.active?.type === 'tool' && node.active.progress
+      rows.push({ key, activityKey: node.key, parentKey, content: <ProcessGroup group={node} run={run} expanded={open}
+        onExpanded={value => disclosures.set(scope, node.key, value, value && !draft ? range : undefined)} /> })
+      if (!open) continue
     }
-    rows.push({ key, activityKey: node.key, parentKey, content: <ProcessGroup group={node} run={run} expanded={open} onExpanded={value => disclosures.set(scope, node.key, value)} /> })
-    if (!open) continue
-    const childScope = { ...scope, parentId: node.key }
-    if (store) {
+    if (!direct && store) {
       scopes.push(childScope)
-      rows.push({ key: `directory:${directoryScopeKey(childScope)}`, content: <DirectoryStatus store={store} scope={childScope} />, estimatedHeight: 0, parentKey: key })
+      rows.push({ key: `directory:${directoryScopeKey(childScope)}`, content: <DirectoryStatus store={store} scope={childScope} />, estimatedHeight: 0, parentKey: standalone ? parentKey : key })
     }
-    const members = store ? store.view(childScope).items : atoms.filter(atom => isProcessAtom(atom)
-      && compareActivityPositions(atom.position, node.start) >= 0 && compareActivityPositions(atom.position, node.end) <= 0)
-      .map(atom => ({ ...atom, key: atom.position.key, start: atom.position, end: atom.position }))
-    for (const child of members) if (child.type !== 'process') add(child, key, node)
+    if (standalone) add(standalone.detail, parentKey, node, standalone)
+    // Preserve the first row and its scroll anchor while the newly expanded
+    // group fetches the other members. Its header already carries this item.
+    else if (!initialized) add(firstMember(node), key, node)
+    else for (const child of members) if (child.type !== 'process') add(child, key, node)
   }
   return rows
 }

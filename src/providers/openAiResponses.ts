@@ -1,4 +1,5 @@
-import OpenAI, { type ClientOptions } from 'openai'
+import type OpenAI from 'openai'
+import { OpenAiModelClient, type OpenAiModelOptions } from './openAiClient'
 import { consumeProviderStream } from './providerStream'
 import { IncompleteModelResponseError } from '../runtime/errors'
 import { collectResponses } from './openAiResponsesOutput'
@@ -10,8 +11,8 @@ type RequestOptions = OpenAI.RequestOptions
 export class OpenAiResponses {
   private readonly client: OpenAI
 
-  constructor(options: ClientOptions) {
-    this.client = new OpenAI({ ...options, maxRetries: 0 })
+  constructor(options: OpenAiModelOptions) {
+    this.client = new OpenAiModelClient(options)
   }
 
   async complete(request: ResponseRequest, options: RequestOptions = {}): Promise<OpenAI.Responses.Response> {

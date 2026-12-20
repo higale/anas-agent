@@ -136,6 +136,7 @@ function bundledProviderDefaults(): ModelProviderDefaults {
   }
   const defaults = raw as Record<string, unknown>
   return {
+    anthropicUseBearer: requireDefaultBoolean(defaults.anthropic_use_bearer, 'provider_defaults.anthropic_use_bearer'),
     parameters: requireDefaultParameters(defaults.parameters, 'provider_defaults.parameters')
   }
 }
@@ -199,6 +200,12 @@ function bundledDefaults(): ModelDefaults {
 export const defaultModelConfig = bundledDefaults()
 export const defaultModelProviderConfig = bundledProviderDefaults()
 
+export function normalizeAnthropicUseBearer(value: unknown, path: string): boolean {
+  if (value === undefined) return defaultModelProviderConfig.anthropicUseBearer
+  if (typeof value !== 'boolean') throw new Error(`Config value ${path} must be a boolean.`)
+  return value
+}
+
 export type SelectableModelConfig = Pick<ResolvedModelConfig, 'baseUrl' | 'model'>
 
 export function isSelectableModelConfig(model: SelectableModelConfig): boolean {
@@ -248,6 +255,7 @@ export function resolveProviderModelConfig(
     providerName: provider.name,
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
+    anthropicUseBearer: provider.anthropicUseBearer,
     apiKey: provider.apiKey
   }
 }

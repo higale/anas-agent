@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-**原生执行：** 执行、会话存储和恢复使用自有实现，已移除 LangChain、LangGraph 和 Deep Agents。默认数据目录为 `~/.anas`。安装包以 [GitHub Releases](https://github.com/higale/anas-agent/releases) 中实际发布的版本为准；当前验证范围见[交接文档](docs/HANDOFF.md)。
+可用安装包见 [GitHub Releases](https://github.com/higale/anas-agent/releases)，当前验证范围见[交接文档](docs/HANDOFF.md)。
 
 **自 6.0.0 起，不兼容此前的数据。** 所有数据升级代码已移除，包括会话 v3 → v4。从 6.0.0 之前的版本切换时，请从空数据目录开始，重新配置并导入资源；旧配置、任务和整包备份不迁移。详见[6.0.0 数据说明](data/help/UPGRADE_TO_6.zh-CN.md)。
 

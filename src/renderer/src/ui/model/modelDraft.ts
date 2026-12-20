@@ -39,6 +39,7 @@ export interface ModelDraft extends IconFields {
   modelListUrl: string
   usage: UsageSettings
   apiKey: string
+  anthropicUseBearer: boolean
   providerParametersJson: string
   displayName: string
   model: string
@@ -69,6 +70,7 @@ export function emptyModelDraft(): ModelDraft {
     baseUrl: '',
     modelListUrl: '',
     apiKey: '',
+    anthropicUseBearer: defaultModelProviderConfig.anthropicUseBearer,
     usage: normalizeUsageSettings(undefined, ''),
     providerParametersJson: Object.keys(defaultModelProviderConfig.parameters).length > 0
       ? JSON.stringify(defaultModelProviderConfig.parameters, null, 2)
@@ -110,6 +112,7 @@ export function modelConfigToDraft(
     baseUrl: provider.baseUrl,
     modelListUrl: provider.modelListUrl,
     apiKey: provider.apiKey ?? '',
+    anthropicUseBearer: provider.anthropicUseBearer ?? defaultModelProviderConfig.anthropicUseBearer,
     usage: normalizeUsageSettings(provider.usage, provider.baseUrl),
     providerParametersJson: Object.keys(provider.parameters).length > 0
       ? JSON.stringify(provider.parameters, null, 2)
@@ -152,6 +155,7 @@ export function providerConfigToDraft(
     baseUrl: provider.baseUrl,
     modelListUrl: provider.modelListUrl,
     apiKey: provider.apiKey ?? '',
+    anthropicUseBearer: provider.anthropicUseBearer ?? defaultModelProviderConfig.anthropicUseBearer,
     usage: normalizeUsageSettings(provider.usage, provider.baseUrl),
     providerParametersJson: Object.keys(provider.parameters).length > 0
       ? JSON.stringify(provider.parameters, null, 2)
@@ -167,9 +171,10 @@ export function modelTemplateToDraft(template: ModelProviderTemplate): ModelDraf
     iconData: template.iconData ?? '',
     protocol: template.protocol,
     baseUrl: template.baseUrl,
-    usage: normalizeUsageSettings(undefined, template.baseUrl),
+    usage: normalizeUsageSettings(template.usage, template.baseUrl),
     modelListUrl: template.modelListUrl,
     apiKey: template.apiKey,
+    anthropicUseBearer: template.anthropicUseBearer ?? defaultModelProviderConfig.anthropicUseBearer,
     providerParametersJson: Object.keys(template.parameters).length > 0
       ? JSON.stringify(template.parameters, null, 2)
       : ''
@@ -236,6 +241,7 @@ export function buildProviderPayload(draft: ModelDraft): ModelProviderConfigSave
     baseUrl: draft.baseUrl,
     modelListUrl: draft.modelListUrl,
     apiKey: draft.apiKey,
+    anthropicUseBearer: draft.anthropicUseBearer,
     usage: normalizeUsageSettings(draft.usage, draft.baseUrl),
     parameters
   }

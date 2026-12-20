@@ -1,13 +1,16 @@
 import { createRef } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AppConfigSnapshot } from '@shared/types'
+import { notice } from '../notice'
 import { ModelListPane } from './ModelListPane'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
 }))
+vi.mock('../notice', () => ({ notice: { error: vi.fn() } }))
+afterEach(() => vi.unstubAllGlobals())
 
 function renderModelListPane(onCreateModel: (templateId?: string) => void) {
   render(
@@ -24,6 +27,35 @@ function renderModelListPane(onCreateModel: (templateId?: string) => void) {
 }
 
 describe('model template menu', () => {
+  it.each([
+    ['Local', 'Strata', 'https://github.com/Niko1221/Strata'],
+    ['China', 'Baidu Qianfan', 'https://cloud.baidu.com/product/qianfan.html'],
+    ['United States', 'Gemini', 'https://ai.google.dev/gemini-api']
+  ])('opens the %s / %s footer externally without creating a provider', async (region, brand, url) => {
+    const user = userEvent.setup()
+    const onCreateModel = vi.fn()
+    const openExternalUrl = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('gale', { app: { openExternalUrl } })
+    renderModelListPane(onCreateModel)
+    await user.click(screen.getByLabelText('settings.new_provider'))
+    for (const name of [region, brand]) {
+      expect(screen.queryByText('settings.provider_website')).toBeNull()
+      screen.getByRole('menuitem', { name }).focus()
+      await user.keyboard('{ArrowRight}')
+    }
+    const website = await screen.findByRole('menuitem', { name: 'settings.provider_website' })
+    const menu = within(website.closest('[role="menu"]')!)
+    expect(menu.getAllByRole('menuitem').at(-1)).toBe(website)
+    expect(website.previousElementSibling).toBe(menu.getByRole('separator'))
+    expect(website).toHaveAttribute('data-tooltip', url)
+    expect(openExternalUrl).not.toHaveBeenCalled()
+    if (brand === 'Gemini') openExternalUrl.mockRejectedValueOnce(new Error('Browser unavailable'))
+    await user.click(website)
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(url)
+    expect(onCreateModel).not.toHaveBeenCalled()
+    if (brand === 'Gemini') expect(notice.error).toHaveBeenCalledWith('chat.failed_open_link')
+  })
+
   it.each([
     ['OpenAI Responses', 'responses'],
     ['OpenAI Chat Completions', 'openai'],
@@ -51,7 +83,7 @@ describe('model template menu', () => {
     const protocolMenu = screen.getAllByRole('menu').at(-1)
     expect(protocolMenu!.querySelector('img')).toBeNull()
     expect(within(protocolMenu!).getAllByRole('menuitem').map(item => item.textContent))
-      .toEqual(['OpenAI Responses', 'OpenAI Chat Completions'])
+      .toEqual(['OpenAI Responses', 'OpenAI Chat Completions', 'settings.provider_website'])
     await user.click(within(protocolMenu!).getByRole('menuitem', { name: label }))
 
     expect(onCreateModel).toHaveBeenCalledWith(`united-states/openai/${templateId}`)
@@ -82,65 +114,48 @@ describe('model template menu', () => {
     expect(onCreateModel).toHaveBeenCalledWith('united-states/anthropic/anthropic')
   })
 
-  it('creates a template from a provider submenu', async () => {
-    const user = userEvent.setup()
-    const onCreateModel = vi.fn<(templateId?: string) => void>()
-    renderModelListPane(onCreateModel)
-
-    await user.click(screen.getByLabelText('settings.new_provider'))
-    const china = screen.getByRole('menuitem', { name: 'China' })
-    china.focus()
-    await user.keyboard('{ArrowRight}')
-
-    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
-    const chinaMenu = screen.getAllByRole('menu').at(-1)
-    const qwen = within(chinaMenu!).getByRole('menuitem', { name: 'Bailian' })
-    expect(qwen).toHaveClass('model-template-group')
-    qwen.focus()
-    await user.keyboard('{ArrowRight}')
-
-    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(3))
-    const qwenMenu = screen.getAllByRole('menu').at(-1)
-    const openAi = within(qwenMenu!).getByRole('menuitem', { name: 'OpenAI Chat Completions' })
-    expect(openAi).toHaveClass('model-template-option')
-    openAi.focus()
-    await user.keyboard('{Enter}')
-
-    expect(onCreateModel).toHaveBeenCalledWith('china/qwen/openai')
-  })
-
   it.each([
-    ['OpenAI Responses', 'responses'],
-    ['Anthropic Messages', 'anthropic'],
-  ])('creates a %s template from an arbitrarily nested submenu', async (label, templateId) => {
+    { path: ['Bailian', 'PAYG API'], protocol: 'OpenAI Chat Completions', id: 'china/qwen/payg-api/openai' },
+    { path: ['Bailian', 'Token Plan'], protocol: 'OpenAI Responses', id: 'china/qwen/token-plan/responses' },
+    { path: ['Bailian', 'Token Plan'], protocol: 'Anthropic Messages', id: 'china/qwen/token-plan/anthropic' },
+    { path: ['Tencent', 'TokenHub-Guangzhou'], protocol: 'OpenAI Responses', id: 'china/tencent/tokenhub-guangzhou/responses' },
+    { path: ['Tencent', 'TokenHub-Singapore'], protocol: 'OpenAI Chat Completions', id: 'china/tencent/tokenhub-singapore/openai' },
+    { path: ['Tencent', 'Token Plan-Guangzhou'], protocol: 'OpenAI Responses', id: 'china/tencent/token-plan-guangzhou/responses' },
+    { path: ['Tencent', 'Token Plan-Singapore'], protocol: 'Anthropic Messages', id: 'china/tencent/token-plan-singapore/anthropic' },
+    { path: ['Tencent', 'Coding Plan'], protocol: 'OpenAI Chat Completions', id: 'china/tencent/coding-plan/openai' },
+    { path: ['MiniMax', 'PAYG API'], protocol: 'OpenAI Chat Completions', id: 'china/minimax/payg-api/openai' },
+    { path: ['MiniMax', 'M Plan'], protocol: 'Anthropic Messages', id: 'china/minimax/m-plan/anthropic' },
+    { path: ['MIMO', 'Token Plan-Europe'], protocol: 'OpenAI Responses', id: 'china/mimo/token-plan-europe/responses' },
+    { path: ['VolcEngine', 'Agent Plan'], protocol: 'OpenAI Chat Completions', id: 'china/volcengine/agent-plan/openai' },
+    { path: ['VolcEngine', 'Coding Plan'], protocol: 'Anthropic Messages', id: 'china/volcengine/coding-plan/anthropic' },
+    { path: ['Kimi', 'PAYG API'], protocol: 'OpenAI Responses', id: 'china/kimi/payg-api/responses' },
+    { path: ['Kimi', 'Kimi Code'], protocol: 'OpenAI Responses', id: 'china/kimi/kimi-code/responses' },
+    { path: ['StepFun', 'PAYG API'], protocol: 'Anthropic Messages', id: 'china/stepfun/payg-api/anthropic' },
+    { path: ['StepFun', 'Step Plan'], protocol: 'Anthropic Messages', id: 'china/stepfun/step-plan/anthropic' },
+  ])('selects $id through its billing submenu', async ({ path, protocol, id }) => {
     const user = userEvent.setup()
     const onCreateModel = vi.fn<(templateId?: string) => void>()
     renderModelListPane(onCreateModel)
 
     await user.click(screen.getByLabelText('settings.new_provider'))
-    const china = screen.getByRole('menuitem', { name: 'China' })
-    china.focus()
-    await user.keyboard('{ArrowRight}')
-    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(2))
-    const chinaMenu = screen.getAllByRole('menu').at(-1)
-    const qwen = within(chinaMenu!).getByRole('menuitem', { name: 'Bailian' })
-    qwen.focus()
-    await user.keyboard('{ArrowRight}')
-    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(3))
-    const qwenMenu = screen.getAllByRole('menu').at(-1)
-    const tokenPlan = within(qwenMenu!).getByRole('menuitem', { name: 'Token Plan' })
-    expect(tokenPlan.querySelector('img')).toBeNull()
-    tokenPlan.focus()
-    await user.keyboard('{ArrowRight}')
-
-    await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(4))
-    const submenus = screen.getAllByRole('menu')
-    const tokenPlanMenu = submenus.at(-1)
-    expect(tokenPlanMenu).toHaveClass('model-template-submenu')
-    expect(tokenPlanMenu!.querySelector('img')).toBeNull()
-    within(tokenPlanMenu!).getByRole('menuitem', { name: label }).focus()
+    let menu = screen.getByRole('menu')
+    for (const [depth, name] of ['China', ...path].entries()) {
+      const group = within(menu).getByRole('menuitem', { name })
+      expect(group).toHaveClass('model-template-group')
+      if (depth >= 2) expect(group.querySelector('img')).toBeNull()
+      group.focus()
+      await user.keyboard('{ArrowRight}')
+      await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(depth + 2))
+      menu = screen.getAllByRole('menu').at(-1)!
+      if (depth === 1) expect(menu.querySelector('.model-template-option')).toBeNull()
+    }
+    expect(menu).toHaveClass('model-template-submenu')
+    expect(within(menu).queryByText('settings.provider_website')).toBeNull()
+    expect(menu.querySelector('img')).toBeNull()
+    const option = within(menu).getByRole('menuitem', { name: protocol })
+    expect(option).toHaveClass('model-template-option')
+    option.focus()
     await user.keyboard('{Enter}')
-
-    expect(onCreateModel).toHaveBeenCalledWith(`china/qwen/token-plan/${templateId}`)
+    expect(onCreateModel).toHaveBeenCalledWith(id)
   })
 })

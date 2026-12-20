@@ -1,29 +1,45 @@
-export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian'
+export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian' | 'vercel' | 'synthetic'
 export interface UsageEndpoint {
   provider: UsageProvider
   kind: string
   url?: string
   region?: string
   personalPlans?: boolean
+  glmQuerySelectable?: boolean
 }
 
 /** The settings form and query service use the same exact endpoint classification. */
-export function usageEndpoint(baseUrl: string): UsageEndpoint | undefined {
+export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery'] = 'balance'): UsageEndpoint | undefined {
   let url: URL
   try { url = new URL(baseUrl) } catch { return }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
   const host = url.hostname, path = url.pathname.replace(/\/+$/, '')
+  if (url.origin === 'https://ai-gateway.vercel.sh' && ['', '/v1'].includes(path)) {
+    return { provider: 'vercel', kind: 'credits', url: 'https://ai-gateway.vercel.sh/v1/credits' }
+  }
+  if (url.origin === 'https://api.synthetic.new' && ['/openai/v1', '/v1', '/anthropic'].includes(path)) {
+    return { provider: 'synthetic', kind: 'plan', url: 'https://api.synthetic.new/v2/quotas' }
+  }
   if (['api.minimaxi.com', 'api.minimax.io', 'api.minimax.cn', 'www.minimaxi.com', 'www.minimax.io', 'www.minimax.cn'].includes(host)) {
     if (!['', '/v1', '/anthropic'].includes(path)) return
-    const website = host.endsWith('.io') ? 'www.minimax.io' : host.endsWith('.cn') ? 'www.minimax.cn' : 'www.minimaxi.com'
-    return { provider: 'minimax', kind: 'plan', url: `https://${website}/v1/token_plan/remains` }
+    const api = host.endsWith('.io') ? 'api.minimax.io' : 'api.minimax.cn'
+    return { provider: 'minimax', kind: 'plan', url: `https://${api}/backend/account/token_plan/remains_percent` }
   }
   if (host === 'api.deepseek.com' && ['', '/v1', '/anthropic'].includes(path)) return { provider: 'deepseek', kind: 'balance', url: 'https://api.deepseek.com/user/balance' }
   if (['api.moonshot.cn', 'api.moonshot.ai'].includes(host) && ['', '/v1', '/anthropic'].includes(path)) return { provider: 'moonshot', kind: 'balance', url: `https://${host}/v1/users/me/balance` }
+  if (['https://api.kimi.com', 'https://api.kimi.ai'].includes(url.origin) && ['/coding', '/coding/v1'].includes(path)) {
+    return { provider: 'kimi', kind: 'plan', url: `${url.origin}/coding/v1/usages` }
+  }
   if (host === 'openrouter.ai' && ['/api/v1', '/api'].includes(path)) return { provider: 'openrouter', kind: 'key', url: 'https://openrouter.ai/api/v1/key' }
   if (['open.bigmodel.cn', 'api.z.ai'].includes(host)) {
-    if (host === 'open.bigmodel.cn' && ['/api/paas/v4', '/api/v1'].includes(path)) return { provider: 'glm', kind: 'balance', url: `https://${host}/api/biz/account/query-customer-account-report` }
-    if (['/api/coding/paas/v4', '/api/anthropic'].includes(path)) return { provider: 'glm', kind: 'plan', url: `https://${host}/api/monitor/usage/quota/limit` }
+    const domestic = host === 'open.bigmodel.cn'
+    const shared = domestic && ['/api/v1', '/api/anthropic'].includes(path)
+    if ((domestic && path === '/api/paas/v4') || (shared && glmQuery === 'balance')) {
+      return { provider: 'glm', kind: 'balance', glmQuerySelectable: shared, url: `https://${host}/api/biz/account/query-customer-account-report` }
+    }
+    if (shared || path === '/api/coding/paas/v4' || (!domestic && path === '/api/anthropic')) {
+      return { provider: 'glm', kind: 'plan', glmQuerySelectable: shared, url: `https://${host}/api/monitor/usage/quota/limit` }
+    }
   }
   if (['api.xiaomimimo.com', 'token-plan-cn.xiaomimimo.com', 'token-plan-sgp.xiaomimimo.com', 'token-plan-ams.xiaomimimo.com'].includes(host) && ['/v1', '/anthropic'].includes(path)) {
     const kind = host === 'api.xiaomimimo.com' ? 'balance' : 'plan'
@@ -46,6 +62,7 @@ export function usageEndpoint(baseUrl: string): UsageEndpoint | undefined {
 export interface UsageSettings {
   enabled: boolean
   displayMode: 'compact' | 'detailed'
+  glmQuery: 'balance' | 'plan'
   tencentSecretId: string
   tencentSecretKey: string
   tencentShowBalance: boolean
@@ -59,9 +76,11 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
   const raw = (value ?? {}) as Partial<UsageSettings>
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw new Error('Invalid usage enabled setting.')
   if (raw.displayMode !== undefined && !['compact', 'detailed'].includes(raw.displayMode)) throw new Error('Invalid usage display mode.')
+  if (raw.glmQuery !== undefined && !['balance', 'plan'].includes(raw.glmQuery)) throw new Error('Invalid GLM usage query.')
   if (raw.bailianShowBalance !== undefined && typeof raw.bailianShowBalance !== 'boolean') throw new Error('Invalid Bailian balance setting.')
   if (raw.tencentShowBalance !== undefined && typeof raw.tencentShowBalance !== 'boolean') throw new Error('Invalid Tencent balance setting.')
   const result: UsageSettings = { enabled: Boolean(usageEndpoint(baseUrl)) && raw.enabled !== false, displayMode: raw.displayMode ?? 'compact',
+    glmQuery: raw.glmQuery ?? 'balance',
     tencentSecretId: '', tencentSecretKey: '', tencentShowBalance: raw.tencentShowBalance ?? true,
     bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: raw.bailianShowBalance ?? false }
   for (const key of usageCredentialKeys) {
@@ -71,8 +90,8 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
   return result
 }
 export function changeUsageEndpoint(settings: UsageSettings | undefined, previous: string, next: string): UsageSettings {
-  const before = usageEndpoint(previous), after = usageEndpoint(next)
   const value = normalizeUsageSettings(settings, previous)
+  const before = usageEndpoint(previous, value.glmQuery), after = usageEndpoint(next, value.glmQuery)
   return normalizeUsageSettings({ ...value, enabled: !after ? false : !before || before.provider !== after.provider || before.kind !== after.kind ? true : value.enabled }, next)
 }
 

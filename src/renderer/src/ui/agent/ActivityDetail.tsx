@@ -78,7 +78,7 @@ export function ActivityDetail({ reference, field, children }: DetailProps<unkno
         schedule()
       } else if (kind === 'subagent' && event.type === 'subagent_updated' && event.subagent.id === id) schedule()
       else if (event.type.startsWith('run_') || event.type === 'context_compression_completed') schedule()
-    }, refresh, error => { if (!disposed) setState({ error }) })
+    }, refresh, error => { if (!disposed) setState({ error }) }, 'sinceSyncStart')
     return () => { disposed = true; clearTimeout(timer); stop() }
   }, [threadId, runId, kind, id, subagentId, field, attempt])
   // Keep the read-only preview free of spinners and controls. Further deltas

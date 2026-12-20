@@ -16,4 +16,10 @@ describe('provider appearance', () => {
     fireEvent.click(screen.getByRole('button', { name: 'settings.provider_icon_edit' }))
     expect(screen.getAllByRole('radio')).toHaveLength(3)
   })
+  it('restores the selected local server icon even when another server uses the same port', () => {
+    const template = modelTemplates.find(item => item.name === 'Strata')!, onChange = vi.fn()
+    render(<ProviderIconField value={{ name: 'Strata', iconEmoji: '🍍' }} baseUrl={template.baseUrl} onChange={onChange} />)
+    fireEvent.click(screen.getByRole('button', { name: 'settings.provider_icon_remove' }))
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ iconData: template.iconData }))
+  })
 })

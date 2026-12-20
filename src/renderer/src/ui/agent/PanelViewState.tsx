@@ -95,16 +95,14 @@ export function usePanelDraft<T>(key: string): [T | undefined, Dispatch<SetState
   return [value, setValue]
 }
 
-export function usePanelDisclosure(key: string, defaultOpen: boolean, phase?: boolean) {
-  const [state, setState] = usePanelState(`expanded:${key}`, { defaultOpen, phase, open: defaultOpen })
-  // Default-open changes or an explicit process phase reset the choice once.
-  // Otherwise retain the reader's choice across virtualization.
-  if (state.defaultOpen !== defaultOpen || state.phase !== phase) setState({ defaultOpen, phase, open: defaultOpen })
+export function usePanelDisclosure(key: string, defaultOpen: boolean) {
+  const [state, setState] = usePanelState(`expanded:${key}`, { defaultOpen, open: defaultOpen })
+  if (state.defaultOpen !== defaultOpen) setState({ defaultOpen, open: defaultOpen })
   return {
     open: state.open,
     onToggle(event: React.SyntheticEvent<HTMLDetailsElement>) {
       if (event.target !== event.currentTarget) return
-      if (event.currentTarget.open !== state.open) setState({ defaultOpen, phase, open: event.currentTarget.open })
+      if (event.currentTarget.open !== state.open) setState({ defaultOpen, open: event.currentTarget.open })
     }
   }
 }

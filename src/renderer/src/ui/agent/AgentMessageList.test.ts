@@ -500,7 +500,7 @@ describe('AgentMessageList', () => {
       activities: [run]
     }))
 
-    const toolSummary = html.match(/agent-activity-tool"><summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ''
+    const toolSummary = html.match(/agent-activity-tool[^"]*"><summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ''
     expect(toolSummary).toContain('读取应用配置文件')
     expect(toolSummary).not.toContain('/workspace/settings.json')
   })

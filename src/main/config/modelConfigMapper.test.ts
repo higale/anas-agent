@@ -50,17 +50,41 @@ function rawProvider(overrides: Partial<RawModelProviderConfig> = {}): RawModelP
 }
 
 describe('model provider configuration mapper', () => {
+  it('defaults missing Bearer settings off and preserves explicit changes across protocol switches', () => {
+    const initial = rawProvider({ base_url: 'https://openrouter.ai/api', protocol: 'anthropic_messages' })
+    delete initial.anthropic_use_bearer
+    expect(normalizeModelProvider(initial, 0).anthropicUseBearer).toBe(false)
+    expect(initial).not.toHaveProperty('anthropic_use_bearer')
+    const settings = providerSave({ protocol: 'anthropic_messages', baseUrl: initial.base_url, anthropicUseBearer: true })
+    const enabled = rawModelProviderFromSave(settings, 'provider-id', initial)
+    expect(enabled.anthropic_use_bearer).toBe(true)
+    const other = rawModelProviderFromSave({ ...settings, protocol: 'openai_responses' }, 'provider-id', enabled)
+    expect(other.anthropic_use_bearer).toBe(true)
+    const restored = normalizeModelProvider(rawModelProviderFromSave(settings, 'provider-id', other), 0)
+    expect(resolveModelConfig(restored, restored.models[0]).anthropicUseBearer).toBe(true)
+    const disabled = rawModelProviderFromSave({ ...settings, anthropicUseBearer: false }, 'provider-id', enabled)
+    expect(disabled.anthropic_use_bearer).toBe(false)
+    expect(normalizeModelProvider(disabled, 0).anthropicUseBearer).toBe(false)
+  })
+
+  it.each([null, 0, 'false'])('rejects invalid Bearer settings on read and save (%j)', value => {
+    const invalid = value as unknown as boolean
+    expect(() => normalizeModelProvider(rawProvider({ anthropic_use_bearer: invalid }), 0)).toThrow('anthropic_use_bearer')
+    expect(() => rawModelProviderFromSave(providerSave({ anthropicUseBearer: invalid }), 'provider-id')).toThrow('anthropicUseBearer')
+  })
+
   it('round-trips usage settings without including query credentials in execution configuration', () => {
     const initial = rawProvider({ base_url: 'https://api.deepseek.com/v1' })
     delete initial.usage
     expect(normalizeModelProvider(initial, 0).usage?.enabled).toBe(true)
     expect(initial).not.toHaveProperty('usage')
     const saved = rawModelProviderFromSave(providerSave({ baseUrl: 'https://api.deepseek.com/v1', usage: {
-      enabled: false, displayMode: 'detailed', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false, bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
+      enabled: false, displayMode: 'detailed', glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false, bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
     } }), 'provider-id', initial)
-    expect(saved.usage).toMatchObject({ enabled: false, display_mode: 'detailed', tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
+    expect(saved.usage).toMatchObject({ enabled: false, display_mode: 'detailed', glm_query: 'plan', tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
     const provider = normalizeModelProvider(saved, 0)
     expect(provider.usage?.enabled).toBe(false)
+    expect(provider.usage?.glmQuery).toBe('plan')
     expect(provider.usage?.bailianShowBalance).toBe(true)
     expect(provider.usage?.tencentShowBalance).toBe(false)
     const resolved = resolveModelConfig(provider, provider.models[0])

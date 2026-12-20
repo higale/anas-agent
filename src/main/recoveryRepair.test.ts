@@ -258,14 +258,23 @@ describe('field-level recovery', () => {
     expect(preserve).not.toHaveBeenCalled()
     expect(await readFile(join(data, 'config/models.json'), 'utf8')).toBe(before)
   })
+  it('repairs invalid Anthropic authentication without filling absent fields or changing other providers', () => {
+    const provider = { ...providerFixture(), protocol: 'anthropic_messages' }
+    const enabled = { ...provider, id: 'provider-2', anthropic_use_bearer: true, models: [] }
+    const invalid = { ...provider, id: 'provider-3', anthropic_use_bearer: 'false', models: [] }
+    const repaired = repairDocument('models.json', { version: 0, providers: [provider, enabled, invalid] })
+    expect(repaired.fields).toEqual(['models.json: providers[2].anthropic_use_bearer'])
+    expect(repaired.value.providers).toEqual([provider, enabled, { ...invalid, anthropic_use_bearer: false }])
+  })
+
   it('repairs only invalid usage fields and preserves model credentials and explicit choices', () => {
     const provider = { ...models.provider_defaults, id: 'provider', name: 'Usage', api_key: 'model-fixture', protocol: 'openai_chat_completions',
       base_url: 'https://api.deepseek.com/v1', model_list_url: '', models: [], usage: { enabled: false, display_mode: 'invalid',
-        tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42 } }
+        glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42 } }
     const original = { version: 0, providers: [provider] }
     const repaired = repairDocument('models.json', original)
-    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, display_mode: 'compact', bailian_access_key_secret: '' } }])
-    expect(repaired.fields).toHaveLength(2)
+    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, display_mode: 'compact', glm_query: 'balance', bailian_access_key_secret: '' } }])
+    expect(repaired.fields).toHaveLength(3)
     expect(provider.usage.display_mode).toBe('invalid')
     expect(repairDocument('models.json', repaired.value).fields).toEqual([])
   })

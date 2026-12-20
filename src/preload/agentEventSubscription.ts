@@ -1,5 +1,6 @@
 import type {
   AgentEventEnvelope,
+  AgentEventReplayMode,
   AgentEventSubscription,
   AgentEventSubscriptionRequest,
   AgentRuntimeEvent
@@ -17,6 +18,7 @@ interface AgentEventIpc {
 interface AgentEventSubscriptionOptions {
   synchronize?(): void | Promise<void>
   onError?(message: string): void
+  replay?: AgentEventReplayMode
 }
 
 interface AgentEventConsumer extends AgentEventSubscriptionOptions {
@@ -91,6 +93,7 @@ class AgentEventHub {
   private retryTimer?: ReturnType<typeof setTimeout>
   private subscriptionRevision?: number
   private lastReceivedRevision?: number
+  private lastIncompleteReplayRevision = 0
 
   constructor(private readonly ipc: AgentEventIpc) {
     this.ipc.on('agent:event', this.handleEnvelope)
@@ -239,7 +242,8 @@ class AgentEventHub {
       this.connected = true
       this.retryAttempt = 0
       if (!response.replayComplete) {
-        console.warn('Agent event replay was incomplete; consumers were refreshed from snapshots.')
+        this.lastIncompleteReplayRevision = response.revision
+        console.warn('Agent event replay was incomplete; refreshing consumers from snapshots.')
       }
       await Promise.all([...this.consumers].map((consumer) => this.synchronizeConsumer(consumer)))
     } catch (reason) {
@@ -261,13 +265,24 @@ class AgentEventHub {
     consumer.ready = false
     consumer.retentionRevision = this.lastReceivedRevision
     try {
-      await consumer.synchronize?.()
-      if (consumer.disposed || !this.connected) return
       const subscriptionRevision = this.subscriptionRevision
       if (subscriptionRevision === undefined || this.lastReceivedRevision === undefined) {
         throw new Error('Agent event subscription has no synchronization revision.')
       }
-      let cursor = consumer.lastRevision ?? subscriptionRevision
+      // A reconnect can finish while a late subscriber is reading. Only a
+      // complete replay can bridge the gap from that snapshot to live events.
+      let snapshotRevision: number
+      do {
+        snapshotRevision = this.lastReceivedRevision
+        await consumer.synchronize?.()
+        if (consumer.disposed || !this.connected) return
+      } while (snapshotRevision < this.lastIncompleteReplayRevision)
+
+      // Retain history across reads, but only notify details about changes
+      // received after the latest read started.
+      let cursor = consumer.replay === 'sinceSyncStart'
+        ? snapshotRevision
+        : consumer.lastRevision ?? subscriptionRevision
       const oldestRevision = this.history.size > 0
         ? Math.min(...this.history.keys())
         : undefined

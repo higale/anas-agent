@@ -22,11 +22,11 @@ import type { ModelDraft } from './modelDraft'
 import { useModelCandidates } from './useModelCandidates'
 
 type ProviderDraftFields = Pick<ModelDraft,
-  'name' | 'iconData' | 'iconImageEdit' | 'iconSvgTransform' | 'iconEmoji' | 'icon' | 'iconColor' | 'protocol' | 'baseUrl' | 'modelListUrl' | 'apiKey' | 'usage' | 'providerParametersJson'>
+  'name' | 'iconData' | 'iconImageEdit' | 'iconSvgTransform' | 'iconEmoji' | 'icon' | 'iconColor' | 'protocol' | 'baseUrl' | 'modelListUrl' | 'apiKey' | 'anthropicUseBearer' | 'usage' | 'providerParametersJson'>
 
 function providerDraftFields(draft: ModelDraft): ProviderDraftFields {
-  const { name, iconData, iconSvgTransform, iconImageEdit, iconEmoji, icon, iconColor, protocol, baseUrl, modelListUrl, apiKey, usage, providerParametersJson } = draft
-  return { name, iconData, iconSvgTransform, iconImageEdit, iconEmoji, icon, iconColor, protocol, baseUrl, modelListUrl, apiKey, usage, providerParametersJson }
+  const { name, iconData, iconSvgTransform, iconImageEdit, iconEmoji, icon, iconColor, protocol, baseUrl, modelListUrl, apiKey, anthropicUseBearer, usage, providerParametersJson } = draft
+  return { name, iconData, iconSvgTransform, iconImageEdit, iconEmoji, icon, iconColor, protocol, baseUrl, modelListUrl, apiKey, anthropicUseBearer, usage, providerParametersJson }
 }
 
 interface UseModelSettingsStateOptions {

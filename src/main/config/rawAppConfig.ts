@@ -53,7 +53,7 @@ export interface RawProviderModelConfig {
 }
 
 export interface RawModelProviderConfig {
-  usage?: { enabled?: boolean; display_mode?: 'compact' | 'detailed'; tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean; bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean }
+  usage?: { enabled?: boolean; glm_query?: 'balance' | 'plan'; display_mode?: 'compact' | 'detailed'; tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean; bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean }
   icon_choice?: import('@shared/iconChoice').RawIconChoice
   id?: string
   name?: string
@@ -61,6 +61,7 @@ export interface RawModelProviderConfig {
   base_url?: string
   model_list_url?: string
   api_key?: string
+  anthropic_use_bearer?: boolean
   parameters?: Record<string, unknown>
   models?: RawProviderModelConfig[]
 }

@@ -326,19 +326,42 @@ subagents/<目录>/
 
 左上角“新建”可选择空白供应商配置或模板，同一按钮区的上移、下移和删除作用于当前供应商；右侧模型列表有各自的操作按钮。“获取可用模型”保留在添加、编辑模型的窗口中，只更新候选模型列表，不修改已配置模型的能力和参数。
 
-供应商菜单将 OpenAI Responses、OpenAI Chat Completions 和 Anthropic Messages 列为独立模板项，按已确认的接口提供；提供 Responses 的供应商将其放在首项。每个模板分别填写协议、Base URL 和模型列表地址。已有供应商切换协议时须同时核对 Base URL；模板更新不会覆盖已保存的配置。接口可用性和工具支持范围仍取决于供应商、模型及本地服务版本。
+点击模型列表旁的 **添加模型**，可搜索并勾选多个模型。切换窗口或点击弹窗外部时，搜索词和勾选项都会保留。点击 **添加所选** 保存，按 Esc 或点击 **取消** 放弃本次选择。也可点击 **空白模型** 手动填写模型 ID。
+
+展开供应商或本地项目的子菜单，点击分隔线下的 **官网**，可在系统浏览器中打开服务平台或项目主页。此操作不会创建配置。
+
+**Local** 下的模板按本机地址预填。请根据服务的实际监听地址调整主机和端口，保留协议所需的路径。例如 Magnitude 的模型列表使用 `{origin}/inference/v1/models`。直接连接 Ollama 云服务请选择 **United States → Ollama Cloud**。
+
+百炼、MiniMax、VolcEngine（火山方舟）、Kimi、MIMO、StepFun 和百度千帆的按量付费入口统一为 **PAYG API**。使用套餐时请选择对应的套餐与地域。
+
+- **Baidu Qianfan** 的 Token Plan 分为个人版（Personal）和企业版（Enterprise）。请选择与密钥对应的版本，模型列表也会使用该版本的地址。
+- **MiniMax** 的按量 API 和 M Plan 使用相同的国内地址。请按模板填写按量或订阅 Key。只有 M Plan 模板默认开启套餐用量查询。
+- **MIMO** 的 [Token Plan](https://mimo.mi.com/docs/zh-CN/tokenplan/Token%20Plan/quick-access) 使用专属 `tp-` 密钥。按开通的集群选择 China、Singapore 或 Europe。
+- **VolcEngine** 的 [Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-other-tools?lang=zh) 使用专属 Key，[Coding Plan](https://docs.volcengine.com/docs/ark/coding-plan-personal-ai-other-tools?lang=zh) 使用普通方舟 Key 配合套餐地址。请确认套餐允许当前使用场景。改用普通 `/api/v3` 会产生按量费用。暂不提供方舟套餐余量查询。
+
+MiMo、方舟套餐模板在套餐地址尝试获取模型列表。若未返回可用模型，请按套餐控制台填写模型 ID。OpenRouter 的 [Anthropic Messages](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration) 使用 `https://openrouter.ai/api` 和 OpenRouter API Key。
+
+选择 **Anthropic Messages** 后，API Key 旁会显示 **使用 Bearer 鉴权**。勾选后以 `Authorization: Bearer` 发送密钥，未勾选时使用 `x-api-key`。只需填写密钥本身。切换协议会保留选择。此开关只影响 Anthropic 消息请求，包括对话和上下文压缩。
+
+OpenRouter、LongCat、SGLang 和 vLLM 的 Anthropic Messages 模板默认勾选此项。已有配置缺少该选项时默认关闭，包括 OpenRouter。若服务要求 Bearer，请手动勾选。
+
+各组按支持情况列出 OpenAI Responses、OpenAI Chat Completions 和 Anthropic Messages，支持 Responses 时将其放在首项。每个模板分别填写协议、Base URL 和模型列表地址。已有供应商切换协议时须同时核对 Base URL，模板更新不会覆盖已保存的配置。接口可用性和工具支持范围仍取决于供应商、模型及本地服务版本。
 
 GLM 的 Responses 模板按[智谱官方说明](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction)使用 `https://open.bigmodel.cn/api/v1`，Chat Completions 使用 `https://open.bigmodel.cn/api/paas/v4`；模型列表均从 `/api/paas/v4/models` 获取。
 
-腾讯云模板位于 China → Tencent，分为 [TokenHub 按量](https://cloud.tencent.com/document/product/1823/130079)、[Token Plan](https://cloud.tencent.com/document/product/1823/130060) 和 [Coding Plan](https://cloud.tencent.com/document/product/1823/130092)。前两类按广州、新加坡地域分别提供协议模板；Token Plan 的广州入口同时适用于个人版和企业版，个人版通用与 Hy 套餐共用地址和密钥。请使用所购套餐、地域对应的密钥和模型 ID；企业版轻享仅支持 `auto`，个人版 Auto 为 `tc-code-latest`。Token Plan 模板使用同地域的 `/v1/models` 获取平台模型列表，调用仍走套餐地址；列表仅显示在线模型，不按已购买套餐筛选。已有配置可在模型列表地址设置中点击“恢复模板列表设置”，再重新获取列表。Coding Plan 提供 Chat Completions 和 Anthropic Messages 模板，使用独立的地址与密钥。未能获取模型列表时，可按腾讯云控制台填写模型 ID。
+在 China → Tencent 下选择 [TokenHub 按量](https://cloud.tencent.com/document/product/1823/130079)、[Token Plan](https://cloud.tencent.com/document/product/1823/130060) 或 [Coding Plan](https://cloud.tencent.com/document/product/1823/130092)。前两类将产品和地域合为一项，例如 **TokenHub-Guangzhou** 和 **Token Plan-Singapore**。选好地域后直接选择协议。
 
-当前 Responses 协议下的 `apply_patch` 使用 custom/freeform 格式。[MiMo 要求这类工具使用 Responses Lite](https://mimo.mi.com/docs/tokenplan/integration/codex-configuration)，Anas 尚未适配 Lite；选择 MiMo Responses 模板不会消除这一限制，需要补丁工具时可选 Chat Completions 或 Anthropic Messages 模板。
+Token Plan 的广州入口同时适用于个人版和企业版，个人版通用与 Hy 套餐共用地址和密钥。请使用所购套餐、地域对应的密钥和模型 ID；企业版轻享仅支持 `auto`，个人版 Auto 为 `tc-code-latest`。Token Plan 模板使用同地域的 `/v1/models` 获取平台模型列表，调用仍走套餐地址；列表仅显示在线模型，不按已购买套餐筛选。已有配置可在模型列表地址设置中点击“恢复模板列表设置”，再重新获取列表。Coding Plan 提供 Chat Completions 和 Anthropic Messages 模板，使用独立的地址与密钥。未能获取模型列表时，可按腾讯云控制台填写模型 ID。
 
-供应商名称前的图标使用共享选择器，支持表情、彩色图标及 SVG、PNG、JPEG、WebP、GIF、BMP 图片，也可直接拖入图片，悬停后可恢复默认。SVG 不超过 1 MB；所有图片默认完整显示并透明留白。新选普通图片可调整后导出最大 128 × 128 像素的静态 PNG，小位图不放大；可选择保留原文件路径与编辑参数，不复制原图。模板自带品牌图标；图片以 Base64 保存在供应商配置中，随配置备份。图标为空时直接显示通用图标。只有点击恢复默认时才按当前 API URL 查找模板，并保存匹配的品牌图标；找不到则清空。
+当前 Responses 协议下的 `apply_patch` 使用 custom/freeform 格式。[MiMo 要求这类工具使用 Responses Lite](https://mimo.mi.com/docs/zh-CN/integration/codex-configuration)，Anas 尚未适配 Lite。使用 MiMo 按量或套餐模型时，如需补丁工具，请选 Chat Completions 或 Anthropic Messages。
+
+供应商名称前的图标使用共享选择器，支持表情、彩色图标及 SVG、PNG、JPEG、WebP、GIF、BMP 图片，也可直接拖入图片，悬停后可恢复默认。SVG 不超过 1 MB；所有图片默认完整显示并透明留白。新选普通图片可调整后导出最大 128 × 128 像素的静态 PNG，小位图不放大；可选择保留原文件路径与编辑参数，不复制原图。模板自带品牌图标；图片以 Base64 保存在供应商配置中，随配置备份。图标为空时直接显示通用图标。点击恢复默认时按当前 API URL 查找品牌图标。多个本地项目共用地址时，还会匹配供应商名称。无法确定品牌时清空图标。
 
 API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉按 `.env` 和系统环境变量分组，推荐名称包含 `KEY`、`TOKEN` 或 `SECRET` 的变量（忽略大小写），只显示名称和空值状态，不提供搜索。手动引用不受推荐关键词限制；支持空格、中文、连字符和数字开头的名称，引用中的名称原样保留，例如 `${ TEST_API_KEY}` 与 `${TEST_API_KEY}` 不同。带首尾空格的下拉名称加引号显示，引号不属于变量名。引用格式不支持空名称、等号、大括号、换行或空字符；`.env` 文件仍按原规则去除赋值名称两端的空白。格式正确即可保存，变量不存在或为空时，在模型请求、获取模型列表或用量查询时明确报错。引用保持可见，直接填写的密钥失焦后遮罩。
 
 同名变量优先使用应用数据目录 `.env` 中的非空值，否则使用系统值。在设置页保存 `.env` 后立即重新加载；外部编辑文件没有实时监听，重新展开变量下拉或重启应用会重新读取。系统变量来自 Anas 当前进程继承的环境，操作系统中修改后需重新启动 Anas；开发模式下也需重新打开启动终端。变更不影响已发出的请求。配置只保存引用，留空不自动选择变量；项目的 `.env` 能力开关不影响模型连接。
+
+模型请求使用所选提供商的密钥，不自动附加 `ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_CUSTOM_HEADERS` 或 `OPENAI_CUSTOM_HEADERS`。只有 OpenAI 官方地址会继承系统环境中的 `OPENAI_ORG_ID` 和 `OPENAI_PROJECT_ID`。
 
 设置页和选择菜单的模型列表使用相同的双行展示：上方为模型名称，下方依次为上下文上限、最大输出、压缩阈值，以及能力和推理图标。未设置最大输出或关闭压缩时，对应位置显示“—”。
 
@@ -356,18 +379,23 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 
 腾讯和百炼在复选框后提供设置按钮，关闭显示时仍可编辑。腾讯填写 SecretId／SecretKey，百炼填写 AccessKey ID／Secret；取消不保存。密码默认遮蔽，仅输入框获得焦点时可见，失焦后恢复遮蔽。凭据随供应商保存到 `config/models.json` 并进入普通备份；遮蔽不是加密，不使用应用 `.env` 存放查询凭据。切换地址不删除已保存的厂商凭据。
 
-仪表在聊天侧栏底部跟随当前模型，支持紧凑／展开、悬停及键盘聚焦详情、立即刷新。紧凑模式下，鼠标进入用量行或通过键盘聚焦行内控件时，左侧用量图标原位显示刷新入口，不占用额外文字空间。显示偏好按供应商保存，默认紧凑。自动查询缓存五分钟，切换显示或语言只重新呈现缓存。关闭显示停止查询；地址或凭据变更清除旧上下文读数。不支持的地址不显示仪表。一般查询失败保留同一上下文的成功读数，百炼失败清空读数。
+仪表在聊天侧栏底部跟随当前模型，支持紧凑／展开、悬停及键盘聚焦详情、立即刷新。紧凑模式下，多项额度放不下时会先隐藏标签，再按项换行。鼠标进入用量行或通过键盘聚焦行内控件时，左侧用量图标原位显示刷新入口，不占用额外文字空间。显示偏好按供应商保存，默认紧凑。自动查询缓存五分钟，切换显示或语言只重新呈现缓存。关闭显示停止查询；地址或凭据变更清除旧上下文读数。不支持的地址不显示仪表。一般查询失败保留同一上下文的成功读数，百炼失败清空读数。
 
 支持范围：
 
-- MiniMax Token Plan：5 小时与周额度，周额度包含接口返回的加成；显示剩余比例，不把重置时间当套餐到期日。
-- GLM／Z.ai：Coding Plan 额度；国内 GLM 普通 API 显示人民币可用余额及实际返回的余额明细。余额不包含资源包或套餐额度，国际普通 API 不支持。
-- DeepSeek、Moonshot／Kimi：余额与构成；Moonshot 中国站为人民币，国际站为美元，不跨币种求和。
-- MiMo：普通 API 显示扣除冻结金额后的可用余额；中国、新加坡、欧洲个人 Token Plan 显示 Credits、周期和自动续费信息。
+- MiniMax 的“显示 M Plan 用量”需要订阅 Key。按接口实际限制显示 5 小时和周剩余额度及重置时间。已有按量配置请关闭此开关。
+- 国内 GLM 的 Responses 和 Messages 地址均支持多种 Key，默认查账户余额。要查套餐，点击“用量查询设置”选择 **Coding Plan**。选择仅影响显示，计费取决于密钥、地址和[官方使用限制](https://docs.bigmodel.cn/cn/coding-plan/faq)。余额不含资源包和套餐。Z.ai 国际普通 API 暂不支持余额。
+- DeepSeek 和 Moonshot（Kimi 开放平台）显示余额与构成。Moonshot 中国站使用人民币，国际站使用美元。
+- Kimi 会员在「China → Kimi」中选择国内的「Kimi Code」或海外的「Kimi Code (Global)」，推荐 OpenAI Responses。填写对应站点的 Kimi Code 控制台 API Key，按[官方模型配置](https://www.kimi.com/help/kimi-code/models)选择套餐支持的模型 ID。侧栏按接口实际返回显示 5 小时、周、月的剩余比例和重置时间。额度由会员账户共享，部分套餐没有周额度。若未显示月额度或读数有疑问，请在 Kimi Code 控制台核对。
+- MiMo 普通 API 显示可用余额和当天（UTC）的账户消费，按币种汇总折后、赠金抵扣前的金额。悬停可看模型与插件消费、请求次数及模型 Token 数。个人 Token Plan 显示 Credits、周期和自动续费信息。
 - StepFun 普通 API 显示账户可用余额，悬停可查看累计充值和赠送金额。Step Plan 显示套餐剩余额度百分比，悬停可查看 Credit 总量、已用量、剩余量和到期信息。两者均使用当前模型的 API Key。已有配置若关闭了“显示用量信息”，请手动勾选。
-- OpenRouter：当前 Key 额度及消费，“未设上限”不表示账户有余额。
+- Vercel AI Gateway 显示团队余额，悬停可查看累计消费。开通 Token Pass 后，另列套餐剩余额度和接口返回的 5 小时窗口余量。两类余额分别显示，金额单位为美元。
+- Synthetic 显示当前订阅剩余请求额度、上限和重置时间。
+- OpenRouter 分开显示当前 Key 额度与账户剩余积分。有效赠额单列在详情中。组织账户查询积分需要管理员创建的 Key，权限不足时仍显示当前 Key 的额度与消费。
 - 腾讯：查询凭据对应云账户的余额、广州／新加坡普通 TokenHub 本月用量；广州个人 General／Hy 套餐分别显示。不是当前模型 Key 的专属统计，企业套餐不查询；新加坡套餐和 Coding Plan 仅显示云账户余额。
 - 百炼中国站：直接通过 RAM AccessKey 查询，无需安装 `bl` 或浏览器登录。套餐 Key 核对脱敏首尾后显示实际额度窗口与订阅信息；普通 Key 完整匹配后查询当前模型免费额度及此 Key 近七天在线调用。接口未返回 Token 明细时明确提示，不填零、不以工作空间统计替代。国际站和团队版专用地址不支持。
+
+MiMo 按量账户和 OpenRouter 的两项读数独立刷新。紧凑模式下看到 `!` 时，悬停或展开可查看原因。临时失败时保留上次读数并标明时间，权限被拒后清除对应读数。
 
 腾讯查询：为查询凭据对应的腾讯云用户添加 `ReadOnlyAccess` 权限，再在“设置 → 模型 → 用量查询设置”填写 SecretId 和 SecretKey。
 
@@ -497,7 +525,9 @@ PowerPoint 转换会跳过手写墨迹及其预览图。同组的文字、表格
 
 在聊天的运行过程中，如果工具调用带有非空字符串 `summary`，工具名旁会优先显示模型填写的这段操作说明。这条规则适用于内置、Shell、自定义、插件和 MCP 工具。工具可以不声明这个参数。省略摘要时，界面会尝试显示描述、路径、网址、查询或命令。这些参数也没有时，只显示工具名。
 
-在 **设置 → 对话 → 聊天显示** 统一调整聊天内容宽度、运行过程展示和轮次信息。运行过程可默认展开或收起；新回复出现或运行结束时自动收起，之后仍可手动展开。轮次信息开关控制每轮模型调用的编号和用时。
+在 **设置 → 对话 → 聊天显示** 统一调整聊天内容宽度、运行过程展示和轮次信息。“运行过程展示”控制多条思考或工具调用成组时是否默认展开。单条详情默认收起。新回复出现或运行结束时，之前的过程会自动收起，之后仍可手动展开。轮次信息开关控制每轮模型调用的编号和用时。
+
+只有一条思考时，点击标题即可查看全文。只有一个工具时，点击标题即可查看参数和结果入口。多条思考或工具调用会自动成组。成组时会保留你手动展开的内容。
 
 思考条目默认收起。模型正在思考时，条目下方实时显示最后三行文字。若整个运行过程已收起，预览会显示在过程标题下方。预览不能单独滚动，展开思考条目即可查看全文。
 

@@ -5,6 +5,25 @@ const { join, resolve } = require('node:path')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 
+async function verifyProviderTemplateHover(page) {
+  // Move from the button through China without jumping over the other menu rows.
+  async function moveTo(name, steps) {
+    const item = page.getByRole('menuitem', { name, exact: true })
+    await expect(item).toBeVisible()
+    const box = await item.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps })
+  }
+
+  for (const provider of ['Kimi', 'StepFun', 'MiniMax', 'MIMO', 'VolcEngine']) {
+    await page.getByRole('button', { name: '新建提供商', exact: true }).click()
+    await moveTo('China', 10)
+    await moveTo(provider, 7)
+    await expect(page.getByRole('menuitem', { name: 'PAYG API', exact: true })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menuitem', { name: 'China', exact: true })).toBeHidden()
+  }
+}
+
 async function verifyUsageMeter(launchApplication) {
   const home = await mkdtemp(join(tmpdir(), 'anas-native-usage-'))
   const output = resolve('tmp/native-usage')
@@ -28,8 +47,17 @@ async function verifyUsageMeter(launchApplication) {
           return Response.json({ Success: true, Code: '200', Data: { Currency: 'CNY', AvailableCashAmount: '12.34', AvailableAmount: '12.34', CreditAmount: '0.00' } })
         }
         if (url.endsWith('/models')) return Response.json({ data: [{ id: 'fixture-model' }] })
-        if (url.includes('minimaxi')) return Response.json({ base_resp: { status_code: 0 }, model_remains: [{ model_name: 'general',
-          current_interval_remaining_percent: 90, current_weekly_remaining_percent: 99, weekly_boost_permille: 1500, end_time: Date.now() + 3600000, weekly_end_time: Date.now() + 86400000 }] })
+        if (url === 'https://api.kimi.com/coding/v1/usages') return Response.json({ usages: {
+          limit_5h: { used_ratio: 0.1234 }, limit_7d: { used_ratio: 0.3322 }, limit_month_total: { used_ratio: 0.1212 }
+        } })
+        if (url === 'https://openrouter.ai/api/v1/key') return Response.json({ data: { limit: 100, limit_remaining: 100, usage: 0 } })
+        if (url === 'https://openrouter.ai/api/v1/credits') return globalThis.usageLimited
+          ? new Response('', { status: 429 }) : Response.json({ data: { total_credits: 0, total_usage: 0 } })
+        if (url.endsWith('/api/biz/account/query-customer-account-report')) return Response.json({ code: 200, success: true, data: { availableBalance: 5.25 } })
+        if (url.endsWith('/api/monitor/usage/quota/limit')) return Response.json({ code: 200, success: true, data: { limits: [{ type: 'CREDIT_LIMIT', unit: 3, percentage: 23 }] } })
+        if (url === 'https://api.minimax.cn/backend/account/token_plan/remains_percent') return Response.json({ base_resp: { status_code: 0 }, model_remains: [{ model_name: 'general',
+          current_interval_status: 1, current_interval_used_percent: '10%', current_interval_total_percent: '100%',
+          current_weekly_status: 1, current_weekly_used_percent: '1.5%', current_weekly_total_percent: '150%', end_time: Date.now() + 3600000, weekly_end_time: Date.now() + 86400000 }] })
         if (url.includes('deepseek')) return Response.json({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '12.34', granted_balance: '0', topped_up_balance: '12.34' }] })
         if (url.includes('tencentcloudapi')) return Response.json({ Response: options.headers['X-TC-Action'] === 'DescribeAccountBalance' ? { RealBalance: 1234 } : { TotalStats: { TotalToken: 123 } } })
         if (url.includes('generateAccessToken')) return Response.json({ cliAccessToken: 'fixture-token' })
@@ -114,16 +142,28 @@ async function verifyUsageMeter(launchApplication) {
     await page.locator('.sidebar-settings').click()
     await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.locator('[data-settings-tab="model"]').click()
+    await verifyProviderTemplateHover(page)
     const checkbox = page.getByRole('checkbox', { name: '显示用量信息', exact: true })
     const baseUrl = page.getByPlaceholder('https://...', { exact: true })
-    await expect(checkbox).toBeChecked()
+    const planCheckbox = page.getByRole('checkbox', { name: '显示 M Plan 用量', exact: true })
+    await expect(planCheckbox).toBeChecked()
     await expect(page.getByRole('button', { name: '用量查询设置', exact: true })).toHaveCount(0)
-    await checkbox.uncheck()
+    await planCheckbox.uncheck()
     await expect.poll(() => page.evaluate(async id => (await globalThis.gale.config.get()).providers.find(p => p.id === id).usage.enabled, selected.providerId)).toBe(false)
     await baseUrl.fill('https://unsupported.test/v1')
     await baseUrl.press('Tab')
     await expect(checkbox).toBeDisabled()
     await expect(checkbox).not.toBeChecked()
+    const settings = page.getByRole('button', { name: '用量查询设置', exact: true })
+    await baseUrl.fill('https://open.bigmodel.cn/api/anthropic')
+    await baseUrl.press('Tab')
+    await expect.poll(() => page.evaluate(async id => (await globalThis.gale.usage.read(id))?.lines[0]?.value, selected.modelId)).toBe('5.25')
+    await settings.click()
+    await expect(page.getByRole('radio', { name: '账户余额' })).toBeChecked()
+    await page.getByText('Coding Plan', { exact: true }).click()
+    await page.screenshot({ path: join(output, 'glm-settings.png') })
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => page.evaluate(async id => (await globalThis.gale.usage.read(id))?.lines[0]?.value, selected.modelId)).toBe('77%')
     await baseUrl.fill('https://api.deepseek.com/v1')
     await baseUrl.press('Tab')
     await expect(checkbox).toBeEnabled()
@@ -136,7 +176,6 @@ async function verifyUsageMeter(launchApplication) {
     await baseUrl.press('Tab')
     await expect(checkbox).toBeChecked()
     await checkbox.uncheck()
-    const settings = page.getByRole('button', { name: '用量查询设置', exact: true })
     await expect(settings).toBeEnabled()
     await settings.click()
     await expect(page.getByRole('checkbox', { name: '显示余额', exact: true })).toBeChecked()
@@ -210,6 +249,39 @@ async function verifyUsageMeter(launchApplication) {
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await page.screenshot({ path: join(output, 'bailian-settings-large-font-en.png') })
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.updateSettings({ sidebarWidth: 220, fontSize: 18 })
+      await api.config.saveModelProvider({ ...provider, baseUrl: 'https://openrouter.ai/api/v1',
+        usage: { ...provider.usage, displayMode: 'compact' } })
+    }, selected.providerId)
+    await page.reload()
+    await expect(summary).toContainText('Account 0')
+    await application.evaluate(() => { globalThis.usageLimited = true })
+    await meter.getByRole('button', { name: 'Refresh now' }).click()
+    await expect(meter.getByRole('status')).toHaveAccessibleName(/Account credits refresh failed/)
+    await expect(summary).toContainText('Key USD 100')
+    await expect(summary).toContainText('Account 0')
+    assert.ok(await summary.evaluate(el => [el, ...el.querySelectorAll('span')].every(item =>
+      item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)), 'Both readings must fit with the warning visible')
+    await page.screenshot({ path: join(output, 'compact-account-warning.png') })
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.saveModelProvider({ ...provider, baseUrl: 'https://api.kimi.com/coding/v1' })
+    }, selected.providerId)
+    await page.reload()
+    await expect(summary).toContainText('87.88%')
+    for (const [sidebarWidth, fontSize] of [[220, 18], [220, 14], [400, 14]]) {
+      await page.evaluate(settings => globalThis.gale.config.updateSettings(settings), { sidebarWidth, fontSize })
+      await expect.poll(() => summary.evaluate(el => {
+        const visible = [el, ...el.querySelectorAll('span')].filter(item => globalThis.getComputedStyle(item).visibility === 'visible')
+        return ['87.66%', '66.78%', '87.88%'].every(value => el.innerText.includes(value)) &&
+          visible.every(item => item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)
+      }), { message: `All three quota values must fit at ${sidebarWidth}px with ${fontSize}px text` }).toBe(true)
+    }
+    await expect(summary.locator('[data-full-text]')).toBeVisible()
     assert.deepEqual(errors, [])
     await closeElectronTestApplication(application)
     application = undefined

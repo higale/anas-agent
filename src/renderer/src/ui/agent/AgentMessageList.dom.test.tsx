@@ -9,7 +9,7 @@ import { AgentSubagentActivityTrigger } from './AgentSubagentActivityDock'
 import { PanelViewState } from './PanelViewState'
 import * as contentServiceModule from '../panels/contentServices'
 import { backgroundCleanupCompleted, backgroundCleanupStarted, backgroundTasksPendingError } from '@shared/backgroundCleanup'
-import { activityAtomsFromItems, ActivityGroupBuilder, isProcessAtom } from '@shared/activityView'
+import { activityAtomsFromItems, ActivityGroupBuilder, isProcessAtom, type ActivityAtom } from '@shared/activityView'
 import { projectRunActivityItems } from '@shared/agentTimeline'
 import { displayActivityPage } from '@shared/activityDisplay'
 import type { ActivityDirectoryInput } from '@shared/activityDirectory'
@@ -56,6 +56,15 @@ function activity(status: 'running' | 'completed'): AgentRunActivity {
 function expand(details: HTMLDetailsElement): void {
   fireEvent.click(details.querySelector('summary')!)
   fireEvent(details, new Event('toggle'))
+}
+
+function mockToolDetail() {
+  const detail = vi.fn().mockResolvedValue({ args: {} })
+  vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+    activities: { detail },
+    onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+  } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+  return detail
 }
 
 describe('process display preferences', () => {
@@ -120,8 +129,9 @@ describe('process display preferences', () => {
     run.models.push({ id: 'next', subagentId, sequence: 3, round: 3, status: 'running', text: '', reasoning: 'Next thought', toolCallIds: [] })
     view.rerender(content())
     expect(groups()).toHaveLength(2)
-    expect(groups()[1].open).toBe(mode === 'expanded')
-    if (!groups()[1].open) expand(groups()[1])
+    expect(groups()[1].open).toBe(false)
+    expand(groups()[1])
+    expect(groups()[1].querySelector('pre')).toHaveTextContent('Next thought')
     run.models[2] = { ...run.models[2], text: 'Next reply' }
     view.rerender(content())
     expect(groups()[0].open).toBe(true)
@@ -144,10 +154,266 @@ describe('process display preferences', () => {
     // The reply closes the process even while the enclosing run remains active.
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     expect(group.open).toBe(false)
-    expand(group)
-    expect(tool().open).toBe(false)
-    expand(tool()); view.rerender(content())
+    expand(group); view.rerender(content())
     expect(tool().open).toBe(true)
+    expect(tool().querySelector('.agent-activity-arguments > summary')).toBeVisible()
+  })
+  it.each([false, true])('opens historical reasoning in one click, with optional round information (rounds=%s)', async showModelRounds => {
+    const fixture = activity('completed')
+    fixture.tools = []
+    fixture.models = [{ id: 'reason', sequence: 1, status: 'completed', round: 3, text: '', reasoning: '', hasReasoning: true,
+      startedAt: fixture.createdAt, completedAt: fixture.updatedAt, toolCallIds: [],
+      detail: { threadId: 'thread', runId: fixture.runId, kind: 'model', id: 'reason' } }]
+    const builder = new ActivityGroupBuilder()
+    const items = [...activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), [])).flatMap(atom => builder.push(atom)), ...builder.finish()]
+    const directory = vi.fn(async () => ({ version: '1', items, removed: [] }))
+    const detail = vi.fn().mockResolvedValue({ reasoning: 'Only thought' })
+    vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+      activities: { directory, detail, cancel: vi.fn() },
+      onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+    } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+    const run = { ...fixture, models: [], display: { modelCount: 1, toolCount: 0, subagentCount: 0 } }
+    const view = render(<ActivityPreferences value={{ runningProcessDisplay: 'expanded', showModelRounds }}>
+      <MessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
+        followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
+    </ActivityPreferences>)
+    const card = (await screen.findByText('agent.process_thought')).closest('details')!
+    expect(detail).not.toHaveBeenCalled()
+    expand(card)
+    expect(await within(card).findByText('Only thought')).toBeVisible()
+    expect(card.querySelector('details')).toBeNull()
+    expect(view.container.querySelectorAll('summary')).toHaveLength(1)
+    if (showModelRounds) expect(card.querySelector('header')).toHaveTextContent('round 3· 1.0 s')
+    else expect(card.querySelector('header')).toBeNull()
+    expect(detail).toHaveBeenCalledExactlyOnceWith({ ...fixture.models[0].detail, field: 'reasoning' })
+    expect(directory).toHaveBeenCalledOnce()
+    expand(card)
+    expect(card.querySelector('pre,header,button')).toBeNull()
+  })
+  it.each([
+    ['expanded', 'default', true], ['collapsed', 'default', false],
+    ['expanded', 'closed', false], ['collapsed', 'inspecting', true]
+  ] as const)('promotes a thought to a group with %s preference and %s choice', (mode, choice, expectedOpen) => {
+    const run = activity('running'), tool = run.tools[0]
+    run.tools = []
+    run.models = [{ id: 'model', sequence: 0, round: 1, status: 'running', text: '', reasoning: 'Keep reading', toolCallIds: [] }]
+    const content = () => <ActivityPreferences value={{ runningProcessDisplay: mode, showModelRounds: true }}>
+      <MessageList title="Thread" messages={messages} activities={[{ ...run }]} panelRef={{ current: null }}
+        followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
+    </ActivityPreferences>
+    const view = render(content())
+    const thought = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
+    expect(thought.open).toBe(false)
+    if (choice !== 'default') expand(thought)
+    if (choice === 'closed') expand(thought)
+    const body = thought.querySelector('pre')
+    run.models[0] = { ...run.models[0], status: 'completed', toolCallIds: [tool.call.id] }
+    run.tools = [tool]
+    view.rerender(content())
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expect(group.open).toBe(expectedOpen)
+    if (!expectedOpen) expand(group)
+    expect(view.container.querySelector('.agent-activity-tool[open]')).toBeNull()
+    expect(view.container.querySelector('.agent-activity-reasoning pre')).toBe(body)
+    if (choice === 'inspecting') expect(body).toBeVisible()
+    expect(view.container.querySelector('.agent-reasoning-preview')).toBeNull()
+  })
+  it.each([false, true])('keeps a manually closed process closed across the draft-to-tool gap (child=%s)', child => {
+    const run = activity('running'), tool = run.tools[0], subagentId = child ? 'child' : undefined
+    if (child) run.subagents = [{ id: 'child', name: 'Child', sequence: 0, status: 'running' }]
+    run.tools = []
+    const model = { id: 'model', sequence: 0, status: 'running' as const, subagentId, reasoning: 'Read this thought', text: '', toolCallIds: [] }
+    run.models = [model]
+    const content = () => child ? <AgentSubagentPanel run={{ ...run }} subagentId={subagentId} />
+      : <AgentMessageList title="Thread" messages={messages} activities={[{ ...run }]} panelRef={{ current: null }}
+        followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
+    const view = render(content())
+    const process = () => view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expand(process())
+    run.models = [{ ...model, toolCallProgress: [{ index: 0, name: tool.call.name, characterCount: 2, complete: false }] }]
+    view.rerender(content())
+    expect(view.container.querySelector('pre')).toHaveTextContent(model.reasoning)
+    expand(process())
+    expect(process().open).toBe(false)
+    run.models = [{ ...model, status: 'completed', toolCallIds: [tool.call.id] }]
+    view.rerender(content())
+    expect(process().querySelector('summary')).toHaveTextContent('agent.process_thought')
+    expect(process().open).toBe(false)
+    expect(view.container.querySelector('pre')).toBeNull()
+    run.tools = [{ ...tool, subagentId }]
+    view.rerender(content())
+    expect(process().open).toBe(false)
+    expand(process())
+    expect(view.container.querySelector('pre')).toHaveTextContent(model.reasoning)
+    expect(view.container.querySelector('.agent-activity-tool[open]')).toBeNull()
+  })
+  it.each([false, true])('does not open tool details from a click during argument reception (complete=%s)', async complete => {
+    const fixture = activity('running'), tool = fixture.tools[0]
+    const model = { id: 'model', sequence: 0, round: 1, text: '', reasoning: '' }
+    const draft = { ...fixture, tools: [], models: [{ ...model, status: 'running' as const, toolCallIds: [],
+      toolCallProgress: [{ index: 0, name: tool.call.name, characterCount: 10, complete }] }] }
+    const builder = new ActivityGroupBuilder()
+    const atoms = activityAtomsFromItems(projectRunActivityItems(draft, new Map(), []))
+    const outline = [...atoms.flatMap(atom => builder.push(atom)), ...builder.finish()]
+    fixture.models = [{ ...model, status: 'completed', toolCallIds: [tool.call.id] }]
+    tool.detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: tool.call.id }
+    const members = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+      .map(atom => ({ ...atom, start: atom.position, end: atom.position, key: atom.position.key }))
+    const directory = vi.fn(async (input: ActivityDirectoryInput) => ({
+      version: '1', items: input.parentId ? members : outline, removed: []
+    }))
+    const detail = vi.fn().mockResolvedValue({ args: { query: 'test' } })
+    vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+      activities: { directory, detail, cancel: vi.fn() },
+      onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+    } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+    const run = { ...fixture, models: [], tools: [], display: { modelCount: 1, toolCount: 1, subagentCount: 0 } }
+    const view = render(<AgentMessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    const caption = await screen.findByText(complete ? '· agent.tool_arguments_ready' : '· agent.tool_arguments_generating')
+    expand(caption.closest('details')!)
+    await waitFor(() => expect(view.container.querySelector('.agent-activity-tool > summary')).toBeVisible())
+    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    expect(card.open).toBe(false)
+    expect(detail).not.toHaveBeenCalled()
+    expand(card)
+    expect(await screen.findByText('arguments')).toBeVisible()
+    expect(detail).toHaveBeenCalledOnce()
+  })
+  it('applies the first click once when the directory returns a tool with round metadata', async () => {
+    const fixture = activity('completed')
+    fixture.models = [{ id: 'model', sequence: 0, status: 'completed', round: 5, reasoning: '', text: '', toolCallIds: ['tool-1'] }]
+    fixture.tools[0].detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: 'tool-1' }
+    const atoms = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    const builder = new ActivityGroupBuilder()
+    const outline = [...atoms.flatMap(atom => builder.push(atom)), ...builder.finish()]
+    const members = atoms.map(atom => ({ ...atom, start: atom.position, end: atom.position, key: atom.position.key }))
+    const directory = vi.fn(async (input: ActivityDirectoryInput) => ({
+      version: '1', items: input.parentId ? members : outline, removed: []
+    }))
+    const detail = vi.fn().mockResolvedValue({ args: { topic: 'test' }, output: 'Test output' })
+    vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+      activities: { directory, detail, cancel: vi.fn() },
+      onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+    } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+    const run = { ...fixture, models: [], tools: [], display: { modelCount: 1, toolCount: 1, subagentCount: 0 } }
+    const view = render(<MessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    const group = (await screen.findByText('agent.process_tools')).closest('details')!
+    expect(directory).toHaveBeenCalledOnce()
+    expect(detail).not.toHaveBeenCalled()
+    expand(group)
+    expect(await screen.findByText('result')).toBeVisible()
+    expect(screen.getByText('round 5')).toBeVisible()
+    expect(screen.queryByText('agent.process_tools')).toBeNull()
+    expect(view.container.querySelector('.agent-activity-tool details details')).toBeNull()
+    expect(directory).toHaveBeenCalledTimes(2)
+    expect(detail).toHaveBeenCalledOnce()
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+    expect(screen.queryByText('result')).toBeNull()
+    expand((await screen.findByText('agent.process_tools')).closest('details')!)
+    expect(await screen.findByText('result')).toBeVisible()
+    expect(detail).toHaveBeenCalledTimes(2)
+  })
+  function renderChangingProcess(outline: ActivityAtom[], members: ActivityAtom[], latest: ActivityAtom[]) {
+    let synced = false, refresh!: () => Promise<void>
+    const directory = async (input: ActivityDirectoryInput) => {
+      const atoms = synced ? latest : input.parentId ? members : outline
+      const builder = new ActivityGroupBuilder()
+      const items = input.parentId ? atoms.filter(isProcessAtom)
+        .map(atom => ({ ...atom, key: atom.position.key, start: atom.position, end: atom.position }))
+        : [...atoms.flatMap(atom => builder.push(atom)), ...builder.finish()]
+      return { version: atoms === latest ? '2' : '1', items, removed: [] }
+    }
+    const detail = vi.fn().mockResolvedValue({ args: {}, output: 'ok' })
+    vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+      activities: { directory, detail, cancel: vi.fn(async () => {}) },
+      onEvent: (_listener: unknown, synchronize: () => Promise<void>) => {
+        refresh ??= synchronize
+        void synchronize()
+        return vi.fn()
+      }
+    } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+    const run = { ...activity('running'), tools: [], display: { modelCount: 2, toolCount: 1, subagentCount: 0 } }
+    const view = render(<AgentMessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    return { detail, container: view.container, sync: async () => { synced = true; await act(async () => refresh()) } }
+  }
+  it.each([
+    ['members', false], ['outline', false], ['members', true]
+  ] as const)('honors a single tool click across reply completion (%s first, close=%s)', async (first, close) => {
+    const fixture = activity('completed')
+    fixture.models = [
+      { id: 'call', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] },
+      { id: 'reply', sequence: 2, round: 2, status: 'running', reasoning: '', text: 'Reply', toolCallIds: [] }
+    ]
+    fixture.tools[0].detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: 'tool-1' }
+    const streaming = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    // A text-only reply keeps its reply row but loses its temporary model entry.
+    const completed = streaming.filter(atom => atom.type === 'reply' || atom.position.sequence !== 2)
+    const { detail, sync } = renderChangingProcess(first === 'outline' ? completed : streaming,
+      first === 'members' ? completed : streaming, completed)
+    const group = (await screen.findByText('agent.process_tools')).closest('details')!
+    await act(async () => expand(group))
+    expect(detail).not.toHaveBeenCalled()
+    if (close) expand(group)
+    await sync()
+    if (close) {
+      expect(screen.getByText('agent.process_tools').closest('details')).not.toHaveAttribute('open')
+      expect(detail).not.toHaveBeenCalled()
+    } else {
+      expect(screen.getByText('result')).toBeVisible()
+      expect(detail).toHaveBeenCalledOnce()
+    }
+  })
+  it.each([
+    ['waiting', true], ['thought', true], ['tool', true],
+    ['already grouped', false], ['closed', false], ['reply', false]
+  ] as const)('keeps the clicked tool as the target when the process grows (%s)', async (step, opens) => {
+    const fixture = activity('running')
+    const tool = fixture.tools[0]
+    tool.detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: tool.call.id }
+    const sibling = { ...tool, sequence: 2, call: { ...tool.call, id: 'tool-2', name: 'another' },
+      detail: { ...tool.detail, id: 'tool-2' } }
+    if (step === 'already grouped') fixture.tools.push({ ...sibling, status: 'completed' })
+    fixture.models = [{ id: 'call', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '',
+      toolCallIds: fixture.tools.map(item => item.call.id) }]
+    const before = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    fixture.tools = fixture.tools.map(item => ({ ...item, status: 'completed' }))
+    if (step === 'tool') fixture.tools.push(sibling)
+    else fixture.models.push({ id: 'next', sequence: 3, round: 2, status: 'running', toolCallIds: [],
+      text: step === 'reply' ? 'Reply' : '', reasoning: step === 'waiting' || step === 'reply' ? '' : 'Next thought' })
+    const after = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    const { container, detail, sync } = renderChangingProcess(before, after, after)
+    const group = (await screen.findByText('probe')).closest('details')!
+    await act(async () => expand(group))
+    expect(detail).not.toHaveBeenCalled()
+    if (step === 'closed') expand(group)
+    await sync()
+    if (opens) {
+      expect(screen.getByText('result')).toBeVisible()
+      expect(detail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'tool-1' }))
+    } else {
+      expect(detail).not.toHaveBeenCalled()
+    }
+    expect(container.querySelector('.agent-activity-reasoning[open]')).toBeNull()
+    expect(container.querySelectorAll('.agent-activity-tool[open]')).toHaveLength(opens ? 1 : 0)
+  })
+  it('does not open the preceding tool when the clicked waiting step starts another call', async () => {
+    const fixture = activity('completed')
+    fixture.models = [
+      { id: 'call', sequence: 0, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] },
+      { id: 'next', sequence: 2, status: 'running', reasoning: '', text: '', toolCallIds: [] }
+    ]
+    const before = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    fixture.models[1] = { ...fixture.models[1], status: 'completed', toolCallIds: ['tool-2'] }
+    fixture.tools.push({ sequence: 3, status: 'running', call: { name: 'another', id: 'tool-2', args: {} } })
+    const after = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    const { container, sync } = renderChangingProcess(before, after, after)
+    expand((await screen.findByText('agent.process_waiting')).closest('details')!)
+    await sync()
+    expect(container.querySelectorAll('.agent-activity-tool')).toHaveLength(2)
+    expect(container.querySelector('.agent-activity-tool[open]')).toBeNull()
   })
   it('uses total run elapsed time for the outer fold regardless of member durations', () => {
     const run = activity('completed')
@@ -407,6 +673,7 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
 
   if (toolName === 'wait_call') {
     it.each([[undefined, 25], [10, 5], [75, 70], [300, 295]] as const)('uses timeout %s through projected activity pages and collapsed groups', (timeout, remaining) => {
+      const detail = mockToolDetail()
       const run = waiting()
       run.tools[0].call.args = { summary: 'Wait for build', ...(timeout === undefined ? {} : { timeout }) }
       run.models = [{ id: 'model', sequence: 0, status: 'completed', text: '', reasoning: '', toolCallIds: ['wait-call'] }]
@@ -418,9 +685,11 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
       expect(screen.getByRole('timer').closest('summary')).toBe(group.querySelector('summary'))
       act(() => vi.advanceTimersByTime(1000))
       expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
+      expect(detail).not.toHaveBeenCalled()
       expand(group)
-      expect(group.open).toBe(true)
-      for (const timer of screen.getAllByRole('timer')) expect(timer).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
+      expect(view.container.querySelector('.agent-activity-tool[open]')).toBeVisible()
+      expect(detail).toHaveBeenCalledOnce()
+      expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
     })
     it.each([0, 9, 10.5, 301])('does not show a countdown for invalid timeout %s', timeout => {
       const run = waiting()
@@ -435,6 +704,7 @@ describe('expert loading activity labels', () => {
   it.each([
     ['running', false], ['completed', false], ['running', true], ['completed', true]
   ] as const)('shows expert names and icon in the %s activity (subagent=%s)', (status, child) => {
+    mockToolDetail()
     const source = activity(status)
     source.tools[0] = { ...source.tools[0], call: { id: 'tool-1', name: 'load_expert', args: { summary: '资料检索, 文档阅读' } },
       startedAt: '2026-11-28T00:00:00.000Z', ...(status === 'completed' ? { completedAt: '2026-11-28T00:00:00.030Z' } : {}) }
@@ -484,16 +754,18 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     const preview = () => view.container.querySelector('.agent-reasoning-preview')
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     const details = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
-    expect(group.open).toBe(true)
+    expect(group).toBe(details)
     expect(details.open).toBe(false)
+    expect(view.container.querySelectorAll('summary')).toHaveLength(1)
     expect(details.querySelector('pre,button')).toBeNull()
     expect(view.container.querySelectorAll('.agent-reasoning-preview')).toHaveLength(1)
     expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
     expand(details)
     expect(preview()).toBeNull()
     expect(details.querySelector('pre')?.textContent).toBe(model.reasoning)
+    expect(details.querySelector('header')).toHaveTextContent('round 4')
     expand(group)
-    expect(view.container.querySelector('.agent-activity-reasoning')).toBeNull()
+    expect(details.querySelector('header,pre,button')).toBeNull()
     expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
     model.reasoning += 'Still thinking'
     view.rerender(content({ ...run }))
@@ -517,6 +789,9 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     view.rerender(content({ ...run }))
     expect(preview()?.textContent).toBe('Fresh thought')
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(preview()).toBeNull()
+    expect(view.container.querySelector('pre')).toHaveTextContent('Fresh thought')
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
     expect(preview()?.textContent).toBe('Fresh thought')
   })
 
@@ -527,6 +802,9 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     const view = render(content(run))
     const preview = () => view.container.querySelector('.agent-reasoning-preview')
     expect(preview()?.textContent).toBe(child ? 'Latest thought' : undefined)
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(preview()).toBeNull()
+    expect(view.container.querySelector('pre')).toHaveTextContent('Latest thought')
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
     expect(preview()?.textContent).toBe(child ? 'Latest thought' : undefined)
     if (child) {
@@ -551,9 +829,14 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
       view.rerender(content({ ...run, models: [model] }))
       const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
       if (!group.open) expand(group)
+      if (field === 'toolCallProgress') {
+        expect(group.querySelector('summary')).toHaveAttribute('aria-disabled', 'true')
+        expect(view.container.querySelector('.agent-activity-model > header')).toBeNull()
+        return
+      }
       expect(view.container.querySelector('.agent-activity-model > header')).toHaveTextContent(/^round 4$/)
       expect(view.container.querySelector('.agent-activity-model')).not.toHaveClass('agent-activity-running')
-      expect(view.container.querySelector('.agent-activity-model .agent-spin')).toBeNull()
+      expect(view.container.querySelector('.agent-activity-model > header .agent-spin')).toBeNull()
     }
   )
 
@@ -614,7 +897,7 @@ describe('running tool shimmer', () => {
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
     expect(view.container.querySelector(runningContent)).toHaveTextContent('read_file')
     expect(view.container.querySelector(runningContent)).toHaveAttribute('aria-disabled', 'true')
-    expect(view.container.querySelectorAll('.agent-spin')).toHaveLength(1)
+    expect(view.container.querySelectorAll('.agent-spin')).toHaveLength(0)
   })
 })
 
@@ -1109,15 +1392,13 @@ describe('AgentMessageList tool disclosure', () => {
     const firstProcess = rows[0].querySelector<HTMLDetailsElement>('details')!
     expand(firstProcess)
     const header = screen.getByText('round 1').closest('header')!
-    const reasoning = members(firstProcess).querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
-    expect(header.closest('[data-timeline-parent]')).toHaveAttribute('data-timeline-parent', firstProcess.closest('[data-timeline-row]')!.getAttribute('data-timeline-row')!)
+    expect(firstProcess).toContainElement(header)
     expect(header).toHaveTextContent('1.9 s')
-    expect(reasoning.querySelector('summary')).toHaveTextContent('reasoning')
-    expect(reasoning.open).toBe(false)
-    expect(reasoning.querySelector('pre')).toBeNull()
-    expand(reasoning)
-    expect(reasoning.querySelector('pre')).toHaveTextContent('Hidden reasoning')
-    expect(reasoning).not.toContainElement(header)
+    expect(firstProcess.querySelector('summary')).toHaveTextContent('agent.process_thought')
+    expect(firstProcess.querySelector('details')).toBeNull()
+    expect(firstProcess.querySelector('pre')).toHaveTextContent('Hidden reasoning')
+    expand(firstProcess)
+    expect(firstProcess.querySelector('pre,header')).toBeNull()
     expect(view.container.querySelector('.agent-activity-tool')).toBeNull()
   })
 
@@ -1313,7 +1594,6 @@ describe('AgentMessageList tool disclosure', () => {
       const content = () => <AgentMessageList title="Thread" messages={messages} activities={[{ ...run }]}
         panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
       const view = render(content())
-      expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
       const section = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
       const copy = () => within(section).getByRole('button', { name: 'common.copy' })
       expand(section)

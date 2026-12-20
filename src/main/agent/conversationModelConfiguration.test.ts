@@ -44,6 +44,25 @@ async function wire(config: ResolvedModelConfig, tools: unknown[] = []) {
 }
 
 describe('native model configuration and compression requests', () => {
+  it.each([true, false])('uses the same Anthropic authentication for conversation and compression (Bearer=%s)', async anthropicUseBearer => {
+    const config = { ...baseModel, protocol: 'anthropic_messages' as const, baseUrl: 'http://localhost:31234', stream: false, anthropicUseBearer }
+    const requests: Headers[] = []
+    const providerFetch: typeof fetch = async (_url, init) => {
+      requests.push(new Headers(init?.headers))
+      return Response.json({ id: 'message', type: 'message', role: 'assistant', model: 'fixture',
+        content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })
+    }
+    await createConversationModel(config, { providerFetch }).invoke({
+      messages: [{ kind: 'user', content: 'Hello' }], tools: [], signal: new AbortController().signal
+    })
+    await createCompressionModel(config, { providerFetch })('Summarize')
+    expect(requests).toHaveLength(2)
+    for (const headers of requests) {
+      expect(headers.get('authorization')).toBe(anthropicUseBearer ? 'Bearer secret' : null)
+      expect(headers.get('x-api-key')).toBe(anthropicUseBearer ? null : 'secret')
+    }
+  })
+
   it.each([false, true])('preserves automatic compression recognition after native Anthropic rejection (stream=%s)', async stream => {
     const providerFetch = vi.fn<typeof fetch>(async () => Response.json({ type: 'error', error: {
       type: 'invalid_request_error', message: 'prompt is too long: 2000 tokens > 1000 maximum'

@@ -13,6 +13,12 @@ export function usageDetails(content: UsageContent, language: string): string {
     content.notice, content.error].filter(Boolean).join('\n\n')
 }
 
+function readingItems(values: string[]) {
+  return values.map((value, index) => (
+    <span key={index}>{index > 0 && <span aria-hidden="true"> · </span>}{value}</span>
+  ))
+}
+
 export function UsageMeterContent({ content, language, compact, busy, onRefresh, onToggle, onSettings }: {
   content: UsageContent; language: string; compact: boolean; busy?: boolean; onRefresh(): void; onToggle(): void; onSettings(): void
 }) {
@@ -22,7 +28,7 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
   const details = usageDetails(content, language)
   const toggle = compact ? (zh ? '展开用量详情' : 'Show usage details') : (zh ? '收起用量详情' : 'Collapse usage details')
   const status = [content.notice, content.error].filter(Boolean).join('\n')
-  const summary = content.lines.map(line => `${line.compactLabel === 'CNY' ? '￥' : line.compactLabel} ${line.value}`).join(' · ') || content.emptyLabel || (zh ? '暂无用量数据' : 'Usage unavailable')
+  const readings = content.lines.map(line => `${line.compactLabel === 'CNY' ? '￥' : line.compactLabel} ${line.value}`)
   const refreshButton = <button type="button" className="ui-tool-button ui-tool-button-small usage-meter-refresh" disabled={busy} onClick={onRefresh}
     data-tooltip={zh ? '立即刷新' : 'Refresh now'} aria-label={zh ? '立即刷新' : 'Refresh now'}>
     {compact && <Gauge size={16} className="usage-meter-indicator" aria-hidden="true" />}
@@ -33,9 +39,13 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
       {compact && refreshButton}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard focus must expose the same read-only details as hover. */}
       <span className="ui-row ui-row-tight ui-truncate" data-tooltip={details} tabIndex={0} aria-label={details}>
-        {compact ? content.lines.length > 0 && content.lines.every(line => line.progress !== undefined)
-          ? <span className="ui-numeric ui-adaptive-text"><span data-full-text>{summary}</span><span data-short-text>{content.lines.map(line => line.value).join(' · ')}</span></span>
-          : <span className="ui-numeric ui-truncate">{summary}</span> : content.title}
+        {!compact ? content.title : !readings.length ? content.emptyLabel || (zh ? '暂无用量数据' : 'Usage unavailable')
+          : content.lines.every(line => line.progress !== undefined)
+            ? <span className="ui-numeric ui-adaptive-text">
+                <span data-full-text>{readings.join(' · ')}</span>
+                <span data-short-text className="usage-meter-readings">{readingItems(content.lines.map(line => line.value))}</span>
+              </span>
+            : <span className="ui-numeric usage-meter-readings">{readingItems(readings)}</span>}
       </span>
       <span className="ui-row ui-row-tight">
         {compact && status && <span role="status" data-tooltip={status} aria-label={status}>!</span>}
@@ -65,7 +75,7 @@ export function UsageMeter({ model, usage, active, onSettings, onDisplayMode }: 
   const { i18n, t } = useTranslation()
   const settings = normalizeUsageSettings(usage, model?.baseUrl ?? '')
   const enabled = active && settings.enabled
-  const identity = JSON.stringify([model?.id, model?.baseUrl, model?.apiKey, model?.model, settings.enabled, settings.tencentSecretId, settings.tencentSecretKey, settings.tencentShowBalance, settings.bailianAccessKeyId, settings.bailianAccessKeySecret, settings.bailianShowBalance])
+  const identity = JSON.stringify([model?.id, model?.baseUrl, model?.apiKey, model?.model, settings.enabled, settings.glmQuery, settings.tencentSecretId, settings.tencentSecretKey, settings.tencentShowBalance, settings.bailianAccessKeyId, settings.bailianAccessKeySecret, settings.bailianShowBalance])
   const latest = useRef({ t, language: i18n.language })
   latest.current = { t, language: i18n.language }
   const redraw = useRef<() => void>(() => {})

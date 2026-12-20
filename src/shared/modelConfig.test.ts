@@ -48,7 +48,7 @@ describe('selectable model configuration', () => {
   })
 
   it('loads new-model defaults only from the bundled config data', () => {
-    expect(defaultModelProviderConfig).toEqual({ parameters: {} })
+    expect(defaultModelProviderConfig).toEqual({ parameters: {}, anthropicUseBearer: false })
     expect(defaultModelConfig).toEqual({
       parameters: {},
       parameterPresetMode: 'protocol_default',

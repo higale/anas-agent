@@ -43,6 +43,31 @@ async function openModelDetails(user = userEvent.setup()): Promise<HTMLElement> 
 }
 
 describe('model creation', () => {
+  it('shows the Bearer checkbox only for Anthropic and keeps the explicit selection when switching back', async () => {
+    const user = userEvent.setup()
+    const draft = emptyModelDraft()
+    const onUpdateDraft = vi.fn()
+    const editor = () => <ModelEditor candidates={[]} listLoading={false} modelDraft={{ ...draft }}
+      provider={providerForDraft(draft)} onRefreshCandidates={vi.fn()} onUpdateDraft={onUpdateDraft} onSaveDetails={vi.fn()} />
+    const { rerender } = render(editor())
+    const checkbox = () => screen.queryByRole('checkbox', { name: 'settings.anthropic_use_bearer' })
+    expect(checkbox()).toBeNull()
+    draft.protocol = 'anthropic_messages'
+    rerender(editor())
+    expect(checkbox()).not.toBeChecked()
+    await user.click(checkbox()!)
+    expect(onUpdateDraft).toHaveBeenCalledWith({ anthropicUseBearer: true })
+    Object.assign(draft, onUpdateDraft.mock.calls[0][0])
+    draft.protocol = 'openai_chat_completions'
+    rerender(editor())
+    expect(checkbox()).toBeNull()
+    draft.protocol = 'anthropic_messages'
+    rerender(editor())
+    expect(checkbox()).toBeChecked()
+    await user.click(checkbox()!)
+    expect(onUpdateDraft).toHaveBeenLastCalledWith({ anthropicUseBearer: false })
+  })
+
   it('offers the three explicit provider protocols', async () => {
     const user = userEvent.setup()
     const draft = emptyModelDraft()
@@ -110,7 +135,7 @@ describe('model creation', () => {
       .toHaveValue(JSON.stringify({ reasoning_split: true }, null, 2))
   })
 
-  it('opens the multi-select model list from the existing add button', async () => {
+  it('keeps the model search and selection on backdrop clicks until the user adds the models', async () => {
     const user = userEvent.setup()
     const onAddProviderModels = vi.fn().mockResolvedValue(true)
     const draft = emptyModelDraft()
@@ -131,9 +156,16 @@ describe('model creation', () => {
     await user.click(screen.getByRole('button', { name: 'settings.add_provider_model' }))
     const dialog = await screen.findByRole('dialog', { name: 'settings.add_models_title' })
     await user.click(within(dialog).getByRole('checkbox', { name: 'model-a' }))
+    const search = within(dialog).getByRole('searchbox')
+    await user.type(search, 'model-a')
+    await user.click(document.querySelector('.ui-backdrop')!)
+    expect(dialog).toBeVisible()
+    expect(search).toHaveValue('model-a')
+    expect(within(dialog).getByRole('checkbox', { name: 'model-a' })).toBeChecked()
     await user.click(within(dialog).getByRole('button', { name: 'settings.add_selected_models' }))
 
     expect(onAddProviderModels).toHaveBeenCalledWith(['model-a'])
+    expect(dialog).not.toBeInTheDocument()
   })
 })
 

@@ -1,6 +1,7 @@
 {
   "version": 0,
   "provider_defaults": {
+    "anthropic_use_bearer": false,
     "parameters": {}
   },
   "model_defaults": {

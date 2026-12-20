@@ -3,24 +3,25 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { normalizeUsageSettings, usageEndpoint, type UsageSettings } from '@shared/usageMeter'
+import { SegmentedControl } from '../SegmentedControl'
 import { CheckboxField } from '../CheckboxField'
 
 export function UsageSettingsField({ baseUrl, value, onChange }: {
   baseUrl: string; value: UsageSettings; onChange(value: UsageSettings): void
 }) {
   const { t } = useTranslation()
-  const endpoint = usageEndpoint(baseUrl)
+  const endpoint = usageEndpoint(baseUrl, value.glmQuery)
   const settings = normalizeUsageSettings(value, baseUrl)
   const [draft, setDraft] = useState<UsageSettings>()
   const [visible, setVisible] = useState<string>()
-  const extra = endpoint?.provider === 'tencent' || endpoint?.provider === 'bailian'
+  const extra = endpoint?.glmQuerySelectable || endpoint?.provider === 'tencent' || endpoint?.provider === 'bailian'
   const balanceKey = endpoint?.provider === 'tencent' ? 'tencentShowBalance' : 'bailianShowBalance'
   const fields = endpoint?.provider === 'tencent'
     ? [['tencentSecretId', 'SecretId'], ['tencentSecretKey', 'SecretKey']] as const
     : [['bailianAccessKeyId', 'AccessKey ID'], ['bailianAccessKeySecret', 'AccessKey Secret']] as const
   return <span className="ui-row usage-settings-actions">
-    <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t('usage.show')}
-      tooltip={!endpoint ? t('usage.unsupported') : undefined}
+    <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t(endpoint?.provider === 'minimax' ? 'usage.minimax_show' : 'usage.show')}
+      tooltip={!endpoint ? t('usage.unsupported') : endpoint.provider === 'minimax' ? t('usage.minimax_help') : undefined}
       onChange={enabled => onChange({ ...settings, enabled })} />
     {extra && <button type="button" className="ui-tool-button" aria-label={t('usage.settings')} title={t('usage.settings')}
       onClick={() => { setVisible(undefined); setDraft({ ...settings }) }}><Settings size={16} /></button>}
@@ -34,18 +35,22 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
           <div className="ui-dialog-body ui-form-section">
             <Dialog.Description asChild>
               <div className="ui-dialog-description ui-field-stack">
-                {t(endpoint.provider === 'tencent' ? 'usage.tencent_help' : 'usage.bailian_help').split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
+                {t(endpoint.glmQuerySelectable ? 'usage.glm_help' : endpoint.provider === 'tencent' ? 'usage.tencent_help' : 'usage.bailian_help').split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
               </div>
             </Dialog.Description>
-            {fields.map(([key, label]) => <label className="ui-field-stack" key={key}>
-              <span>{label}</span><input className="ui-input" value={draft[key]} maxLength={256}
-                type={key.endsWith('Id') || visible === key ? 'text' : 'password'} autoComplete="off" spellCheck={false}
-                onFocus={() => setVisible(key)} onBlur={() => setVisible(undefined)}
-                onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
-            </label>)}
-            <CheckboxField label={t('usage.show_balance')} checked={draft[balanceKey]}
-              tooltip={t(endpoint.provider === 'tencent' ? 'usage.tencent_balance_help' : 'usage.balance_help')}
-              onChange={showBalance => setDraft({ ...draft, [balanceKey]: showBalance })} />
+            {endpoint.glmQuerySelectable ? <SegmentedControl<UsageSettings['glmQuery']> ariaLabel={t('usage.settings')}
+              value={draft.glmQuery} onChange={glmQuery => setDraft({ ...draft, glmQuery })}
+              options={[{ value: 'balance', label: t('usage.account_balance') }, { value: 'plan', label: 'Coding Plan' }]} /> : <>
+              {fields.map(([key, label]) => <label className="ui-field-stack" key={key}>
+                <span>{label}</span><input className="ui-input" value={draft[key]} maxLength={256}
+                  type={key.endsWith('Id') || visible === key ? 'text' : 'password'} autoComplete="off" spellCheck={false}
+                  onFocus={() => setVisible(key)} onBlur={() => setVisible(undefined)}
+                  onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
+              </label>)}
+              <CheckboxField label={t('usage.show_balance')} checked={draft[balanceKey]}
+                tooltip={t(endpoint.provider === 'tencent' ? 'usage.tencent_balance_help' : 'usage.balance_help')}
+                onChange={showBalance => setDraft({ ...draft, [balanceKey]: showBalance })} />
+            </>}
           </div>
           <footer className="ui-dialog-footer">
             <button type="button" className="ui-button" onClick={() => setDraft(undefined)}>{t('common.cancel')}</button>

@@ -118,6 +118,7 @@ export function ProviderModelAddDialog({
         <Dialog.Content
           className="provider-model-add-dialog ui-dialog ui-dialog-medium ui-dialog-font-scaled ui-dialog-centered ui-popover"
           ref={setPortalContainer}
+          onPointerDownOutside={(event) => event.preventDefault()}
         >
           <header className="ui-dialog-header">
             <div className="ui-dialog-icon">

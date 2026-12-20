@@ -1,3 +1,6 @@
+import { z } from 'zod'
+import type { UsageContent, UsageLine } from '@shared/usageMeter'
+
 function timestamp(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 8.64e15 ? value : undefined;
 }
@@ -13,78 +16,47 @@ function resetDescription(end: number, zh: boolean, now: number): string {
     const duration = parts.filter(([value]) => value).map(([value, cn, en]) => zh ? `${value} ${cn}` : `${value}${en}`).join(' ');
     return zh ? `约 ${duration}后重置` : `Resets in ${duration}`;
 }
-function parseQuota(payload: any, language: string, now = Date.now()): any {
-    const status: any = payload?.base_resp?.status_code;
-    if (status !== 0)
-        throw new Error(status === 1004 || status === 2049 ? 'auth' : status === 1002 ? 'rate' : 'response');
-    if (!Array.isArray(payload.model_remains))
+function quotaPercent(value: unknown): number {
+    if (typeof value !== 'string' || !/^\d+(?:\.\d+)?%$/.test(value))
         throw new Error('response');
-    const rows: any = payload.model_remains.filter((row: any) => row && typeof row.model_name === 'string');
-    // Token Plan is an account quota. "model_name" identifies quota buckets,
-    // not the selected chat model. Older plans name the shared bucket MiniMax-M*.
-    const row: any = rows.find((row: any) => row.model_name.toLowerCase() === 'general')
-        ?? rows.find((row: any) => row.model_name.toLowerCase() === 'minimax-m*');
-    if (!row)
-        throw new Error('quota');
-    if (row.current_interval_status === 3 && row.current_weekly_status === 3
-        && row.current_interval_total_count === 0 && row.current_weekly_total_count === 0)
-        throw new Error('quota');
-    const zh = language.startsWith('zh');
-    const lines: any = [], detailGroups: any = [];
+    const percent = Number(value.slice(0, -1));
+    if (!Number.isFinite(percent)) throw new Error('response');
+    return percent;
+}
+function parseQuota(payload: any, language: string, now = Date.now()) {
+    const status = payload?.base_resp?.status_code;
+    if (status !== 0)
+        throw new Error([1016, 1003].includes(status) ? 'auth' : status === 1002 ? 'rate' : 'response');
+    if (!Array.isArray(payload.model_remains)) throw new Error('response');
+    const rows = payload.model_remains.filter((row: any) => row?.model_name === 'general');
+    if (!rows.length) throw new Error('quota');
+    if (rows.length !== 1) throw new Error('response');
+    const row = rows[0], zh = language.startsWith('zh');
+    const lines = [], detailGroups = [];
     const formatPercent = (value: number) => `${Number(value.toFixed(2))}%`;
-    // These are plan quota categories. A response can describe a shorter current
-    // interval (for example 20:00–00:00); its bounds only determine reset timing.
     for (const [period, endKey, label, compactLabel] of [
         ['interval', 'end_time', zh ? '5h 限额' : '5h limit', '5h'],
         ['weekly', 'weekly_end_time', zh ? '周限额' : 'Weekly limit', zh ? '周' : '1w']
     ]) {
         const prefix = `current_${period}_`;
-        if (row[prefix + 'status'] === 3) {
-            lines.push({ label, compactLabel, value: zh ? '不限' : 'Unlimited' });
-            continue;
-        }
-        const explicit: any = row[prefix + 'remaining_percent'];
-        const total: any = row[prefix + 'total_count'], reported: any = row[prefix + 'usage_count'];
-        let percent: number;
-        // The explicit remaining percentage is authoritative. Legacy count-only
-        // responses report remaining counts despite the name "usage_count".
-        if (explicit !== undefined && explicit !== null) {
-            if (typeof explicit !== 'number' || !Number.isFinite(explicit) || explicit < 0 || explicit > 100)
-                throw new Error('response');
-            percent = explicit;
-        }
-        else if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
-            if (typeof reported !== 'number' || !Number.isFinite(reported) || reported < 0 || reported > total)
-                throw new Error('response');
-            percent = reported / total * 100;
-        }
-        else if (total === 0 || total === undefined)
-            continue;
-        else
-            throw new Error('response');
+        const state = row[prefix + 'status'];
+        if (state === 3) continue;
+        if (state !== 1 && state !== 2) throw new Error('response');
+        const total = quotaPercent(row[prefix + 'total_percent']);
+        const used = quotaPercent(row[prefix + 'used_percent']);
+        if (total <= 0 || (state === 1 && used > total)) throw new Error('response');
+        // An exhausted window may have rounded percentages. Other windows remain independent.
+        const remaining = state === 2 ? 0 : total - used;
         const end = timestamp(row[endKey]);
-        const timing = end ? {
-            description: resetDescription(end, zh, now),
-            detail: `${zh ? '重置时间' : 'Resets'}: ${new Date(end).toLocaleString(language)}`
-        } : {};
-        const boost: any = period === 'weekly' ? (row.weekly_boost_permille ?? 1000) : 1000;
-        if (typeof boost !== 'number' || !Number.isFinite(boost) || boost <= 0)
-            throw new Error('response');
-        // Show remaining quota in base-plan units, including weekly boosts.
-        // The progress bar expresses remaining / total, so it never exceeds 100%.
-        const remaining = percent * (boost / 1000);
-        const used = (100 - percent) * (boost / 1000);
-        if (!Number.isFinite(remaining) || !Number.isFinite(used))
-            throw new Error('response');
-        lines.push({ label, compactLabel, value: formatPercent(remaining), progress: percent / 100, ...timing });
+        lines.push({ label, compactLabel, value: formatPercent(remaining), progress: remaining / total,
+            ...(end ? { description: resetDescription(end, zh, now),
+                detail: `${zh ? '重置时间' : 'Resets'}: ${new Date(end).toLocaleString(language)}` } : {}) });
         detailGroups.push({ summary: label, text: [
-                `${zh ? '总额度' : 'Total quota'}: ${formatPercent(boost / 10)}`,
-                `${zh ? '已用' : 'Used'}: ${formatPercent(used)}`,
-                ...(boost !== 1000 ? [zh ? '含套餐加成，基础额度为 100%。' : 'Includes a plan boost.\nBase quota = 100%.'] : [])
-            ].join('\n') });
+            `${zh ? '总额度' : 'Total quota'}: ${formatPercent(total)}`,
+            `${zh ? '已用' : 'Used'}: ${formatPercent(used)}`
+        ].join('\n') });
     }
-    if (!lines.length)
-        throw new Error('response');
+    if (!lines.length) throw new Error('quota');
     return { lines, detailGroups };
 }
 function parseGlmQuota(payload: any, language: string, now = Date.now()): any {
@@ -189,6 +161,51 @@ function parseMimoBalance(payload: any, language: string): any {
                 breakdown: fields.map(([key, label]) => ({ label, value: `${row.currency} ${row[key]}` })) }],
         notice: payload.is_available ? undefined : (zh ? '余额不足，暂不可调用 API。' : 'Insufficient balance for API calls.') };
 }
+const dailyAmount = z.string().max(128).regex(/^\d+\.\d{6}$/).transform(value => BigInt(value.replace('.', '')))
+const dailyFields = {
+    date: z.string(), currency: z.string().regex(/^[A-Z]{3}$/), consumed_amount: dailyAmount,
+    request_count: z.number().int().nonnegative()
+}
+const dailyUsage = z.object({
+    object: z.literal('list'),
+    data: z.array(z.discriminatedUnion('resource_type', [
+        z.object({ ...dailyFields, resource_type: z.literal('model'), total_tokens: z.number().int().nonnegative() }),
+        z.object({ ...dailyFields, resource_type: z.literal('plugin') })
+    ]))
+})
+
+export function parseMimoDaily(payload: unknown, language: string, date: string): UsageContent {
+    const result = dailyUsage.safeParse(payload)
+    if (!result.success) throw new Error('response')
+    const zh = language.startsWith('zh')
+    const title = zh ? '账户日用量' : 'Account daily usage'
+    const totals = new Map<string, { model: bigint; plugin: bigint; requests: bigint; tokens: bigint }>()
+    for (const row of result.data.data) {
+        if (row.date !== date) throw new Error('response')
+        const sum = totals.get(row.currency) ?? { model: 0n, plugin: 0n, requests: 0n, tokens: 0n }
+        sum[row.resource_type] += row.consumed_amount
+        sum.requests += BigInt(row.request_count)
+        if (row.resource_type === 'model') sum.tokens += BigInt(row.total_tokens)
+        totals.set(row.currency, sum)
+    }
+    const lines: UsageLine[] = []
+    for (const [currency, sum] of totals) {
+        const money = (value: bigint) => `${currency} ${value / 1000000n}.${String(value % 1000000n).padStart(6, '0')}`
+        lines.push({
+            label: zh ? '账户今日消费（UTC）' : 'Account spend today (UTC)', compactLabel: zh ? '今日' : 'Today',
+            value: money(sum.model + sum.plugin),
+            explanation: `${date} UTC · ${zh ? '账户汇总，已扣折扣，未抵扣赠金。' : 'Account total after discounts, before gift credits.'}`,
+            breakdown: [
+                { label: zh ? '模型消费' : 'Model spend', value: money(sum.model) },
+                { label: zh ? '插件消费' : 'Plugin spend', value: money(sum.plugin) },
+                { label: zh ? '请求次数' : 'Requests', value: String(sum.requests) },
+                { label: zh ? '模型 Token 数' : 'Model tokens', value: String(sum.tokens) }
+            ]
+        })
+    }
+    return { title, lines, detailGroups: lines.length ? undefined : [{ text: zh ? '今日（UTC）暂无消费记录。' : 'No spend recorded today (UTC).' }] }
+}
+
 function mimoPeriodTime(value: unknown): number {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value))
         throw new Error('response');
@@ -256,6 +273,98 @@ function parseMoonshot(payload: any, language: string, currency: string): any {
                 breakdown: [{ label: zh ? '代金券余额' : 'Voucher balance', value: voucher }, { label: zh ? '现金余额' : 'Cash balance', value: cash }] }],
         notice: data.available_balance <= 0 ? (zh ? '余额不足，暂不可调用 API。' : 'Insufficient balance for API calls.') : undefined };
 }
+
+const resetAt = z.iso.datetime({ offset: true }).transform(Date.parse).optional().catch(undefined)
+function resetLabel(time: number | undefined, language: string) {
+    return time === undefined ? undefined : `${language.startsWith('zh') ? '重置' : 'Resets'} ${new Date(time).toLocaleString(language)}`
+}
+
+function remainingAllowance(limit: number, used: number) {
+    const remaining = Math.max(0, limit - used)
+    return { amount: Number(remaining.toPrecision(12)), progress: limit > 0 ? remaining / limit : undefined }
+}
+
+// The gateway reports USD as decimal strings. An unreadable pass balance is null, not zero.
+const usd = z.union([z.number(), z.string().regex(/^-?\d+(?:\.\d+)?$/).transform(Number)]).pipe(z.number())
+const credit = usd.pipe(z.number().nonnegative())
+const vercelCredits = z.object({
+    balance: usd,
+    total_used: credit.optional().catch(undefined),
+    token_pass: z.object({
+        remaining: credit.nullable().catch(null),
+        resets_at: resetAt,
+        window: z.object({ limit: credit, used: credit, resets_at: resetAt }).nullish().catch(undefined)
+    }).nullish()
+})
+
+export function parseVercel(payload: unknown, language: string): UsageContent {
+    const result = vercelCredits.safeParse(payload)
+    if (!result.success) throw new Error('response')
+    const { balance, total_used, token_pass: pass } = result.data
+    const zh = language.startsWith('zh')
+    const lines: UsageLine[] = [{
+        label: zh ? '团队余额 (USD)' : 'Team balance (USD)', compactLabel: 'USD', value: String(balance),
+        breakdown: total_used === undefined ? undefined : [{ label: zh ? '累计消费' : 'Total spend', value: `USD ${total_used}` }]
+    }]
+    if (pass?.remaining != null) lines.push({
+        label: zh ? 'Token Pass 剩余' : 'Token Pass remaining', compactLabel: 'Pass', value: `$${pass.remaining}`,
+        description: resetLabel(pass.resets_at, language)
+    })
+    if (pass?.window) {
+        const { limit, used, resets_at } = pass.window
+        const { amount, progress } = remainingAllowance(limit, used)
+        lines.push({
+            label: zh ? '5 小时剩余' : '5-hour remaining', compactLabel: '5h',
+            value: `$${amount}`, progress,
+            description: resetLabel(resets_at, language),
+            breakdown: [{ label: zh ? '已用 / 上限' : 'Used / limit', value: `$${used} / $${limit}` }]
+        })
+    }
+    return { title: 'Vercel AI Gateway', lines, notice: pass?.remaining === null
+        ? zh ? '暂时无法读取 Token Pass 余额。' : 'Token Pass balance is temporarily unavailable.' : undefined }
+}
+
+const syntheticQuotas = z.object({ subscription: z.object({
+    limit: z.number().nonnegative(), requests: z.number().nonnegative(), renewsAt: resetAt
+}) })
+
+export function parseSynthetic(payload: unknown, language: string): UsageContent {
+    const result = syntheticQuotas.safeParse(payload)
+    if (!result.success) throw new Error('response')
+    const { limit, requests, renewsAt } = result.data.subscription
+    const zh = language.startsWith('zh')
+    const { amount, progress } = remainingAllowance(limit, requests)
+    return { title: 'Synthetic', lines: [{
+        label: zh ? '剩余请求额度' : 'Requests remaining', compactLabel: zh ? '剩余' : 'Left',
+        value: `${amount} / ${limit}`, progress,
+        description: resetLabel(renewsAt, language), breakdown: [{ label: zh ? '已用' : 'Used', value: String(requests) }]
+    }] }
+}
+
+const creditsSchema = z.object({ data: z.object({
+    total_credits: z.number().nonnegative(), total_usage: z.number().nonnegative(),
+    grant_credits: z.number().nonnegative().optional(), grant_usage: z.number().nonnegative().optional()
+}) })
+
+export function parseOpenRouterCredits(payload: unknown, language: string): UsageContent {
+    const result = creditsSchema.safeParse(payload)
+    if (!result.success) throw new Error('response')
+    const { total_credits, total_usage, grant_credits, grant_usage } = result.data.data
+    const zh = language.startsWith('zh')
+    const breakdown = [
+        { label: zh ? '已购积分' : 'Purchased credits', value: String(total_credits) },
+        { label: zh ? '已用积分' : 'Credits used', value: String(total_usage) }
+    ]
+    if (grant_credits !== undefined) breakdown.push({ label: zh ? '有效赠额' : 'Active grants', value: String(grant_credits) })
+    if (grant_usage !== undefined) breakdown.push({ label: zh ? '赠额已用（含预留）' : 'Grant usage (incl. reservations)', value: String(grant_usage) })
+    return { title: 'OpenRouter', lines: [{
+        label: zh ? '账户剩余积分' : 'Account credits left', compactLabel: zh ? '账户' : 'Account',
+        value: String(Number((total_credits - total_usage).toFixed(12))), breakdown,
+        explanation: zh ? '已购积分减去已用积分。有效赠额可能受模型或期限限制，单独列出。'
+            : 'Purchased credits less usage. Grants may have restrictions or expire and are listed separately.'
+    }] }
+}
+
 function parseOpenRouter(payload: any, language: string): any {
     const data: any = payload?.data, zh = language.startsWith('zh');
     if (!data || (data.limit !== null && (typeof data.limit !== 'number' || data.limit < 0)))

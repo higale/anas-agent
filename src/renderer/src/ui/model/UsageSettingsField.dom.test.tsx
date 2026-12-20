@@ -9,6 +9,17 @@ it('disables and unchecks unsupported addresses while hiding extra settings', ()
   expect(screen.getByRole('checkbox')).not.toBeChecked()
   expect(screen.queryByRole('button', { name: 'usage.settings' })).toBeNull()
 })
+it.each(['v1', 'anthropic'])('selects the GLM reading for shared %s addresses without changing the display switch', path => {
+  const url = 'https://open.bigmodel.cn/api/' + path, onChange = vi.fn()
+  render(<UsageSettingsField baseUrl={url} value={normalizeUsageSettings({ enabled: false }, url)} onChange={onChange} />)
+  fireEvent.click(screen.getByRole('button', { name: 'usage.settings' }))
+  expect(screen.getByRole('radio', { name: 'usage.account_balance' })).toBeChecked()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  fireEvent.click(screen.getByRole('radio', { name: 'Coding Plan' }))
+  expect(onChange).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ enabled: false, glmQuery: 'plan' }))
+})
 it('allows credentials to be edited while off and only commits on save', async () => {
   const onChange = vi.fn(), url = 'https://tokenhub.tencentmaas.com/v1'
   render(<UsageSettingsField baseUrl={url} value={normalizeUsageSettings({ enabled: false }, url)} onChange={onChange} />)

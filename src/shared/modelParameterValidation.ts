@@ -1,4 +1,6 @@
 export const reservedModelParameterKeys = [
+  'anthropicUseBearer',
+  'anthropic_use_bearer',
   'apiKey',
   'api_key',
   'baseURL',

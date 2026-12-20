@@ -117,6 +117,7 @@ export interface ModelDefaults {
 }
 
 export interface ModelProviderDefaults {
+  anthropicUseBearer: boolean
   parameters: Record<string, unknown>
 }
 
@@ -168,6 +169,7 @@ export interface ModelProviderConfig extends IconFields {
   baseUrl: string
   modelListUrl: string
   apiKey?: string
+  anthropicUseBearer?: boolean
   parameters: Record<string, unknown>
   models: ProviderModelConfigDetail[]
 }
@@ -185,6 +187,7 @@ export interface ModelProviderConfigSave extends IconFields {
   baseUrl: string
   modelListUrl?: string
   apiKey: string
+  anthropicUseBearer?: boolean
   parameters: Record<string, unknown>
 }
 
@@ -194,6 +197,7 @@ export interface ResolvedModelConfig extends ProviderModelConfig {
   protocol: ModelProtocol
   baseUrl: string
   apiKey?: string
+  anthropicUseBearer?: boolean
 }
 
 export interface ModelListRequest {

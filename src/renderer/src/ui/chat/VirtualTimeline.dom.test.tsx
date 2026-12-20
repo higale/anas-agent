@@ -86,6 +86,28 @@ describe('one virtual timeline per panel', () => {
     view.update([...head, parent, ...tail])
     expect(view.panel.scrollTop).toBe(800)
   })
+  it('keeps the reading offset through a merged heading, preferring the same member when the group grows', () => {
+    const head = Array.from({ length: 40 }, (_, index) => row(index))
+    const tail = Array.from({ length: 20 }, (_, index) => row(index + 50))
+    const heading = { ...row(40), parentKey: head[0].key }
+    const merged = { ...row(41, 800), parentKey: head[0].key, anchorKey: heading.key }
+    const member = { ...row(41, 800), parentKey: heading.key }
+    const view = harness([...head, heading, ...tail])
+    act(() => { view.panel.scrollTop = 1603; fireEvent.scroll(view.panel) }); measure()
+    view.update([...head, merged, ...tail])
+    expect(view.panel.scrollTop).toBe(1603)
+    expect(view.getByText('row 41')).toBeInTheDocument()
+    view.update([...head, heading, ...tail])
+    expect(view.panel.scrollTop).toBe(1603)
+    view.update([...head, merged, ...tail])
+    act(() => { view.panel.scrollTop = 1850; fireEvent.scroll(view.panel) }); measure()
+    view.update([...head, heading, member, row(42), ...tail])
+    expect(view.panel.scrollTop).toBe(1890)
+    view.update([...head, merged, ...tail])
+    expect(view.panel.scrollTop).toBe(1850)
+    view.update([...head, heading, ...tail])
+    expect(view.panel.scrollTop).toBe(1600)
+  })
   it('restores a hidden panel against its updated directory without overwriting the anchor', () => {
     const rows = Array.from({ length: 500 }, (_, index) => row(index)), view = harness(rows)
     act(() => { view.panel.scrollTop = 5000; fireEvent.scroll(view.panel) }); measure()

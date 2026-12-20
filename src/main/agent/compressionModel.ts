@@ -38,6 +38,7 @@ export function createCompressionModel(config: ResolvedModelConfig, options: Com
     let request: GenerateSummary
     if (protocol === 'anthropic_messages') {
       const provider = new AnthropicMessages({ ...client,
+        useBearer: config.anthropicUseBearer,
         baseURL: config.baseUrl || process.env.ANTHROPIC_API_URL || process.env.ANTHROPIC_BASE_URL })
       const body = anthropicRequestParameters({ model, maxOutputTokens, streaming: false, parameters: anthropicModelParameters(parameters) })
       request = async (prompt, signal) => {

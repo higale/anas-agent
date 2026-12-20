@@ -7,6 +7,7 @@ import { createBailianClient } from './bailian'
 import { parseBailian } from './bailianPresentation'
 import { aliyunBalanceLine, queryAliyunBalance } from './aliyunBalance'
 import { parseStepFunBalance, parseStepPlan } from './stepfun'
+import { parseKimiCode } from './kimi'
 
 export interface UsageModel { id: string; providerId: string; model: string; baseUrl: string; apiKey?: string; usage?: UsageSettings }
 const errors: Record<string, [string, string]> = {
@@ -37,7 +38,10 @@ const errors: Record<string, [string, string]> = {
 
 function errorCode(error: unknown): string { return error instanceof Error && Object.hasOwn(errors, error.message) ? error.message : 'network' }
 
-function presentation(endpoint: UsageEndpoint, data: any, model: UsageModel, language: string): UsageContent {
+interface UsageQuery extends UsageEndpoint { day?: string }
+const utcDay = () => new Date().toISOString().slice(0, 10)
+
+function presentation(endpoint: UsageQuery, data: any, model: UsageModel, language: string): UsageContent {
   const zh = language.startsWith('zh')
   const host = new URL(model.baseUrl).hostname
   let title = '', parsed: Partial<UsageContent> = {}
@@ -53,26 +57,91 @@ function presentation(endpoint: UsageEndpoint, data: any, model: UsageModel, lan
       return content
     }
     case 'stepfun': return endpoint.kind === 'plan' ? parseStepPlan(data, language) : parseStepFunBalance(data, language)
+    case 'kimi': return parseKimiCode(data, language)
+    case 'vercel': return parsers.parseVercel(data, language)
+    case 'synthetic': return parsers.parseSynthetic(data, language)
     case 'tencent': title = 'Tencent TokenHub'; parsed = tencent.parse(data, language); break
-    case 'minimax': title = 'MiniMax Token Plan'; parsed = parsers.parseQuota(data, language); break
+    case 'minimax': title = 'MiniMax M Plan'; parsed = parsers.parseQuota(data, language); break
     case 'deepseek': title = `DeepSeek ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseBalance(data, language); break
     case 'moonshot': title = `Moonshot ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseMoonshot(data, language, host.endsWith('.cn') ? 'CNY' : 'USD'); break
-    case 'openrouter': title = `OpenRouter ${zh ? '密钥额度' : 'Key credits'}`; parsed = parsers.parseOpenRouter(data, language); break
+    case 'openrouter':
+      if (endpoint.kind === 'credits') return parsers.parseOpenRouterCredits(data, language)
+      title = 'OpenRouter'; parsed = parsers.parseOpenRouter(data, language); break
     case 'glm': title = `${host === 'api.z.ai' ? 'Z.ai' : 'GLM'} ${endpoint.kind === 'plan' ? 'Coding Plan' : zh ? '余额' : 'Balance'}`; parsed = endpoint.kind === 'plan' ? parsers.parseGlmQuota(data, language) : parsers.parseGlmBalance(data, language); break
-    case 'mimo': title = `MiMo ${endpoint.kind === 'plan' ? 'Token Plan' : zh ? '余额' : 'Balance'}`; parsed = endpoint.kind === 'plan' ? parsers.parseMimoQuota(data, language) : parsers.parseMimoBalance(data, language); break
+    case 'mimo':
+      if (endpoint.day) return parsers.parseMimoDaily(data, language, endpoint.day)
+      title = endpoint.kind === 'plan' ? 'MiMo Token Plan' : 'MiMo'
+      parsed = endpoint.kind === 'plan' ? parsers.parseMimoQuota(data, language) : parsers.parseMimoBalance(data, language)
+      break
   }
   return { title, lines: [], ...parsed }
 }
+
+function queries(baseUrl: string, settings: UsageSettings): UsageQuery[] {
+  const endpoint = usageEndpoint(baseUrl, settings.glmQuery)
+  if (!endpoint || !settings.enabled) return []
+  if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind !== 'usage' && !endpoint.personalPlans) return []
+  if (endpoint.provider === 'openrouter') return [endpoint, { provider: 'openrouter', kind: 'credits', url: 'https://openrouter.ai/api/v1/credits' }]
+  if (endpoint.provider === 'mimo' && endpoint.kind === 'balance') {
+    const day = utcDay()
+    return [endpoint, { provider: 'mimo', kind: 'daily', day, url: `https://api.xiaomimimo.com/v1/platform/usage/daily?start_date=${day}&end_date=${day}` }]
+  }
+  return [endpoint]
+}
+
+function notices(...messages: (string | undefined)[]) {
+  return [...new Set(messages.filter(Boolean))].join('\n') || undefined
+}
+
+function combinedUsage(primary: UsageContent, extra: UsageContent, router: boolean, language: string): UsageContent {
+  const zh = language.startsWith('zh')
+  const title = router ? 'OpenRouter' : 'MiMo'
+  if (primary.configurationRequired && extra.configurationRequired) return { ...primary, title, notice: notices(primary.notice, extra.notice) }
+  const mainLabel = router ? (zh ? '密钥额度' : 'Key limit') : (zh ? '账户余额' : 'Account balance')
+  const extraLabel = router ? (zh ? '账户积分' : 'Account credits') : (zh ? '今日消费' : 'Daily spend')
+  function failure(content: UsageContent, label: string) {
+    if (!content.error) return
+    if (content.updatedAt !== undefined) {
+      const time = new Date(content.updatedAt).toLocaleString(language)
+      return zh ? `${label}刷新失败，显示 ${time} 的数据。${content.error}` : `${label} refresh failed. Showing data from ${time}. ${content.error}`
+    }
+    return zh ? `${label}暂不可用。${content.error}` : `${label} unavailable. ${content.error}`
+  }
+  const extraFailure = extra.configurationRequired
+    ? router ? zh ? '此 Key 无权查询账户积分，组织账户需由管理员创建的 Key。' : 'Account credits unavailable. Organization accounts require an admin-created key.'
+      : zh ? '此 Key 无权查询今日消费。' : 'This key cannot access daily spend.'
+    : failure(extra, extraLabel)
+  const detailGroups = [...(extra.detailGroups ?? [])]
+  let updatedAt = primary.updatedAt ?? extra.updatedAt
+  if (primary.updatedAt !== undefined && extra.updatedAt !== undefined && Math.abs(primary.updatedAt - extra.updatedAt) >= 1000) {
+    // An independent retry can leave two different update times. Failed readings already carry their cache time.
+    updatedAt = undefined
+    const updated = (label: string, time: number) => `${label} ${zh ? '更新于' : 'updated'} ${new Date(time).toLocaleString(language)}`
+    if (!primary.error) detailGroups.push({ text: updated(mainLabel, primary.updatedAt) })
+    if (!extra.error) detailGroups.push({ text: updated(extraLabel, extra.updatedAt) })
+  }
+  return {
+    ...primary, title, lines: [...primary.lines, ...extra.lines], detailGroups, updatedAt,
+    notice: notices(primary.notice, extra.notice, extraFailure),
+    error: failure(primary, mainLabel)
+  }
+}
+
+const maxIdleEndpoints = 32
+const maxPendingQueries = 32
+
 interface Entry {
   signature: string
   providerId: string
   modelName: string
-  endpoint: UsageEndpoint
+  endpoint: UsageQuery
   data?: any
   updatedAt?: number
   error?: string
+  locallyLimited?: boolean
   nextAt: number
   failures: number
+  readers: number
   pending?: Promise<void>
   controller?: AbortController
   bailian?: ReturnType<typeof createBailianClient>
@@ -80,38 +149,70 @@ interface Entry {
 
 export function createUsageService() {
   const cache = new Map<string, Entry>()
-  const signature = (model: UsageModel) => {
-    const endpoint = usageEndpoint(model.baseUrl), settings = normalizeUsageSettings(model.usage, model.baseUrl)
-    const credentials = endpoint?.provider === 'tencent' ? [settings.tencentSecretId, settings.tencentSecretKey]
-      : endpoint?.provider === 'bailian' ? [model.apiKey, settings.bailianAccessKeyId, settings.bailianAccessKeySecret] : [model.apiKey]
-    return createHash('sha256').update(JSON.stringify([endpoint, credentials, endpoint?.provider === 'tencent' ? tencent.monthStart() : '',
-      endpoint?.provider === 'tencent' ? settings.tencentShowBalance : endpoint?.provider === 'bailian' && settings.bailianShowBalance])).digest('hex')
+  const signature = (model: UsageModel, settings: UsageSettings, endpoint: UsageEndpoint) => {
+    const credentials = endpoint.provider === 'tencent' ? [settings.tencentSecretId, settings.tencentSecretKey]
+      : endpoint.provider === 'bailian' ? [model.apiKey, settings.bailianAccessKeyId, settings.bailianAccessKeySecret] : [model.apiKey]
+    return createHash('sha256').update(JSON.stringify([endpoint.url ?? endpoint, credentials, endpoint.provider === 'tencent' ? tencent.monthStart() : '',
+      endpoint.provider === 'tencent' ? settings.tencentShowBalance : endpoint.provider === 'bailian' && settings.bailianShowBalance])).digest('hex')
   }
   function clear() { for (const entry of cache.values()) entry.controller?.abort(); cache.clear() }
   function reconcile(models: UsageModel[]) {
     for (const [key, entry] of cache) {
       const model = models.find(model => model.providerId === entry.providerId && (entry.endpoint.provider !== 'bailian' || entry.endpoint.kind === 'plan' || model.model === entry.modelName))
-      if (!model || !normalizeUsageSettings(model.usage, model.baseUrl).enabled || signature(model) !== entry.signature) { entry.controller?.abort(); cache.delete(key) }
+      if (model) {
+        const settings = normalizeUsageSettings(model.usage, model.baseUrl)
+        if (queries(model.baseUrl, settings).some(endpoint => signature(model, settings, endpoint) === entry.signature)) continue
+      }
+      entry.controller?.abort()
+      cache.delete(key)
     }
   }
   async function read(model: UsageModel, language: string, refresh = false, presentationOnly = false): Promise<UsageContent | null> {
-    const endpoint = usageEndpoint(model.baseUrl), settings = normalizeUsageSettings(model.usage, model.baseUrl)
-    if (!endpoint || !settings.enabled) return null
-    if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind !== 'usage' && !endpoint.personalPlans) return null
-    const hash = signature(model)
+    const settings = normalizeUsageSettings(model.usage, model.baseUrl)
+    const endpoints = queries(model.baseUrl, settings)
+    if (!endpoints.length) return null
+    const entries = endpoints.map(endpoint => prepareEndpoint(model, settings, endpoint, language, refresh, presentationOnly))
+    // A completed endpoint still belongs to every read waiting for its companion.
+    for (const { current } of entries) current.readers++
+    try {
+      if (!presentationOnly && entries.some(({ current }) => current.pending)) {
+        await Promise.all(entries.map(({ current }) => current.pending))
+      }
+      // Snapshot both endpoints together, including any intervening permission changes.
+      const [primary, extra] = entries.map(({ key, current }) =>
+        cache.get(key) === current ? cachedContent(current, model, language) : null)
+      if (!primary || !endpoints[1] || (endpoints[1].day && endpoints[1].day !== utcDay())) return primary
+      if (!extra) return null
+      return combinedUsage(primary, extra, endpoints[0].provider === 'openrouter', language)
+    } finally {
+      for (const { current } of entries) current.readers--
+      if (cache.size > maxIdleEndpoints) {
+        // Reads still in progress must not displace a more recently used result.
+        const idle = [...cache].filter(([, entry]) => !entry.readers)
+        for (const [key] of idle.slice(0, -maxIdleEndpoints)) cache.delete(key)
+      }
+    }
+  }
+  function prepareEndpoint(model: UsageModel, settings: UsageSettings, endpoint: UsageQuery,
+    language: string, refresh: boolean, presentationOnly: boolean) {
+    const hash = signature(model, settings, endpoint)
     const key = `${model.providerId}:${hash}:${endpoint.provider === 'bailian' && endpoint.kind !== 'plan' ? model.model : ''}`
     let entry = cache.get(key)
-    if (!entry) {
-      if (cache.size >= 32) {
-        const disposable = [...cache].find(([, item]) => !item.pending)
-        if (disposable) cache.delete(disposable[0])
-        else return { title: 'Usage', lines: [], error: errors.rate[language.startsWith('zh') ? 0 : 1] }
-      }
-      entry = { signature: hash, endpoint, providerId: model.providerId, modelName: model.model, nextAt: 0, failures: 0, bailian: endpoint.provider === 'bailian' ? createBailianClient(settings) : undefined }
-      cache.set(key, entry)
+    const shouldQuery = !presentationOnly && !entry?.pending &&
+      (!entry || refresh || Date.now() >= entry.nextAt || (entry.locallyLimited && !entry.failures))
+    if (entry) {
+      cache.delete(key)
+    } else {
+      entry = { signature: hash, endpoint, providerId: model.providerId, modelName: model.model, nextAt: 0, failures: 0, readers: 0, bailian: endpoint.provider === 'bailian' ? createBailianClient(settings) : undefined }
     }
+    cache.set(key, entry)
     const current = entry
-    if (!presentationOnly && !current.pending && (refresh || Date.now() >= current.nextAt)) {
+    if (shouldQuery) {
+      if (cache.size >= maxPendingQueries && [...cache.values()].filter(item => item.pending).length >= maxPendingQueries) {
+        // A skipped refresh must preserve the provider's last result and retry schedule.
+        current.locallyLimited = true
+        return { key, current }
+      }
       const controller = new AbortController()
       current.controller = controller
       const timer = setTimeout(() => controller.abort(), endpoint.provider === 'bailian' ? 30_000 : 15_000)
@@ -148,22 +249,36 @@ export function createUsageService() {
           if (!content.error) current.failures = 0
         } catch (error) {
           current.error = controller.signal.aborted ? 'timeout' : errorCode(error)
-          if (endpoint.provider === 'bailian') { current.data = undefined; current.updatedAt = undefined }
+          const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || (endpoint.provider === 'mimo' && endpoint.kind !== 'plan'))
+          if (endpoint.provider === 'bailian' || denied) { current.data = undefined; current.updatedAt = undefined }
           current.nextAt = Date.now() + Math.min(300_000, 60_000 * 2 ** Math.min(current.failures++, 3))
         } finally {
           // Promise.all can reject while sibling provider requests are still pending.
           controller.abort()
           clearTimeout(timer)
+          current.locallyLimited = false
           current.pending = undefined
           current.controller = undefined
         }
       })
     }
-    if (!presentationOnly) await current.pending
-    if (cache.get(key) !== current) return null
-    const content = current.data ? presentation(endpoint, current.data, model, language) : { title: endpoint.provider === 'bailian' ? (language.startsWith('zh') ? '百炼' : 'Bailian') : endpoint.provider, lines: [] }
-    return { ...content, emptyLabel: content.emptyLabel ?? (language.startsWith('zh') ? '暂无额度' : 'Quota unavailable'), updatedAt: current.updatedAt, ...(current.error ? { error: errors[current.error][language.startsWith('zh') ? 0 : 1],
-      configurationRequired: /^(auth|tencent_|bailian_)/.test(current.error) } : {}) }
+    return { key, current }
+  }
+  function cachedContent(current: Entry, model: UsageModel, language: string): UsageContent {
+    const { endpoint, error } = current
+    const zh = language.startsWith('zh')
+    const content: UsageContent = current.data ? presentation(endpoint, current.data, model, language)
+      : { title: endpoint.provider === 'bailian' ? (zh ? '百炼' : 'Bailian') : endpoint.provider, lines: [] }
+    if (error) {
+      content.error = errors[error][zh ? 0 : 1]
+      content.configurationRequired = /^(auth|tencent_|bailian_)/.test(error)
+    }
+    if (current.locallyLimited) {
+      const warning = zh ? '本地并发查询已达上限，本次刷新受到限流。' : 'Rate limited locally. Too many usage queries are running.'
+      if (content.error) content.notice = notices(content.notice, warning)
+      else content.error = warning
+    }
+    return { ...content, emptyLabel: content.emptyLabel ?? (zh ? '暂无额度' : 'Quota unavailable'), updatedAt: current.updatedAt }
   }
   return { read, clear, reconcile }
 }
