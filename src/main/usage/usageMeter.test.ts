@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 let service: ReturnType<typeof createUsageService>
 let displayMode: 'compact' | 'detailed' = 'detailed'
-const model = { id: 'm1', model: 'MiniMax-M2.7', providerId: 'p1', providerName: 'MiniMax CN', baseUrl: 'https://api.minimaxi.com/anthropic', apiKey: 'test-secret' }
+const model = { id: 'm1', model: 'MiniMax-M2.7', providerId: 'p1', providerName: 'MiniMax CN', baseUrl: 'https://api.minimax.cn/anthropic', apiKey: 'test-secret' }
 const row = { model_name: 'general', current_interval_status: 1, current_interval_total_percent: '100%', current_interval_used_percent: '20%',
   current_weekly_status: 3, current_weekly_total_percent: '100%', current_weekly_used_percent: '1%', end_time: 1776373200000 }
 const payload = (changes = {}) => ({ base_resp: { status_code: 0 }, model_remains: [{ ...row, ...changes }] })
@@ -308,13 +308,17 @@ it.each([
 })
 
 it('recognizes exact provider hosts across protocols and hides other providers without a request', async () => {
-  for (const baseUrl of ['https://example.com/minimax', 'https://api.minimaxi.com.evil.test/v1', 'invalid']) {
+  for (const baseUrl of ['https://example.com/minimax', 'https://api.minimax.cn.evil.test/v1', 'invalid']) {
     expect(await call({ model: { ...model, baseUrl } })).toBeNull()
   }
   expect(fetcher).not.toHaveBeenCalled()
-  for (const [baseUrl, host] of [['https://api.minimaxi.com/v1', 'api.minimax.cn'], ['https://api.minimax.io/anthropic', 'api.minimax.io'], ['https://api.minimax.cn/v1', 'api.minimax.cn']]) {
-    await call({ model: { ...model, baseUrl }, action: 'refresh' })
-    expect(fetcher).toHaveBeenLastCalledWith(`https://${host}/backend/account/token_plan/remains_percent`, expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
+  for (const host of ['api.minimax.cn', 'api.minimax.io']) {
+    for (const path of ['/v1', '/anthropic']) {
+      fetcher.mockClear()
+      await call({ model: { ...model, baseUrl: `https://${host}${path}` }, action: 'refresh' })
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(`https://${host}/backend/account/token_plan/remains_percent`,
+        expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
+    }
   }
 })
 

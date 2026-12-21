@@ -1,9 +1,33 @@
 import { describe, expect, it } from 'vitest'
 import { resolveModelListEndpoint } from './modelListEndpoint'
 import { usageEndpoint } from './usageMeter'
-import { findModelTemplate, findModelTemplateIcon, getModelTemplate, modelTemplateTree, modelTemplates } from './modelTemplates'
+import { findModelTemplate, findModelTemplateIcon, findModelTemplateWebsite, getModelTemplate, modelTemplateTree, modelTemplates } from './modelTemplates'
 
 describe('bundled model templates', () => {
+  it('resolves each hosted API hostname to its provider website and skips every local template', () => {
+    for (const template of modelTemplates) {
+      const [regionId, providerId] = template.templateId.split('/')
+      const region = modelTemplateTree.find(node => node.id === regionId)
+      const provider = region?.type === 'group' && region.children.find(node => node.id === providerId)
+      if (!provider || provider.type !== 'group') throw new Error(template.templateId)
+      expect(findModelTemplateWebsite(template.baseUrl), template.templateId)
+        .toBe(regionId === 'local' ? undefined : provider.website)
+    }
+  })
+
+  it('matches provider domains and subdomains but keeps unrelated hosts on shared platforms separate', () => {
+    expect(findModelTemplateWebsite('https://deepseek.com')).toBe('https://platform.deepseek.com/')
+    expect(findModelTemplateWebsite('https://new.api.deepseek.com/v2')).toBe('https://platform.deepseek.com/')
+    expect(findModelTemplateWebsite(' https://API.DeepSeek.com:8443/v1/?a=1 ')).toBe('https://platform.deepseek.com/')
+    expect(findModelTemplateWebsite('https://ollama.com/custom')).toBe('https://ollama.com/cloud')
+    for (const url of [
+      '', 'https://', 'http://localhost:11434/v1', 'http://127.0.0.1:8888', 'https://storage.googleapis.com',
+      'https://notdeepseek.com', 'https://api.deepseek.com.example/v1', 'https://proxy.example/api.deepseek.com',
+      'https://user@api.deepseek.com', 'https://another-site.vercel.sh', 'https://deepseek.com@proxy.example',
+      'ftp://api.deepseek.com'
+    ]) expect(findModelTemplateWebsite(url), url).toBeUndefined()
+  })
+
   it('finds default artwork by API URL independent of the selected protocol', () => {
     const template = getModelTemplate('china/deepseek/anthropic')!
     expect(template).toBeDefined()

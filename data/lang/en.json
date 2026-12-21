@@ -1575,8 +1575,6 @@
     "balance_help": "Query the Alibaba Cloud account balance using these RAM credentials. Requires AliyunBSSReadOnlyAccess.",
     "tencent_balance_help": "Independently query the Tencent Cloud account balance using this SecretId/SecretKey. Turning this off keeps supported TokenHub usage and plan quota queries enabled.",
     "failed": "Could not read usage information. Refresh to retry.",
-    "minimax_show": "Show M Plan usage",
-    "minimax_help": "Requires a subscription key. Leave this off for a PAYG API key.",
     "account_balance": "Account balance",
     "glm_help": "This address accepts different key types. Choose what to display. This setting does not change billing. Coding Plan is limited to tools approved by GLM.",
     "tencent_help": "Grant ReadOnlyAccess to the Tencent Cloud user associated with the query credentials, then enter its SecretId and SecretKey. Results describe the cloud account, not the current model key.",

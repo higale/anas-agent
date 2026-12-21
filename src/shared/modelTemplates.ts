@@ -24,6 +24,7 @@ export interface ModelTemplateGroupNode {
   id: string
   label: string
   website?: string
+  websiteDomains?: string[]
   children: ModelTemplateTreeNode[]
 }
 
@@ -126,11 +127,16 @@ function parseTemplateNodes(values: unknown[], parentPath: string[], configPath:
         const url = new URL(website)
         if (url.protocol !== 'https:' || url.username || url.password) throw new Error(`Invalid provider website at ${path}.`)
       }
+      const websiteDomains = isProvider && parentPath[0] !== 'local'
+        ? requireArray(node.website_domains, `${path}.website_domains`).map((domain, i) =>
+          requireString(domain, `${path}.website_domains[${i}]`))
+        : undefined
       return {
         type: 'group',
         id,
         label,
         website,
+        websiteDomains,
         children: parseTemplateNodes(
           requireArray(node.children, `${path}.children`),
           templatePath,
@@ -175,6 +181,29 @@ export function getModelTemplate(templateId: string): ModelProviderTemplate | un
 
 function normalizeTemplateBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
+}
+
+const providerWebsiteByDomain = new Map<string, string>()
+for (const region of modelTemplateTree) {
+  if (region.type !== 'group') continue
+  for (const provider of region.children) {
+    if (provider.type !== 'group' || !provider.website) continue
+    for (const domain of provider.websiteDomains ?? []) {
+      if (providerWebsiteByDomain.has(domain)) throw new Error(`Duplicate provider website domain: ${domain}`)
+      providerWebsiteByDomain.set(domain, provider.website)
+    }
+  }
+}
+
+export function findModelTemplateWebsite(baseUrl: string): string | undefined {
+  let url: URL
+  try { url = new URL(baseUrl) } catch { return }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+  const host = url.hostname.replace(/\.$/, '')
+  for (const [domain, website] of providerWebsiteByDomain) {
+    if (host === domain || host.endsWith(`.${domain}`)) return website
+  }
+  return undefined
 }
 
 export function findModelTemplateIcon(baseUrl: string, providerName?: string): IconChoice | undefined {

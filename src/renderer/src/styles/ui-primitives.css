@@ -2147,16 +2147,6 @@ button.ui-avatar:has(> .ui-icon-image):focus-visible,
   background: var(--danger-bg);
 }
 
-.ui-text-link {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.ui-text-link:hover {
-  color: var(--accent-hover);
-  text-decoration: underline;
-}
-
 .ui-link-button {
   min-width: 0;
   padding: 0;
@@ -2171,6 +2161,16 @@ button.ui-avatar:has(> .ui-icon-image):focus-visible,
 
 .ui-link-button:hover {
   color: var(--text);
+  text-decoration: underline;
+}
+
+.ui-text-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.ui-text-link:hover {
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 

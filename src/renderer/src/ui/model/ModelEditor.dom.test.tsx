@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ModelEditor } from './ModelEditor'
 import { emptyModelDraft } from './modelDraft'
 import type { ModelDraft } from './modelDraft'
@@ -41,6 +41,43 @@ async function openModelDetails(user = userEvent.setup()): Promise<HTMLElement> 
   await user.click(screen.getByRole('button', { name: 'settings.edit_model: settings.no_model_id' }))
   return screen.findByRole('dialog')
 }
+
+describe('provider website', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('previews the current domain, restores on Escape and opens only the bundled website', async () => {
+    const user = userEvent.setup()
+    const openExternalUrl = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('gale', { app: { openExternalUrl } })
+    const onUpdateDraft = vi.fn()
+    const editor = (baseUrl: string) => (
+      <ModelEditor candidates={[]} listLoading={false} modelDraft={{ ...emptyModelDraft(), baseUrl }}
+        onRefreshCandidates={vi.fn()} onUpdateDraft={onUpdateDraft} onSaveDetails={vi.fn()} />
+    )
+    const { rerender } = render(editor('https://api.openai.com/v1'))
+    const website = () => screen.queryByRole('button', { name: 'settings.provider_website' })
+    const input = screen.getByRole('textbox', { name: 'settings.base_url' })
+    expect(website()).toHaveAttribute('data-tooltip', 'https://platform.openai.com/')
+    await user.clear(input)
+    await user.paste('http://localhost:11434/v1')
+    expect(website()).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(website()).toHaveAttribute('data-tooltip', 'https://platform.openai.com/')
+    await user.clear(input)
+    const url = 'https://custom.deepseek.com/v2'
+    await user.paste(url)
+    expect(website()).toHaveAttribute('data-tooltip', 'https://platform.deepseek.com/')
+    expect(onUpdateDraft).not.toHaveBeenCalled()
+    expect(openExternalUrl).not.toHaveBeenCalled()
+    await user.click(website()!)
+    expect(onUpdateDraft).toHaveBeenCalledExactlyOnceWith({ baseUrl: url })
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://platform.deepseek.com/')
+    rerender(editor('https://unknown.example'))
+    expect(website()).toBeNull()
+    rerender(editor('https://openrouter.ai/api'))
+    expect(website()).toHaveAttribute('data-tooltip', 'https://openrouter.ai/')
+  })
+})
 
 describe('model creation', () => {
   it('shows the Bearer checkbox only for Anthropic and keeps the explicit selection when switching back', async () => {

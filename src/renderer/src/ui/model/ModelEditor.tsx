@@ -1,8 +1,9 @@
 import { UsageSettingsField } from './UsageSettingsField'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ModelApiKeyEnvironmentVariable, ModelProviderConfigDetail } from '@shared/types'
 import { modelApiKeyEnvironmentName } from '@shared/modelConfig'
+import { findModelTemplateWebsite } from '@shared/modelTemplates'
 import { CheckboxField } from '../CheckboxField'
 import { CommitTextInput } from '../CommitTextField'
 import { SearchableOptionPicker } from '../SearchableOptionPicker'
@@ -13,6 +14,7 @@ import { providerProtocolLabels } from './providerProtocol'
 import { ProviderModelAddDialog } from './ProviderModelAddDialog'
 import { ProviderIconField } from './ProviderIconField'
 import { ProviderModelList } from './ProviderModelList'
+import { ProviderWebsite } from './ProviderWebsite'
 
 interface ModelEditorProps {
   candidates: string[]
@@ -27,6 +29,29 @@ interface ModelEditorProps {
   onRefreshCandidates: () => void | Promise<void>
   onUpdateDraft: (update: Partial<ModelDraft>) => void
   onSaveDetails: (draft: ModelDraft) => Promise<void>
+}
+
+function BaseUrlField({ value, onCommit }: { value: string; onCommit: (baseUrl: string) => void }) {
+  const { t } = useTranslation()
+  const inputId = useId()
+  const [website, setWebsite] = useState(() => findModelTemplateWebsite(value))
+  useEffect(() => setWebsite(findModelTemplateWebsite(value)), [value])
+
+  return (
+    <div className="ui-field-stack">
+      <div className="ui-row-between">
+        <label className="ui-field-label" htmlFor={inputId}>{t('settings.base_url')}</label>
+        {website && <ProviderWebsite website={website} />}
+      </div>
+      <CommitTextInput
+        id={inputId}
+        value={value}
+        onDraftChange={url => setWebsite(findModelTemplateWebsite(url))}
+        onCommit={onCommit}
+        placeholder="https://..."
+      />
+    </div>
+  )
 }
 
 export function ModelEditor({
@@ -126,14 +151,7 @@ export function ModelEditor({
             />
           </div>
         </div>
-        <label className="ui-field-stack">
-          <span>{t('settings.base_url')}</span>
-          <CommitTextInput
-            value={modelDraft.baseUrl}
-            onCommit={(baseUrl) => onUpdateDraft({ baseUrl })}
-            placeholder="https://..."
-          />
-        </label>
+        <BaseUrlField value={modelDraft.baseUrl} onCommit={baseUrl => onUpdateDraft({ baseUrl })} />
         <div className="ui-field-stack">
           <div className="ui-row-between usage-key-label">
             <div className="ui-row">

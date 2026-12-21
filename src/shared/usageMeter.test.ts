@@ -91,7 +91,7 @@ it('resets the switch when support changes and preserves a manual choice within 
   const unsupported = changeUsageEndpoint({ ...off, enabled: true }, supported, 'https://custom.test')
   expect(unsupported.enabled).toBe(false)
   expect(changeUsageEndpoint(unsupported, 'https://custom.test', supported).enabled).toBe(true)
-  expect(changeUsageEndpoint(off, supported, 'https://api.minimaxi.com/anthropic').enabled).toBe(true)
+  expect(changeUsageEndpoint(off, supported, 'https://api.minimax.cn/anthropic').enabled).toBe(true)
 })
 it('distinguishes provider paths and regions without guessing proxy URLs', () => {
   expect(usageEndpoint('https://open.bigmodel.cn/api/paas/v4')?.kind).toBe('balance')

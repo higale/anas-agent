@@ -1,14 +1,14 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { ChevronRight, ExternalLink, Plus } from 'lucide-react'
+import { ChevronRight, Plus } from 'lucide-react'
 import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { modelTemplateTree } from '@shared/modelTemplates'
 import type { ModelTemplateTreeNode } from '@shared/modelTemplates'
 import type { AppConfigSnapshot } from '@shared/types'
 import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuSubContent, DropdownMenuTrigger } from '../DropdownMenuShell'
-import { notice } from '../notice'
 import { SettingsSelectionActions } from '../settings/SettingsListActions'
 import { ProviderIcon } from './ProviderIcon'
+import { ProviderWebsite } from './ProviderWebsite'
 import { providerProtocolLabel } from './providerProtocol'
 
 interface ModelListPaneProps {
@@ -32,23 +32,6 @@ function templateNodeIcon(node: ModelTemplateTreeNode): string | undefined {
   if (node.type === 'template') return node.template.iconData
   const icons = node.children.map(templateNodeIcon)
   return icons.every((icon) => icon === icons[0]) ? icons[0] : undefined
-}
-
-function ProviderWebsiteItem({ website }: { website: string }) {
-  const { t } = useTranslation()
-  return (
-    <>
-      <DropdownMenu.Separator className="ui-menu-separator" />
-      <DropdownMenu.Item
-        className="ui-menu-item ui-menu-item-row"
-        data-tooltip={website}
-        onSelect={() => void window.gale.app.openExternalUrl(website).catch(() => notice.error(t('chat.failed_open_link')))}
-      >
-        <span>{t('settings.provider_website')}</span>
-        <ExternalLink className="model-template-chevron" aria-hidden="true" size={14} />
-      </DropdownMenu.Item>
-    </>
-  )
 }
 
 function ModelTemplateMenuNodes({ nodes, onCreateModel }: ModelTemplateMenuNodesProps) {
@@ -81,7 +64,7 @@ function ModelTemplateMenuNodes({ nodes, onCreateModel }: ModelTemplateMenuNodes
             sideOffset={4}
           >
             <ModelTemplateMenuNodes nodes={node.children} onCreateModel={onCreateModel} />
-            {node.website && <ProviderWebsiteItem website={node.website} />}
+            {node.website && <ProviderWebsite website={node.website} menuItem />}
           </DropdownMenuSubContent>
         </DropdownMenu.Portal>
       </DropdownMenu.Sub>

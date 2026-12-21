@@ -330,6 +330,8 @@ Click **Add model** next to the model list to search and select multiple models.
 
 Open a provider or local project's submenu and select **Official website** below the divider to visit the service or project in your default browser. This leaves your configuration unchanged.
 
+When the **Base URL** matches a hosted provider's domain or a subdomain, **Official website** appears on the right of the field label. For example, both `deepseek.com` and `api.deepseek.com` match. The check ignores ports and paths and excludes local deployments.
+
 **Local** templates point to your computer by default. Adjust the host and port to match your server and keep the protocol path. For example, Magnitude lists models at `{origin}/inference/v1/models`. To connect directly to Ollama's cloud service, choose **United States → Ollama Cloud**.
 
 Choose **PAYG API** for pay-as-you-go access to Bailian, MiniMax, VolcEngine, Kimi, MIMO, StepFun or Baidu Qianfan. For a subscription, select your plan and region.
@@ -383,7 +385,7 @@ The meter follows the current model at the bottom of the conversation sidebar. I
 
 Supported services:
 
-- MiniMax **Show M Plan usage** requires a subscription key. It shows remaining five-hour and weekly quotas and reset times where applicable. Turn it off for existing PAYG configurations.
+- MiniMax usage queries require an M Plan subscription key. The meter shows remaining quotas and reset times for the five-hour and weekly windows when available. For a PAYG API key, turn off **Show usage information**.
 - GLM mainland Responses and Messages accept different key types and default to account balance. To view plan quotas, select **Coding Plan** in **Usage query settings**. This only changes the display. Billing depends on your key, endpoint and [official usage restrictions](https://docs.bigmodel.cn/cn/coding-plan/faq). Balance excludes resource packages and plan quotas. Z.ai international balance queries are unavailable.
 - DeepSeek and Moonshot (Kimi Open Platform) show balances and breakdowns. Moonshot China uses CNY and the international service uses USD.
 - For a Kimi membership, open **China → Kimi** and choose **Kimi Code** for mainland China or **Kimi Code (Global)** for the international service. OpenAI Responses is recommended. Enter an API key from the matching Kimi Code console and select a [model ID supported by your plan](https://www.kimi.com/en/help/kimi-code/models). The sidebar shows remaining percentages and reset times for the 5-hour, weekly and monthly quotas returned by the service. Quotas are shared across the account. Some plans have no weekly limit. Check the Kimi Code console if monthly data is missing or figures look incorrect.

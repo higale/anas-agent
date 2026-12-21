@@ -3,11 +3,11 @@ import { parsePluginManifest } from './plugins'
 import { requirePluginWidgetContent, widgetMatchesModel } from './pluginWidgets'
 
 const manifest = { version: 0, id: 'widget', name: 'Widget', plugin_version: '1.0.0', api_version: 2, backend: 'backend.cjs',
-  widgets: [{ id: 'status', handler: 'status', location: 'sidebar.footer', actions: ['refresh'], model_hosts: ['api.minimaxi.com'] }] }
+  widgets: [{ id: 'status', handler: 'status', location: 'sidebar.footer', actions: ['refresh'], model_hosts: ['api.minimax.cn'] }] }
 it('validates declarations and limits model matching to exact URL hostnames', () => {
   const widget = parsePluginManifest(manifest).widgets![0]
-  expect(widgetMatchesModel(widget, 'https://api.minimaxi.com/anthropic')).toBe(true)
-  expect(widgetMatchesModel(widget, 'https://api.minimaxi.com.example.com')).toBe(false)
+  expect(widgetMatchesModel(widget, 'https://api.minimax.cn/anthropic')).toBe(true)
+  expect(widgetMatchesModel(widget, 'https://api.minimax.cn.example.com')).toBe(false)
   expect(widgetMatchesModel(widget)).toBe(false)
   expect(() => parsePluginManifest({ ...manifest, backend: undefined })).toThrow()
   expect(() => parsePluginManifest({ ...manifest, widgets: [...manifest.widgets, ...manifest.widgets] })).toThrow('Duplicate')

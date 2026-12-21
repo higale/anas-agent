@@ -3,10 +3,24 @@ import { expect, it, vi } from 'vitest'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { UsageSettingsField } from './UsageSettingsField'
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+it.each([
+  ['https://api.minimax.cn/v1', false],
+  ['https://api.minimax.io/anthropic', true],
+  ['https://api.deepseek.com', true]
+] as const)('uses the same display switch for %s and honors the saved choice', (baseUrl, enabled) => {
+  const onChange = vi.fn()
+  render(<UsageSettingsField baseUrl={baseUrl} value={normalizeUsageSettings({ enabled }, baseUrl)} onChange={onChange} />)
+  const checkbox = screen.getByRole('checkbox', { name: 'usage.show' })
+  expect(checkbox).toBeEnabled()
+  fireEvent.click(checkbox)
+  expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ enabled: !enabled }))
+})
 it('disables and unchecks unsupported addresses while hiding extra settings', () => {
   render(<UsageSettingsField baseUrl="https://unsupported.test/v1" value={normalizeUsageSettings(undefined, 'https://api.deepseek.com')} onChange={vi.fn()} />)
-  expect(screen.getByRole('checkbox')).toBeDisabled()
-  expect(screen.getByRole('checkbox')).not.toBeChecked()
+  const checkbox = screen.getByRole('checkbox', { name: 'usage.show' })
+  expect(checkbox).toBeDisabled()
+  expect(checkbox).not.toBeChecked()
+  expect(checkbox.closest('label')).toHaveAttribute('data-tooltip', 'usage.unsupported')
   expect(screen.queryByRole('button', { name: 'usage.settings' })).toBeNull()
 })
 it.each(['v1', 'anthropic'])('selects the GLM reading for shared %s addresses without changing the display switch', path => {

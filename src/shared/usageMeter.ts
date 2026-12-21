@@ -20,7 +20,7 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
   if (url.origin === 'https://api.synthetic.new' && ['/openai/v1', '/v1', '/anthropic'].includes(path)) {
     return { provider: 'synthetic', kind: 'plan', url: 'https://api.synthetic.new/v2/quotas' }
   }
-  if (['api.minimaxi.com', 'api.minimax.io', 'api.minimax.cn', 'www.minimaxi.com', 'www.minimax.io', 'www.minimax.cn'].includes(host)) {
+  if (['api.minimax.cn', 'api.minimax.io', 'www.minimax.cn', 'www.minimax.io'].includes(host)) {
     if (!['', '/v1', '/anthropic'].includes(path)) return
     const api = host.endsWith('.io') ? 'api.minimax.io' : 'api.minimax.cn'
     return { provider: 'minimax', kind: 'plan', url: `https://${api}/backend/account/token_plan/remains_percent` }

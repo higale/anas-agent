@@ -20,9 +20,9 @@ it('keeps widget content on same-language settings saves and refreshes when the 
   const readWidget = vi.fn(async () => content)
   Object.defineProperty(window, 'gale', { configurable: true, value: { plugins: { readWidget } } })
   const plugins = [{ id: 'usage', enabled: true, backendStatus: 'running', manifest: { name: 'Usage', widgets: [
-    { id: 'quota', location: 'sidebar.footer', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimaxi.com'] }
+    { id: 'quota', location: 'sidebar.footer', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimax.cn'] }
   ] } }] as PluginSummary[]
-  const model = { id: 'first', model: 'model', baseUrl: 'https://api.minimaxi.com/v1', apiKey: 'test-only' } as ResolvedModelConfig
+  const model = { id: 'first', model: 'model', baseUrl: 'https://api.minimax.cn/v1', apiKey: 'test-only' } as ResolvedModelConfig
   const { rerender } = render(<PluginWidgets plugins={plugins} model={model} active />)
   await waitFor(() => expect(screen.getByRole('region')).toHaveAttribute('aria-busy', 'false'))
   const reading = document.querySelector('.plugin-widget-html')!.shadowRoot!.querySelector('p')!

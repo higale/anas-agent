@@ -330,6 +330,8 @@ subagents/<目录>/
 
 展开供应商或本地项目的子菜单，点击分隔线下的 **官网**，可在系统浏览器中打开服务平台或项目主页。此操作不会创建配置。
 
+编辑 **Base URL** 时，若地址匹配在线供应商的域名或其子域名，标题行右侧会显示 **官网**。例如，`deepseek.com` 和 `api.deepseek.com` 都能识别。地址中的端口和路径不影响匹配，本地部署地址不参与匹配。
+
 **Local** 下的模板按本机地址预填。请根据服务的实际监听地址调整主机和端口，保留协议所需的路径。例如 Magnitude 的模型列表使用 `{origin}/inference/v1/models`。直接连接 Ollama 云服务请选择 **United States → Ollama Cloud**。
 
 百炼、MiniMax、VolcEngine（火山方舟）、Kimi、MIMO、StepFun 和百度千帆的按量付费入口统一为 **PAYG API**。使用套餐时请选择对应的套餐与地域。
@@ -383,7 +385,7 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 
 支持范围：
 
-- MiniMax 的“显示 M Plan 用量”需要订阅 Key。按接口实际限制显示 5 小时和周剩余额度及重置时间。已有按量配置请关闭此开关。
+- MiniMax 仅支持查询 M Plan 套餐用量。使用订阅 Key 时，可查看 5 小时或每周的剩余额度及重置时间。使用按量 API Key 时，请关闭“显示用量信息”。
 - 国内 GLM 的 Responses 和 Messages 地址均支持多种 Key，默认查账户余额。要查套餐，点击“用量查询设置”选择 **Coding Plan**。选择仅影响显示，计费取决于密钥、地址和[官方使用限制](https://docs.bigmodel.cn/cn/coding-plan/faq)。余额不含资源包和套餐。Z.ai 国际普通 API 暂不支持余额。
 - DeepSeek 和 Moonshot（Kimi 开放平台）显示余额与构成。Moonshot 中国站使用人民币，国际站使用美元。
 - Kimi 会员在「China → Kimi」中选择国内的「Kimi Code」或海外的「Kimi Code (Global)」，推荐 OpenAI Responses。填写对应站点的 Kimi Code 控制台 API Key，按[官方模型配置](https://www.kimi.com/help/kimi-code/models)选择套餐支持的模型 ID。侧栏按接口实际返回显示 5 小时、周、月的剩余比例和重置时间。额度由会员账户共享，部分套餐没有周额度。若未显示月额度或读数有疑问，请在 Kimi Code 控制台核对。

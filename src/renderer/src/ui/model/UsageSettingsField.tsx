@@ -20,8 +20,8 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
     ? [['tencentSecretId', 'SecretId'], ['tencentSecretKey', 'SecretKey']] as const
     : [['bailianAccessKeyId', 'AccessKey ID'], ['bailianAccessKeySecret', 'AccessKey Secret']] as const
   return <span className="ui-row usage-settings-actions">
-    <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t(endpoint?.provider === 'minimax' ? 'usage.minimax_show' : 'usage.show')}
-      tooltip={!endpoint ? t('usage.unsupported') : endpoint.provider === 'minimax' ? t('usage.minimax_help') : undefined}
+    <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t('usage.show')}
+      tooltip={!endpoint ? t('usage.unsupported') : undefined}
       onChange={enabled => onChange({ ...settings, enabled })} />
     {extra && <button type="button" className="ui-tool-button" aria-label={t('usage.settings')} title={t('usage.settings')}
       onClick={() => { setVisible(undefined); setDraft({ ...settings }) }}><Settings size={16} /></button>}

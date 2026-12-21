@@ -536,6 +536,7 @@
           "id": "qwen",
           "label": "Bailian",
           "website": "https://www.aliyun.com/product/bailian",
+          "website_domains": ["dashscope.aliyuncs.com", "maas.aliyuncs.com"],
           "children": [
             {
               "type": "group",
@@ -630,6 +631,7 @@
           "id": "tencent",
           "label": "Tencent",
           "website": "https://cloud.tencent.com/product/tokenhub",
+          "website_domains": ["tencentmaas.com", "lkeap.cloud.tencent.com"],
           "children": [
             {
               "type": "group",
@@ -855,6 +857,7 @@
           "id": "deepseek",
           "label": "DeepSeek",
           "website": "https://platform.deepseek.com/",
+          "website_domains": ["deepseek.com"],
           "children": [
             {
               "type": "template",
@@ -899,6 +902,7 @@
           "id": "minimax",
           "label": "MiniMax",
           "website": "https://platform.minimax.cn/",
+          "website_domains": ["minimax.cn"],
           "children": [
             {
               "type": "group",
@@ -1002,6 +1006,7 @@
           "id": "volcengine",
           "label": "VolcEngine",
           "website": "https://www.volcengine.com/product/ark",
+          "website_domains": ["volces.com"],
           "children": [
             {
               "type": "group",
@@ -1139,6 +1144,7 @@
           "id": "kimi",
           "label": "Kimi",
           "website": "https://platform.kimi.com/",
+          "website_domains": ["moonshot.cn", "kimi.com", "kimi.ai"],
           "children": [
             {
               "type": "group",
@@ -1276,6 +1282,7 @@
           "id": "glm",
           "label": "GLM",
           "website": "https://open.bigmodel.cn/",
+          "website_domains": ["bigmodel.cn"],
           "children": [
             {
               "type": "template",
@@ -1320,6 +1327,7 @@
           "id": "mimo",
           "label": "MIMO",
           "website": "https://mimo.mi.com/",
+          "website_domains": ["xiaomimimo.com"],
           "children": [
             {
               "type": "group",
@@ -1500,6 +1508,7 @@
           "id": "stepfun",
           "label": "StepFun",
           "website": "https://platform.stepfun.com/",
+          "website_domains": ["stepfun.com"],
           "children": [
             {
               "type": "group",
@@ -1594,6 +1603,7 @@
           "id": "longcat",
           "label": "LongCat",
           "website": "https://longcat.chat/platform/",
+          "website_domains": ["longcat.chat"],
           "children": [
             {
               "type": "template",
@@ -1639,6 +1649,7 @@
           "id": "siliconflow",
           "label": "SiliconFlow",
           "website": "https://www.siliconflow.cn/",
+          "website_domains": ["siliconflow.cn", "siliconflow.com"],
           "children": [
             {
               "type": "group",
@@ -1709,6 +1720,7 @@
           "id": "ant-ling",
           "label": "Ant Ling",
           "website": "https://developer.ant-ling.com/zh-CN/docs",
+          "website_domains": ["ant-ling.com"],
           "children": [
             {
               "type": "template",
@@ -1741,6 +1753,7 @@
           "id": "qianfan",
           "label": "Baidu Qianfan",
           "website": "https://cloud.baidu.com/product/qianfan.html",
+          "website_domains": ["qianfan.baidubce.com"],
           "children": [
             {
               "type": "group",
@@ -1885,6 +1898,7 @@
           "id": "openai",
           "label": "OpenAI",
           "website": "https://platform.openai.com/",
+          "website_domains": ["openai.com"],
           "children": [
             {
               "type": "template",
@@ -1917,6 +1931,7 @@
           "id": "anthropic",
           "label": "Anthropic",
           "website": "https://platform.claude.com/",
+          "website_domains": ["anthropic.com"],
           "children": [
             {
               "type": "template",
@@ -1949,6 +1964,7 @@
           "id": "gemini",
           "label": "Gemini",
           "website": "https://ai.google.dev/gemini-api",
+          "website_domains": ["generativelanguage.googleapis.com"],
           "children": [
             {
               "type": "template",
@@ -1969,6 +1985,7 @@
           "id": "xai",
           "label": "xAI / Grok",
           "website": "https://x.ai/api",
+          "website_domains": ["x.ai"],
           "children": [
             {
               "type": "template",
@@ -2001,6 +2018,7 @@
           "id": "groq",
           "label": "Groq",
           "website": "https://console.groq.com/",
+          "website_domains": ["groq.com"],
           "children": [
             {
               "type": "template",
@@ -2033,6 +2051,7 @@
           "id": "openrouter",
           "label": "OpenRouter",
           "website": "https://openrouter.ai/",
+          "website_domains": ["openrouter.ai"],
           "children": [
             {
               "type": "template",
@@ -2078,6 +2097,7 @@
           "id": "together-ai",
           "label": "Together AI",
           "website": "https://www.together.ai/",
+          "website_domains": ["together.ai"],
           "children": [
             {
               "type": "template",
@@ -2098,6 +2118,7 @@
           "id": "vercel",
           "label": "Vercel AI Gateway",
           "website": "https://vercel.com/ai-gateway",
+          "website_domains": ["ai-gateway.vercel.sh"],
           "children": [
             {
               "type": "template",
@@ -2142,6 +2163,7 @@
           "id": "ollama-cloud",
           "label": "Ollama Cloud",
           "website": "https://ollama.com/cloud",
+          "website_domains": ["ollama.com"],
           "children": [
             {
               "type": "template",
@@ -2186,6 +2208,7 @@
           "id": "nvidia",
           "label": "NVIDIA NIM",
           "website": "https://build.nvidia.com/",
+          "website_domains": ["nvidia.com"],
           "children": [
             {
               "type": "template",
@@ -2206,6 +2229,7 @@
           "id": "synthetic",
           "label": "Synthetic",
           "website": "https://synthetic.new/",
+          "website_domains": ["synthetic.new"],
           "children": [
             {
               "type": "template",
@@ -2245,6 +2269,7 @@
           "id": "mistral",
           "label": "Mistral",
           "website": "https://mistral.ai/",
+          "website_domains": ["mistral.ai"],
           "children": [
             {
               "type": "template",

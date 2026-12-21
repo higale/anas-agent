@@ -5,12 +5,12 @@ import { readPluginWidget } from './pluginWidgets'
 import { resolveModelApiKey } from '../config/apiKeys'
 import { beginApplicationDataTransition, finishApplicationDataTransition } from '../applicationDataLifecycle'
 
-const mocks = vi.hoisted(() => ({ model: { id: 'model', model: 'MiniMax-M2.7', providerId: 'provider', providerName: 'MiniMax', baseUrl: 'https://api.minimaxi.com/v1', apiKey: 'secret' }, call: vi.fn(), prepare: vi.fn(), allowed: true }))
+const mocks = vi.hoisted(() => ({ model: { id: 'model', model: 'MiniMax-M2.7', providerId: 'provider', providerName: 'MiniMax', baseUrl: 'https://api.minimax.cn/v1', apiKey: 'secret' }, call: vi.fn(), prepare: vi.fn(), allowed: true }))
 vi.mock('../config/appConfig', () => ({ getAppConfigSnapshot: async () => ({ settings: { language: 'en' } }), findResolvedModelConfig: (_config: unknown, id: string) => id === 'model' ? mocks.model : undefined }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: async () => ({ code: 'en' }) }))
 vi.mock('../config/apiKeys', () => ({ resolveModelApiKey: vi.fn() }))
 const store = { exclusive: async (fn: () => unknown) => fn(), requireEnabled: async () => ({ widgets: [
-  { id: 'quota', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimaxi.com'] }
+  { id: 'quota', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimax.cn'] }
 ] }) } as unknown as PluginStore
 const backends = { canStartAutomatically: () => mocks.allowed, prepare: mocks.prepare, call: mocks.call } as unknown as PluginBackends
 beforeEach(() => {

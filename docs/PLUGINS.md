@@ -85,7 +85,7 @@ ZIP 原文件最多 512 MiB，解包同时执行上述文件数量、单文件�
 ```json
 "widgets": [{
   "id": "quota", "location": "sidebar.footer", "handler": "quota",
-  "actions": ["refresh"], "model_hosts": ["api.minimaxi.com"]
+  "actions": ["refresh"], "model_hosts": ["api.minimax.cn"]
 }]
 ```
 

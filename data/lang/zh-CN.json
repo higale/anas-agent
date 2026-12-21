@@ -1567,8 +1567,6 @@
     "balance_help": "查询此 RAM 凭据对应的阿里云账户余额，需要 AliyunBSSReadOnlyAccess 权限。",
     "tencent_balance_help": "单独查询此 SecretId／SecretKey 对应的腾讯云账户余额。关闭后仍查询支持的 TokenHub 用量和套餐额度。",
     "failed": "用量信息读取失败，请刷新重试。",
-    "minimax_show": "显示 M Plan 用量",
-    "minimax_help": "仅支持订阅 Key。使用按量 API Key 时请关闭。",
     "account_balance": "账户余额",
     "glm_help": "此地址可使用不同类型的 Key。请选择要查询的用量。此设置仅影响显示，不改变计费方式。Coding Plan 限官方指定工具使用。",
     "tencent_help": "为查询凭据对应的腾讯云用户添加 ReadOnlyAccess 权限，再填写 SecretId 和 SecretKey。查询结果为云账户范围，不代表当前模型 Key 的用量。",

@@ -68,7 +68,7 @@ async function verifyUsageMeter(launchApplication) {
     const selected = await page.evaluate(async () => {
       const api = globalThis.gale
       await api.config.updateSettings({ language: 'zh-CN', theme: 'light' })
-      const config = await api.config.saveModelProvider({ name: 'Usage fixture', protocol: 'openai_chat_completions', baseUrl: 'https://api.minimaxi.com/v1', apiKey: 'fixture-key', parameters: {} })
+      const config = await api.config.saveModelProvider({ name: 'Usage fixture', protocol: 'openai_chat_completions', baseUrl: 'https://api.minimax.cn/v1', apiKey: 'fixture-key', parameters: {} })
       const providerId = config.providers.at(-1).id
       const saved = await api.config.saveProviderModel({ providerId, displayName: 'Fixture', model: 'fixture-model', parameters: {}, parameterPresetMode: 'none', parameterPresets: [],
         capabilities: { vision: false, toolUse: true }, stream: true, maxContextTokens: 128000, maxOutputTokens: 4096, contextCompressionThreshold: .8, contextCompressionEnabled: false })
@@ -145,11 +145,16 @@ async function verifyUsageMeter(launchApplication) {
     await verifyProviderTemplateHover(page)
     const checkbox = page.getByRole('checkbox', { name: '显示用量信息', exact: true })
     const baseUrl = page.getByPlaceholder('https://...', { exact: true })
-    const planCheckbox = page.getByRole('checkbox', { name: '显示 M Plan 用量', exact: true })
-    await expect(planCheckbox).toBeChecked()
+    await expect(checkbox).toBeChecked()
     await expect(page.getByRole('button', { name: '用量查询设置', exact: true })).toHaveCount(0)
-    await planCheckbox.uncheck()
+    await checkbox.uncheck()
     await expect.poll(() => page.evaluate(async id => (await globalThis.gale.config.get()).providers.find(p => p.id === id).usage.enabled, selected.providerId)).toBe(false)
+    const website = page.getByRole('button', { name: '官网', exact: true })
+    await baseUrl.fill('https://custom.deepseek.com/v1')
+    await expect(website).toHaveAttribute('data-tooltip', 'https://platform.deepseek.com/')
+    await page.locator('[data-settings-group="provider"]').screenshot({ path: join(output, 'provider-website.png') })
+    await baseUrl.fill('http://localhost:11434/v1')
+    await expect(website).toHaveCount(0)
     await baseUrl.fill('https://unsupported.test/v1')
     await baseUrl.press('Tab')
     await expect(checkbox).toBeDisabled()

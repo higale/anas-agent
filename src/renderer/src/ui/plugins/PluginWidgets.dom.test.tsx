@@ -9,9 +9,9 @@ import { parseWidgetHtml } from './PluginWidgetHtml'
 const mocks = vi.hoisted(() => ({ read: vi.fn(), open: vi.fn(), t: (key: string, options?: { name?: string }) => options?.name ? `${key}:${options.name}` : key }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t, i18n: { language: 'en' } }) }))
 const plugins = [{ id: 'usage', enabled: true, backendStatus: 'running', manifest: { name: 'Usage', widgets: [
-  { id: 'quota', location: 'sidebar.footer', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimaxi.com'] }
+  { id: 'quota', location: 'sidebar.footer', handler: 'quota', actions: ['refresh'], modelHosts: ['api.minimax.cn'] }
 ] } }] as PluginSummary[]
-const model = { id: 'first', model: 'MiniMax-M2.7', baseUrl: 'https://api.minimaxi.com/v1', apiKey: 'secret' } as ResolvedModelConfig
+const model = { id: 'first', model: 'MiniMax-M2.7', baseUrl: 'https://api.minimax.cn/v1', apiKey: 'secret' } as ResolvedModelConfig
 const content = { title: 'MiniMax', html: '<div class="ui-stack"><p>68%</p><p title="Exact reset time">Resets in 1h</p><button data-action="refresh"><span>Refresh now</span></button></div>' }
 const root = () => document.querySelector('.plugin-widget-html')!.shadowRoot!
 const widget = () => within(root() as unknown as HTMLElement)
