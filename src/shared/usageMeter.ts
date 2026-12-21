@@ -1,4 +1,6 @@
-export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian' | 'vercel' | 'synthetic'
+import { providerUrlForMatching } from './modelProviderUrl'
+
+export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian' | 'vercel' | 'synthetic' | 'polza' | 'nanogpt'
 export interface UsageEndpoint {
   provider: UsageProvider
   kind: string
@@ -10,10 +12,15 @@ export interface UsageEndpoint {
 
 /** The settings form and query service use the same exact endpoint classification. */
 export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery'] = 'balance'): UsageEndpoint | undefined {
-  let url: URL
-  try { url = new URL(baseUrl) } catch { return }
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+  const url = providerUrlForMatching(baseUrl)
+  if (!url) return
   const host = url.hostname, path = url.pathname.replace(/\/+$/, '')
+  if (url.origin === 'https://polza.ai' && ['/api', '/api/v1'].includes(path)) {
+    return { provider: 'polza', kind: 'balance', url: 'https://polza.ai/api/v2/balance' }
+  }
+  if (url.origin === 'https://api.nano-gpt.com' && ['/api', '/api/v1', '/api/subscription/v1'].includes(path)) {
+    return { provider: 'nanogpt', kind: 'balance', url: 'https://api.nano-gpt.com/api/check-balance' }
+  }
   if (url.origin === 'https://ai-gateway.vercel.sh' && ['', '/v1'].includes(path)) {
     return { provider: 'vercel', kind: 'credits', url: 'https://ai-gateway.vercel.sh/v1/credits' }
   }
@@ -57,6 +64,11 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
   if (host === 'api.lkeap.cloud.tencent.com' && ['/coding/v3', '/coding/anthropic'].includes(path)) return { provider: 'tencent', kind: 'balance', region: 'ap-guangzhou' }
   if (host === 'dashscope.aliyuncs.com' && ['/compatible-mode/v1', '/apps/anthropic'].includes(path)) return { provider: 'bailian', kind: 'usage', region: 'cn-beijing' }
   if (host === 'token-plan.cn-beijing.maas.aliyuncs.com' && ['/compatible-mode/v1', '/v1', '/apps/anthropic'].includes(path)) return { provider: 'bailian', kind: 'plan', region: 'cn-beijing' }
+  // Only the Beijing gateways share the existing Bailian RAM queries.
+  if (path === '/compatible-mode/v1' || path === '/apps/anthropic') {
+    if (url.origin === 'https://maas.qianwenaiapi.com') return { provider: 'bailian', kind: 'usage', region: 'cn-beijing' }
+    if (url.origin === 'https://token-plan.maas.qianwenaiapi.com') return { provider: 'bailian', kind: 'plan', region: 'cn-beijing' }
+  }
 }
 
 export interface UsageSettings {

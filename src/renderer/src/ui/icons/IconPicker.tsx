@@ -1,7 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { DEFAULT_ICON_NAME, ICON_COLORS, ICON_NAMES, iconFieldsFromChoice, type IconChoice } from '@shared/iconAppearance'
+import { DEFAULT_ICON_NAME, ICON_COLORS, ICON_NAMES, iconFieldsFromChoice, sameIconChoice, type IconChoice } from '@shared/iconAppearance'
 import { PopoverContent } from '../PopoverContent'
 import { CheckboxField } from '../CheckboxField'
 import { SegmentedControl } from '../SegmentedControl'
@@ -124,7 +124,7 @@ function IconPickerSession({ value, onChange, maxImageSize, disabled = false, on
       } else if (next?.type === 'image' && !isSvgIcon(next.data) && !keepImageInfo) {
         next = { type: 'image', data: next.data }
       }
-      if (JSON.stringify(next) !== JSON.stringify(value)) await onChange(next)
+      if (!sameIconChoice(next, value)) await onChange(next)
       onClose()
     } catch { notice.error(t('icon_picker.save_failed')) }
     finally { savingRef.current = false; setSaving(false); onSaving(false); onPendingChange?.(false) }

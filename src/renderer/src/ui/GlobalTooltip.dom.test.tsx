@@ -49,6 +49,27 @@ it('uses ordinary DOM over a panel without changing panel visibility', () => {
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
 })
 
+it('refreshes or dismisses the current hint when its content changes without pointer movement', async () => {
+  const preview = (label?: string) => <><GlobalTooltip /><span data-tooltip={label}>Rule</span></>
+  const { rerender } = render(preview('First template'))
+  fireEvent.focusIn(screen.getByText('Rule'))
+  expect(screen.getByRole('tooltip')).toHaveTextContent('First template')
+  await act(async () => rerender(preview('Second template')))
+  expect(screen.getByRole('tooltip')).toHaveTextContent('Second template')
+  await act(async () => rerender(preview()))
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+})
+
+it('does not open an empty tooltip when a pending hint disappears', () => {
+  vi.useFakeTimers()
+  render(<><GlobalTooltip /><span data-tooltip="Template">Rule</span></>)
+  const target = screen.getByText('Rule')
+  fireEvent.pointerOver(target)
+  target.removeAttribute('data-tooltip')
+  act(() => { vi.advanceTimersByTime(450) })
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+})
+
 it.each(['pointer', 'ContextMenu', 'Shift+F10'])('dismisses the shared tooltip when opening a %s context menu', method => {
   fixture('top', true)
   const button = screen.getByRole('button')

@@ -788,7 +788,7 @@ describe('model token controls', () => {
     expect(editor.scrollTop).toBe(0)
   })
 
-  it('shows an explicit expression example when no model list URL is configured', async () => {
+  it('offers automatic matching from the model list heading', async () => {
     const user = userEvent.setup()
     const draft = { ...emptyModelDraft(), baseUrl: 'https://example.com/v1' }
     render(
@@ -824,17 +824,17 @@ describe('model token controls', () => {
     await user.keyboard('{Escape}')
     await user.click(within(dialog).getByRole('button', { name: 'common.cancel' }))
     await user.click(within(listHeading).getByLabelText('settings.edit_model_list_settings'))
-    expect(screen.getByLabelText('settings.model_list_url')).toHaveAttribute('placeholder', '{base_url}/models')
+    expect(screen.getByLabelText('settings.model_list_url')).toHaveAttribute('placeholder', 'settings.model_list_url_placeholder')
   })
 
-  it('restores a matching template model list URL', async () => {
+  it('clears a saved address so the matching template can be used', async () => {
     const user = userEvent.setup()
     const onUpdateDraft = vi.fn()
     const draft = {
       ...emptyModelDraft(),
       protocol: 'anthropic_messages' as const,
       baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
-      modelListUrl: '',
+      modelListUrl: 'https://previous.example.com/models',
     }
     render(
       <ModelEditor
@@ -850,10 +850,10 @@ describe('model token controls', () => {
     )
 
     await user.click(screen.getByLabelText('settings.edit_model_list_settings'))
-    await user.click(screen.getByText('settings.restore_template_model_list_settings'))
+    await user.click(screen.getByText('settings.clear_model_list_url'))
 
     expect(onUpdateDraft).toHaveBeenCalledWith({
-      modelListUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models'
+      modelListUrl: ''
     })
   })
 

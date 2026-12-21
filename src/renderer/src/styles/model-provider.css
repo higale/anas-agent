@@ -31,10 +31,6 @@
   min-width: 0;
 }
 
-.provider-icon-field {
-  flex: 0 0 auto;
-}
-
 .model-list-item-badges {
   display: inline-flex;
   align-items: center;
@@ -52,10 +48,17 @@
   gap: 9px;
 }
 
+.model-template-menu {
+  min-width: min(180px, calc(100vw - 20px));
+}
+
+.model-template-submenu {
+  min-width: min(136px, calc(100vw - 20px));
+}
+
 .model-template-menu,
 .model-template-submenu {
   width: max-content;
-  min-width: min(180px, calc(100vw - 20px));
   max-width: min(280px, calc(100vw - 20px));
   max-height: min(520px, calc(100vh - 20px));
   overflow-y: auto;
@@ -87,8 +90,10 @@
   gap: 10px;
 }
 
-.model-list-url-popover .ui-button {
-  justify-self: end;
+.model-list-url-rule[data-tooltip] {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
 }
 
 .provider-model-list {
@@ -194,12 +199,15 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--text);
   cursor: pointer;
 }
 
-.model-list-url-inline-trigger:hover,
-.model-list-url-inline-trigger:focus-visible {
+.model-list-url-inline-trigger[data-custom="true"] {
+  color: var(--accent);
+}
+
+.model-list-url-inline-trigger[data-custom="true"]:is(:hover, :focus-visible) {
   color: var(--accent-hover);
 }
 

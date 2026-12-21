@@ -328,14 +328,19 @@ subagents/<目录>/
 
 点击模型列表旁的 **添加模型**，可搜索并勾选多个模型。切换窗口或点击弹窗外部时，搜索词和勾选项都会保留。点击 **添加所选** 保存，按 Esc 或点击 **取消** 放弃本次选择。也可点击 **空白模型** 手动填写模型 ID。
 
-展开供应商或本地项目的子菜单，点击分隔线下的 **官网**，可在系统浏览器中打开服务平台或项目主页。此操作不会创建配置。
+展开供应商、站点或本地项目的子菜单，点击分隔线下的 **官网**，可在系统浏览器中打开对应主页。此操作不会创建配置。新建供应商沿用所选分组或最近上级分组的图标，可单独修改。
 
 编辑 **Base URL** 时，若地址匹配在线供应商的域名或其子域名，标题行右侧会显示 **官网**。例如，`deepseek.com` 和 `api.deepseek.com` 都能识别。地址中的端口和路径不影响匹配，本地部署地址不参与匹配。
 
-**Local** 下的模板按本机地址预填。请根据服务的实际监听地址调整主机和端口，保留协议所需的路径。例如 Magnitude 的模型列表使用 `{origin}/inference/v1/models`。直接连接 Ollama 云服务请选择 **United States → Ollama Cloud**。
+**Local** 下的模板按本机地址预填。请根据服务的实际监听地址调整主机和端口，保留协议所需的路径。例如 Magnitude 的模型列表路径为 `/inference/v1/models`。直接连接 Ollama 云服务请选择 **United States → Ollama Cloud**。
 
-百炼、MiniMax、VolcEngine（火山方舟）、Kimi、MIMO、StepFun 和百度千帆的按量付费入口统一为 **PAYG API**。使用套餐时请选择对应的套餐与地域。
+供应商同时提供按量和套餐分组时，按量付费请选择 **PAYG API**。使用套餐时请选择对应的套餐与地域。
 
+- **China → Alibaba Cloud** 下的 [Bailian（百炼）](https://www.aliyun.com/product/bailian) 和 [Qianwen AI（千问 AI）](https://www.qianwenai.com/) 各有自己的图标、官网、**PAYG API** 和 **Token Plan**。千问 AI 北京按量入口的 `maas.qianwenaiapi.com` 和 `cn-beijing.maas.qianwenaiapi.com` 共用模板和图标，自动获取模型列表时沿用所填域名。
+- **China → SiliconFlow** 和 **Singapore → Agnes AI** 按站点提供 **China** 和 **Global** 入口。Agnes AI 的按量和订阅用户均选择密钥所属的[中国站](https://platform.agnes-ai.cn/)或[国际站](https://platform.agnes-ai.com/)，再选择协议。国际站备用域名 `apihub.agnes-ai.cn` 仍使用国际站密钥。
+- **Singapore** 下的 [ZenMux](https://zenmux.ai/docs/guide/subscription) 按量和 Builder Plan 共用地址，分别使用按量 Key 和个人订阅 Key。只有网页权限的免费账户不能调用 API。[SEA-LION](https://docs.sea-lion.ai/guides/inferencing/api) 使用 Playground 签发的 Key。
+- **Russia** 提供 Cloud.ru、Polza AI 和 ProxyAPI。Cloud.ru 仅部分模型支持 Anthropic Messages。**South Korea → Upstage** 提供 Solar 系列的 Chat Completions 和 Responses，**Canada → Cohere** 使用 Chat Completions。
+- **United States** 下的 [NanoGPT](https://docs.nano-gpt.com/introduction) 提供通用 API 和 Pro 专用的 Chat Completions 入口，后者仅列出订阅模型。通用地址的计费取决于 Key 的设置，只使用套餐时请将 Key 设为 **Subscription only**。Cerebras 使用 Chat Completions。[Fireworks AI](https://docs.fireworks.ai/firepass) 的 Fire Pass 不支持 Responses，请使用套餐页提供的路由 ID。
 - **Baidu Qianfan** 的 Token Plan 分为个人版（Personal）和企业版（Enterprise）。请选择与密钥对应的版本，模型列表也会使用该版本的地址。
 - **MiniMax** 的按量 API 和 M Plan 使用相同的国内地址。请按模板填写按量或订阅 Key。只有 M Plan 模板默认开启套餐用量查询。
 - **MIMO** 的 [Token Plan](https://mimo.mi.com/docs/zh-CN/tokenplan/Token%20Plan/quick-access) 使用专属 `tp-` 密钥。按开通的集群选择 China、Singapore 或 Europe。
@@ -345,19 +350,28 @@ MiMo、方舟套餐模板在套餐地址尝试获取模型列表。若未返回�
 
 选择 **Anthropic Messages** 后，API Key 旁会显示 **使用 Bearer 鉴权**。勾选后以 `Authorization: Bearer` 发送密钥，未勾选时使用 `x-api-key`。只需填写密钥本身。切换协议会保留选择。此开关只影响 Anthropic 消息请求，包括对话和上下文压缩。
 
-OpenRouter、LongCat、SGLang 和 vLLM 的 Anthropic Messages 模板默认勾选此项。已有配置缺少该选项时默认关闭，包括 OpenRouter。若服务要求 Bearer，请手动勾选。
+OpenRouter、LongCat、Agnes AI、Polza AI、Fireworks AI、SGLang 和 vLLM 的 Anthropic Messages 模板默认勾选此项。已有配置缺少该选项时默认关闭，包括 OpenRouter。若服务要求 Bearer，请手动勾选。
 
-各组按支持情况列出 OpenAI Responses、OpenAI Chat Completions 和 Anthropic Messages，支持 Responses 时将其放在首项。每个模板分别填写协议、Base URL 和模型列表地址。已有供应商切换协议时须同时核对 Base URL，模板更新不会覆盖已保存的配置。接口可用性和工具支持范围仍取决于供应商、模型及本地服务版本。
+各组按支持情况列出 OpenAI Responses、OpenAI Chat Completions 和 Anthropic Messages，支持 Responses 时将其放在首项。模板预填协议和 Base URL，模型列表地址留空。切换协议时请同时核对 Base URL。接口可用性和工具支持范围仍取决于供应商、模型及本地服务版本。
+
+点击模型列表旁的链接图标，可在输入框下方查看当前规则和实际请求地址。
+
+- **黑色或白色**表示自动匹配。程序用当前协议和完整 Base URL 查找模板，匹配到特殊地址时使用该地址。将鼠标悬停在带点状下划线的“当前规则：供应商模板”上，或按 Tab 聚焦该行，可查看供应商、协议和地址表达式。其余情况使用通用规则。
+- **蓝色**表示已填写自定义地址。可填写完整网址，也可用 `{origin}` 代表协议、主机和端口，用 `{base_url}` 代表去掉末尾斜杠的 Base URL。已保存的非空地址会保留，切换协议或修改 Base URL 时仍优先使用。点击**清空**即可恢复自动匹配。
+
+通用规则根据 Base URL 的路径推导地址。根路径使用 `/v1/models`，路径末尾的 `/anthropic` 或 `/compatible` 替换为 `/v1/models`。其他路径通常追加 `/models`。Anthropic Messages 的路径中没有版本号时追加 `/v1/models`，例如 `/api` 会得到 `/api/v1/models`。如果网关使用 `/api/models`，可填写 `{base_url}/models`。
 
 GLM 的 Responses 模板按[智谱官方说明](https://docs.bigmodel.cn/cn/guide/develop/responses/introduction)使用 `https://open.bigmodel.cn/api/v1`，Chat Completions 使用 `https://open.bigmodel.cn/api/paas/v4`；模型列表均从 `/api/paas/v4/models` 获取。
 
 在 China → Tencent 下选择 [TokenHub 按量](https://cloud.tencent.com/document/product/1823/130079)、[Token Plan](https://cloud.tencent.com/document/product/1823/130060) 或 [Coding Plan](https://cloud.tencent.com/document/product/1823/130092)。前两类将产品和地域合为一项，例如 **TokenHub-Guangzhou** 和 **Token Plan-Singapore**。选好地域后直接选择协议。
 
-Token Plan 的广州入口同时适用于个人版和企业版，个人版通用与 Hy 套餐共用地址和密钥。请使用所购套餐、地域对应的密钥和模型 ID；企业版轻享仅支持 `auto`，个人版 Auto 为 `tc-code-latest`。Token Plan 模板使用同地域的 `/v1/models` 获取平台模型列表，调用仍走套餐地址；列表仅显示在线模型，不按已购买套餐筛选。已有配置可在模型列表地址设置中点击“恢复模板列表设置”，再重新获取列表。Coding Plan 提供 Chat Completions 和 Anthropic Messages 模板，使用独立的地址与密钥。未能获取模型列表时，可按腾讯云控制台填写模型 ID。
+Token Plan 的广州入口同时适用于个人版和企业版，个人版通用与 Hy 套餐共用地址和密钥。请使用所购套餐、地域对应的密钥和模型 ID；企业版轻享仅支持 `auto`，个人版 Auto 为 `tc-code-latest`。Token Plan 模板使用同地域的 `/v1/models` 获取平台模型列表，调用仍走套餐地址；列表仅显示在线模型，不按已购买套餐筛选。如已填写其他列表地址，可点击“清空”后重新获取列表。Coding Plan 提供 Chat Completions 和 Anthropic Messages 模板，使用独立的地址与密钥。未能获取模型列表时，可按腾讯云控制台填写模型 ID。
 
 当前 Responses 协议下的 `apply_patch` 使用 custom/freeform 格式。[MiMo 要求这类工具使用 Responses Lite](https://mimo.mi.com/docs/zh-CN/integration/codex-configuration)，Anas 尚未适配 Lite。使用 MiMo 按量或套餐模型时，如需补丁工具，请选 Chat Completions 或 Anthropic Messages。
 
-供应商名称前的图标使用共享选择器，支持表情、彩色图标及 SVG、PNG、JPEG、WebP、GIF、BMP 图片，也可直接拖入图片，悬停后可恢复默认。SVG 不超过 1 MB；所有图片默认完整显示并透明留白。新选普通图片可调整后导出最大 128 × 128 像素的静态 PNG，小位图不放大；可选择保留原文件路径与编辑参数，不复制原图。模板自带品牌图标；图片以 Base64 保存在供应商配置中，随配置备份。图标为空时直接显示通用图标。点击恢复默认时按当前 API URL 查找品牌图标。多个本地项目共用地址时，还会匹配供应商名称。无法确定品牌时清空图标。
+供应商名称前的图标使用共享选择器，支持表情、彩色图标及 SVG、PNG、JPEG、WebP、GIF、BMP 图片，也可直接拖入图片。SVG 不超过 1 MB；所有图片默认完整显示并透明留白。新选普通图片可调整后导出最大 128 × 128 像素的静态 PNG，小位图不放大；可选择保留原文件路径与编辑参数，不复制原图。模板自带品牌图标；图片以 Base64 保存在供应商配置中，随配置备份。图标为空时直接显示通用图标。
+
+只有当前图标与默认图标不同时，悬停才会显示**恢复默认供应商图标**按钮。默认图标按当前 Base URL 匹配。多个本地项目共用地址时，还会匹配供应商名称。无法确定品牌时，恢复默认会清空自定义图标并显示通用图标。
 
 API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉按 `.env` 和系统环境变量分组，推荐名称包含 `KEY`、`TOKEN` 或 `SECRET` 的变量（忽略大小写），只显示名称和空值状态，不提供搜索。手动引用不受推荐关键词限制；支持空格、中文、连字符和数字开头的名称，引用中的名称原样保留，例如 `${ TEST_API_KEY}` 与 `${TEST_API_KEY}` 不同。带首尾空格的下拉名称加引号显示，引号不属于变量名。引用格式不支持空名称、等号、大括号、换行或空字符；`.env` 文件仍按原规则去除赋值名称两端的空白。格式正确即可保存，变量不存在或为空时，在模型请求、获取模型列表或用量查询时明确报错。引用保持可见，直接填写的密钥失焦后遮罩。
 
@@ -379,9 +393,9 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 
 在“设置 → 模型”选择供应商，API Key 标签行右侧的“显示用量信息”控制侧栏仪表。支持的 API 地址默认开启；不支持或无效地址取消勾选并禁用。切回支持类型时默认开启；同一支持类型内修改地址、重新打开设置或重启应用，会保留手动关闭状态。同一供应商下的模型共用这项设置。
 
-腾讯和百炼在复选框后提供设置按钮，关闭显示时仍可编辑。腾讯填写 SecretId／SecretKey，百炼填写 AccessKey ID／Secret；取消不保存。密码默认遮蔽，仅输入框获得焦点时可见，失焦后恢复遮蔽。凭据随供应商保存到 `config/models.json` 并进入普通备份；遮蔽不是加密，不使用应用 `.env` 存放查询凭据。切换地址不删除已保存的厂商凭据。
+腾讯、百炼和千问 AI 在复选框后提供设置按钮，关闭显示时仍可编辑。腾讯填写 SecretId／SecretKey，百炼和千问 AI 分别填写 AccessKey ID／Secret。取消不保存。密码默认遮蔽，仅输入框获得焦点时可见，失焦后恢复遮蔽。凭据随供应商保存到 `config/models.json` 并进入普通备份；遮蔽不是加密，不使用应用 `.env` 存放查询凭据。切换地址不删除已保存的厂商凭据。
 
-仪表在聊天侧栏底部跟随当前模型，支持紧凑／展开、悬停及键盘聚焦详情、立即刷新。紧凑模式下，多项额度放不下时会先隐藏标签，再按项换行。鼠标进入用量行或通过键盘聚焦行内控件时，左侧用量图标原位显示刷新入口，不占用额外文字空间。显示偏好按供应商保存，默认紧凑。自动查询缓存五分钟，切换显示或语言只重新呈现缓存。关闭显示停止查询；地址或凭据变更清除旧上下文读数。不支持的地址不显示仪表。一般查询失败保留同一上下文的成功读数，百炼失败清空读数。
+仪表在聊天侧栏底部跟随当前模型，支持紧凑／展开、悬停及键盘聚焦详情、立即刷新。紧凑模式下，多项额度放不下时会先隐藏标签，再按项换行。鼠标进入用量行或通过键盘聚焦行内控件时，左侧用量图标原位显示刷新入口，不占用额外文字空间。显示偏好按供应商保存，默认紧凑。自动查询缓存五分钟，切换显示或语言只重新呈现缓存。关闭显示停止查询；地址或凭据变更清除旧上下文读数。不支持的地址不显示仪表。临时查询失败通常会保留上次成功的读数。百炼和千问 AI 查询失败时会清空对应读数。
 
 支持范围：
 
@@ -393,19 +407,21 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 - StepFun 普通 API 显示账户可用余额，悬停可查看累计充值和赠送金额。Step Plan 显示套餐剩余额度百分比，悬停可查看 Credit 总量、已用量、剩余量和到期信息。两者均使用当前模型的 API Key。已有配置若关闭了“显示用量信息”，请手动勾选。
 - Vercel AI Gateway 显示团队余额，悬停可查看累计消费。开通 Token Pass 后，另列套餐剩余额度和接口返回的 5 小时窗口余量。两类余额分别显示，金额单位为美元。
 - Synthetic 显示当前订阅剩余请求额度、上限和重置时间。
+- Polza AI 显示可用卢布余额和当前 Key 的剩余额度。Key 没有限额时显示今日消费。悬浮查看账户余额和消费明细。
+- NanoGPT 显示美元余额、适用的输入 Token 额度和当前 Key 自 UTC 零点以来的净消费。悬浮查看 Nano 余额、请求数和 Token 数。套餐计数暂不可读时显示“未知”。
 - OpenRouter 分开显示当前 Key 额度与账户剩余积分。有效赠额单列在详情中。组织账户查询积分需要管理员创建的 Key，权限不足时仍显示当前 Key 的额度与消费。
 - 腾讯：查询凭据对应云账户的余额、广州／新加坡普通 TokenHub 本月用量；广州个人 General／Hy 套餐分别显示。不是当前模型 Key 的专属统计，企业套餐不查询；新加坡套餐和 Coding Plan 仅显示云账户余额。
-- 百炼中国站：直接通过 RAM AccessKey 查询，无需安装 `bl` 或浏览器登录。套餐 Key 核对脱敏首尾后显示实际额度窗口与订阅信息；普通 Key 完整匹配后查询当前模型免费额度及此 Key 近七天在线调用。接口未返回 Token 明细时明确提示，不填零、不以工作空间统计替代。国际站和团队版专用地址不支持。
+- 百炼中国站和[千问 AI 北京地域](https://platform.qianwenai.com/docs/developer-guides/getting-started/regions)都通过百炼的 RAM 授权查询用量，无需安装 CLI 或浏览器登录。**Token Plan 用量查询仅支持个人版**。Anas 核对套餐 Key 脱敏后可见的首尾字符，匹配后显示各周期额度和订阅信息。普通 Key 完整匹配后，Anas 查询当前模型的免费额度及该 Key 近七天的在线调用次数。接口未返回 Token 明细时，Anas 会明确提示，不填零，也不用工作空间统计替代。暂不支持国际站用量查询。
 
-MiMo 按量账户和 OpenRouter 的两项读数独立刷新。紧凑模式下看到 `!` 时，悬停或展开可查看原因。临时失败时保留上次读数并标明时间，权限被拒后清除对应读数。
+MiMo 按量账户、OpenRouter、Polza AI 和 NanoGPT 的各项读数独立刷新。某项查询临时失败时，仪表会保留该项上次成功的读数并标明时间。认证失败或权限不足时，只清除受影响的读数。紧凑模式下看到 `!` 时，悬停或展开可查看原因。
 
 腾讯查询：为查询凭据对应的腾讯云用户添加 `ReadOnlyAccess` 权限，再在“设置 → 模型 → 用量查询设置”填写 SecretId 和 SecretKey。
 
-腾讯和百炼用量查询设置均有“显示余额”。腾讯默认开启，关闭后停止独立余额请求，支持的用量和套餐查询保留；仅支持余额查询的地址会隐藏仪表。余额开启时排在用量前面。
+腾讯、百炼和千问 AI 的用量查询设置均有“显示余额”。腾讯默认开启，关闭后停止独立余额请求，支持的用量和套餐查询保留；仅支持余额查询的地址会隐藏仪表。余额开启时排在用量前面。
 
-百炼“显示余额”默认关闭。开启后使用同一组 RAM 凭据独立查询阿里云账户现金余额，需要 `AliyunBSSReadOnlyAccess`；详情提供可用额度及信用额度。用量和余额分别显示结果，一项失败不隐藏另一项的成功结果。
+百炼和千问 AI 的“显示余额”默认关闭。开启后使用同一组 RAM 凭据独立查询阿里云账户现金余额，需要 `AliyunBSSReadOnlyAccess`；详情提供可用额度及信用额度。用量和余额分别显示结果，一项失败不隐藏另一项的成功结果。
 
-百炼 RAM 用户须完成[两层授权](#百炼-ram-授权与查询排障)。凭据缺失或授权失败时，仪表的“配置”返回当前供应商设置。
+百炼和千问 AI 的 RAM 用户须完成[两层授权](#百炼-ram-授权与查询排障)。凭据缺失或授权失败时，仪表的“配置”返回当前供应商设置。
 
 用量信息只使用模型设置，不接续旧用量仪表插件的开关、凭据或显示偏好。已有模型用量设置继续有效；缺失时按支持地址默认开启、紧凑显示和空查询凭据处理，额外凭据需在模型设置中填写。用量信息不再出现在插件列表，不需要启动插件后台。模型配置与数据库版本不变。
 

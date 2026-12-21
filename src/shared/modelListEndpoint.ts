@@ -1,23 +1,38 @@
-export function inferModelListEndpoint(baseUrl: string): string {
-  const trimmed = baseUrl.trim().replace(/\/+$/, '')
-  if (!trimmed) return ''
-  if (trimmed.endsWith('/anthropic')) {
-    return `${trimmed.slice(0, -'/anthropic'.length)}/v1/models`
+import { findModelTemplate, type ModelProviderTemplate } from './modelTemplates'
+import type { ModelProtocol, ModelProviderConfig } from './types'
+
+type ModelListSettings = Pick<ModelProviderConfig, 'protocol' | 'baseUrl' | 'modelListUrl'>
+
+type ModelListEndpoint =
+  | { source: 'custom' | 'default'; url: string }
+  | { source: 'template'; url: string; template: ModelProviderTemplate }
+
+export function resolveModelListEndpoint({ protocol, baseUrl, modelListUrl }: ModelListSettings): ModelListEndpoint {
+  const custom = modelListUrl.trim()
+  if (custom) return { source: 'custom', url: resolveExpression(baseUrl, custom) }
+  if (!baseUrl.trim()) return { source: 'default', url: '' }
+
+  const base = parseHttpUrl(baseUrl)
+  base.hash = ''
+  const template = findModelTemplate(protocol, base)
+  if (template?.modelListUrlRule) {
+    return { source: 'template', template, url: resolveExpression(baseUrl, template.modelListUrlRule) }
   }
-  if (trimmed.endsWith('/compatible')) {
-    return `${trimmed.slice(0, -'/compatible'.length)}/v1/models`
-  }
-  const schemePos = trimmed.indexOf('://')
-  if (schemePos >= 0 && !trimmed.slice(schemePos + 3).includes('/')) {
-    return `${trimmed}/v1/models`
-  }
-  return `${trimmed}/models`
+
+  base.pathname = modelListPath(protocol, base.pathname)
+  return { source: 'default', url: base.href }
 }
 
-export function resolveModelListEndpoint(baseUrl: string, modelListUrl: string): string {
-  const expression = modelListUrl.trim() || inferModelListEndpoint(baseUrl)
-  if (!expression) return ''
+function modelListPath(protocol: ModelProtocol, pathname: string): string {
+  const path = pathname.replace(/\/+$/, '')
+  const prefix = path.replace(/\/(anthropic|compatible)$/, '')
+  if (!path || prefix !== path) return `${prefix}/v1/models`
+  // Anthropic base URLs normally precede the API version. Keep versioned gateway paths intact.
+  const versioned = /\/v\d+(?:\.\d+)*(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(path)
+  return protocol === 'anthropic_messages' && !versioned ? `${path}/v1/models` : `${path}/models`
+}
 
+function resolveExpression(baseUrl: string, expression: string): string {
   const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, '')
   let endpoint = expression.replaceAll('{base_url}', normalizedBaseUrl)
   if (endpoint.includes('{origin}')) {
@@ -29,6 +44,11 @@ export function resolveModelListEndpoint(baseUrl: string, modelListUrl: string):
     }
     endpoint = endpoint.replaceAll('{origin}', origin)
   }
+  parseHttpUrl(endpoint)
+  return endpoint
+}
+
+function parseHttpUrl(endpoint: string): URL {
   const unsupportedPlaceholder = endpoint.match(/\{[^{}]+\}/)?.[0]
   if (unsupportedPlaceholder) {
     throw new Error(`Unsupported model list URL placeholder: ${unsupportedPlaceholder}.`)
@@ -45,5 +65,5 @@ export function resolveModelListEndpoint(baseUrl: string, modelListUrl: string):
   if (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') {
     throw new Error('Model list URL must use HTTP or HTTPS.')
   }
-  return endpoint
+  return parsedEndpoint
 }

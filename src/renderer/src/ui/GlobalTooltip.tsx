@@ -115,6 +115,9 @@ export function GlobalTooltip() {
   const showTimerRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
+    // A live preview can change or remove its hint while the pointer stays still.
+    const labelObserver = new MutationObserver(refreshTooltip)
+
     function clearShowTimer(): void {
       if (showTimerRef.current !== undefined) {
         window.clearTimeout(showTimerRef.current)
@@ -126,11 +129,9 @@ export function GlobalTooltip() {
     function showTooltip(element: HTMLElement): void {
       clearShowTimer()
       activeTargetRef.current = element
-      setTooltip({
-        label: element.dataset.tooltip?.trim() ?? '',
-        placement: tooltipPlacement(element),
-        rect: rectFromElement(element)
-      })
+      labelObserver.disconnect()
+      labelObserver.observe(element, { attributes: true, attributeFilter: ['data-tooltip'] })
+      refreshTooltip()
     }
 
     function scheduleTooltip(element: HTMLElement): void {
@@ -145,6 +146,7 @@ export function GlobalTooltip() {
     function hideTooltip(element?: HTMLElement | null): void {
       if (element && activeTargetRef.current !== element) return
       clearShowTimer()
+      labelObserver.disconnect()
       activeTargetRef.current = null
       setTooltip(null)
       setPosition(null)
@@ -233,6 +235,7 @@ export function GlobalTooltip() {
     overlay?.addEventListener('geometrychange', refreshTooltip)
     return () => {
       clearShowTimer()
+      labelObserver.disconnect()
       document.removeEventListener(shadowTooltipEvent, shadowInput)
       document.removeEventListener('pointerover', handlePointerOver, true)
       document.removeEventListener('pointerout', handlePointerOut, true)

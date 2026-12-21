@@ -1,17 +1,21 @@
-## Anas v6.0.21
+## Anas v6.0.22
 
 ### 中文
 
-- 在模型设置中输入 Base URL 时，匹配在线供应商的域名或子域名后，右侧会显示蓝色的 **官网** 链接。点击即可在系统浏览器打开对应平台。本地部署地址不参与匹配。
-- 各供应商统一使用 **显示用量信息** 开关。MiniMax 按量 API 和 M Plan 共用接口地址，按量模板默认关闭，M Plan 模板默认开启。
-- MiniMax 国内旧域名不再支持用量查询。已有配置不会自动改写。切换到 `api.minimax.cn` 时，请同时核对模型列表地址，或选择 **恢复模板列表设置**。使用按量 API Key 时请关闭 **显示用量信息**。
+- 新增千问 AI、Agnes AI、ZenMux、SEA-LION、Cloud.ru、Polza AI、ProxyAPI、Upstage、Cohere、NanoGPT、Cerebras 和 Fireworks AI 共 12 家供应商的 40 个模型模板。
+- 模板菜单增加国旗。百炼和千问 AI 归入 **China → Alibaba Cloud**，保留各自的图标和官网。Agnes AI 和 SiliconFlow 可按中国站或国际站选择。供应商图标与默认图标相同时隐藏恢复按钮。
+- 模型列表地址留空时，Anas 根据协议和 Base URL 自动匹配模板或推导地址。点击链接图标可查看规则和实际地址。已有非空地址仍优先使用，图标显示为蓝色，点击 **清空** 即可恢复自动匹配。切换供应商时减少了候选列表的重复渲染。
+- 使用自定义 Anthropic 网关时，无版本号的普通路径会追加 `/v1/models`。例如，`/api` 会得到 `/api/v1/models`。如果网关使用 `/api/models`，请填写 `{base_url}/models`。
+- 千问 AI 北京地域支持通过百炼 RAM 凭据查询用量。百炼和千问 AI 的 Token Plan 查询仅支持个人版。NanoGPT 可查看余额、套餐额度和当日净消费，Polza AI 可查看可用余额及密钥额度或消费。
 
 当前格式的数据可继续使用。6.0.0 之前的数据不支持升级。
 
 ### English
 
-- In model settings, a blue **Official website** link appears beside Base URL when the address matches a hosted provider’s domain or subdomain. Click it to open the provider’s site in your default browser. Local deployments are excluded.
-- All providers now use the **Show usage information** checkbox. MiniMax PAYG and M Plan share the same API endpoints. PAYG templates leave the box unchecked by default, while M Plan templates enable it.
-- Usage queries no longer support MiniMax’s former mainland China domain. Existing settings stay unchanged. When switching to `api.minimax.cn`, check the model list URL or select **Restore template list settings**. Turn off **Show usage information** if you use a PAYG API key.
+- Added 40 model templates for 12 providers, including Qianwen AI, Agnes AI, ZenMux, SEA-LION, Cloud.ru, Polza AI, ProxyAPI, Upstage, Cohere, NanoGPT, Cerebras, and Fireworks AI.
+- Country menus now show flags. Bailian and Qianwen AI appear under **China → Alibaba Cloud**, each with its own icon and website. Agnes AI and SiliconFlow offer separate China and Global sites. The reset button stays hidden when the provider icon already matches the default.
+- Leave the model list URL blank to have Anas match a template or derive the URL from the protocol and Base URL. Click the link icon to see the rule and resolved URL. Existing nonempty URLs still take precedence and turn the icon blue. Select **Clear** to restore automatic matching. Switching providers now triggers fewer updates to the list of available models.
+- For custom Anthropic gateways, ordinary paths without a version now get `/v1/models` appended. For example, `/api` resolves to `/api/v1/models`. If your gateway uses `/api/models`, enter `{base_url}/models`.
+- Qianwen AI in Beijing supports usage queries with Bailian RAM credentials. Token Plan queries for Bailian and Qianwen AI support individual plans only. NanoGPT shows balances, subscription quotas, and daily net spend. Polza AI shows the available balance and key allowance or spending.
 
 Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.

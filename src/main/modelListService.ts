@@ -38,7 +38,7 @@ async function modelListRequestRuntime(request: ModelListRequest): Promise<Model
     models: existing?.models ?? []
   }
   if (!provider.baseUrl) throw new Error('Base URL is required.')
-  const endpoint = resolveModelListEndpoint(provider.baseUrl, provider.modelListUrl)
+  const { url: endpoint } = resolveModelListEndpoint(provider)
   const apiKey = resolveModelApiKey(provider)
   return { endpoint, apiKey }
 }
@@ -51,11 +51,12 @@ function modelListItems(value: unknown): unknown[] {
   return Array.isArray(record.models) ? record.models : []
 }
 
-function modelListItemId(value: unknown, onlyOnlineModels: boolean): string | undefined {
+function modelListItemId(value: unknown, catalog: 'tencent' | 'cohere' | 'standard'): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const model = value as Record<string, unknown>
-  if (onlyOnlineModels && model.status !== 'online') return undefined
-  const id = model.id
+  if (catalog === 'tencent' && model.status !== 'online') return undefined
+  if (catalog === 'cohere' && model.is_deprecated === true) return undefined
+  const id = catalog === 'cohere' ? model.name : model.id
   return typeof id === 'string' && id.trim().length > 0 ? id : undefined
 }
 
@@ -79,10 +80,11 @@ async function requestModelList({ endpoint, apiKey }: ModelListRequestRuntime): 
     if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 240)}`)
     // Tencent's public catalog includes unavailable models; only online entries are usable.
     const url = new URL(endpoint)
-    const onlyOnlineModels = ['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(url.hostname)
-      && url.pathname.replace(/\/+$/, '') === '/v1/models'
+    const catalog = url.pathname.replace(/\/+$/, '') !== '/v1/models' ? 'standard'
+      : ['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(url.hostname) ? 'tencent'
+        : url.origin === 'https://api.cohere.com' ? 'cohere' : 'standard'
     const models = normalizeModelList(modelListItems(JSON.parse(text))
-      .map(item => modelListItemId(item, onlyOnlineModels)))
+      .map(item => modelListItemId(item, catalog)))
     if (models.length === 0) throw new Error('No models were returned.')
     return models
   } catch (error) {

@@ -70,11 +70,11 @@ it('matches plan keys, preserves zero/false and supports actual quota windows', 
   data[bailianApi.usage].per2DayPercentage = 1.2
   const client = createBailianClient(settings)
   const result = await client.read(model, AbortSignal.timeout(5000))
-  const content = parseBailian(result, 'zh-CN', model.model)
+  const content = parseBailian(result, 'zh-CN', model)
   expect(content.lines.map(line => line.value)).toEqual(['96.39%', '0.00%'])
   expect(content.lines[0]).toMatchObject({ label: '月额度剩余', compactLabel: '月' })
   expect(content.lines[1]).toMatchObject({ label: '2 天 剩余', compactLabel: '2 天' })
-  expect(parseBailian(result, 'en', model.model).lines[0]).toMatchObject({ label: 'Monthly quota remaining', compactLabel: 'Month' })
+  expect(parseBailian(result, 'en', model).lines[0]).toMatchObject({ label: 'Monthly quota remaining', compactLabel: 'Month' })
   expect(content.detailGroups?.some(group => group.text.includes('自动续费: 关闭'))).toBe(true)
   expect(JSON.stringify(content)).not.toContain(model.apiKey)
   const calls = fetcher.mock.calls
@@ -82,6 +82,25 @@ it('matches plan keys, preserves zero/false and supports actual quota windows', 
   expect(gateway[1].headers.Authorization).toBe('Bearer fixture-token')
   const envelope = JSON.parse(new URLSearchParams(gateway[1].body).get('params')!)
   expect(envelope.Data.cornerstoneParam.switchUserType).toBe(3)
+})
+it('queries Qianwen AI through Bailian RAM and keeps provider readings and titles separate', async () => {
+  const service = createUsageService()
+  const plan = { ...model, providerId: 'qianwen', baseUrl: 'https://token-plan.maas.qianwenaiapi.com/apps/anthropic' }
+  expect((await service.read(model, 'en'))?.title).toBe('Bailian · Token Plan')
+  data[bailianApi.usage].per1MonthPercentage = .25
+  const result = await service.read(plan, 'en')
+  expect(result?.title).toBe('Qianwen AI · Token Plan')
+  expect(result?.lines[0].value).toBe('75.00%')
+  expect((await service.read(model, 'zh-CN'))?.lines[0].value).toBe('96.39%')
+  expect((await service.read(plan, 'zh-CN', false, true))?.title).toBe('千问 AI · Token Plan')
+  const payg = { ...plan, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
+  const ordinary = await service.read(payg, 'zh-CN')
+  expect(ordinary?.title).toBe('千问 AI · 密钥用量')
+  expect(ordinary?.lines.map(line => line.value)).toEqual(['0', '0'])
+  expect(fetcher.mock.calls.some(([url]) => url.includes('qianwenaiapi.com'))).toBe(false)
+  data[bailianApi.planKey].mask_apikey = 'sk-sp-987654321-****123456789abcdef'
+  expect(await service.read(plan, 'en', true)).toMatchObject({ title: 'Qianwen AI', configurationRequired: true, lines: [] })
+  service.clear()
 })
 it('never accepts a trivial mask or displays another account’s plan', async () => {
   expect(maskedMatch('sk-sp-***end', model.apiKey)).toBe(false)
@@ -111,7 +130,7 @@ it('refreshes an expired token once and coalesces concurrent token requests', as
 it('matches the full ordinary key and sends only its workspace/key scope to online monitoring', async () => {
   const ordinary = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
   const result = await createBailianClient(settings).read(ordinary, AbortSignal.timeout(5000))
-  const content = parseBailian(result, 'zh-CN', model.model)
+  const content = parseBailian(result, 'zh-CN', ordinary)
   expect(content.lines.map(line => line.value)).toEqual(['0', '0'])
   expect(content.detailGroups?.at(-1)?.text).toContain('未返回此 Key 的 Token 明细')
   const monitor = fetcher.mock.calls.find(([request]) => request.includes(encodeURIComponent(bailianApi.monitor)))!
@@ -123,8 +142,9 @@ it('matches the full ordinary key and sends only its workspace/key scope to onli
 it('keeps unknown free quotas and missing statistics distinct from zero', async () => {
   data[bailianApi.free].freeTierQuotas[0] = { model: 'qwen4-max', quotaStatus: 'UNKNOWN' }
   data[bailianApi.monitor] = {}
-  const result = await createBailianClient(settings).read({ ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }, AbortSignal.timeout(5000))
-  expect(parseBailian(result, 'en', model.model).lines).toEqual([])
+  const ordinary = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
+  const result = await createBailianClient(settings).read(ordinary, AbortSignal.timeout(5000))
+  expect(parseBailian(result, 'en', ordinary).lines).toEqual([])
 })
 it('clears previous Bailian readings on a failed refresh and bounds cache lifetime', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })

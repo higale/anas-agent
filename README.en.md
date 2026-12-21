@@ -40,9 +40,9 @@ See the [user guide](data/help/USER_GUIDE.en.md#plugins) for plugin installation
 
 ## Usage Information
 
-Enable **Show usage information** on the API Key row in model settings to view provider quotas, balances or spending, with compact/detailed layouts and refresh. Support follows the API URL; unsupported addresses disable and clear the checkbox. Configure Tencent and Bailian query credentials beside it. This is built in, with no Usage Meter plugin or Bailian CLI required. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
+Enable **Show usage information** on the API Key row in model settings to view provider quotas, balances or spending, with compact/detailed layouts and refresh. Support follows the API URL; unsupported addresses disable and clear the checkbox. Configure Tencent, Bailian and Qianwen AI query credentials beside it. This is built in, with no Usage Meter plugin or Bailian CLI required. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
 
-For adding a Bailian RAM user, granting permissions, and resolving common errors, see the [setup guide](data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting).
+To set up RAM permissions for Bailian and Qianwen AI or troubleshoot queries, see the [setup guide](data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting).
 
 ## Local Data
 

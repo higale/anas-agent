@@ -5,7 +5,7 @@ const { join, resolve } = require('node:path')
 const { expect } = require('playwright/test')
 const { closeElectronTestApplication } = require('./electron-test-close.cjs')
 
-async function verifyProviderTemplateHover(page) {
+async function verifyProviderTemplateHover(page, output) {
   // Move from the button through China without jumping over the other menu rows.
   async function moveTo(name, steps) {
     const item = page.getByRole('menuitem', { name, exact: true })
@@ -14,11 +14,21 @@ async function verifyProviderTemplateHover(page) {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps })
   }
 
-  for (const provider of ['Kimi', 'StepFun', 'MiniMax', 'MIMO', 'VolcEngine']) {
+  for (const provider of ['Bailian', 'Qianwen AI', 'Kimi', 'StepFun', 'MiniMax', 'MIMO', 'VolcEngine']) {
     await page.getByRole('button', { name: '新建提供商', exact: true }).click()
     await moveTo('China', 10)
+    if (provider === 'Bailian' || provider === 'Qianwen AI') await moveTo('Alibaba Cloud', 7)
     await moveTo(provider, 7)
     await expect(page.getByRole('menuitem', { name: 'PAYG API', exact: true })).toBeVisible()
+    if (provider === 'Qianwen AI') {
+      const menu = page.getByRole('menu').filter({ has: page.getByRole('menuitem', { name: 'PAYG API', exact: true }) })
+      await expect(menu.getByRole('menuitem', { name: '官网', exact: true })).toHaveAttribute('data-tooltip', 'https://www.qianwenai.com/')
+      await page.getByRole('menuitem', { name: provider, exact: true }).locator('img').evaluate(image => image.decode())
+      await moveTo('PAYG API', 7)
+      await moveTo('OpenAI Responses', 7)
+      await expect(page.getByRole('menuitem', { name: 'Anthropic Messages', exact: true })).toBeVisible()
+      await page.screenshot({ path: join(output, 'qianwen-template.png') })
+    }
     await page.keyboard.press('Escape')
     await expect(page.getByRole('menuitem', { name: 'China', exact: true })).toBeHidden()
   }
@@ -142,7 +152,7 @@ async function verifyUsageMeter(launchApplication) {
     await page.locator('.sidebar-settings').click()
     await page.getByRole('menuitem', { name: '设置', exact: true }).click()
     await page.locator('[data-settings-tab="model"]').click()
-    await verifyProviderTemplateHover(page)
+    await verifyProviderTemplateHover(page, output)
     const checkbox = page.getByRole('checkbox', { name: '显示用量信息', exact: true })
     const baseUrl = page.getByPlaceholder('https://...', { exact: true })
     await expect(checkbox).toBeChecked()

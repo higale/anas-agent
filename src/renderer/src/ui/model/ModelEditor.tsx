@@ -201,7 +201,7 @@ export function ModelEditor({
       <div className="ui-form-section ui-form-section-divided" data-settings-group="models">
         {provider && (
           <ProviderModelList
-            provider={provider}
+            provider={{ ...provider, baseUrl: modelDraft.baseUrl, protocol: modelDraft.protocol, modelListUrl: modelDraft.modelListUrl }}
             selectedIndex={selectedModelIndex}
             onAdd={openModelAddDialog}
             onDelete={() => void onDeleteProviderModel?.()}

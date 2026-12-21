@@ -172,7 +172,6 @@ export function modelTemplateToDraft(template: ModelProviderTemplate): ModelDraf
     protocol: template.protocol,
     baseUrl: template.baseUrl,
     usage: normalizeUsageSettings(template.usage, template.baseUrl),
-    modelListUrl: template.modelListUrl,
     apiKey: template.apiKey,
     anthropicUseBearer: template.anthropicUseBearer ?? defaultModelProviderConfig.anthropicUseBearer,
     providerParametersJson: Object.keys(template.parameters).length > 0

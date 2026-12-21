@@ -239,7 +239,7 @@ describe('model settings state', () => {
         ...config.providers[0],
         name: 'MiniMax',
         baseUrl: 'https://api.minimax.cn/v1',
-        modelListUrl: 'https://api.minimax.cn/v1/models',
+        modelListUrl: '',
         parameters: { reasoning_split: true },
         models: []
       }]

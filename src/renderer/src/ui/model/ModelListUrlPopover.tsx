@@ -1,10 +1,10 @@
 import { PopoverContent } from '../PopoverContent'
 import * as Popover from '@radix-ui/react-popover'
 import { Link2 } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ModelProtocol } from '@shared/types'
 import { resolveModelListEndpoint } from '@shared/modelListEndpoint'
-import { findModelTemplate } from '@shared/modelTemplates'
 import { CommitTextInput } from '../CommitTextField'
 import { UI_ICON_SIZE_MEDIUM } from '../uiConstants'
 
@@ -28,29 +28,37 @@ export function ModelListUrlPopover({
   onChange
 }: ModelListUrlPopoverProps) {
   const { t } = useTranslation()
-  const matchingTemplate = findModelTemplate(protocol, baseUrl)
-  const resetModelListUrl = matchingTemplate?.modelListUrl ?? ''
-  let effectiveModelListUrl = ''
-  let modelListUrlInvalid = false
+  const [draft, setDraft] = useState<string>()
+  const [inputKey, setInputKey] = useState(0)
+  const value = draft ?? modelListUrl
+  const custom = Boolean(value.trim())
+  let resolved: ReturnType<typeof resolveModelListEndpoint> | undefined
   try {
-    effectiveModelListUrl = resolveModelListEndpoint(baseUrl, modelListUrl)
+    resolved = resolveModelListEndpoint({ protocol, baseUrl, modelListUrl: value })
   } catch {
-    modelListUrlInvalid = true
+    // An invalid override stays visible and editable without falling back.
   }
-  const tooltip = modelListUrlInvalid
-    ? t('settings.model_list_url_invalid')
-    : modelListUrl.trim()
-      ? t('settings.model_list_url_value', { url: effectiveModelListUrl })
-      : effectiveModelListUrl
-        ? t('settings.model_list_url_default', { url: effectiveModelListUrl })
-        : t('settings.model_list_url_unconfigured')
+  const tooltip = resolved?.url
+    ? t('settings.model_list_url_value', { url: resolved.url })
+    : t('settings.edit_model_list_settings')
+  const source = resolved?.source ?? (custom ? 'custom' : 'default')
+  const template = resolved?.source === 'template' ? resolved.template : undefined
+  const templateHint = template && `${template.name} · ${template.label}\n${template.modelListUrlRule}`
+
+  function clear(): void {
+    // Discard any uncommitted input even when the saved value is already empty.
+    setDraft(undefined)
+    setInputKey(key => key + 1)
+    if (modelListUrl) onChange({ modelListUrl: '' })
+  }
 
   return (
-    <Popover.Root>
+    <Popover.Root onOpenChange={() => setDraft(undefined)}>
       <Popover.Trigger asChild>
         <button
           aria-label={t('settings.edit_model_list_settings')}
           className="model-list-url-inline-trigger"
+          data-custom={custom}
           data-tooltip={tooltip}
           type="button"
         >
@@ -67,34 +75,32 @@ export function ModelListUrlPopover({
           <label className="ui-field-stack">
             <span>{t('settings.model_list_url')}</span>
             <CommitTextInput
+              key={inputKey}
               aria-label={t('settings.model_list_url')}
-              onCommit={(nextModelListUrl) => onChange({
-                modelListUrl: nextModelListUrl
-              })}
-              placeholder="{base_url}/models"
+              onDraftChange={setDraft}
+              onBlur={() => setDraft(undefined)}
+              onCommit={next => onChange({ modelListUrl: next })}
+              placeholder={t('settings.model_list_url_placeholder')}
               value={modelListUrl}
             />
           </label>
-          <small className="ui-field-hint">{t('settings.model_list_url_placeholders')}</small>
-          <small className={modelListUrlInvalid ? 'ui-field-hint ui-status-danger' : 'ui-field-hint'}>
-            {modelListUrlInvalid
-              ? t('settings.model_list_url_invalid')
-              : t('settings.model_list_url_resolved', {
-                  url: effectiveModelListUrl || t('settings.model_list_url_unconfigured')
-                })}
-          </small>
-          {matchingTemplate && (
-            <button
-              className="ui-button"
-              disabled={modelListUrl.trim() === resetModelListUrl}
-              onClick={() => onChange({
-                modelListUrl: resetModelListUrl
-              })}
-              type="button"
+          <div className="ui-field-hint" aria-live="polite">
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Tab exposes the same read-only template details as hover. */}
+            <span className="model-list-url-rule" tabIndex={templateHint ? 0 : undefined}
+              data-tooltip={templateHint} aria-description={templateHint}
             >
-              {t('settings.restore_template_model_list_settings')}
+              {t(`settings.model_list_url_rule_${source}`)}
+            </span>
+            {!resolved
+              ? <div className="ui-status-danger">{t('settings.model_list_url_invalid')}</div>
+              : <div>{resolved.url ? t('settings.model_list_url_resolved', { url: resolved.url }) : t('settings.model_list_url_unconfigured')}</div>}
+          </div>
+          <div className="ui-row-between">
+            <small className="ui-field-hint">{t('settings.model_list_url_placeholders')}</small>
+            <button className="ui-button" disabled={!value} onMouseDown={event => event.preventDefault()} onClick={clear} type="button">
+              {t('settings.clear_model_list_url')}
             </button>
-          )}
+          </div>
         </PopoverContent>
       </Popover.Portal>
     </Popover.Root>

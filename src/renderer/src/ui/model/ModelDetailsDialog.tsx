@@ -97,7 +97,7 @@ export function ModelDetailsDialog({
   const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
   let modelListRequestReady = false
   try {
-    modelListRequestReady = Boolean(resolveModelListEndpoint(modelDraft.baseUrl, modelDraft.modelListUrl))
+    modelListRequestReady = Boolean(resolveModelListEndpoint(modelDraft).url)
   } catch {
     modelListRequestReady = false
   }

@@ -21,11 +21,58 @@ import { fetchAvailableModels, getCachedAvailableModels } from './modelListServi
 describe('model list configuration', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    mocks.getModelProviderConfig.mockReset()
+    mocks.resolveModelApiKey.mockReset()
     mocks.cacheDir = await mkdtemp(join(tmpdir(), 'anas-model-list-'))
   })
   afterEach(async () => {
     vi.unstubAllGlobals()
     await rm(mocks.cacheDir, { recursive: true, force: true })
+  })
+
+  it('uses active model names from the Cohere chat catalog without changing other catalogs', async () => {
+    const fetch = vi.fn(async () => Response.json({ models: [
+      { name: 'command-a', id: 'not-the-model-id' }, { name: 'retired', is_deprecated: true }, { name: 42 }
+    ] }))
+    vi.stubGlobal('fetch', fetch)
+    const request = { protocol: 'openai_chat_completions' as const, baseUrl: 'https://api.cohere.com/compatibility/v1' }
+    expect(await fetchAvailableModels(request)).toEqual({ models: ['command-a'] })
+    expect(fetch).toHaveBeenCalledWith('https://api.cohere.com/v1/models?endpoint=chat&page_size=1000', expect.anything())
+    expect(await getCachedAvailableModels(request)).toEqual({ models: ['command-a'] })
+    expect(await fetchAvailableModels({ ...request, modelListUrl: 'https://example.org/v1/models' }))
+      .toEqual({ models: ['not-the-model-id'] })
+  })
+
+  it('uses the same catalog for cache reads and refreshes after clearing a saved custom URL', async () => {
+    const apiKey = 'fixture'
+    mocks.getModelProviderConfig.mockResolvedValue({ id: 'provider', modelListUrl: 'https://old.example/catalog' })
+    mocks.resolveModelApiKey.mockReturnValue(apiKey)
+    const fetch = vi.fn(async () => Response.json({ data: [{ id: 'example-model' }] }))
+    vi.stubGlobal('fetch', fetch)
+    const request = { providerId: 'provider', protocol: 'anthropic_messages' as const, baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic' }
+    await fetchAvailableModels(request)
+    expect(fetch).toHaveBeenLastCalledWith('https://old.example/catalog', expect.anything())
+    const automatic = { ...request, modelListUrl: '' }
+    expect(await getCachedAvailableModels(automatic)).toBeNull()
+    await fetchAvailableModels(automatic)
+    expect(fetch).toHaveBeenLastCalledWith('https://dashscope.aliyuncs.com/compatible-mode/v1/models', expect.anything())
+    expect(await getCachedAvailableModels(automatic)).toEqual({ models: ['example-model'] })
+    const next = { ...automatic, protocol: 'openai_responses' as const, baseUrl: 'https://api.x.ai/v1' }
+    expect(await getCachedAvailableModels(next)).toBeNull()
+    await fetchAvailableModels(next)
+    expect(fetch).toHaveBeenLastCalledWith('https://api.x.ai/v1/language-models', expect.anything())
+  })
+
+  it('keeps requests and caches on the selected Qianwen Beijing host when sharing a template', async () => {
+    const fetch = vi.fn(async () => Response.json({ data: [{ id: 'example-model' }] }))
+    vi.stubGlobal('fetch', fetch)
+    for (const host of ['maas.qianwenaiapi.com', 'cn-beijing.maas.qianwenaiapi.com']) {
+      const request = { protocol: 'anthropic_messages' as const, baseUrl: `https://${host}/apps/anthropic` }
+      expect(await getCachedAvailableModels(request)).toBeNull()
+      await fetchAvailableModels(request)
+      expect(fetch).toHaveBeenLastCalledWith(`https://${host}/compatible-mode/v1/models`, expect.anything())
+      expect(await getCachedAvailableModels(request)).toEqual({ models: ['example-model'] })
+    }
   })
 
   it('does not request models or read cached results when resolving a variable fails', async () => {

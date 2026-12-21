@@ -11,6 +11,20 @@ afterEach(() => {
 })
 
 describe('cached model candidates', () => {
+  it('does not reuse old options on a cache miss or when reopening the same provider', async () => {
+    const getCachedModels = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ models: ['old'] })
+    vi.stubGlobal('gale', { config: { getCachedModels } })
+    const draft = { ...emptyModelDraft(), baseUrl: 'https://example.com/v1' }
+    const { result, rerender } = renderHook(({ enabled }) => useModelCandidates(draft, enabled, t),
+      { initialProps: { enabled: true } })
+    await waitFor(() => expect(result.current.modelCandidates).toEqual(['old']))
+    rerender({ enabled: false })
+    expect(result.current.modelCandidates).toEqual([])
+    await act(async () => rerender({ enabled: true }))
+    expect(getCachedModels).toHaveBeenCalledTimes(2)
+    expect(result.current.modelCandidates).toEqual([])
+  })
+
   it('clears and reloads candidates when model list URL changes', async () => {
     let resolveAnthropic: ((value: { models: string[] }) => void) | undefined
     const getCachedModels = vi.fn()

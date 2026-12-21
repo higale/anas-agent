@@ -1,10 +1,21 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ICON_COLORS, ICON_NAMES, iconChoiceFromFields, iconFieldsFromChoice } from './iconAppearance'
+import { ICON_COLORS, ICON_NAMES, iconChoiceFromFields, iconFieldsFromChoice, sameIconChoice } from './iconAppearance'
 import { iconChoiceFromRaw, iconChoiceToRaw, normalizeAvatarRequest, repairIconChoice, requireIconChoice, resourceIconCatalog } from './iconChoice'
 
 describe('shared icon choices', () => {
+  it('recognizes unchanged saved choices and preserves edits to the same artwork', () => {
+    const edit = { sourcePath: '/icon.png', crop: { x: 0, y: 0, width: 80, height: 80 }, rotation: 0 }
+    const image = { type: 'image' as const, data: 'data:image/png;base64,YQ==', edit }
+    expect(sameIconChoice(image, iconChoiceFromRaw(iconChoiceToRaw(image)))).toBe(true)
+    expect(sameIconChoice(image, { ...image, edit: { ...edit, sourcePath: '/other.png' } })).toBe(false)
+    expect(sameIconChoice(image, { ...image, edit: { ...edit, crop: { ...edit.crop, x: 3 } } })).toBe(false)
+    expect(sameIconChoice(image, { ...image, edit: { ...edit, rotation: 90 } })).toBe(false)
+    expect(sameIconChoice({ type: 'icon', name: 'heart' }, { type: 'icon', name: 'heart', color: 'red' })).toBe(false)
+    expect(sameIconChoice({ type: 'emoji', emoji: '🍍' }, { type: 'emoji', emoji: '🍍' })).toBe(true)
+  })
+
   it('projects only registered display choices without external editing paths', () => {
     const image = { type: 'image' as const, data: 'data:image/png;base64,YQ==', edit: { sourcePath: '/original.png', crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 0 } }
     expect(resourceIconCatalog({ subagents: [{ key: 'agent', iconChoice: image }, { key: 'default' }, { iconChoice: image }],

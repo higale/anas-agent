@@ -205,21 +205,24 @@ describe('model draft configuration', () => {
       .toBe('settings.model_parameters_invalid_json')
   })
 
-  it('enables Bearer authentication only for the four Anthropic presets that need it', () => {
+  it('enables Bearer authentication only for the Anthropic presets that need it', () => {
     expect(emptyModelDraft().anthropicUseBearer).toBe(false)
     const enabled = modelTemplates.filter(template => buildProviderPayload(modelTemplateToDraft(template))?.anthropicUseBearer)
     expect(enabled.map(template => template.templateId).sort()).toEqual([
-      'china/longcat/anthropic', 'local/sglang/anthropic', 'local/vllm/anthropic', 'united-states/openrouter/anthropic'
+      'china/longcat/anthropic', 'local/sglang/anthropic', 'local/vllm/anthropic',
+      'russia/polza/anthropic', 'singapore/agnes-ai/china/anthropic', 'singapore/agnes-ai/global/anthropic',
+      'united-states/fireworks/fire-pass/anthropic', 'united-states/fireworks/payg-api/anthropic',
+      'united-states/openrouter/anthropic'
     ])
   })
 
-  it('copies every connection field from a model template', () => {
+  it('uses the template connection with automatic model discovery', () => {
     const template = modelTemplates[0]
     expect(modelTemplateToDraft(template)).toMatchObject({
       name: template.name,
       protocol: template.protocol,
       baseUrl: template.baseUrl,
-      modelListUrl: template.modelListUrl,
+      modelListUrl: '',
       providerParametersJson: '',
       model: '',
       displayName: '',
@@ -234,21 +237,21 @@ describe('model draft configuration', () => {
     })
   })
 
-  it.each(modelTemplates.filter(template => template.protocol === 'openai_responses'))(
+  it.each(modelTemplates)(
     'preserves the selected $templateId connection when creating a provider', template => {
       const draft = modelTemplateToDraft(template)
       expect(buildProviderPayload(draft)).toMatchObject({
         name: template.name,
-        protocol: 'openai_responses',
+        protocol: template.protocol,
         baseUrl: template.baseUrl,
-        modelListUrl: template.modelListUrl,
+        modelListUrl: '',
         iconData: template.iconData,
-        parameters: {},
+        parameters: template.parameters,
       })
       expect(buildModelListRequest(draft)).toMatchObject({
-        protocol: 'openai_responses',
+        protocol: template.protocol,
         baseUrl: template.baseUrl,
-        modelListUrl: template.modelListUrl,
+        modelListUrl: '',
       })
     }
   )

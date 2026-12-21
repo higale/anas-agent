@@ -1,0 +1,122 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { createUsageService } from './usageService'
+import { normalizeUsageSettings } from '@shared/usageMeter'
+import { parseNanoPlan, parsePolzaKey } from './gatewayUsage'
+
+const polza = { id: 'model', model: 'sample', providerId: 'p', baseUrl: 'https://polza.ai/api', apiKey: 'fixture' }
+const nano = { ...polza, baseUrl: 'https://api.nano-gpt.com/api/v1' }
+const key = {
+  limit: 100, limit_remaining: 73.25, limit_reset: 'monthly', usage_daily: 5, usage_monthly: 26.75, usage: 350
+}
+const plan = {
+  active: true,
+  limits: { dailyInputTokens: 500, weeklyInputTokens: 2000 },
+  dailyInputTokens: { remaining: 0, resetAt: 1788652800000 },
+  weeklyInputTokens: { remaining: 1800, resetAt: 1788739200000 }
+}
+const daily = (day: string) => ({
+  object: 'usage', scope: 'current_key', timezone: 'UTC', from: day, to: day,
+  totals: { requests: 5, netCostUsd: 0.125, totalTokens: 234 }
+})
+
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+it('uses the Polza spendable balance and current key allowance independently, with ordinary Bearer credentials', async () => {
+  const service = createUsageService()
+  let deny = false
+  const fetcher = vi.fn(async (url: string) => url.endsWith('/key')
+    ? deny ? new Response(null, { status: 403 }) : Response.json(key)
+    : Response.json({ available: '19.12500000', amount: '80.00000000', reservedAmount: '1.00000000' }))
+  vi.stubGlobal('fetch', fetcher)
+  const result = await service.read(polza, 'en')
+  expect(result?.lines.map(l => l.value)).toEqual(['19.125', '₽73.25 / 100'])
+  expect(result?.lines[0].breakdown?.map(item => item.value)).toEqual(['RUB 80', 'RUB 1'])
+  expect(result?.lines[1].progress).toBe(0.7325)
+  for (const path of ['/api/v2/balance', '/api/v1/key']) {
+    expect(fetcher).toHaveBeenCalledWith('https://polza.ai' + path, expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture' }), redirect: 'error'
+    }))
+  }
+  const translated = await service.read({ ...polza, baseUrl: 'https://polza.ai/api/v1' }, 'zh-CN')
+  expect(translated?.lines[1].label).toBe('密钥月额度剩余')
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  deny = true
+  const partial = await service.read(polza, 'en', true)
+  expect(partial?.lines.map(l => l.value)).toEqual(['19.125'])
+  expect(partial?.notice).toContain('Key limit')
+})
+
+it('does not invent a remaining limit for an unrestricted Polza key', () => {
+  const content = parsePolzaKey({ ...key, limit: null, limit_remaining: null, limit_reset: null }, 'en')
+  expect(content.lines[0]).toMatchObject({ label: 'Key spend today', value: '₽5' })
+  expect(content.lines[0].progress).toBeUndefined()
+  expect(() => parsePolzaKey({ ...key, limit_remaining: null }, 'en')).toThrow('response')
+})
+
+it('reads NanoGPT balance, input quotas and per-key daily net spend and refreshes just spend at UTC rollover', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-10-10T23:59:50Z'))
+  const service = createUsageService()
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/check-balance')) return Response.json({ usd_balance: '3.14000000', nano_balance: '2.125' })
+    if (url.endsWith('/subscription/v1/usage')) return Response.json(plan)
+    const date = new URL(url).searchParams.get('from')!
+    return Response.json(daily(date))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const result = await service.read(nano, 'en')
+  expect(result?.lines.map(l => l.value)).toEqual(['3.14', '0 / 500', '1,800 / 2,000', '$0.125'])
+  expect(result?.lines[1].progress).toBe(0)
+  expect(result?.lines[2].progress).toBe(0.9)
+  expect(result?.lines[2].description).toContain('Resets')
+  expect(result?.lines[0].breakdown?.[0].value).toBe('XNO 2.125')
+  expect(fetcher).toHaveBeenCalledWith('https://api.nano-gpt.com/api/check-balance', expect.objectContaining({
+    method: 'POST', headers: { 'x-api-key': 'fixture' }, redirect: 'error'
+  }))
+  for (const path of ['/subscription/v1/usage', '/v1/usage?from=2026-10-10&to=2026-10-10&group_by=day']) {
+    expect(fetcher).toHaveBeenCalledWith('https://api.nano-gpt.com/api' + path, expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture' })
+    }))
+  }
+  vi.setSystemTime(new Date('2026-10-11T00:00:01Z'))
+  const updated = await service.read({ ...nano, baseUrl: 'https://api.nano-gpt.com/api/subscription/v1' }, 'zh-CN')
+  expect(updated?.lines[3].explanation).toBe('2026-10-11 UTC')
+  expect(fetcher).toHaveBeenCalledTimes(4)
+})
+
+it('keeps independent readings on partial failure and omits inactive subscriptions', async () => {
+  const service = createUsageService()
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/check-balance')) return Response.json({ usd_balance: 'bad', nano_balance: '2' })
+    if (url.endsWith('/subscription/v1/usage')) return Response.json({ active: false })
+    return Response.json(daily(new URL(url).searchParams.get('from')!))
+  }))
+  const result = await service.read(nano, 'en')
+  expect(result?.lines.map(l => l.value)).toEqual(['$0.125'])
+  expect(result?.error).toContain('Account balance')
+  expect(result?.notice).toBeUndefined()
+})
+
+it('distinguishes missing windows, degraded counters and a real zero token balance', () => {
+  const read = parseNanoPlan({
+    ...plan, dailyInputTokens: null, weeklyInputTokens: { degraded: true, remaining: null },
+    tokenLimits: { total: 100 }, tokens: { remaining: 0 }
+  }, 'en')
+  expect(read.lines.map(l => l.value)).toEqual(['Unknown', '0 / 100'])
+  expect(read.lines[0].progress).toBeUndefined()
+  expect(read.lines[1].progress).toBe(0)
+  expect(() => parseNanoPlan({ error: 'unavailable' }, 'en')).toThrow('response')
+})
+
+it('does not query unsupported, disabled or lookalike endpoints', async () => {
+  const service = createUsageService()
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  for (const baseUrl of [
+    'https://zenmux.ai/api/v1', 'https://api.proxyapi.ru/v1', 'https://api.nano-gpt.com/api/other',
+    'https://api.nano-gpt.com:9443/api/v1', 'http://polza.ai/api', 'https://other.polza.ai/api/v1',
+    'https://polza.ai.example.com/api', 'https://api.nano-gpt.com@other.net/api/v1'
+  ]) expect(await service.read({ ...polza, baseUrl }, 'en')).toBeNull()
+  expect(await service.read({ ...nano, usage: normalizeUsageSettings({ enabled: false }, nano.baseUrl) }, 'en')).toBeNull()
+  expect(fetcher).not.toHaveBeenCalled()
+})

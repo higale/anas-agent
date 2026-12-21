@@ -28,32 +28,45 @@ function renderModelListPane(onCreateModel: (templateId?: string) => void) {
 
 describe('model template menu', () => {
   it.each([
-    ['Local', 'Strata', 'https://github.com/Niko1221/Strata'],
-    ['China', 'Baidu Qianfan', 'https://cloud.baidu.com/product/qianfan.html'],
-    ['United States', 'Gemini', 'https://ai.google.dev/gemini-api']
-  ])('opens the %s / %s footer externally without creating a provider', async (region, brand, url) => {
+    { path: ['Local', 'Strata'], url: 'https://github.com/Niko1221/Strata' },
+    { path: ['China', 'Alibaba Cloud'], url: 'https://www.aliyun.com/' },
+    { path: ['China', 'Alibaba Cloud', 'Bailian'], url: 'https://www.aliyun.com/product/bailian' },
+    { path: ['China', 'Alibaba Cloud', 'Qianwen AI'], url: 'https://www.qianwenai.com/' },
+    { path: ['China', 'SiliconFlow', 'China'], url: 'https://www.siliconflow.cn/' },
+    { path: ['China', 'SiliconFlow', 'Global'], url: 'https://www.siliconflow.com/' },
+    { path: ['China', 'Baidu Qianfan'], url: 'https://cloud.baidu.com/product/qianfan.html' },
+    { path: ['United States', 'Gemini'], url: 'https://ai.google.dev/gemini-api' },
+    { path: ['Singapore', 'Agnes AI', 'Global'], url: 'https://platform.agnes-ai.com/' },
+    { path: ['Singapore', 'Agnes AI', 'China'], url: 'https://platform.agnes-ai.cn/' }
+  ])('opens the $path footer externally without creating a provider', async ({ path, url }) => {
     const user = userEvent.setup()
     const onCreateModel = vi.fn()
     const openExternalUrl = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('gale', { app: { openExternalUrl } })
     renderModelListPane(onCreateModel)
     await user.click(screen.getByLabelText('settings.new_provider'))
-    for (const name of [region, brand]) {
-      expect(screen.queryByText('settings.provider_website')).toBeNull()
-      screen.getByRole('menuitem', { name }).focus()
+    let menu = within(screen.getByRole('menu'))
+    for (const [depth, name] of path.entries()) {
+      const group = menu.getByRole('menuitem', { name })
+      if (depth === 2 && path[1] !== 'Alibaba Cloud') {
+        expect(menu.queryByText('settings.provider_website')).toBeNull()
+        expect(group.querySelector('img')).toBeNull()
+      }
+      group.focus()
       await user.keyboard('{ArrowRight}')
+      await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(depth + 2))
+      menu = within(screen.getAllByRole('menu').at(-1)!)
     }
-    const website = await screen.findByRole('menuitem', { name: 'settings.provider_website' })
-    const menu = within(website.closest('[role="menu"]')!)
+    const website = menu.getByRole('menuitem', { name: 'settings.provider_website' })
     expect(menu.getAllByRole('menuitem').at(-1)).toBe(website)
     expect(website.previousElementSibling).toBe(menu.getByRole('separator'))
     expect(website).toHaveAttribute('data-tooltip', url)
     expect(openExternalUrl).not.toHaveBeenCalled()
-    if (brand === 'Gemini') openExternalUrl.mockRejectedValueOnce(new Error('Browser unavailable'))
+    if (path.includes('Gemini')) openExternalUrl.mockRejectedValueOnce(new Error('Browser unavailable'))
     await user.click(website)
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(url)
     expect(onCreateModel).not.toHaveBeenCalled()
-    if (brand === 'Gemini') expect(notice.error).toHaveBeenCalledWith('chat.failed_open_link')
+    if (path.includes('Gemini')) expect(notice.error).toHaveBeenCalledWith('chat.failed_open_link')
   })
 
   it.each([
@@ -66,7 +79,7 @@ describe('model template menu', () => {
 
     await user.click(screen.getByLabelText('settings.new_provider'))
     const unitedStates = screen.getByRole('menuitem', { name: 'United States' })
-    expect(unitedStates.querySelector('img')).toBeNull()
+    expect(unitedStates.querySelector('img')).toBeVisible()
     unitedStates.focus()
     await user.keyboard('{ArrowRight}')
 
@@ -115,9 +128,11 @@ describe('model template menu', () => {
   })
 
   it.each([
-    { path: ['Bailian', 'PAYG API'], protocol: 'OpenAI Chat Completions', id: 'china/qwen/payg-api/openai' },
-    { path: ['Bailian', 'Token Plan'], protocol: 'OpenAI Responses', id: 'china/qwen/token-plan/responses' },
-    { path: ['Bailian', 'Token Plan'], protocol: 'Anthropic Messages', id: 'china/qwen/token-plan/anthropic' },
+    { path: ['Alibaba Cloud', 'Bailian', 'PAYG API'], protocol: 'OpenAI Chat Completions', id: 'china/alibaba-cloud/bailian/payg-api/openai' },
+    { path: ['Alibaba Cloud', 'Bailian', 'Token Plan'], protocol: 'OpenAI Responses', id: 'china/alibaba-cloud/bailian/token-plan/responses' },
+    { path: ['Alibaba Cloud', 'Bailian', 'Token Plan'], protocol: 'Anthropic Messages', id: 'china/alibaba-cloud/bailian/token-plan/anthropic' },
+    { path: ['Alibaba Cloud', 'Qianwen AI', 'PAYG API'], protocol: 'OpenAI Chat Completions', id: 'china/alibaba-cloud/qianwen/payg-api/openai' },
+    { path: ['Alibaba Cloud', 'Qianwen AI', 'Token Plan'], protocol: 'Anthropic Messages', id: 'china/alibaba-cloud/qianwen/token-plan/anthropic' },
     { path: ['Tencent', 'TokenHub-Guangzhou'], protocol: 'OpenAI Responses', id: 'china/tencent/tokenhub-guangzhou/responses' },
     { path: ['Tencent', 'TokenHub-Singapore'], protocol: 'OpenAI Chat Completions', id: 'china/tencent/tokenhub-singapore/openai' },
     { path: ['Tencent', 'Token Plan-Guangzhou'], protocol: 'OpenAI Responses', id: 'china/tencent/token-plan-guangzhou/responses' },
@@ -142,7 +157,8 @@ describe('model template menu', () => {
     for (const [depth, name] of ['China', ...path].entries()) {
       const group = within(menu).getByRole('menuitem', { name })
       expect(group).toHaveClass('model-template-group')
-      if (depth >= 2) expect(group.querySelector('img')).toBeNull()
+      if (depth === path.length) expect(group.querySelector('img')).toBeNull()
+      else expect(group.querySelector('img')).toBeVisible()
       group.focus()
       await user.keyboard('{ArrowRight}')
       await waitFor(() => expect(screen.getAllByRole('menu')).toHaveLength(depth + 2))

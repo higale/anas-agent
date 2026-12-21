@@ -4,10 +4,11 @@ import { requestJson } from './http'
 import * as parsers from './parsers'
 import * as tencent from './tencent'
 import { createBailianClient } from './bailian'
-import { parseBailian } from './bailianPresentation'
+import { bailianBrand, parseBailian } from './bailianPresentation'
 import { aliyunBalanceLine, queryAliyunBalance } from './aliyunBalance'
 import { parseStepFunBalance, parseStepPlan } from './stepfun'
 import { parseKimiCode } from './kimi'
+import { parseNanoBalance, parseNanoDaily, parseNanoPlan, parsePolzaBalance, parsePolzaKey } from './gatewayUsage'
 
 export interface UsageModel { id: string; providerId: string; model: string; baseUrl: string; apiKey?: string; usage?: UsageSettings }
 const errors: Record<string, [string, string]> = {
@@ -47,7 +48,7 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
   let title = '', parsed: Partial<UsageContent> = {}
   switch (endpoint.provider) {
     case 'bailian': {
-      const content: UsageContent = data.usage ? parseBailian(data.usage, language, model.model) : { title: zh ? '百炼' : 'Bailian', lines: [] }
+      const content: UsageContent = data.usage ? parseBailian(data.usage, language, model) : { title: bailianBrand(model.baseUrl, language), lines: [] }
       if (data.balance) content.lines.unshift(aliyunBalanceLine(data.balance, language))
       const failures = [data.usageError, data.balanceError].filter(Boolean) as string[]
       if (failures.length) {
@@ -57,6 +58,10 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
       return content
     }
     case 'stepfun': return endpoint.kind === 'plan' ? parseStepPlan(data, language) : parseStepFunBalance(data, language)
+    case 'polza': return endpoint.kind === 'key' ? parsePolzaKey(data, language) : parsePolzaBalance(data, language)
+    case 'nanogpt':
+      if (endpoint.day) return parseNanoDaily(data, language, endpoint.day)
+      return endpoint.kind === 'plan' ? parseNanoPlan(data, language) : parseNanoBalance(data, language)
     case 'kimi': return parseKimiCode(data, language)
     case 'vercel': return parsers.parseVercel(data, language)
     case 'synthetic': return parsers.parseSynthetic(data, language)
@@ -82,6 +87,14 @@ function queries(baseUrl: string, settings: UsageSettings): UsageQuery[] {
   if (!endpoint || !settings.enabled) return []
   if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind !== 'usage' && !endpoint.personalPlans) return []
   if (endpoint.provider === 'openrouter') return [endpoint, { provider: 'openrouter', kind: 'credits', url: 'https://openrouter.ai/api/v1/credits' }]
+  if (endpoint.provider === 'polza') return [endpoint, { provider: 'polza', kind: 'key', url: 'https://polza.ai/api/v1/key' }]
+  if (endpoint.provider === 'nanogpt') {
+    const day = utcDay()
+    return [endpoint,
+      { provider: 'nanogpt', kind: 'plan', url: 'https://api.nano-gpt.com/api/subscription/v1/usage' },
+      { provider: 'nanogpt', kind: 'daily', day, url: `https://api.nano-gpt.com/api/v1/usage?from=${day}&to=${day}&group_by=day` }
+    ]
+  }
   if (endpoint.provider === 'mimo' && endpoint.kind === 'balance') {
     const day = utcDay()
     return [endpoint, { provider: 'mimo', kind: 'daily', day, url: `https://api.xiaomimimo.com/v1/platform/usage/daily?start_date=${day}&end_date=${day}` }]
@@ -93,37 +106,53 @@ function notices(...messages: (string | undefined)[]) {
   return [...new Set(messages.filter(Boolean))].join('\n') || undefined
 }
 
-function combinedUsage(primary: UsageContent, extra: UsageContent, router: boolean, language: string): UsageContent {
+interface UsagePart { endpoint: UsageQuery; content: UsageContent }
+
+function combinedUsage(parts: UsagePart[], language: string): UsageContent {
   const zh = language.startsWith('zh')
-  const title = router ? 'OpenRouter' : 'MiMo'
-  if (primary.configurationRequired && extra.configurationRequired) return { ...primary, title, notice: notices(primary.notice, extra.notice) }
-  const mainLabel = router ? (zh ? '密钥额度' : 'Key limit') : (zh ? '账户余额' : 'Account balance')
-  const extraLabel = router ? (zh ? '账户积分' : 'Account credits') : (zh ? '今日消费' : 'Daily spend')
-  function failure(content: UsageContent, label: string) {
+  const [{ endpoint, content: primary }] = parts
+  const titles: Partial<Record<UsageEndpoint['provider'], string>> = { openrouter: 'OpenRouter', mimo: 'MiMo', polza: 'Polza AI', nanogpt: 'NanoGPT' }
+  const title = titles[endpoint.provider] ?? primary.title
+  const labels: Record<string, string> = {
+    balance: zh ? '账户余额' : 'Account balance',
+    key: zh ? '密钥额度' : 'Key limit',
+    credits: zh ? '账户积分' : 'Account credits',
+    plan: zh ? '套餐额度' : 'Subscription quota',
+    daily: zh ? '今日消费' : 'Daily spend'
+  }
+  const messages = parts.map(({ content }) => content.notice)
+  if (parts.every(({ content }) => content.configurationRequired)) return { ...primary, title, notice: notices(...messages) }
+  function failure({ content, endpoint }: UsagePart) {
     if (!content.error) return
+    const label = labels[endpoint.kind]
     if (content.updatedAt !== undefined) {
       const time = new Date(content.updatedAt).toLocaleString(language)
       return zh ? `${label}刷新失败，显示 ${time} 的数据。${content.error}` : `${label} refresh failed. Showing data from ${time}. ${content.error}`
     }
+    if (content.configurationRequired && endpoint.kind === 'credits') {
+      return zh ? '此 Key 无权查询账户积分，组织账户需由管理员创建的 Key。' : 'Account credits unavailable. Organization accounts require an admin-created key.'
+    }
+    if (content.configurationRequired && endpoint.kind === 'daily') {
+      return zh ? '此 Key 无权查询今日消费。' : 'This key cannot access daily spend.'
+    }
     return zh ? `${label}暂不可用。${content.error}` : `${label} unavailable. ${content.error}`
   }
-  const extraFailure = extra.configurationRequired
-    ? router ? zh ? '此 Key 无权查询账户积分，组织账户需由管理员创建的 Key。' : 'Account credits unavailable. Organization accounts require an admin-created key.'
-      : zh ? '此 Key 无权查询今日消费。' : 'This key cannot access daily spend.'
-    : failure(extra, extraLabel)
-  const detailGroups = [...(extra.detailGroups ?? [])]
-  let updatedAt = primary.updatedAt ?? extra.updatedAt
-  if (primary.updatedAt !== undefined && extra.updatedAt !== undefined && Math.abs(primary.updatedAt - extra.updatedAt) >= 1000) {
-    // An independent retry can leave two different update times. Failed readings already carry their cache time.
+  const detailGroups = parts.flatMap(({ content }) => content.detailGroups ?? [])
+  const times = parts.flatMap(({ content }) => content.updatedAt ?? [])
+  let updatedAt: number | undefined = times[0]
+  if (Math.max(...times) - Math.min(...times) >= 1000) {
+    // Independent retries may have different timestamps. Failed readings already show their cache time.
     updatedAt = undefined
-    const updated = (label: string, time: number) => `${label} ${zh ? '更新于' : 'updated'} ${new Date(time).toLocaleString(language)}`
-    if (!primary.error) detailGroups.push({ text: updated(mainLabel, primary.updatedAt) })
-    if (!extra.error) detailGroups.push({ text: updated(extraLabel, extra.updatedAt) })
+    for (const { content, endpoint } of parts) {
+      if (!content.error && content.updatedAt !== undefined && content.lines.length) {
+        detailGroups.push({ text: `${labels[endpoint.kind]} ${zh ? '更新于' : 'updated'} ${new Date(content.updatedAt).toLocaleString(language)}` })
+      }
+    }
   }
   return {
-    ...primary, title, lines: [...primary.lines, ...extra.lines], detailGroups, updatedAt,
-    notice: notices(primary.notice, extra.notice, extraFailure),
-    error: failure(primary, mainLabel)
+    ...primary, title, lines: parts.flatMap(({ content }) => content.lines), detailGroups, updatedAt,
+    notice: notices(...messages, ...parts.slice(1).map(failure)),
+    error: failure(parts[0])
   }
 }
 
@@ -178,12 +207,14 @@ export function createUsageService() {
       if (!presentationOnly && entries.some(({ current }) => current.pending)) {
         await Promise.all(entries.map(({ current }) => current.pending))
       }
-      // Snapshot both endpoints together, including any intervening permission changes.
-      const [primary, extra] = entries.map(({ key, current }) =>
-        cache.get(key) === current ? cachedContent(current, model, language) : null)
-      if (!primary || !endpoints[1] || (endpoints[1].day && endpoints[1].day !== utcDay())) return primary
-      if (!extra) return null
-      return combinedUsage(primary, extra, endpoints[0].provider === 'openrouter', language)
+      const parts: UsagePart[] = []
+      for (const { key, current } of entries) {
+        const { endpoint } = current
+        if (endpoint.day && endpoint.day !== utcDay()) continue
+        if (cache.get(key) !== current) return null
+        parts.push({ endpoint, content: cachedContent(current, model, language) })
+      }
+      return parts.length === 1 ? parts[0].content : combinedUsage(parts, language)
     } finally {
       for (const { current } of entries) current.readers--
       if (cache.size > maxIdleEndpoints) {
@@ -229,7 +260,7 @@ export function createUsageService() {
               const usageController = new AbortController()
               const usageSignal = AbortSignal.any([controller.signal, usageController.signal, AbortSignal.timeout(25_000)])
               const [usage, balance] = await Promise.allSettled([
-                current.bailian.read(queryModel, usageSignal).then(value => { parseBailian(value, language, model.model); return value })
+                current.bailian.read(queryModel, usageSignal).then(value => { parseBailian(value, language, model); return value })
                   .catch(error => { throw new Error(usageSignal.aborted ? 'timeout' : errorCode(error)) })
                   .finally(() => usageController.abort()),
                 queryAliyunBalance(settings, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
@@ -240,7 +271,10 @@ export function createUsageService() {
           }
           else {
             if (!model.apiKey) throw new Error('auth')
-            data = await requestJson(endpoint.url!, { headers: { Authorization: endpoint.provider === 'glm' ? model.apiKey : `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' }, signal: controller.signal })
+            const request: RequestInit = endpoint.provider === 'nanogpt' && endpoint.kind === 'balance'
+              ? { method: 'POST', headers: { 'x-api-key': model.apiKey } }
+              : { headers: { Authorization: endpoint.provider === 'glm' ? model.apiKey : `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' } }
+            data = await requestJson(endpoint.url!, { ...request, signal: controller.signal })
           }
           controller.signal.throwIfAborted()
           const content = presentation(endpoint, data, model, language)
@@ -249,7 +283,8 @@ export function createUsageService() {
           if (!content.error) current.failures = 0
         } catch (error) {
           current.error = controller.signal.aborted ? 'timeout' : errorCode(error)
-          const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || (endpoint.provider === 'mimo' && endpoint.kind !== 'plan'))
+          const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || endpoint.provider === 'polza'
+            || endpoint.provider === 'nanogpt' || (endpoint.provider === 'mimo' && endpoint.kind !== 'plan'))
           if (endpoint.provider === 'bailian' || denied) { current.data = undefined; current.updatedAt = undefined }
           current.nextAt = Date.now() + Math.min(300_000, 60_000 * 2 ** Math.min(current.failures++, 3))
         } finally {
@@ -268,7 +303,7 @@ export function createUsageService() {
     const { endpoint, error } = current
     const zh = language.startsWith('zh')
     const content: UsageContent = current.data ? presentation(endpoint, current.data, model, language)
-      : { title: endpoint.provider === 'bailian' ? (zh ? '百炼' : 'Bailian') : endpoint.provider, lines: [] }
+      : { title: endpoint.provider === 'bailian' ? bailianBrand(model.baseUrl, language) : endpoint.provider, lines: [] }
     if (error) {
       content.error = errors[error][zh ? 0 : 1]
       content.configurationRequired = /^(auth|tencent_|bailian_)/.test(error)

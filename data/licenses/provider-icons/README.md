@@ -14,11 +14,25 @@ Monochrome icons include light/dark theme styles; fixed glyph fills in Ollama, K
 
 ## 来源 / Sources
 
+- China、United States、France、Singapore、Russia、South Korea、Canada：[Circle Flags](https://github.com/HatScripts/circle-flags)（[MIT](circle-flags-LICENSE)）。移除固定宽高。 / Removed fixed dimensions.
+- alibaba-cloud: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/alibabacloud-color.svg)
+- agnes-ai: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/agnesai.svg)
+- zenmux: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/zenmux.svg)
+- sea-lion: 参照 [SEA-LION](https://sea-lion.ai/) 的标识简化重绘。 / Simplified vector drawing based on the SEA-LION mark.
+- cloud-ru: [official](https://cloud.ru/favicons/logo-48.svg) · 背景圆角。 / Rounded background.
+- polza: [official](https://polza.ai/favicon.svg) · 添加深色背景。 / Added a dark background.
+- proxyapi: [official](https://proxyapi.ru/icon.svg) · 黑色字形跟随主题。 / Black glyph adapts to the theme.
+- upstage: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/upstage-color.svg)
+- cohere: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/cohere-color.svg)
+- nanogpt: [official](https://nano-gpt.com/logo.svg) · 合并重叠路径和相同渐变。 / Merged overlapping paths and identical gradients.
+- cerebras: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/cerebras-color.svg)
+- fireworks: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/fireworks-color.svg)
 - llama-cpp: [Llama 官网 / Llama website](https://llama.app/) favicon SVG.
 
 - lm-studio: [official](https://lmstudio.ai/assets/marketing/brand/page/logos/lm-studio-icon-color.svg)
 - ollama: [official](https://raw.githubusercontent.com/ollama/ollama/main/docs/favicon.svg)
 - bailian: 用户提供的 `阿里云百炼.svg`，移除导出元数据、尺寸属性和冗余路径空白，保留原始几何与品牌配色。 / User-supplied `阿里云百炼.svg`, with export metadata, fixed dimensions, and redundant path whitespace removed while preserving the original geometry and brand colors.
+- qianwen: [千问 AI 平台官网标识 / Qianwen AI website logo](https://img.alicdn.com/imgextra/i3/O1CN01XHTYyR1s7MFn6IMwj_!!6000000005719-55-tps-128-28.svg)。提取左侧图形，保留渐变，移除文字与重复路径并精简坐标。 / The standalone mark retains its gradients, with the wordmark and duplicate path removed and coordinates rounded.
 - deepseek: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/deepseek-color.svg)
 - minimax: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/minimax-color.svg)
 - volcengine: [LobeHub](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/volcengine-color.svg)

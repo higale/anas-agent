@@ -6,6 +6,7 @@ import models from '../../../data/config/models.json'
 import subagents from '../../../data/config/subagents.json'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { defaultModelConfig, defaultModelProviderConfig } from '@shared/modelConfig'
+import { resolveModelListEndpoint } from '@shared/modelListEndpoint'
 import { modelTemplates, modelTemplateTree } from '@shared/modelTemplates'
 import { defaultSubagentConfig } from '@shared/subagentConfig'
 import { normalizeAppConfigSnapshot } from './appConfig'
@@ -49,12 +50,16 @@ describe('bundled configuration contract', () => {
       'Local',
       'China',
       'United States',
-      'France'
+      'France',
+      'Singapore',
+      'Russia',
+      'South Korea',
+      'Canada'
     ])
     expect(modelTemplates.every((provider) => (
       provider.protocol !== undefined
       && provider.baseUrl.length > 0
-      && provider.modelListUrl.length > 0
+      && resolveModelListEndpoint({ ...provider, modelListUrl: '' }).url.length > 0
     ))).toBe(true)
   })
 

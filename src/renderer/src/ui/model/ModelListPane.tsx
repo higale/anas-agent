@@ -6,6 +6,7 @@ import { modelTemplateTree } from '@shared/modelTemplates'
 import type { ModelTemplateTreeNode } from '@shared/modelTemplates'
 import type { AppConfigSnapshot } from '@shared/types'
 import { DropdownMenuContent, DropdownMenuRoot, DropdownMenuSubContent, DropdownMenuTrigger } from '../DropdownMenuShell'
+import { IconPreview } from '../icons/IconPreview'
 import { SettingsSelectionActions } from '../settings/SettingsListActions'
 import { ProviderIcon } from './ProviderIcon'
 import { ProviderWebsite } from './ProviderWebsite'
@@ -28,12 +29,6 @@ interface ModelTemplateMenuNodesProps {
   onCreateModel: (templateId: string) => void | Promise<void>
 }
 
-function templateNodeIcon(node: ModelTemplateTreeNode): string | undefined {
-  if (node.type === 'template') return node.template.iconData
-  const icons = node.children.map(templateNodeIcon)
-  return icons.every((icon) => icon === icons[0]) ? icons[0] : undefined
-}
-
 function ModelTemplateMenuNodes({ nodes, onCreateModel }: ModelTemplateMenuNodesProps) {
   return nodes.map((node) => {
     if (node.type === 'template') {
@@ -48,11 +43,10 @@ function ModelTemplateMenuNodes({ nodes, onCreateModel }: ModelTemplateMenuNodes
         </DropdownMenu.Item>
       )
     }
-    const iconData = node.website ? templateNodeIcon(node) : undefined
     return (
       <DropdownMenu.Sub key={node.id}>
         <DropdownMenu.SubTrigger className="model-template-group ui-menu-item ui-menu-item-row">
-          {iconData !== undefined && <ProviderIcon iconData={iconData} />}
+          {node.iconChoice && <IconPreview value={node.iconChoice} size={18} />}
           <span>{node.label}</span>
           <ChevronRight aria-hidden="true" className="model-template-chevron" size={14} />
         </DropdownMenu.SubTrigger>
@@ -87,6 +81,7 @@ function ModelProviderCreateButton({ disabled, onCreateModel }: {
       <DropdownMenu.Portal>
         <DropdownMenuContent
           align="start"
+          alignOffset={-56}
           className="model-template-menu ui-menu ui-menu-list"
           collisionPadding={10}
           side="bottom"

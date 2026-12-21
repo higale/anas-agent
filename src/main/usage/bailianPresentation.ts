@@ -6,9 +6,16 @@ function date(value: unknown, language: string): string | undefined {
   if (!number(value) || value > 8.64e15) throw new Error('response')
   return new Date(value).toLocaleString(language)
 }
-export function parseBailian(data: any, language: string, model: string): UsageContent {
+
+export function bailianBrand(baseUrl: string, language: string): string {
+  const zh = language.startsWith('zh')
+  if (new URL(baseUrl).hostname.endsWith('.qianwenaiapi.com')) return zh ? '千问 AI' : 'Qianwen AI'
+  return zh ? '百炼' : 'Bailian'
+}
+
+export function parseBailian(data: any, language: string, { model, baseUrl }: { model: string; baseUrl: string }): UsageContent {
   const zh = language.startsWith('zh'), format = (value: number) => new Intl.NumberFormat(language).format(value)
-  const content: UsageContent = { title: `${zh ? '百炼' : 'Bailian'} · ${data.plan ? 'Token Plan' : zh ? '密钥用量' : 'Key usage'}`, lines: [], detailGroups: [], notes: [] }
+  const content: UsageContent = { title: `${bailianBrand(baseUrl, language)} · ${data.plan ? 'Token Plan' : zh ? '密钥用量' : 'Key usage'}`, lines: [], detailGroups: [], notes: [] }
   content.detailGroups!.push({ text: `${zh ? '查询账户' : 'Query account'}: ${data.user.name}` })
   if (data.plan) {
     for (const key of Object.keys(data.usage)) {

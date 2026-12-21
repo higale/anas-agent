@@ -61,6 +61,25 @@ it('matches all StepFun templates and keeps account and Step Plan settings disti
     expect(usageEndpoint(url)).toBeUndefined()
   }
 })
+it('uses Bailian RAM settings for the Beijing Qianwen AI gateways only', () => {
+  const presets = modelTemplates.filter(template => template.templateId.startsWith('china/alibaba-cloud/qianwen/'))
+  expect(presets).toHaveLength(6)
+  for (const { baseUrl, templateId, usage } of presets) {
+    const plan = templateId.includes('/token-plan/')
+    const other = plan ? 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' : 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    expect(usageEndpoint(baseUrl + '/')).toEqual({ provider: 'bailian', kind: plan ? 'plan' : 'usage', region: 'cn-beijing' })
+    expect(usage?.enabled).toBe(true)
+    const off = normalizeUsageSettings({ enabled: false, bailianAccessKeyId: 'saved', bailianShowBalance: true }, other)
+    expect(changeUsageEndpoint(off, other, baseUrl)).toEqual(off)
+  }
+  expect(usageEndpoint('https://cn-beijing.maas.qianwenaiapi.com/apps/anthropic')).toEqual(usageEndpoint('https://dashscope.aliyuncs.com/apps/anthropic'))
+  for (const address of [
+    'https://us-east-1.maas.qianwenaiapi.com/compatible-mode/v1', 'https://maas.qianwenaiapi.com.example/apps/anthropic',
+    'https://maas.qianwenaiapi.com/compatible-mode/v1/models', 'https://proxy.qianwenaiapi.com/compatible-mode/v1',
+    'https://token-plan.maas.qianwenaiapi.com:8443/apps/anthropic', 'http://maas.qianwenaiapi.com/apps/anthropic'
+  ]) expect(usageEndpoint(address), address).toBeUndefined()
+})
+
 it('supports every bundled Bailian protocol and plan template', () => {
   const urls: string[] = []
   function visit(value: unknown): void {

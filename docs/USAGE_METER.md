@@ -5,10 +5,10 @@
 ## 配置与生命周期
 
 - API Key 标签右侧提供“显示用量信息”。按 URL 的精确主机、路径和地域识别，支持类型默认开启，不支持或无效地址关闭且禁用。从不支持切回支持类型默认开启，同一类型保留手动选择。模板可用 `usage_enabled` 指定新供应商的开关初值。MiniMax 按量模板关闭套餐查询，M Plan 开启。模板 ID 不参与持久化和运行时识别。
-- 腾讯、百炼在 API Key 标签同行提供额外查询凭据设置按钮，关闭显示仍可编辑。凭据按供应商隔离，切换类型不删除。弹窗取消不保存，保存沿用供应商的串行自动保存和失败重试；查询密钥仅输入聚焦时显示，失焦遮蔽，悬停不显示；遮蔽不代表加密。
+- 腾讯、百炼和千问 AI 在 API Key 标签同行提供额外查询凭据设置按钮，关闭显示仍可编辑。凭据按供应商隔离，切换类型不删除。弹窗取消不保存，保存沿用供应商的串行自动保存和失败重试；查询密钥仅输入聚焦时显示，失焦遮蔽，悬停不显示；遮蔽不代表加密。
 - 腾讯设置及中英文手册说明：为查询凭据对应的腾讯云用户添加 `ReadOnlyAccess` 权限，再填写 SecretId 和 SecretKey。
 - `config/models.json` v0 的供应商可选 `usage` 分组保存 `enabled`、`display_mode`、`glm_query`、`tencent_secret_id`、`tencent_secret_key`、`tencent_show_balance`、`bailian_access_key_id`、`bailian_access_key_secret`、`bailian_show_balance`。缺省为支持地址开启、紧凑显示、空凭据。百炼余额默认关闭，腾讯默认开启。`glm_query` 可取 `balance`（默认）或 `plan`。保留显式 false，不升级格式或回写已有文件。查询设置不附加到模型执行快照。
-- 侧栏跟随当前模型。窗口可见且仪表活动时每分钟读取，成功数据缓存五分钟；手动刷新绕过缓存。展示、语言与字号变化不触发网络查询。普通接口失败保留同一上下文的成功数据，百炼失败清空。请求去重、有界缓存、响应上限 1 MiB；普通接口限时 15 秒，百炼完整链路限时 30 秒。
+- 侧栏跟随当前模型。窗口可见且仪表活动时每分钟读取，成功数据缓存五分钟；手动刷新绕过缓存。展示、语言与字号变化不触发网络查询。临时失败通常保留同一上下文的成功数据。百炼和千问 AI 查询失败时清空对应读数。请求去重、有界缓存、响应上限 1 MiB；普通接口限时 15 秒，百炼完整链路限时 30 秒。
 - 同时最多执行 32 项接口查询。本地限流提示独立于供应商错误，切换语言时仍可显示，实际查询结束后清除。跳过刷新不会覆盖配置提示、增加失败次数或缩短失败后的等待时间。没有失败记录的跳过项可在下次读取时重试。空闲缓存按最近使用顺序保留最多 32 项。仍在读取的条目不占用空闲名额，包括已完成但还在等待另一项结果的条目。
 - 模型配置或凭据变化使旧上下文失效；关闭显示、恢复数据和退出会取消相关工作，包括一个并行请求失败后的其他请求；恢复期间尚在加载配置的旧请求不会再启动网络查询，迟到结果不能发布到新上下文。查询不持有应用数据锁等待网络。临时令牌和读数仅在内存，不需要持久化用量数据库。
 - 模型 Key 环境变量缺失时，仅依赖该 Key 的查询提示配置错误；腾讯账户查询和已开启的阿里云余额查询继续使用各自凭据。查询账户优先使用现有身份响应的昵称、用户名，缺失时显示账号 ID，不单独请求名称。
@@ -27,10 +27,14 @@
 | OpenRouter | 使用同一 Bearer Key 分别查询 `/api/v1/key` 的当前 Key 额度和消费、[`/api/v1/credits`](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) 的账户已购积分与消费之差。有效赠额及已用赠额独立列出。组织账户查询受权限限制，不额外索取管理凭据。 |
 | Vercel AI Gateway | 使用模型 Key 请求 [`/v1/credits`](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#check-credit-balance)，分别显示团队余额、[Token Pass](https://vercel.com/docs/ai-gateway/token-pass) 剩余额度和可选的 5 小时窗口余量，单位为美元。累计消费仅作明细。无套餐时隐藏套餐行，套餐余额为 `null` 时提示暂不可读。 |
 | Synthetic | OpenAI 和 Anthropic 模板用同一模型 Key 查询 [`/v2/quotas`](https://dev.synthetic.new/docs/synthetic/quotas)。通过 `subscription.limit` 和 `subscription.requests` 计算剩余请求额度，按 `renewsAt` 显示重置时间。 |
+| Polza AI | 同一模型 Key 通过 Bearer 读取[账户可用余额](https://polza.ai/docs/api-reference/other/balance-v2)和[密钥限额](https://polza.ai/docs/api-reference/other/key)。主行使用 `available`，账户总额 `amount` 和预留金额单列明细。密钥无上限时显示今日消费。金额单位为卢布。 |
+| NanoGPT | 模型 Key 以 `x-api-key` 调用 [POST /api/check-balance](https://docs.nano-gpt.com/api-reference/endpoint/check-balance)，以 Bearer 读取[套餐](https://docs.nano-gpt.com/api-reference/endpoint/subscription-usage)和[当日消费](https://docs.nano-gpt.com/api-reference/endpoint/usage)。美元与 Nano 分开，日、周输入和试用 Token 按实际窗口显示，降级计数显示未知。消费只统计当前 Key 自 UTC 零点起的 `netCostUsd`。 |
 | 腾讯 | “显示余额”控制独立 `DescribeAccountBalance` 请求，缺失默认开启；关闭后保留支持的用量和套餐请求，仅余额地址隐藏仪表。余额开启时排在用量前面。TC3 签名查询云账户余额、广州／新加坡普通 TokenHub 当月用量和广州个人 General／Hy Token Plan。历史与当天统计使用不重叠区间；不标成当前模型 Key 用量，不查询企业套餐，新加坡套餐和 Coding Plan 只显示余额。 |
-| 百炼 | 下述 RAM AccessKey 直接 HTTP 链路；个人套餐、当前模型免费额度和完整匹配 Key 的近七天在线统计。 |
+| 百炼、千问 AI | 下述百炼 RAM AccessKey 直接 HTTP 链路，支持个人套餐、当前模型免费额度和完整匹配 Key 的近七天在线统计。 |
 
-MiMo 余额与日用量、OpenRouter 密钥额度与账户积分分别缓存、重试及取消。单项临时失败时保留同一上下文的上次读数，详情标明失败项、原因及缓存时间。认证或权限被拒后清除对应项，附加查询无权限时不要求重新配置模型。日用量缓存按 UTC 日期隔离。紧凑模式以 `!` 提示异常，多项金额在空间不足时换行。多项额度优先显示标签和数值，空间不足时仅显示数值，仍放不下时按项换行。接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
+MiMo 按量账户的余额与日用量、OpenRouter 的密钥额度与账户积分、Polza AI 的余额与密钥额度、NanoGPT 的余额与套餐额度及当日消费，均按接口独立缓存、刷新、重试和取消。单项临时失败时保留同一上下文的上次成功读数，详情标明失败项、原因及缓存时间。认证失败或权限不足时只清除对应项，附加查询无权限时不要求重新配置模型。MiMo 和 NanoGPT 的日用量缓存按 UTC 日期隔离。
+
+紧凑模式以 `!` 提示异常，多项金额在空间不足时换行。多项额度优先显示标签和数值，空间不足时仅显示数值，仍放不下时按项换行。接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
 
 Kimi Code 用量查询参考[官方客户端实现](https://github.com/MoonshotAI/kimi-code/blob/main/packages/account/src/managed-usage.ts)。从 `usages` 独立读取 `limit_5h`、`limit_7d`、`limit_month_total`，按 `1 - used_ratio` 显示剩余比例。跳过比例缺失或无效的周期，无可识别周期时报错。重置时间 `reset_time` 缺失或无效时仍显示比例。`limit_month_code` 仅作月总额度的已用明细。未使用网页登录凭据或 CLI 登录状态。
 
@@ -39,6 +43,8 @@ Kimi Code 用量查询参考[官方客户端实现](https://github.com/MoonshotA
 Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算总量、剩余量和已用量，进度为剩余量除以总量。总量为零时只显示数量。额度到期和订阅到期分别读取。当前不可调用时提示受限，`no_active_subscription` 显示“暂无有效套餐”，不沿用上一份套餐读数。快照不提供单个 Key 的调用明细。
 
 ## 百炼 HTTP 链路
+
+百炼和千问 AI 是独立模板，各自保存凭据和显示偏好，按当前 Base URL 显示品牌。[千问 AI 北京地域](https://platform.qianwenai.com/docs/developer-guides/getting-started/regions)的按量入口 `maas.qianwenaiapi.com`、`cn-beijing.maas.qianwenaiapi.com` 和套餐入口 `token-plan.maas.qianwenaiapi.com` 复用此链路，仅匹配 HTTPS 下的 `/compatible-mode/v1` 和 `/apps/anthropic`。同类入口互换保留用量开关。RAM 凭据仅用于阿里云管理接口。
 
 参照[官方鉴权说明](https://help.aliyun.com/zh/model-studio/cli/installation)与[官方 CLI 协议实现](https://github.com/modelstudioai/cli)，独立实现 HTTP 请求，不安装、运行或读取 `bl`。
 
@@ -73,7 +79,7 @@ Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算�
 
 经用户明确要求，新功能只读取 `models.json` 的供应商用量设置，不接续旧插件的开关、凭据或显示偏好；专用迁移、修复和保全逻辑已移除。缺失新设置时采用默认值，已有新设置继续有效。旧插件文件存在或损坏均不影响启动、模型配置修复与备份恢复，不生成转换标记或专用原件副本。旧 `plugins/_system` 代码原样保留且不再加载、覆盖或清理；通用插件 widget 与用户插件保持可用。
 
-Vercel AI Gateway 与 Synthetic 的用量展示按官方文档和模拟响应验证，未使用真实订阅密钥验收。
+Vercel AI Gateway、Synthetic、Polza AI 和 NanoGPT 的用量展示按官方文档和模拟响应验证，未使用真实订阅密钥验收。ZenMux 需要管理密钥，ProxyAPI 默认未授予查询余额权限，二者只提供模型模板。
 
 行为测试位于 `src/main/usage/`、`src/shared/usageMeter.test.ts` 及现有模型修复／备份测试；Windows 原生界面检查使用 `npm run test:e2e -- --usage-only`，隔离数据与受控 HTTP 响应，截图位于忽略的 `tmp/native-usage/`。真实接口验证只证明上述账户与范围，不等同于所有厂商、跨平台或公开发布验收。
 

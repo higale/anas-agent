@@ -51,8 +51,11 @@ it('allows credentials to be edited while off and only commits on save', async (
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
   await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ enabled: false, tencentSecretKey: 'secret-fixture', tencentShowBalance: false })))
 })
-it('shows only Bailian credentials and reveals secrets only during input focus', () => {
-  const url = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+it.each([
+  'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+  'https://token-plan.maas.qianwenaiapi.com/apps/anthropic',
+  'https://maas.qianwenaiapi.com/compatible-mode/v1'
+])('shows only RAM credentials for %s and reveals secrets only during input focus', url => {
   render(<UsageSettingsField baseUrl={url} value={normalizeUsageSettings(undefined, url)} onChange={vi.fn()} />)
   expect(screen.getByRole('checkbox')).toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'usage.settings' }))

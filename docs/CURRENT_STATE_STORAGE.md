@@ -110,7 +110,9 @@ PDF、DOCX、PPTX 转 Markdown 使用随应用离线提供的 TypeScript 原生�
 
 ## 运行中的模型选择
 
-`config/models.json` v0 的供应商可选布尔字段 `anthropic_use_bearer` 缺省为 `false`。仅 Anthropic Messages 请求使用此设置，开启时发送 `Authorization: Bearer`，关闭时发送 `x-api-key`。切换协议保留选择，运行时不按地址推断。模板只提供新建时的初值，模型列表与用量查询仍各自选择鉴权方式。
+`config/models.json` v0 的供应商可选布尔字段 `anthropic_use_bearer` 缺省为 `false`。仅 Anthropic Messages 请求使用此设置，开启时发送 `Authorization: Bearer`，关闭时发送 `x-api-key`。切换协议保留选择，运行时不按地址推断。模板仅在新建时设置此鉴权选项的初值，模型列表与用量查询仍各自选择鉴权方式。
+
+供应商可选字段 `model_list_url` 只保存自定义模型列表地址。缺省或留空时，按当前协议和完整 Base URL 匹配内置模板的特殊列表地址，未命中时按通用规则推导。模板匹配忽略主机名大小写、默认端口、路径末尾斜杠和片段，保留协议、路径大小写、非默认端口与查询参数的区别。千问 AI 北京按量入口的两个域名共用一套模板，Agnes AI 国际站的主、备用域名也共用一套模板。实际请求和列表缓存仍使用所填域名。通用推导只修改路径并保留查询参数，具体规则见[用户指南](../data/help/USER_GUIDE.zh-CN.md)。新建时不写入推导结果或模板地址。已有非空值始终视为自定义地址，清空后恢复自动匹配。
 
 对话产品记录只保存模型 ID 和参数预设 ID；模型、供应商和预设参数以当前应用配置为准。[模型选择解析器](../src/main/agent/modelSelection.ts) 在每次模型请求前重新读取选择和参数。主对话必须有明确选择；子 Agent 未指定模型时沿父子关系实时继承，指定模型后独立解析自己的选择，不复制父 Agent 的参数。
 

@@ -57,6 +57,25 @@ export type IconChoice =
   | { type: 'emoji'; emoji: string }
   | { type: 'icon'; name: IconName; color?: IconColor }
 
+function sameTransform(a?: IconImageTransform, b?: IconImageTransform): boolean {
+  if (!a || !b) return a === b
+  return a.rotation === b.rotation && a.crop.x === b.crop.x && a.crop.y === b.crop.y
+    && a.crop.width === b.crop.width && a.crop.height === b.crop.height
+}
+
+export function sameIconChoice(a?: IconChoice, b?: IconChoice): boolean {
+  if (!a || !b) return a === b
+  switch (a.type) {
+    case 'emoji':
+      return b.type === 'emoji' && a.emoji === b.emoji
+    case 'icon':
+      return b.type === 'icon' && a.name === b.name && a.color === b.color
+    case 'image':
+      return b.type === 'image' && a.data === b.data && a.edit?.sourcePath === b.edit?.sourcePath
+        && sameTransform(a.edit, b.edit) && sameTransform(a.svgTransform, b.svgTransform)
+  }
+}
+
 export interface IconFields {
   iconData?: string
   iconImageEdit?: IconImageEdit

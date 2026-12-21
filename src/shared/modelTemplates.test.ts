@@ -1,17 +1,64 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { iconChoiceFromFields, type IconChoice } from './iconAppearance'
 import { resolveModelListEndpoint } from './modelListEndpoint'
 import { usageEndpoint } from './usageMeter'
-import { findModelTemplate, findModelTemplateIcon, findModelTemplateWebsite, getModelTemplate, modelTemplateTree, modelTemplates } from './modelTemplates'
+import { findModelTemplate, findModelTemplateIcon, findModelTemplateWebsite, getModelTemplate, modelTemplateTree, modelTemplates, type ModelProviderTemplate, type ModelTemplateTreeNode } from './modelTemplates'
+
+function automaticUrl({ protocol, baseUrl }: ModelProviderTemplate): string {
+  return resolveModelListEndpoint({ protocol, baseUrl, modelListUrl: '' }).url
+}
+
+async function loadTemplates(templates: unknown[]) {
+  vi.resetModules()
+  vi.doMock('../../data/config/model-templates.json', () => ({ default: { version: 0, templates } }))
+  try {
+    return await import('./modelTemplates')
+  } finally {
+    vi.doUnmock('../../data/config/model-templates.json')
+    vi.resetModules()
+  }
+}
 
 describe('bundled model templates', () => {
-  it('resolves each hosted API hostname to its provider website and skips every local template', () => {
-    for (const template of modelTemplates) {
-      const [regionId, providerId] = template.templateId.split('/')
-      const region = modelTemplateTree.find(node => node.id === regionId)
-      const provider = region?.type === 'group' && region.children.find(node => node.id === providerId)
-      if (!provider || provider.type !== 'group') throw new Error(template.templateId)
+  it('requires a root icon and inherits artwork and website independently across arbitrary groups', async () => {
+    const template = { type: 'template', id: 'chat', label: 'Chat', config: {
+      name: 'Sample', protocol: 'openai_chat_completions', base_url: 'https://api.sample.test/v1', model_list_url: ''
+    } }
+    const rootIcon = { type: 'icon', name: 'house' }
+    const childIcon = { type: 'icon', name: 'brain', color: 'blue' }
+    const root = { type: 'group', id: 'root', label: 'Root', website: 'https://sample.test/', children: [
+      { type: 'group', id: 'child', label: 'Child', icon_choice: childIcon, children: [
+        { type: 'group', id: 'plan', label: 'Plan', website_domains: ['sample.test'], children: [template] }
+      ] },
+      { ...template, id: 'direct', config: { ...template.config, base_url: 'https://other.sample.test/v1' } }
+    ] }
+    await expect(loadTemplates([root])).rejects.toThrow(/icon_choice/)
+    const registry = await loadTemplates([{ ...root, icon_choice: rootIcon }])
+    expect(registry.findModelTemplateIcon(template.config.base_url)).toEqual(childIcon)
+    expect(registry.findModelTemplateIcon('https://other.sample.test/v1')).toEqual(rootIcon)
+    expect(registry.findModelTemplateWebsite(template.config.base_url)).toBe(root.website)
+  })
+
+  it('uses the nearest declared artwork and site for each connection without repeating brand images', () => {
+    const images = new Set<string>()
+    function check(node: ModelTemplateTreeNode, icon?: IconChoice, website?: string): void {
+      if (node.type === 'group') {
+        if (node.iconChoice?.type === 'image') {
+          expect(images.has(node.iconChoice.data), node.label).toBe(false)
+          images.add(node.iconChoice.data)
+        }
+        for (const child of node.children) check(child, node.iconChoice ?? icon, node.website ?? website)
+        return
+      }
+      const { template } = node
+      expect(iconChoiceFromFields(template), template.templateId).toEqual(icon)
+      expect(website, template.templateId).toMatch(/^https:\/\//)
       expect(findModelTemplateWebsite(template.baseUrl), template.templateId)
-        .toBe(regionId === 'local' ? undefined : provider.website)
+        .toBe(template.templateId.startsWith('local/') ? undefined : website)
+    }
+    for (const root of modelTemplateTree) {
+      expect(root.type === 'group' && root.iconChoice, root.label).toBeTruthy()
+      check(root)
     }
   })
 
@@ -35,6 +82,7 @@ describe('bundled model templates', () => {
     expect(findModelTemplateIcon('https://unknown-provider.example/v1')).toBeUndefined()
     expect(findModelTemplateIcon('')).toBeUndefined()
     expect(findModelTemplateIcon('http://localhost:8080/v1', ' llama.cpp ')).toEqual({ type: 'image', data: getModelTemplate('local/llama-cpp/openai')?.iconData })
+    expect(findModelTemplateIcon('http://LOCALHOST:8080/v1/', 'Strata')).toEqual({ type: 'image', data: getModelTemplate('local/strata/openai')?.iconData })
     expect(findModelTemplateIcon('http://localhost:8080', 'custom')).toBeUndefined()
     expect(findModelTemplateIcon('http://localhost:8000/v1')).toBeUndefined()
     for (const template of modelTemplates) {
@@ -42,30 +90,60 @@ describe('bundled model templates', () => {
     }
   })
 
-  it('uses one brand icon across protocols and distinct artwork for each supported brand', () => {
-    const icons = modelTemplates.map((template) => template.iconData).filter(Boolean)
-    const brands = modelTemplateTree.flatMap((country) => country.type === 'group' ? country.children : [])
-    expect(new Set(icons).size).toBe(brands.length)
-    for (const country of modelTemplateTree) {
-      if (country.type !== 'group') continue
-      for (const brand of country.children) {
-        if (brand.type !== 'group') continue
-        expect(brand.website).toMatch(/^https:\/\//)
-        const templates = modelTemplates.filter((template) => template.templateId.startsWith(`${country.id}/${brand.id}/`))
-        expect(new Set(templates.map((template) => template.iconData)).size).toBe(1)
-      }
+  it('recognizes both Beijing PAYG hosts across model protocols without changing the requested host', () => {
+    for (const id of ['responses', 'openai', 'anthropic']) {
+      const template = getModelTemplate(`china/alibaba-cloud/qianwen/payg-api/${id}`)!
+      const baseUrl = template.baseUrl.replace('https://maas.', 'https://cn-beijing.maas.')
+      expect(findModelTemplate(template.protocol, new URL(baseUrl))).toBe(template)
+      expect(findModelTemplateIcon(baseUrl)).toEqual({ type: 'image', data: template.iconData })
+      expect(automaticUrl({ ...template, baseUrl })).toBe('https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1/models')
+    }
+  })
+
+  it('limits template and artwork matching to equivalent provider addresses', () => {
+    const origin = 'https://cn-beijing.maas.qianwenaiapi.com'
+    for (const baseUrl of [
+      'https://us-east-1.maas.qianwenaiapi.com/apps/anthropic',
+      'https://cn-beijing.maas.qianwenaiapi.com.example/apps/anthropic',
+      'http://cn-beijing.maas.qianwenaiapi.com/apps/anthropic',
+      'https://user@maas.qianwenaiapi.com/apps/anthropic',
+      origin + ':8443/apps/anthropic', origin + '/apps/Anthropic', origin + '/apps/anthropic?tenant=one'
+    ]) {
+      expect(findModelTemplate('anthropic_messages', new URL(baseUrl)), baseUrl).toBeUndefined()
+      expect(findModelTemplateIcon(baseUrl), baseUrl).toBeUndefined()
+    }
+    expect(findModelTemplateIcon('https://')).toBeUndefined()
+  })
+
+  it('keeps regional websites separate, including the international Agnes gateway on the Chinese domain', () => {
+    expect(findModelTemplateWebsite('https://api.siliconflow.cn/v1')).toBe('https://www.siliconflow.cn/')
+    expect(findModelTemplateWebsite('https://api.siliconflow.com/v1')).toBe('https://www.siliconflow.com/')
+    expect(findModelTemplateWebsite('https://api.agnes-ai.cn/v1')).toBe('https://platform.agnes-ai.cn/')
+    expect(findModelTemplateWebsite('https://apihub.agnes-ai.com/v1')).toBe('https://platform.agnes-ai.com/')
+    expect(findModelTemplateWebsite('https://APIHUB.AGNES-AI.CN.:8443/v1')).toBe('https://platform.agnes-ai.com/')
+    expect(findModelTemplateWebsite('https://apihub.agnes-ai.cn.example/v1')).toBeUndefined()
+  })
+
+  it('keeps the international Agnes alternate host for requests and resolves its original template', () => {
+    for (const id of ['responses', 'openai', 'anthropic']) {
+      const global = getModelTemplate(`singapore/agnes-ai/global/${id}`)!
+      const china = getModelTemplate(`singapore/agnes-ai/china/${id}`)!
+      const baseUrl = global.baseUrl.replace('agnes-ai.com', 'agnes-ai.cn')
+      expect(findModelTemplate(global.protocol, new URL(baseUrl))).toBe(global)
+      expect(findModelTemplate(china.protocol, new URL(china.baseUrl))).toBe(china)
+      expect(findModelTemplateIcon(baseUrl)).toEqual(iconChoiceFromFields(global))
+      expect(automaticUrl({ ...global, baseUrl })).toBe('https://apihub.agnes-ai.cn/v1/models')
     }
   })
 
   it('provides complete, uniquely identified connection presets', () => {
-    expect(modelTemplateTree).toHaveLength(4)
     expect(modelTemplates.length).toBeGreaterThan(0)
     expect(new Set(modelTemplates.map((template) => template.templateId)).size).toBe(modelTemplates.length)
     expect(modelTemplates.every((template) => (
       template.name.trim().length > 0
       && template.label.trim().length > 0
       && template.baseUrl.trim().length > 0
-      && template.modelListUrl.trim().length > 0
+      && automaticUrl(template).length > 0
       && template.apiKey === ''
       && template.iconData?.startsWith('data:image/svg+xml;base64,')
       && typeof template.parameters === 'object'
@@ -77,7 +155,11 @@ describe('bundled model templates', () => {
       'Local',
       'China',
       'United States',
-      'France'
+      'France',
+      'Singapore',
+      'Russia',
+      'South Korea',
+      'Canada'
     ])
 
     const unitedStates = modelTemplateTree.find((node) => node.id === 'united-states')
@@ -96,7 +178,10 @@ describe('bundled model templates', () => {
       'Vercel AI Gateway',
       'Ollama Cloud',
       'NVIDIA NIM',
-      'Synthetic'
+      'Synthetic',
+      'NanoGPT',
+      'Cerebras',
+      'Fireworks AI'
     ])
 
     const france = modelTemplateTree.find((node) => node.id === 'france')
@@ -108,7 +193,7 @@ describe('bundled model templates', () => {
     expect(china).toMatchObject({ type: 'group', label: 'China' })
     if (!china || china.type !== 'group') throw new Error('Expected the China template group.')
     expect(china.children.map((node) => node.label)).toEqual([
-      'Bailian',
+      'Alibaba Cloud',
       'Tencent',
       'DeepSeek',
       'MiniMax',
@@ -203,17 +288,19 @@ describe('bundled model templates', () => {
       baseUrl: 'https://api.together.ai/v1',
       modelListUrl: 'https://api.together.ai/v1/models',
     }
-  ])('provides the official $templateId connection endpoint', ({ templateId, ...expected }) => {
-    expect(getModelTemplate(templateId)).toMatchObject(expected)
+  ])('provides the official $templateId connection endpoint', ({ templateId, modelListUrl, ...expected }) => {
+    const template = getModelTemplate(templateId)!
+    expect(template).toMatchObject(expected)
+    expect(automaticUrl(template)).toBe(modelListUrl)
   })
 
   it.each([
-    ['local/lm-studio', 'http://localhost:1234/v1', '{origin}/v1/models'],
-    ['local/ollama', 'http://localhost:11434/v1', '{origin}/v1/models'],
-    ['local/llama-cpp', 'http://localhost:8080/v1', '{origin}/v1/models'],
-    ['local/vllm', 'http://localhost:8000/v1', '{origin}/v1/models'],
-    ['china/qwen/payg-api', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'],
-    ['china/qwen/token-plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models'],
+    ['local/lm-studio', 'http://localhost:1234/v1', 'http://localhost:1234/v1/models'],
+    ['local/ollama', 'http://localhost:11434/v1', 'http://localhost:11434/v1/models'],
+    ['local/llama-cpp', 'http://localhost:8080/v1', 'http://localhost:8080/v1/models'],
+    ['local/vllm', 'http://localhost:8000/v1', 'http://localhost:8000/v1/models'],
+    ['china/alibaba-cloud/bailian/payg-api', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'],
+    ['china/alibaba-cloud/bailian/token-plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models'],
     ['china/deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/models'],
     ['china/minimax/payg-api', 'https://api.minimax.cn/v1', 'https://api.minimax.cn/v1/models'],
     ['china/volcengine/payg-api', 'https://ark.cn-beijing.volces.com/api/v3', 'https://ark.cn-beijing.volces.com/api/v3/models'],
@@ -235,16 +322,16 @@ describe('bundled model templates', () => {
       label: 'OpenAI Responses',
       protocol: 'openai_responses',
       baseUrl,
-      modelListUrl,
       parameters: {},
     })
+    expect(automaticUrl(responses!)).toBe(modelListUrl)
     expect(chat).toMatchObject({
       label: 'OpenAI Chat Completions',
       protocol: 'openai_chat_completions',
       name: responses!.name,
     })
-    expect(findModelTemplate('openai_responses', `${baseUrl}/`)?.templateId).toBe(responses!.templateId)
-    expect(findModelTemplate('openai_chat_completions', chat!.baseUrl)?.templateId).toBe(chat!.templateId)
+    expect(findModelTemplate('openai_responses', new URL(`${baseUrl}/`))?.templateId).toBe(responses!.templateId)
+    expect(findModelTemplate('openai_chat_completions', new URL(chat!.baseUrl))?.templateId).toBe(chat!.templateId)
   })
 
   it.each([
@@ -260,8 +347,9 @@ describe('bundled model templates', () => {
     ] as const) {
       const templateId = `${path}/${id}`
       const template = getModelTemplate(templateId)
-      expect(template).toMatchObject({ name, protocol, baseUrl, modelListUrl })
-      expect(findModelTemplate(protocol, `${baseUrl}/`)?.templateId).toBe(templateId)
+      expect(template).toMatchObject({ name, protocol, baseUrl })
+      expect(automaticUrl(template!)).toBe(modelListUrl)
+      expect(findModelTemplate(protocol, new URL(`${baseUrl}/`))?.templateId).toBe(templateId)
       expect(findModelTemplateIcon(baseUrl)).toEqual({ type: 'image', data: template?.iconData })
     }
   })
@@ -276,10 +364,31 @@ describe('bundled model templates', () => {
     for (const id of ['responses', 'openai', 'anthropic']) {
       const template = getModelTemplate(`china/${path}/${id}`)!
       expect(template.baseUrl).toBe(root + (id === 'anthropic' ? anthropic : openai))
-      expect(resolveModelListEndpoint(template.baseUrl, template.modelListUrl)).toBe(root + openai + '/models')
+      expect(automaticUrl(template)).toBe(root + openai + '/models')
       if (path.startsWith('mimo/')) {
         expect(usageEndpoint(template.baseUrl)).toMatchObject({ kind: 'plan', url: root + '/v1/platform/token_plan' })
       } else expect(template.usage?.enabled).toBe(false)
+    }
+  })
+
+  it.each([
+    ['payg-api', 'Qianwen AI', 'https://maas.qianwenaiapi.com'],
+    ['token-plan', 'Qianwen AI Token Plan', 'https://token-plan.maas.qianwenaiapi.com']
+  ])('keeps Qianwen AI %s protocols, catalog and artwork separate from Bailian', (group, name, origin) => {
+    for (const [id, protocol, path] of [
+      ['responses', 'openai_responses', '/compatible-mode/v1'],
+      ['openai', 'openai_chat_completions', '/compatible-mode/v1'],
+      ['anthropic', 'anthropic_messages', '/apps/anthropic']
+    ] as const) {
+      const baseUrl = origin + path
+      const template = getModelTemplate(`china/alibaba-cloud/qianwen/${group}/${id}`)
+      expect(template).toMatchObject({ name, protocol, baseUrl })
+      expect(automaticUrl(template!)).toBe(origin + '/compatible-mode/v1/models')
+      expect(findModelTemplate(protocol, new URL(baseUrl))).toBe(template)
+      expect(findModelTemplateWebsite(baseUrl)).toBe('https://www.qianwenai.com/')
+      const bailian = getModelTemplate(`china/alibaba-cloud/bailian/${group}/${id}`)!
+      expect(findModelTemplateWebsite(bailian.baseUrl)).toBe('https://www.aliyun.com/product/bailian')
+      expect(findModelTemplateIcon(baseUrl)).not.toEqual(findModelTemplateIcon(bailian.baseUrl))
     }
   })
 
@@ -287,11 +396,13 @@ describe('bundled model templates', () => {
     const china = modelTemplateTree.find((node) => node.id === 'china')
     if (!china || china.type !== 'group') throw new Error('Expected the China template group.')
 
-    const qwen = china.children.find((node) => node.id === 'qwen')
-    expect(qwen).toMatchObject({ type: 'group', label: 'Bailian' })
-    if (!qwen || qwen.type !== 'group') throw new Error('Expected the Bailian template group.')
+    const cloud = china.children.find((node) => node.id === 'alibaba-cloud')
+    if (!cloud || cloud.type !== 'group') throw new Error('Expected the Alibaba Cloud template group.')
+    expect(cloud.children.map(node => node.label)).toEqual(['Bailian', 'Qianwen AI'])
+    const bailian = cloud.children.find((node) => node.id === 'bailian')
+    if (!bailian || bailian.type !== 'group') throw new Error('Expected the Bailian template group.')
 
-    const tokenPlan = qwen.children.find((node) => node.id === 'token-plan')
+    const tokenPlan = bailian.children.find((node) => node.id === 'token-plan')
     expect(tokenPlan).toMatchObject({ type: 'group', label: 'Token Plan' })
     if (!tokenPlan || tokenPlan.type !== 'group') throw new Error('Expected the Token Plan template group.')
 
@@ -300,12 +411,12 @@ describe('bundled model templates', () => {
       'OpenAI Chat Completions',
       'Anthropic Messages'
     ])
-    expect(getModelTemplate('china/qwen/token-plan/openai')).toMatchObject({
+    expect(getModelTemplate('china/alibaba-cloud/bailian/token-plan/openai')).toMatchObject({
       label: 'OpenAI Chat Completions',
       name: 'Bailian Token Plan',
       protocol: 'openai_chat_completions'
     })
-    expect(getModelTemplate('china/qwen/token-plan/anthropic')).toMatchObject({
+    expect(getModelTemplate('china/alibaba-cloud/bailian/token-plan/anthropic')).toMatchObject({
       label: 'Anthropic Messages',
       name: 'Bailian Token Plan',
       protocol: 'anthropic_messages'
@@ -317,12 +428,12 @@ describe('bundled model templates', () => {
       label: 'Anthropic Messages',
       name: 'Anthropic',
     })
-    expect(getModelTemplate('china/qwen/payg-api/openai')).toMatchObject({
+    expect(getModelTemplate('china/alibaba-cloud/bailian/payg-api/openai')).toMatchObject({
       label: 'OpenAI Chat Completions',
       name: 'Bailian',
       protocol: 'openai_chat_completions'
     })
-    expect(getModelTemplate('china/qwen/payg-api/anthropic')).toMatchObject({
+    expect(getModelTemplate('china/alibaba-cloud/bailian/payg-api/anthropic')).toMatchObject({
       label: 'Anthropic Messages',
       name: 'Bailian',
     })
@@ -360,7 +471,7 @@ describe('bundled model templates', () => {
     })
   })
 
-  it('keeps local model list URLs dynamic while cloud templates stay explicit', () => {
+  it('follows local host and port changes and keeps cloud catalogs on the expected origin', () => {
     const localTemplates = modelTemplates.filter((template) => template.baseUrl.startsWith('http://localhost:'))
     const cloudTemplates = modelTemplates.filter((template) => !template.baseUrl.startsWith('http://localhost:'))
 
@@ -369,10 +480,9 @@ describe('bundled model templates', () => {
       const address = new URL(template.baseUrl)
       address.host = '192.168.1.4:8091'
       const prefix = template.name === 'Magnitude' ? '/inference' : ''
-      expect(resolveModelListEndpoint(address.href, template.modelListUrl)).toBe(`http://192.168.1.4:8091${prefix}/v1/models`)
-      expect(findModelTemplate(template.protocol, template.baseUrl)?.modelListUrl).toBe(template.modelListUrl)
+      expect(automaticUrl({ ...template, baseUrl: address.href })).toBe(`http://192.168.1.4:8091${prefix}/v1/models`)
     }
-    expect(cloudTemplates.every(template => new URL(template.modelListUrl).origin === new URL(template.baseUrl).origin)).toBe(true)
+    expect(cloudTemplates.every(template => new URL(automaticUrl(template)).origin === new URL(template.baseUrl).origin)).toBe(true)
   })
 
   it.each([
@@ -387,6 +497,8 @@ describe('bundled model templates', () => {
     ['china/longcat', 'https://api.longcat.chat/openai/v1', 'https://api.longcat.chat/anthropic'],
     ['china/siliconflow/china', 'https://api.siliconflow.cn/v1', 'https://api.siliconflow.cn'],
     ['china/siliconflow/global', 'https://api.siliconflow.com/v1', 'https://api.siliconflow.com'],
+    ['singapore/agnes-ai/global', 'https://apihub.agnes-ai.com/v1', 'https://apihub.agnes-ai.com'],
+    ['singapore/agnes-ai/china', 'https://api.agnes-ai.cn/v1', 'https://api.agnes-ai.cn'],
     ['china/ant-ling', 'https://api.ant-ling.com/v1', 'https://api.ant-ling.com/anthropic'],
     ['china/qianfan/payg-api', 'https://qianfan.baidubce.com/v2', 'https://qianfan.baidubce.com/anthropic'],
     ['china/qianfan/token-plan-personal', 'https://qianfan.baidubce.com/v2/tokenplan/personal', 'https://qianfan.baidubce.com/anthropic/tokenplan/personal'],
@@ -402,15 +514,47 @@ describe('bundled model templates', () => {
     expect(presets.map(preset => preset.templateId.split('/').at(-1)).sort()).toEqual(protocols.sort())
     for (const template of presets) {
       expect(template.baseUrl).toBe(template.protocol === 'anthropic_messages' ? anthropic : openai)
-      expect(resolveModelListEndpoint(template.baseUrl, template.modelListUrl)).toBe(catalog)
+      expect(automaticUrl(template)).toBe(catalog)
+    }
+  })
+
+  it.each([
+    ['singapore/zenmux/payg-api', 'zenmux.ai/api/v1', 'zenmux.ai/api/anthropic', true],
+    ['singapore/zenmux/builder-plan', 'zenmux.ai/api/v1', 'zenmux.ai/api/anthropic', true],
+    ['singapore/sea-lion', 'api.sea-lion.ai/v1', '', false],
+    ['russia/cloud-ru', 'foundation-models.api.cloud.ru/v1', 'foundation-models.api.cloud.ru', false],
+    ['russia/polza', 'polza.ai/api/v1', 'polza.ai/api', true],
+    ['russia/proxyapi', 'api.proxyapi.ru/v1', 'api.proxyapi.ru', true],
+    ['united-states/nanogpt/payg-api', 'api.nano-gpt.com/api/v1', 'api.nano-gpt.com/api', true],
+    ['united-states/nanogpt/pro', 'api.nano-gpt.com/api/subscription/v1', '', false],
+    ['united-states/cerebras', 'api.cerebras.ai/v1', '', false],
+    ['united-states/fireworks/payg-api', 'api.fireworks.ai/inference/v1', 'api.fireworks.ai/inference', true],
+    ['united-states/fireworks/fire-pass', 'api.fireworks.ai/inference/v1', 'api.fireworks.ai/inference', false],
+    ['south-korea/upstage', 'api.upstage.ai/v1', '', true],
+    ['canada/cohere', 'api.cohere.com/compatibility/v1', '', false]
+  ] as const)('resolves supported protocols, discovery and ordinary-key usage for %s', (path, openai, anthropic, responses) => {
+    const templates = modelTemplates.filter(t => t.templateId.startsWith(path + '/'))
+    const expected = ['openai_chat_completions']
+    if (responses) expected.push('openai_responses')
+    if (anthropic) expected.push('anthropic_messages')
+    expect(templates.map(t => t.protocol).sort()).toEqual(expected.sort())
+    for (const preset of templates) {
+      const messages = preset.protocol === 'anthropic_messages'
+      expect(preset.baseUrl).toBe('https://' + (messages ? anthropic : openai))
+      let catalog = openai + '/models'
+      if (path === 'canada/cohere') catalog = 'api.cohere.com/v1/models?endpoint=chat&page_size=1000'
+      if (path === 'russia/polza') catalog += '?type=chat'
+      if (messages && path.startsWith('singapore/zenmux/')) catalog = 'zenmux.ai/api/anthropic/v1/models'
+      expect(automaticUrl(preset)).toBe('https://' + catalog)
+      expect(preset.usage?.enabled).toBe(/polza|nanogpt/.test(path))
     }
   })
 
   it('finds a template by protocol and normalized Base URL', () => {
     expect(findModelTemplate(
       'anthropic_messages',
-      'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic/'
+      new URL('https://TOKEN-PLAN.CN-BEIJING.MAAS.ALIYUNCS.COM:443/apps/anthropic/')
     )?.name).toBe('Bailian Token Plan')
-    expect(findModelTemplate('openai_chat_completions', 'https://custom.example.com/v1')).toBeUndefined()
+    expect(findModelTemplate('openai_chat_completions', new URL('https://custom.example.com/v1'))).toBeUndefined()
   })
 })
