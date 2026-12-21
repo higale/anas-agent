@@ -1,10 +1,29 @@
 import type OpenAI from 'openai'
 import type { AnthropicNativeMessage } from './anthropicStream'
 
-import type { ModelUsage } from '../runtime/modelUsage'
+import type { ConversationMessage } from '../runtime/conversationMessage'
+import { modelUsageSnapshot, type ModelUsage } from '../runtime/modelUsage'
 
 type Fields = Record<string, unknown>
 function record(value: unknown): Fields { return value && typeof value === 'object' && !Array.isArray(value) ? value as Fields : {} }
+
+/** Read the original response without changing its stored usage or context calibration. */
+export function modelRoundUsage(message: ConversationMessage) {
+  const { usage, source } = message
+  if (message.kind !== 'assistant' || !usage) return
+  const input = { ...usage.input_token_details }
+  const reported = record(source?.metadata.usage)
+  if (source?.provider === 'anthropic' && source.metadata.usage) {
+    // Anthropic input accounting adds zero for absent cache counters.
+    if (reported.cache_read_input_tokens == null) delete input.cache_read
+    if (reported.cache_creation_input_tokens == null) delete input.cache_creation
+  } else if (source?.provider === 'openai' && input.cache_read == null) {
+    const hits = reported.prompt_cache_hit_tokens ?? reported.cached_tokens
+    if (typeof hits === 'number') input.cache_read = hits
+  }
+  return modelUsageSnapshot({ ...usage, input_token_details: input,
+    total_tokens: usage.total_tokens ?? usage.input_tokens + usage.output_tokens })
+}
 
 export function openAiChatUsage(response: OpenAI.Chat.ChatCompletion | OpenAI.Chat.ChatCompletionChunk): ModelUsage | undefined {
   const usage = response.usage ?? record((response as unknown as Fields).x_groq).usage as OpenAI.CompletionUsage | undefined

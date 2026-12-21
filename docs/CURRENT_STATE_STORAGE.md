@@ -134,6 +134,8 @@ PDF、DOCX、PPTX 转 Markdown 使用随应用离线提供的 TypeScript 原生�
 
 ## 表与正文引用
 
+`execution_state.context_value` 的可选 `turn_stats` 只保存最近一次提问的累计值。主模型响应和首次提交的工具结果在各自事务中更新统计，重启后从当前执行状态读取。首 Token 和输出速度保留计算所需的总时长、样本数及有效输出量。新提问已保存但尚未进入执行时，快照隐藏上次提问的统计。取消未执行的输入后恢复原统计，手动压缩不清除统计。未提交的流式片段不计入，缺少统计时不补算、不回写。统计独立于模型调用预算和当前上下文占用，详见[输入框底部统计](UI_CONVENTIONS.md#输入框底部统计)。
+
 [NativeConversationDatabase](../src/main/agent/nativeConversationDatabase.ts) 使用单一 SQLite 连接；[NativeExecutionStore](../src/main/agent/nativeExecutionStore.ts) 保存执行状态和精确正文。
 
 | 表 | 内容 |

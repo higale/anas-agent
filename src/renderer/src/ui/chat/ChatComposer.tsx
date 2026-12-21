@@ -1,18 +1,20 @@
-import { useId, useState, type DragEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useContext, useId, useState, type DragEvent, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Plus, Send, Square } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { isSelectableModelConfig } from '@shared/modelConfig'
 import { userGuideId } from '@shared/helpDocuments'
-import type { AgentAccessMode, AgentContextStatus, AgentRunActivity, AgentTodo } from '@shared/agentTypes'
+import type { AgentAccessMode, AgentContextStatus, AgentRunActivity, AgentTodo, AgentTurnStats } from '@shared/agentTypes'
 import type { AgentContextBudget } from '@shared/contextWindow'
 import type { AppConfigSnapshot, Project, SelectedAttachment } from '@shared/types'
+import { ActivityPreferences } from '../agent/ActivityPreferences'
 import { NoFocusButton } from '../NoFocusButton'
 import { notice } from '../notice'
 import { isPanelClosed, panelError } from '../panels/panelError'
 import { ComposerAttachments } from './ComposerAttachments'
 import { ComposerAccessPicker } from './ComposerAccessPicker'
 import { ComposerContextMeter } from './ComposerContextMeter'
+import { ComposerTurnStats } from './ComposerTurnStats'
 import { ModelPicker } from '../model/ModelPicker'
 import { ModelParameterPresetPicker } from '../model/ModelParameterPresetPicker'
 import { ComposerQueuedMessages } from './ComposerQueuedMessages'
@@ -36,6 +38,7 @@ interface ChatComposerProps {
   contextCompressionBusy: boolean
   contextCompressionDisabled: boolean
   contextStatus?: AgentContextStatus
+  turnStats?: AgentTurnStats
   contextBudget?: AgentContextBudget
   generationBusy: boolean
   locked: boolean
@@ -94,6 +97,7 @@ export function ChatComposer({
   contextCompressionBusy,
   contextCompressionDisabled,
   contextStatus,
+  turnStats,
   contextBudget,
   generationBusy,
   locked,
@@ -144,6 +148,7 @@ export function ChatComposer({
   onToggleSuggestionPinned
 }: ChatComposerProps) {
   const { t, i18n } = useTranslation()
+  const { showModelRounds } = useContext(ActivityPreferences)
   async function openAccessHelp(): Promise<void> {
     try {
       const documentId = userGuideId(i18n.resolvedLanguage ?? i18n.language)
@@ -385,7 +390,6 @@ export function ChatComposer({
             </form>
           </Popover.Anchor>
           <ComposerSuggestions
-            formRef={formRef}
             id={suggestionsId}
             activeIndex={activeSuggestionIndex}
             showSuggestions={showSuggestions}
@@ -395,6 +399,7 @@ export function ChatComposer({
             onToggleSuggestionPinned={onToggleSuggestionPinned}
           />
         </Popover.Root>
+        {showModelRounds && <ComposerTurnStats stats={turnStats} />}
       </div>
     </div>
   )

@@ -12,6 +12,7 @@ export type ToolDetail = 'output' | 'hasModelInput' | 'modelInput'
 type ToolInputDetail = Pick<AgentActivityDetailResult, 'modelInput' | 'hasModelInput' | 'toolInputState' | 'sharedImageCallIds'>
 
 export interface ActivityPayloadReader {
+  usage(runId: string, messageId: string, subagentId?: string): AgentActivityDetailResult['usage']
   model(runId: string, modelId: string, messageId: string | undefined, subagentId?: string): Pick<AgentModelActivity, 'text' | 'reasoning' | 'reasoningSummary' | 'toolCallIds' | 'recovery' | 'imageLimitWarnings'>
   tool(runId: string, callId: string, name: string, subagentId?: string, detail?: ToolDetail): { call: AgentToolCall; output?: unknown } & ToolInputDetail
 }
@@ -213,7 +214,13 @@ export class RunActivityReader {
   getDisplayDetail(input: AgentActivityDetailInput): AgentActivityDetailResult {
     const run = this.requireRun(input.runId)
     if (run.threadId !== input.threadId) throw new Error('Activity run belongs to another conversation.')
-    if (input.kind === 'model' && input.field === 'reasoningPreview') {
+    if (input.kind === 'model' && input.field === 'usage') {
+      const row = this.database.prepare(`SELECT message.message_id FROM agent_model_activities model
+        LEFT JOIN agent_model_messages message ON message.run_id=model.run_id AND message.model_id=model.model_id
+        WHERE model.run_id=? AND model.model_id=? AND model.subagent_id IS ?`)
+        .get(input.runId, input.id, input.subagentId ?? null) as { message_id: string | null } | undefined
+      if (row) return { usage: row.message_id ? this.payload.usage(input.runId, row.message_id, input.subagentId) : undefined }
+    } else if (input.kind === 'model' && input.field === 'reasoningPreview') {
       // A delayed preview request must never load a committed message or count past rounds.
       const row = this.database.prepare(`SELECT model.status, child.status AS childStatus FROM agent_model_activities model
         LEFT JOIN agent_subagent_calls child ON child.id=model.subagent_id

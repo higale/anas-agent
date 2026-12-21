@@ -5,6 +5,7 @@ import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentContextStatus } from '@shared/agentTypes'
 import type { AgentContextBudget } from '@shared/contextWindow'
+import { cacheUsageRows } from '../tokenUsage'
 import { NoFocusButton } from '../NoFocusButton'
 import {
   UI_POPOVER_COLLISION_PADDING,
@@ -71,12 +72,6 @@ export function ComposerContextMeter({
     [t('chat.context_tool_definitions'), status.breakdown.toolDefinitionTokens]
   ] as const : []
   const conversationTokens = status ? status.breakdown.messageTokens + status.breakdown.attachmentTokens : 0
-  const serverInputDetailRows = status?.serverUsage
-    ? [
-        [t('chat.context_cache_read'), status.serverUsage.inputTokenDetails?.cacheReadTokens],
-        [t('chat.context_cache_creation'), status.serverUsage.inputTokenDetails?.cacheCreationTokens]
-      ] as const
-    : []
 
   return (
     <Popover.Root>
@@ -148,12 +143,10 @@ export function ComposerContextMeter({
                   <span>{t('chat.context_input_tokens')}</span>
                   <span>{tokenCountLabel(status.serverUsage.inputTokens)}</span>
                 </div>
-                {serverInputDetailRows
-                  .filter(([, tokens]) => tokens !== undefined)
-                  .map(([label, tokens]) => (
+                {cacheUsageRows(t, status.serverUsage).map(([label, tokens]) => (
                   <div className="context-meter-row context-meter-subrow" key={label}>
                     <span>{label}</span>
-                    <span>{tokenCountLabel(tokens ?? 0)}</span>
+                    <span>{tokenCountLabel(tokens)}</span>
                   </div>
                 ))}
                 <div className="context-meter-row">

@@ -48,6 +48,11 @@ export function ActivityDetail({ reference, field, children }: DetailProps<unkno
         if (!disposed && dirty) { dirty = false; schedule() }
       }
     }
+    // Only committed, immutable model responses expose a round usage detail.
+    if (field === 'usage') {
+      void refresh()
+      return () => { disposed = true }
+    }
     const schedule = () => {
       if (reading && field === 'modelInput') { dirty = true; return }
       timer ??= setTimeout(() => { timer = undefined; void refresh() }, 80)
@@ -84,6 +89,7 @@ export function ActivityDetail({ reference, field, children }: DetailProps<unkno
   // Keep the read-only preview free of spinners and controls. Further deltas
   // refresh it, and opening the full detail exposes its normal retry action.
   if (field === 'reasoningPreview' && !state.value) return null
+  if (field === 'usage' && !state.value && !state.error) return null
   if (state.error) return <div role="alert">{agentActionError(t('agent.load_activity_detail_failed'), state.error)} <NoFocusButton onClick={() => retry(value => value + 1)}>{t('common.retry')}</NoFocusButton></div>
   if (!state.value) return <DelayedLoading key={JSON.stringify([threadId, runId, kind, id, subagentId, field, attempt])} />
   return field === undefined ? children(state.value) : children(state.value[field])

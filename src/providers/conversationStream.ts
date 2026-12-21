@@ -10,26 +10,32 @@ import { anthropicConversationResponse, openAiChatConversationResponses, openAiR
 export type ConversationProgress =
   | { kind: 'delta'; channel: 'text' | 'reasoning'; text: string }
   | { kind: 'tool_input'; progress: ModelToolInputProgress }
-export type ObserveConversationProgress = (event: ConversationProgress) => void
+/** All output from one frame shares its arrival time. Repeated tool snapshots have no new output. */
+export type ObserveConversationProgress = (event: ConversationProgress, outputAt?: number) => void
 type Block = Record<string, unknown> & { type: string }
 
 /** Only display metadata leaves the stream. Complete responses, including
  * provider corrections to earlier text, remain authoritative. */
 class Progress {
   private readonly blocks = new Map<string, { index: number; block: Block }>()
+  private receivedAt = 0
   constructor(private readonly observe: ObserveConversationProgress) {}
+
+  beginFrame() { this.receivedAt = performance.now() }
 
   accept(key: string, block: Block, complete = false): void {
     const previous = this.blocks.get(key), index = previous?.index ?? this.blocks.size
     if (block.type === 'text' || block.type === 'reasoning') {
       const channel = block.type, before = String(previous?.block[channel] ?? ''), after = String(block[channel] ?? '')
-      if (after.startsWith(before) && after.length > before.length) this.observe({ kind: 'delta', channel, text: after.slice(before.length) })
+      if (after.startsWith(before) && after.length > before.length) this.observe({ kind: 'delta', channel, text: after.slice(before.length) }, this.receivedAt)
     } else if (['tool_call_chunk', 'tool_call', 'invalid_tool_call'].includes(block.type)) {
+      const changed = (typeof block.name === 'string' && block.name && block.name !== previous?.block.name)
+        || (typeof block.args === 'string' && block.args && block.args !== previous?.block.args)
       this.observe({ kind: 'tool_input', progress: { index,
         ...(typeof block.id === 'string' && block.id ? { callId: block.id } : {}),
         ...(typeof block.name === 'string' && block.name ? { name: block.name } : {}),
         ...(typeof block.args === 'string' ? { characterCount: block.args.length } : {}),
-        complete, streamed: block.type === 'tool_call_chunk' } })
+        complete, streamed: block.type === 'tool_call_chunk' } }, !complete && changed ? this.receivedAt : undefined)
     }
     this.blocks.set(key, { index, block })
   }
@@ -38,6 +44,7 @@ class Progress {
 export async function streamChatConversation(source: AsyncIterable<OpenAI.Chat.ChatCompletionChunk>, observe: ObserveConversationProgress) {
   const accumulator = new ChatCompletionAccumulator(), progress = new Progress(observe)
   for await (const frame of source) {
+    progress.beginFrame()
     accumulator.accept(frame)
     const choice = accumulator.snapshot().choices.find(choice => choice.index === 0)
     if (!choice || !frame.choices.some(choice => choice.index === 0)) continue
@@ -52,6 +59,7 @@ export async function streamChatConversation(source: AsyncIterable<OpenAI.Chat.C
 export async function streamResponsesConversation(source: AsyncIterable<NativeResponseEvent>, observe: ObserveConversationProgress) {
   const accumulator = new ResponsesAccumulator(), progress = new Progress(observe)
   for await (const frame of source) {
+    progress.beginFrame()
     accumulator.accept(frame)
     for (const [key, block] of accumulator.blocks()) progress.accept(key, block)
   }
@@ -63,6 +71,7 @@ export async function streamResponsesConversation(source: AsyncIterable<NativeRe
 export async function streamAnthropicConversation(source: AsyncIterable<AnthropicNativeEvent>, observe: ObserveConversationProgress) {
   const accumulator = new AnthropicResponseAccumulator(), progress = new Progress(observe)
   for await (const frame of source) {
+    progress.beginFrame()
     accumulator.accept(frame)
     if (!('index' in frame)) continue
     const block = accumulator.message?.content[frame.index]

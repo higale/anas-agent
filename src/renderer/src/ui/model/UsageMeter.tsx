@@ -1,16 +1,73 @@
 import { observeAdaptiveText } from '../adaptiveText'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Gauge, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { normalizeUsageSettings, type UsageContent, type UsageSettings } from '@shared/usageMeter'
+import { normalizeUsageSettings, type UsageContent, type UsageLine, type UsageSettings } from '@shared/usageMeter'
 import type { ResolvedModelConfig } from '@shared/types'
+import { DetailsPopover } from '../DetailsPopover'
+import { StatsDetails, StatsRow } from '../StatsDetails'
 
-export function usageDetails(content: UsageContent, language: string): string {
-  return [content.title, ...(content.notes ?? []), ...(content.detailGroups ?? []).map(group => [group.summary, group.text].filter(Boolean).join('\n')),
-    ...content.lines.map(line => [line.label + ' ' + line.value, line.description, line.detail, line.explanation,
-      ...(line.breakdown ?? []).map(item => `${item.label}: ${item.value}`)].filter(Boolean).join('\n')),
-    content.updatedAt === undefined ? undefined : `${language.startsWith('zh') ? '更新于' : 'Updated'}: ${new Date(content.updatedAt).toLocaleString(language)}`,
-    content.notice, content.error].filter(Boolean).join('\n\n')
+// Free-form explanations and localized label/value pairs share the same detail fields.
+function DetailText({ text, detail }: { text: string; detail?: boolean }) {
+  return text.split('\n').map((line, index) => {
+    const pair = /^([^:：]+)(?:: |：)(.+)$/.exec(line)
+    return pair ? <StatsRow key={index} label={pair[1]} value={pair[2]} detail={detail} />
+      : line && <span key={index} className="ui-muted">{line}</span>
+  })
+}
+
+function UsageReading({ line, groups }: { line: UsageLine; groups?: string[] }) {
+  return <div className="usage-meter-detail">
+    <StatsRow label={line.label} value={line.value} />
+    {line.breakdown?.map((item, index) => <StatsRow key={index} {...item} detail />)}
+    {groups?.map((text, index) => <DetailText key={index} text={text} detail />)}
+    {line.description && <DetailText text={line.description} detail />}
+    {line.detail && <DetailText text={line.detail} detail />}
+    {line.explanation && <DetailText text={line.explanation} detail />}
+  </div>
+}
+
+export function usageDetails(content: UsageContent, language: string) {
+  // Only a unique label can associate a group with a specific reading.
+  const byLabel = new Map<string, string[] | undefined>()
+  const counts = new Map<string, number>()
+  for (const { label, metricId = label } of content.lines) {
+    byLabel.set(label, byLabel.has(label) ? undefined : [])
+    counts.set(metricId, (counts.get(metricId) ?? 0) + 1)
+  }
+  const other = []
+  for (const group of content.detailGroups ?? []) {
+    const matches = group.summary && byLabel.get(group.summary)
+    if (matches) matches.push(group.text)
+    else other.push(group)
+  }
+  const readings = content.lines.map((line, index) =>
+    <UsageReading key={index} line={line} groups={byLabel.get(line.label)} />)
+  const summary = <StatsDetails title={content.title}>
+    {readings}
+    {!content.lines.length && !content.error && content.emptyLabel && <span>{content.emptyLabel}</span>}
+    {other.map(({ summary, text }, index) => <div className="usage-meter-detail" key={index}>
+      {summary && <b>{summary}</b>}
+      <DetailText text={text} detail={!!summary} />
+    </div>)}
+    {content.notes?.map((note, index) => <DetailText key={index} text={note} />)}
+    {content.notice && <span className="usage-meter-message">{content.notice}</span>}
+    {content.error && <span className="usage-meter-message usage-meter-error">{content.error}</span>}
+    {content.updatedAt !== undefined && <div className="usage-meter-updated">
+      <StatsRow label={language.startsWith('zh') ? '更新于' : 'Updated'} value={new Date(content.updatedAt).toLocaleString(language)} />
+    </div>}
+  </StatsDetails>
+  const lines = content.lines.map((line, index) => {
+    const groups = byLabel.get(line.label)
+    // Keep the pin with the metric across refreshes. Remount ambiguous rows if their contents change.
+    const id = line.metricId ?? line.label
+    const key = counts.get(id) === 1 ? id : JSON.stringify([line, index])
+    const card = line.detail || line.breakdown?.length || line.explanation || groups?.length
+      ? <StatsDetails title={content.title}>{readings[index]}</StatsDetails>
+      : undefined
+    return { key, card }
+  })
+  return { summary, lines }
 }
 
 function readingItems(values: string[]) {
@@ -24,8 +81,8 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
 }) {
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => root.current ? observeAdaptiveText(root.current) : undefined, [content, compact])
+  const details = useMemo(() => usageDetails(content, language), [content, language])
   const zh = language.startsWith('zh')
-  const details = usageDetails(content, language)
   const toggle = compact ? (zh ? '展开用量详情' : 'Show usage details') : (zh ? '收起用量详情' : 'Collapse usage details')
   const status = [content.notice, content.error].filter(Boolean).join('\n')
   const readings = content.lines.map(line => `${line.compactLabel === 'CNY' ? '￥' : line.compactLabel} ${line.value}`)
@@ -37,8 +94,9 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
   return <div ref={root} className="ui-stack ui-stack-tight">
     <header className={`ui-row-between usage-meter-header${compact ? ' ui-row-tight' : ''}`}>
       {compact && refreshButton}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard focus must expose the same read-only details as hover. */}
-      <span className="ui-row ui-row-tight ui-truncate" data-tooltip={details} tabIndex={0} aria-label={details}>
+      <DetailsPopover className="usage-meter-summary ui-row ui-row-tight ui-truncate" previewOnFocus previewGroup={root}
+        label={content.title} ariaLabel={[content.title, ...readings, !readings.length && content.emptyLabel, status].filter(Boolean).join(' · ')}
+        text={details.summary}>
         {!compact ? content.title : !readings.length ? content.emptyLabel || (zh ? '暂无用量数据' : 'Usage unavailable')
           : content.lines.every(line => line.progress !== undefined)
             ? <span className="ui-numeric ui-adaptive-text">
@@ -46,9 +104,9 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
                 <span data-short-text className="usage-meter-readings">{readingItems(content.lines.map(line => line.value))}</span>
               </span>
             : <span className="ui-numeric usage-meter-readings">{readingItems(readings)}</span>}
-      </span>
+        {compact && status && <span role="status" aria-label={status}>!</span>}
+      </DetailsPopover>
       <span className="ui-row ui-row-tight">
-        {compact && status && <span role="status" data-tooltip={status} aria-label={status}>!</span>}
         {!compact && refreshButton}
         <button type="button" className="ui-tool-button ui-tool-button-small" onClick={onToggle} data-tooltip={toggle} aria-label={toggle} aria-expanded={!compact}>
           {compact ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -56,11 +114,21 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
       </span>
     </header>
     {!compact && <>
-      {content.lines.map((line, index) => <section key={index} data-tooltip={line.detail}>
-        <div className="ui-row-between ui-muted"><span>{line.label}</span><span className="ui-numeric">{line.value}</span></div>
-        {line.progress !== undefined && <progress aria-label={line.label} max={1} value={line.progress} />}
-        {line.description && <small className="ui-field-hint">{line.description}</small>}
-      </section>)}
+      {content.lines.map((line, index) => {
+        const reading = <>
+          <span className="ui-row-between ui-muted"><span>{line.label}</span><span className="ui-numeric">{line.value}</span></span>
+          {line.progress !== undefined && <progress aria-label={line.label} max={1} value={line.progress} />}
+          {line.description && <small className="ui-field-hint">{line.description}</small>}
+        </>
+        const { key, card } = details.lines[index]
+        return <section key={key}>{card
+          ? <DetailsPopover className="usage-meter-line" side="right" previewOnFocus previewGroup={root}
+              label={line.label} ariaLabel={`${line.label} ${line.value}`}
+              text={card}>
+              {reading}
+            </DetailsPopover>
+          : reading}</section>
+      })}
       {!content.lines.length && !content.error && <p className="ui-field-hint">{content.emptyLabel}</p>}
       {content.notes?.map((note, index) => <small key={index} className="ui-field-hint">{note}</small>)}
       {status && <p className="ui-field-hint" role="status">{status}</p>}

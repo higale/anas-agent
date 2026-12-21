@@ -736,7 +736,8 @@ export function registerAgentIpcHandlers(): void {
     const parsed = z.object({ ...activityScope, kind: z.enum(['model', 'tool', 'summary', 'memory', 'skill', 'subagent', 'message']),
       id: z.string().min(1), subagentId: z.string().min(1).optional(),
       previewFrom: z.number().int().nonnegative().optional(),
-      field: z.enum(['text', 'reasoning', 'reasoningPreview', 'args', 'output', 'hasModelInput', 'modelInput', 'result', 'error', 'message', 'imageLimitWarnings', 'toolInputState']).optional() }).strict()
+      field: z.enum(['text', 'reasoning', 'reasoningPreview', 'usage', 'args', 'output', 'hasModelInput', 'modelInput', 'result', 'error', 'message', 'imageLimitWarnings', 'toolInputState']).optional() }).strict()
+      .refine(value => value.field !== 'usage' || value.kind === 'model')
       .refine(value => value.previewFrom === undefined || value.kind === 'model' && value.field === 'reasoningPreview').parse(input)
     const database = currentRuntime().databaseForThread(parsed.threadId)
     if (parsed.kind === 'message' || parsed.kind === 'skill') {

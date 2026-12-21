@@ -87,8 +87,8 @@ export function createConversationModel(config: ResolvedModelConfig, options: Co
     return { async invoke(request) {
       request.signal.throwIfAborted()
       const observationErrors: unknown[] = []
-      const response = await invoke(request, event => {
-        try { request.observe?.(event) } catch (error) { if (!observationErrors.length) observationErrors.push(error) }
+      const response = await invoke(request, (event, outputAt) => {
+        try { request.observe?.(event, outputAt) } catch (error) { if (!observationErrors.length) observationErrors.push(error) }
       })
       return { ...response, observationErrors }
     } }

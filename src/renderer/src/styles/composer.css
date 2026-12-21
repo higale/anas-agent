@@ -552,7 +552,7 @@
   display: grid;
   align-content: start;
   gap: 1px;
-  width: var(--composer-suggestions-width, min(720px, calc(100vw - 32px)));
+  width: var(--radix-popover-trigger-width);
   max-height: min(348px, calc(100vh - 160px));
   overflow: auto;
   padding: 5px;

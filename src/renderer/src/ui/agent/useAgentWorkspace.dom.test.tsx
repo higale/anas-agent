@@ -198,6 +198,34 @@ function installAgentApi(restoredWorkspace: AgentWorkspaceState) {
 }
 
 describe('useAgentWorkspace startup restoration', () => {
+  it('keeps turn totals through resume, repeated events and settlement, then resets on a new question', async () => {
+    const api = installAgentApi({ mode: 'thread', threadId: thread.id })
+    const pending = runningSnapshot('')
+    api.getThread.mockResolvedValue(pending)
+    const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))
+    await waitFor(() => expect(result.current.activeRun?.runId).toBe('run-1'))
+    const run = pending.pendingRun!
+    const stats = { runId: run.id, modelCalls: 2, modelMs: 900, toolCalls: 1, toolMs: 80, usageCalls: 0 }
+    const event = { type: 'turn_stats_updated' as const, runId: run.id, threadId: thread.id, stats }
+    act(() => {
+      api.emit(event)
+      api.emit({ type: 'run_started', run, newUserTurn: false })
+      api.emit(event)
+    })
+    expect(result.current.activeSnapshot?.turnStats).toEqual(stats)
+    await act(async () => { await result.current.openThread(thread.id) })
+    expect(result.current.activeSnapshot?.turnStats).toEqual(stats)
+    act(() => api.emit({ type: 'run_completed', run: { ...run, status: 'completed' }, snapshot: { ...snapshot, turnStats: stats } }))
+    expect(result.current.activeRun).toBeUndefined()
+    expect(result.current.activeSnapshot?.turnStats).toEqual(stats)
+    act(() => {
+      api.emit({ type: 'run_started', run: { ...run, id: 'run-2' }, newUserTurn: true,
+        userMessage: { id: 'next', role: 'user', content: [{ type: 'text', text: 'next' }] } })
+      api.emit(event)
+    })
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+  })
+
   it('shows an acknowledged message in an existing conversation before any run event', async () => {
     const api = installAgentApi({ mode: 'thread', threadId: thread.id })
     const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))

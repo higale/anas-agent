@@ -20,7 +20,7 @@ const status: AgentContextStatus = {
     inputTokens: 4_000,
     outputTokens: 1_000,
     totalTokens: 5_000,
-    inputTokenDetails: { cacheReadTokens: 2_000 },
+    inputTokenDetails: { cacheReadTokens: 2_000, cacheCreationTokens: 0 },
     outputTokenDetails: { reasoningTokens: 600 }
   },
   maxContextTokens: 10_000,
@@ -55,6 +55,7 @@ describe('ComposerContextMeter interactions', () => {
     const trigger = screen.getByRole('button', { name: /chat.context_window_title/ })
     const total = screen.getByText(/^chat.context_compression_usage:/)
     expect(total).toHaveTextContent('"capacity":"6.3k","percent":79.4')
+    expect(trigger.textContent).toBe('')
     expect(trigger).toHaveAccessibleName(`chat.context_window_title: ${total.textContent}`)
     expect(trigger.style.getPropertyValue('--context-percent')).toBe('79.4%')
     expect(total.parentElement?.style.getPropertyValue('--context-percent')).toBe('79.4%')
@@ -98,6 +99,7 @@ describe('ComposerContextMeter interactions', () => {
     expect(currentDetails).toHaveAttribute('open')
     expect(within(currentDetails as HTMLElement).getByText('chat.context_input_tokens'))
       .toBeInTheDocument()
+    expect(screen.queryByText('chat.context_cache_creation')).toBeNull()
     const cacheReadLabel = within(currentDetails as HTMLElement)
       .getByText('chat.context_cache_read')
     const cacheReadRow = cacheReadLabel.closest('.context-meter-row')

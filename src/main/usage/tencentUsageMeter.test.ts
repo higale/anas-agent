@@ -1,6 +1,4 @@
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import { UsageMeterContent } from '../../renderer/src/ui/model/UsageMeter'
+import { renderUsageMeter } from './usageMeterTestView'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { createUsageService } from './usageService'
 // @vitest-environment jsdom
@@ -25,12 +23,7 @@ const call = async (changes: Record<string, unknown> = {}) => {
   if (action === 'show_detailed') displayMode = 'detailed'
   const usage = normalizeUsageSettings({ tencentSecretId: settings.tencent_secret_id, tencentSecretKey: settings.tencent_secret_key, tencentShowBalance: changes.showBalance }, selected.baseUrl)
   const content = await service.read({ ...selected, usage }, language, action === 'refresh', ['redisplay', 'show_compact', 'show_detailed'].includes(String(action)))
-  const result = content && { title: content.title, html: renderToStaticMarkup(createElement(UsageMeterContent, { content, language, compact: displayMode === 'compact', onRefresh() {}, onToggle() {}, onSettings() {} })) }
-  if (!result) return null
-  const template = document.createElement('template')
-  template.innerHTML = result.html
-  return { ...result, text: template.content.textContent!, details: template.content.querySelector('[tabindex="0"]')?.getAttribute('data-tooltip'),
-    error: template.content.querySelector('[role="status"]')?.textContent }
+  return content && renderUsageMeter(content, language, displayMode === 'compact')
 }
 
 beforeEach(() => {

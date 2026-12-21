@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { validateExpertMcpDiscoveries, serializeExpertMcpDiscoveries, mergeExpertMcpDiscoveries } from '@shared/expertMcp'
 import { encodeExecutionValue, decodeExecutionValue } from '../../runtime/executionValue'
 import { encodeConversationMessage, decodeConversationMessage, conversationMessageRecordId } from '../../runtime/conversationStorage'
+import { readTurnTotals, storeTurnTotals } from './turnStats'
 import { projectRulesSchema } from '../../runtime/projectRules'
 import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
 import { authorizationInputHash } from '../../runtime/authorizationReceipts'
@@ -224,6 +225,7 @@ function readAuthorization(value: unknown): ExecutionToolCall['authorization'] {
 function contextValue(context: ExecutionContext): unknown {
   validContext(context)
   return { model_calls: context.modelCalls, todos: context.todos,
+    ...(context.turnTotals === undefined ? {} : { turn_stats: storeTurnTotals(context.turnTotals) }),
     ...(context.loadedExpert ? { loaded_expert: context.loadedExpert } : {}),
     ...(context.retainedExpert === undefined ? {} : { retained_expert: context.retainedExpert }),
     ...(context.expertResourceDiscoveries === undefined ? {} : { expert_resource_discoveries: serializeExpertResourceDiscoveries(context.expertResourceDiscoveries) }),
@@ -263,6 +265,7 @@ function readContext(bytes: Uint8Array): ExecutionContext {
   const recovery = value.model_recovery as { attempts: number; reason: NonNullable<ExecutionContext['modelRecovery']>['reason'];
     retry_at: number; in_flight?: boolean; feedback?: NonNullable<ExecutionContext['modelRecovery']>['feedback'] } | undefined
   return validContext({
+    ...(value.turn_stats === undefined ? {} : { turnTotals: readTurnTotals(value.turn_stats) }),
     ...(recovery === undefined ? {} : { modelRecovery: recovery && { attempts: recovery.attempts, reason: recovery.reason,
       retryAt: recovery.retry_at, ...(recovery.in_flight === undefined ? {} : { inFlight: recovery.in_flight }),
       ...(recovery.feedback === undefined ? {} : { feedback: recovery.feedback }) } }),
@@ -477,6 +480,19 @@ export class NativeExecutionStore {
     const row = this.head(threadId)
     return row && { threadId, runId: row.run_id, revisionId: row.revision_id, phase: row.phase,
       context: readContext(row.context_value), approvals: readApprovals(row.approvals_value), responseRecordId: row.response_record_id }
+  }
+
+  /** Fold the exact activity timings into the same revision that first stores the tool results. */
+  commitToolStats(commit: NativeExecutionCommit, toolCalls: number, toolMs: number): void {
+    if (!this.database.inTransaction) throw new Error('Tool statistics require the owning execution transaction.')
+    const head = this.requireRun(commit)
+    if (head.revision_id !== commit.revisionId) throw new Error('Tool statistics belong to a different revision.')
+    const context = readContext(head.context_value), totals = context.turnTotals
+    if (totals?.runId !== commit.runId) return
+    totals.toolCalls += toolCalls
+    totals.toolMs += toolMs
+    this.database.prepare('UPDATE execution_state SET context_value=? WHERE thread_id=?')
+      .run(encodeExecutionValue(contextValue(context)), commit.threadId)
   }
 
   /** Capture only the current approvals and their calls inside the preview's

@@ -24,6 +24,7 @@ export interface ExecutionContext {
   expertMcpDiscoveries?: import('../shared/expertMcp').ExpertMcpDiscovery[]
   modelRecovery?: import('../shared/modelRecovery').ModelRecoveryState
   modelCalls: number
+  turnTotals?: import('./turnStats').TurnTotals
   modelRequestFailed?: boolean
   /** Failure classification keyed by run, anchored to its final saved message. */
   modelFailureBoundaries?: Record<string, { messageId: string; modelRequestFailed: boolean }>

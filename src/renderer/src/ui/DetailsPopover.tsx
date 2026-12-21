@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { PopoverContent } from './PopoverContent'
 
 /** Read-only details: hover to preview, activate to keep open for reading/copying. */
-export function DetailsPopover({ label, text, className, disabled, ariaLabel, iconSrc }: {
-  label: string; text: string; className?: string; disabled?: boolean; ariaLabel?: string; iconSrc?: string
+export function DetailsPopover({ label, text, className, disabled, ariaLabel, iconSrc, previewOnFocus, previewGroup, side = 'top', children }: {
+  label: string; text: ReactNode; className?: string; disabled?: boolean; ariaLabel?: string; iconSrc?: string; children?: ReactNode
+  previewOnFocus?: boolean; previewGroup?: RefObject<HTMLElement | null>; side?: 'top' | 'right'
 }) {
   const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -14,7 +15,10 @@ export function DetailsPopover({ label, text, className, disabled, ariaLabel, ic
   useEffect(() => () => clearTimeout(timer.current), [])
   const enter = () => {
     clearTimer()
-    if (!disabled && mode === 'closed') timer.current = setTimeout(() => setMode('preview'), 450)
+    if (!disabled && mode === 'closed') timer.current = setTimeout(() => {
+      // A pinned reading stays unobstructed until another trigger is explicitly activated.
+      if (!previewGroup?.current?.querySelector('[data-details-pinned]')) setMode('preview')
+    }, 450)
   }
   const leave = () => {
     clearTimer()
@@ -26,7 +30,10 @@ export function DetailsPopover({ label, text, className, disabled, ariaLabel, ic
   }}>
     <Popover.Trigger asChild>
       <button ref={trigger} type="button" className={className} disabled={disabled} aria-label={ariaLabel}
+        data-details-pinned={mode === 'pinned' ? '' : undefined}
         onPointerDown={event => { triggerPointerDown.current = event.nativeEvent }}
+        onFocus={event => { if (previewOnFocus && event.currentTarget.matches(':focus-visible')) enter() }}
+        onBlur={previewOnFocus ? leave : undefined}
         // Bubbling over/out events also work when entering a portal in a ShadowRoot.
         // React's synthesized enter/leave can miss that boundary crossing.
         onPointerOver={event => {
@@ -39,10 +46,10 @@ export function DetailsPopover({ label, text, className, disabled, ariaLabel, ic
           event.preventDefault()
           clearTimer()
           setMode(current => current === 'pinned' ? 'closed' : 'pinned')
-        }}>{iconSrc ? <img src={iconSrc} alt="" draggable={false} /> : label}</button>
+        }}>{iconSrc ? <img src={iconSrc} alt="" draggable={false} /> : children ?? label}</button>
     </Popover.Trigger>
     <Popover.Portal>
-      <PopoverContent className="ui-popover ui-details-popover" side="top" align="start" sideOffset={7} collisionPadding={12}
+      <PopoverContent className="ui-popover ui-details-popover" side={side} align={children ? 'center' : 'start'} sideOffset={7} collisionPadding={12}
         role={mode === 'pinned' ? 'dialog' : 'tooltip'} aria-label={ariaLabel ?? label}
         onPointerOver={clearTimer} onPointerOut={event => {
           if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) leave()

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AnthropicNativeEvent } from './anthropicStream'
 import { streamAnthropicConversation, type ConversationProgress } from './conversationStream'
 
@@ -8,6 +8,26 @@ const start = { type: 'message_start', message: { id: 'response', type: 'message
 const finish = [{ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } }, { type: 'message_stop' }]
 
 describe('native conversation stream display metadata', () => {
+  it('timestamps tool names and incremental arguments, excluding repeated snapshots and block closure', async () => {
+    const times: number[] = []
+    let clock = 0
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    async function* timed() {
+      for await (const frame of source([start,
+        { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'x', name: 'run', input: {} } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"k":1}' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '' } },
+        { type: 'content_block_stop', index: 0 }, ...finish])) {
+        clock += 100
+        yield frame
+      }
+    }
+    try {
+      await streamAnthropicConversation(timed(), (_, at) => { if (at !== undefined) times.push(at) })
+      expect(times).toEqual([200, 300])
+    } finally { now.mockRestore() }
+  })
+
   it('publishes large tool argument counts without argument content while retaining executable input', async () => {
     const patch = 'HEAD' + 'x'.repeat(100000) + 'TAIL', args = JSON.stringify({ patch })
     const progress: ConversationProgress[] = []

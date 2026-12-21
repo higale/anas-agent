@@ -26,6 +26,7 @@ import { ToolsIcon } from '../ToolsIcon'
 import { ResourceActivityIcon } from './ResourceActivityIcon'
 import { ReasoningIcon } from '../ReasoningIcon'
 import { ReasoningPreviewText } from './ReasoningPreviewText'
+import { tokenCount, tokenUsageDetails } from '../tokenUsage'
 import { memo, type ReactNode, type RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { NoFocusButton } from '../NoFocusButton'
@@ -34,6 +35,7 @@ import type {
   AgentContextSummary,
   AgentMessage,
   AgentRunActivity,
+  AgentServerTokenUsage,
   AgentSkillInvocation,
   ReasoningPreviewLine
 } from '@shared/agentTypes'
@@ -685,7 +687,7 @@ function WaitCountdown({ deadline }: { deadline: number }) {
   </small>
 }
 
-interface StandaloneProcess { rounds: ModelItem[] }
+interface StandaloneProcess { before: ReactNode; after: ReactNode }
 
 interface ToolDisclosureInput {
   disclosure?: MemberDisclosure
@@ -732,10 +734,11 @@ function ToolActivityDisclosure({ tool, progress, active, standalone, disclosure
       renderWhenEmpty
     >
       {() => <>
-        {standalone && <ProcessRounds rounds={standalone.rounds} />}
+        {standalone?.before}
         {tool.detail
           ? <ActivityDetail reference={tool.detail}>{detail => <ToolActivityBody tool={tool} detail={detail} />}</ActivityDetail>
           : <ToolActivityBody tool={tool} detail={{ args: tool.call.args, output: tool.output }} />}
+        {standalone?.after}
       </>}
     </ActivityDisclosure>
   )
@@ -790,20 +793,33 @@ function activeProcessItem(group: ActivityGroup, run: AgentRunActivity) {
     : candidate?.type === 'model' && modelIsActive(run, candidate.model) ? candidate : undefined
 }
 
-function ModelRound({ item, children }: { item: ModelItem; children?: ReactNode }) {
-  const duration = activityDuration(item.model.startedAt, item.model.completedAt)
-  return <header>
-    <span>{item.round === undefined ? 'round' : `round ${item.round}`}</span>
-    {children}
-    {duration && <small>· {duration}</small>}
-  </header>
+function RoundTokenUsage({ usage }: { usage: AgentServerTokenUsage }) {
+  const { t } = useTranslation()
+  const { inputTokens, outputTokens, totalTokens } = usage
+  const { rows, hitRate } = tokenUsageDetails(t, usage)
+  rows.push([t('chat.context_total_tokens'), totalTokens])
+  const details = rows.flatMap(([label, value]) => value === undefined ? [] : [`${label}  ${tokenCount(value)}`]).join('\n')
+  return (
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard focus exposes the same usage breakdown as hover.
+    <small className="agent-round-usage" tabIndex={0} data-tooltip={details} aria-description={details}>
+      <span>· ↑{tokenCount(inputTokens)} ↓{tokenCount(outputTokens)}</span>
+      {hitRate && <span>· {t('agent.round_cache')} {hitRate}</span>}
+    </small>
+  )
 }
 
-function ProcessRounds({ rounds }: { rounds: ModelItem[] }) {
-  const { showModelRounds } = useContext(ActivityPreferences)
-  return showModelRounds && rounds.length ? <div className="agent-activity-model">
-    {rounds.map(item => <ModelRound key={item.key} item={item} />)}
-  </div> : null
+function ModelRound({ model, children }: { model: ModelItem['model']; children?: ReactNode }) {
+  const duration = activityDuration(model.startedAt, model.completedAt)
+  return <header>
+    <span>{model.round === undefined ? 'round' : `round ${model.round}`}</span>
+    {children}
+    {duration && <small>· {duration}</small>}
+    {model.status === 'completed' && model.messageId && model.detail && (
+      <ActivityDetail key={model.messageId} reference={model.detail} field="usage">
+        {usage => usage && <RoundTokenUsage usage={usage} />}
+      </ActivityDetail>
+    )}
+  </header>
 }
 
 function ModelActivityDetails({ item, run, standalone, disclosure }: {
@@ -818,7 +834,7 @@ function ModelActivityDetails({ item, run, standalone, disclosure }: {
     && !item.model.hasToolCalls && !item.model.toolCallIds.length && !item.model.toolCallProgress?.length
   return (
     <section className={`agent-activity-model${waiting ? ' agent-activity-running' : ''}`}>
-      {!standalone && showModelRounds && <ModelRound item={item}>
+      {!standalone && showModelRounds && <ModelRound model={item.model}>
         {waiting && <small>· {t('agent.process_waiting')}</small>}
         {recovery && item.model.id === run.models.at(-1)?.id && (
           <small role="status">{t(`agent.model_recovery_${recovery.reason}`, { count: recovery.attempts })}</small>
@@ -843,10 +859,11 @@ function ModelActivityDetails({ item, run, standalone, disclosure }: {
           </>}
         >
           {() => <>
-            {standalone && <ProcessRounds rounds={standalone.rounds} />}
+            {standalone?.before}
             {item.model.detail
               ? <ActivityDetail reference={item.model.detail} field="reasoning">{value => <ActivityTraceBody value={value} plainText copyable />}</ActivityDetail>
               : <ActivityTraceBody value={item.model.reasoning} plainText copyable />}
+            {standalone?.after}
           </>}
         </ActivityDisclosure>
       )}
@@ -931,11 +948,10 @@ function firstMember(group: ActivityGroup): Exclude<ActivityViewItem, ActivityGr
 
 // A model round accompanying a tool adds metadata, not another disclosure.
 // Keep warnings and a separate live waiting/recovery step reachable.
-function singleProcessDetail(members: readonly ActivityViewItem[], range: SingleDetailRange) {
+function singleProcessDetail(members: readonly ActivityViewItem[], range: SingleDetailRange, scope: 'group' | 'click') {
   if (members[0]?.key !== range.startKey) return
   // A draft can keep its key while moving to the executed tool's position.
-  const end = members.at(-1)?.key === range.end.key ? undefined : range.end
-  const rounds: ModelItem[] = []
+  const end = scope === 'click' && members.at(-1)?.key !== range.end.key ? range.end : undefined
   let detail: Extract<ActivityViewItem, { type: 'entry' }> | undefined
   for (const member of members) {
     if (end && compareActivityPositions(member.start, end) > 0) break
@@ -943,13 +959,12 @@ function singleProcessDetail(members: readonly ActivityViewItem[], range: Single
     const { item } = member
     if (item.type === 'model') {
       if (item.model.hasImageLimitWarnings || item.model.imageLimitWarnings?.length) return
-      rounds.push(item)
       if (!item.model.hasReasoning && !item.model.reasoning) continue
     } else if (item.type !== 'tool') return
     if (detail || range.kind !== item.type || (range.activeKey && range.activeKey !== item.key)) return
     detail = member
   }
-  return detail && { detail, rounds }
+  return detail
 }
 
 function activitySource(scope: DirectoryScope, run: AgentRunActivity, store?: ActivityDirectoryStore, messages: AgentMessage[] = []) {
@@ -975,18 +990,22 @@ function activitySource(scope: DirectoryScope, run: AgentRunActivity, store?: Ac
     const range: SingleDetailRange | undefined = node.hasThought === node.hasTools ? undefined : {
       startKey: node.start.key, end: node.end, kind: node.hasTools ? 'tool' : 'model', activeKey: activeProcessItem(node, run)?.key
     }
-    const single = resolved && range ? singleProcessDetail(members, range) : undefined
     // Classify the whole group for layout, but only the clicked range for
     // opening a detail. Later steps may have joined before the first read.
+    const single = range ? singleProcessDetail(members, range, 'group') : undefined
     const resolveSingle = resolved ? (clicked: SingleDetailRange) => {
-      const target = singleProcessDetail(members, clicked)?.detail
+      const target = singleProcessDetail(members, clicked, 'click')
       if (target?.item.type === 'tool' && target.item.progress) return
       return target?.key
     } : undefined
-    return [{ scope, key: node.key, childScope, members, direct, single, range, resolveSingle,
+    return [{ scope, key: node.key, childScope, members, direct, single, range, resolved, resolveSingle,
       initialized: !view || view.initialized, active: running && (!lastReply || compareActivityPositions(node.end, lastReply) > 0) }]
   })
   return { scope, run, store, nodes, groups }
+}
+
+function hasModelDetails(model: ModelItem['model']) {
+  return Boolean(model.hasReasoning || model.reasoning || model.hasImageLimitWarnings || model.imageLimitWarnings?.length)
 }
 
 /** Expansion projects a complete directory into flat rows. Every row in a
@@ -999,15 +1018,19 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
   const rows: TimelineRow[] = []
   const { scope, run, store, nodes, groups } = source
   const processes = new Map(groups.map(group => [group.key, group]))
+  const roundHeaders = (models: ModelItem['model'][]) => showModelRounds && models.length > 0
+    ? <div className="agent-activity-model">{models.map(model => <ModelRound key={model.id} model={model} />)}</div> : null
+  const addReplyRound = (model: ModelItem['model'], parent: string | undefined, member: boolean) => {
+    rows.push({ key: activityRowKey(scope, `round:${model.id}`), parentKey: parent,
+      className: member ? 'agent-timeline-member' : undefined, content: roundHeaders([model]) })
+  }
   if (store) { scopes.push(scope); rows.push({ key: `directory:${directoryScopeKey(scope)}`, content: <DirectoryStatus store={store} scope={scope} />, estimatedHeight: 0, parentKey }) }
   const add = (node: Exclude<ActivityViewItem, ActivityGroup>, parent: string | undefined, group?: ActivityGroup, standalone?: StandaloneProcess) => {
     const key = activityRowKey(scope, node.key)
     if (omitted?.has(key)) return
     // Live model status belongs to the group title. Hidden rounds must not
     // leave a member row containing only a spinner or duplicated retry text.
-    if (!showModelRounds && node.type === 'entry' && node.item.type === 'model'
-      && !node.item.model.hasReasoning && !node.item.model.reasoning
-      && !node.item.model.hasImageLimitWarnings && !node.item.model.imageLimitWarnings?.length) return
+    if (!showModelRounds && node.type === 'entry' && node.item.type === 'model' && !hasModelDetails(node.item.model)) return
     const disclosure = group && disclosures.member(scope, group.key, node.key, Boolean(standalone),
       node.type === 'entry' && node.item.type === 'model' && node.item.model.status === 'running')
     rows.push({ key, activityKey: node.key, parentKey: parent, estimatedHeight: node.type === 'reply' ? 120 : 40,
@@ -1018,16 +1041,28 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
         if (group && !standalone && target && target.getAttribute('aria-disabled') !== 'true') disclosures.set(scope, group.key, true)
       }}><ActivityViewNode node={node} run={run} standalone={standalone} disclosure={disclosure} onOpenSubagent={onOpenSubagent} /></div> })
   }
-  for (const node of nodes) {
-    if (node.type !== 'process') { add(node, parentKey); continue }
+  // A text-only reply loses its temporary process entry at completion.
+  // The outline and the member list may observe that change in either order.
+  const replyRound = (node?: ActivityViewItem) => showModelRounds && node?.type === 'reply'
+    && node.model.round !== undefined ? node.model : undefined
+  for (const [index, node] of nodes.entries()) {
+    if (node.type !== 'process') {
+      const reply = replyRound(node)
+      if (reply?.status === 'completed' && nodes[index - 1]?.type !== 'process') addReplyRound(reply, parentKey, false)
+      add(node, parentKey)
+      continue
+    }
     // The outline already describes content and live status. Omit empty groups
     // before selecting member scopes, without reading their members or bodies.
     if (!showModelRounds && !node.hasThought && !node.hasTools && !activeProcessItem(node, run)
       && !(node.first.type === 'model' && (node.first.model.hasImageLimitWarnings || node.first.model.imageLimitWarnings?.length))) continue
     const key = activityRowKey(scope, node.key)
-    const { active, direct, childScope, single, members, initialized, range } = processes.get(node.key)!
+    const { active, direct, childScope, single, members, initialized, range, resolved } = processes.get(node.key)!
     const open = disclosures.open(scope, node.key, active && (runningProcessDisplay === 'expanded' || Boolean(node.attention)))
-    const standalone = direct || open ? single : undefined
+    // Keep an inspected detail mounted across a range refresh. A new click
+    // still waits for the outline and members to agree before opening it.
+    const standalone = single && (direct || open) && (resolved || disclosures.member(scope, node.key, single.key, true, false).open)
+      ? single : undefined
     if (!standalone) {
       // A click on a draft may reveal the group, never the tool body, even
       // when the actual call replaces the draft before the members arrive.
@@ -1040,11 +1075,34 @@ function activityRows({ source, scopes, disclosures, runningProcessDisplay, show
       scopes.push(childScope)
       rows.push({ key: `directory:${directoryScopeKey(childScope)}`, content: <DirectoryStatus store={store} scope={childScope} />, estimatedHeight: 0, parentKey: standalone ? parentKey : key })
     }
-    if (standalone) add(standalone.detail, parentKey, node, standalone)
     // Preserve the first row and its scroll anchor while the newly expanded
     // group fetches the other members. Its header already carries this item.
-    else if (!initialized) add(firstMember(node), key, node)
-    else for (const child of members) if (child.type !== 'process') add(child, key, node)
+    if (!initialized) { add(firstMember(node), key, node); continue }
+
+    // Match the reply against the actual members being rendered. In a merged
+    // disclosure keep each round on its original side of the single detail.
+    let trailing = replyRound(nodes[index + 1])
+    const before: ModelItem['model'][] = [], after: ModelItem['model'][] = []
+    for (const member of members) {
+      if (member.type !== 'entry') continue
+      if (member.item.type === 'model') {
+        const { model } = member.item
+        if (trailing?.id === model.id) {
+          // Keep a temporary text-only round in the reply's stable row.
+          if (model.status === 'running' && !hasModelDetails(model)) continue
+          trailing = undefined
+        }
+        if (standalone) {
+          const rounds = compareActivityPositions(member.start, standalone.start) <= 0 ? before : after
+          rounds.push(model)
+        }
+      }
+      if (!standalone) add(member, key, node)
+    }
+    if (standalone) {
+      if (trailing) after.push(trailing)
+      add(standalone, parentKey, node, { before: roundHeaders(before), after: roundHeaders(after) })
+    } else if (trailing) addReplyRound(trailing, key, true)
   }
   return rows
 }

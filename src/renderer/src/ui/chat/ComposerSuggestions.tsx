@@ -1,5 +1,5 @@
 import { PopoverContent } from '../PopoverContent'
-import { useEffect, useRef, type CSSProperties, type RefObject } from 'react'
+import { useEffect, useRef } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { History, Star, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -12,7 +12,6 @@ function compactInputPreview(text: string, maxLength = 96): string {
 }
 
 interface ComposerSuggestionsProps {
-  formRef: RefObject<HTMLFormElement | null>
   id: string
   activeIndex: number
   showSuggestions: boolean
@@ -23,7 +22,6 @@ interface ComposerSuggestionsProps {
 }
 
 export function ComposerSuggestions({
-  formRef,
   id,
   activeIndex,
   showSuggestions,
@@ -50,13 +48,8 @@ export function ComposerSuggestions({
         className="composer-suggestions ui-popover ui-list"
         side="top"
         align="center"
-        sideOffset={8}
+        sideOffset={3}
         collisionPadding={8}
-        style={{
-          '--composer-suggestions-width': formRef.current?.offsetWidth
-            ? `${Math.max(0, formRef.current.offsetWidth - 16)}px`
-            : 'min(720px, calc(100vw - 32px))'
-        } as CSSProperties}
         onOpenAutoFocus={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => event.preventDefault()}
       >

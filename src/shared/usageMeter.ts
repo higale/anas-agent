@@ -108,6 +108,8 @@ export function changeUsageEndpoint(settings: UsageSettings | undefined, previou
 }
 
 export interface UsageLine {
+  /** Stable across refreshes when the displayed label includes a position. */
+  metricId?: string
   label: string
   compactLabel: string
   value: string

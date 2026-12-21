@@ -200,8 +200,9 @@ export class NativeMessageProjection {
     }
   }
 
-  commit(commit: NativeExecutionCommit): void {
+  commit(commit: NativeExecutionCommit) {
     return displayTransaction(this.database, () => {
+      let toolCalls = 0, toolMs = 0
       if (!this.database.inTransaction) throw new Error('Message projections require the owning execution transaction.')
       const head = this.database.prepare('SELECT run_id,revision_id,phase FROM execution_state WHERE thread_id=?').get(commit.threadId)
       if (!isDeepStrictEqual(head, { run_id: commit.runId, revision_id: commit.revisionId, phase: commit.phase })) throw new Error('Message projection no longer matches the execution commit.')
@@ -284,10 +285,15 @@ export class NativeMessageProjection {
           this.database.prepare(`INSERT INTO agent_tool_messages(thread_id,run_id,call_id,tool_message_id) VALUES(?,?,?,?)
             ON CONFLICT(thread_id,run_id,call_id) DO UPDATE SET tool_message_id=excluded.tool_message_id`)
             .run(commit.threadId, commit.runId, callId, record.id)
-          const existing = this.database.prepare('SELECT name FROM agent_activities WHERE run_id=? AND activity_key=?')
+          const activity = this.database.prepare('SELECT name FROM agent_activities WHERE run_id=? AND activity_key=?')
             .get(commit.runId, key) as { name: string } | undefined
-          this.activities.upsert({ runId: commit.runId, key, kind: 'tool', id: callId,
-            name: existing?.name ?? record.value.name ?? 'tool', status: 'completed' })
+          const timing = this.activities.upsert({ runId: commit.runId, key, kind: 'tool', id: callId,
+            name: activity?.name ?? record.value.name ?? 'tool', status: 'completed' })
+          if (!existing) {
+            toolCalls++
+            const elapsed = Date.parse(timing.completedAt ?? '') - Date.parse(timing.startedAt)
+            if (elapsed > 0) toolMs += elapsed
+          }
           this.database.prepare('DELETE FROM agent_tool_approvals WHERE run_id=? AND activity_key=?').run(commit.runId, key)
         }
       }
@@ -312,6 +318,7 @@ export class NativeMessageProjection {
         const evidence = new NativeMessageReader(this.database).rootActivityEvidence(commit.runId)
         this.activities.reconcile(commit.runId, evidence)
       }
+      return { toolCalls, toolMs }
     })()
   }
 }

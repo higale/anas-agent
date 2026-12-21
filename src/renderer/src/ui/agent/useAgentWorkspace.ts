@@ -177,8 +177,14 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     }
     mergeThread(snapshot.thread)
     setProjection((current) => {
+      const liveStats = current.snapshots[snapshot.thread.id]?.turnStats
+      const stats = snapshot.turnStats
       const mergedSnapshot = {
         ...snapshot,
+        // An earlier snapshot read may arrive after a live update.
+        turnStats: liveStats && liveStats.runId === projectedRun?.id &&
+          (!stats || stats.modelCalls < liveStats.modelCalls || stats.toolCalls < liveStats.toolCalls)
+          ? liveStats : stats,
         activities: snapshot.activities.map((activity) => preserveEarlierActivities(
           current.snapshots[snapshot.thread.id]?.activities.find((previous) => previous.runId === activity.runId),
           activity,
@@ -322,7 +328,12 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       threadProjectionRevisionRef.current += 1
     }
     if (event.type === 'run_started') {
-      setSnapshots(current => current[threadId] ? { ...current, [threadId]: { ...current[threadId], modelRetries: undefined } } : current)
+      setSnapshots(current => {
+        const previous = current[threadId]
+        if (!previous) return current
+        return { ...current, [threadId]: { ...previous, modelRetries: undefined,
+          turnStats: event.run.operation === 'agent' && previous.turnStats?.runId !== event.run.id ? undefined : previous.turnStats } }
+      })
       setThreadError(threadId, undefined)
       projectedRunIdsRef.current.set(threadId, event.run.id)
       snapshotReadinessRef.current.markProjected(threadId)
@@ -417,6 +428,15 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
         event.snapshot
       ))
       setThreadError(threadId, event.error)
+      return
+    }
+    if (event.type === 'turn_stats_updated') {
+      if (projectedRunIdsRef.current.get(threadId) !== event.runId) return
+      setSnapshots(current => {
+        const snapshot = current[threadId]
+        if (!snapshot) return current
+        return { ...current, [threadId]: { ...snapshot, turnStats: event.stats } }
+      })
       return
     }
     if (event.type === 'context_status_updated') {

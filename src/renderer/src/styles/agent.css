@@ -257,6 +257,7 @@
 
 .agent-activity-model > header {
   display: flex;
+  flex-wrap: wrap;
   width: fit-content;
   max-width: 100%;
   align-items: center;
@@ -264,6 +265,17 @@
   color: var(--text-faint);
   font-size: var(--font-size-small);
   font-weight: 400;
+}
+
+.agent-round-usage {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  cursor: help;
+}
+
+.agent-round-usage > span {
+  white-space: nowrap;
 }
 
 .agent-activity-subagent-group {

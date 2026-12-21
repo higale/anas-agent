@@ -193,7 +193,36 @@
 }
 
 .usage-meter { max-height: 50vh; overflow: auto; }
-.usage-meter-header > [tabindex] { flex: 1; }
+.usage-meter-summary,
+.usage-meter-line {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+.usage-meter-summary { flex: 1; }
+.usage-meter-summary > [role="status"] { margin-inline-start: auto; }
+.usage-meter-line { display: block; width: 100%; }
+.usage-meter-summary:is(:hover, [data-state="open"]),
+.usage-meter-line:is(:hover, [data-state="open"]) { background: var(--bg-hover); }
+
+.usage-meter-detail { display: grid; gap: 3px; }
+.usage-meter-detail + .usage-meter-detail { margin-top: 3px; }
+.usage-meter-detail > .ui-muted { padding-inline-start: 14px; }
+.usage-meter-message { white-space: pre-line; }
+.usage-meter-error { color: var(--danger); }
+.usage-meter-updated {
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border-muted);
+  color: var(--text-muted);
+}
+
 .usage-meter .usage-meter-readings,
 .usage-meter section .ui-row-between { flex-wrap: wrap; row-gap: 0; }
 .usage-meter .usage-meter-readings { display: flex; column-gap: 1em; overflow: clip; white-space: normal; overflow-wrap: anywhere; }

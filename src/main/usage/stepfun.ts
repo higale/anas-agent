@@ -65,6 +65,7 @@ export function parseStepPlan(payload: unknown, language: string): UsageContent 
     const source = bucket.type === 'subscription' ? (zh ? '套餐' : 'Plan') : (zh ? '额度' : 'Credits')
     const label = quota.credit_buckets.length > 1 ? `${source} ${index + 1}` : source
     return {
+      metricId: JSON.stringify([bucket.type, total.toString(), reset, expiry]),
       label: zh ? `${label}剩余` : `${label} remaining`, compactLabel: label, progress,
       value: progress === undefined ? credits(remaining) : `${Number((progress * 100).toFixed(2))}%`,
       description: [

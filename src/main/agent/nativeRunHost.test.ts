@@ -48,6 +48,69 @@ function fixture(displayText?: string) {
     async close() { await host.waitForIdle(); database.validate(); database.close(); rmSync(root, { recursive: true, force: true }) } }
 }
 
+it('restores committed turn statistics from the conversation and clears them on truncation', async () => {
+  const h = fixture()
+  try {
+    const prepare = h.services.prepareModel
+    h.services.prepareModel = async (...args) => {
+      const step = await prepare(...args)
+      if (step.kind !== 'model') return step
+      return { kind: 'model', invoke: async () => ({ ...await step.invoke(),
+        modelSample: { durationMs: 2000, firstTokenMs: 500, outputMs: 1500,
+          usage: { inputTokens: 100, outputTokens: 151, totalTokens: 251 } } }) }
+    }
+    const handle = h.host.start(h.owner, 'input', async () => h.instance)
+    await handle.drained
+    const stats = h.host.readSnapshot('thread').turnStats
+    expect(stats).toMatchObject({ modelCalls: 1, tokensPerSecond: 100, averageFirstTokenMs: 500, usage: { totalTokens: 251 } })
+    expect(h.events.filter(e => e.type === 'turn_stats_updated')).toEqual([
+      { type: 'turn_stats_updated', ...h.owner, stats }
+    ])
+    expect(h.events.find(e => e.type === 'run_completed')?.snapshot?.turnStats).toEqual(stats)
+    expect((await h.host.readSnapshotWithPreviews('thread', async () => undefined)).turnStats).toEqual(stats)
+    const fresh = new NativeRunHost(h.database, h.managed, h.sink)
+    expect(fresh.readSnapshot('thread').turnStats).toEqual(stats)
+    await h.host.truncateMessages({ threadId: 'thread', messageId: 'run:input' })
+    expect(h.host.readSnapshot('thread').turnStats).toBeUndefined()
+  } finally { await h.close() }
+})
+
+it('hides previous totals as soon as a new question is visible, including failed preparation', async () => {
+  const h = fixture()
+  const gate = deferred()
+  try {
+    const prepare = h.services.prepareModel
+    h.services.prepareModel = async (...args) => {
+      const step = await prepare(...args)
+      if (step.kind !== 'model') return step
+      return { kind: 'model', invoke: async () => ({ ...await step.invoke(), modelSample: { durationMs: 100 } }) }
+    }
+    await h.host.start(h.owner, 'input', async () => h.instance).drained
+    const original = h.host.readSnapshot('thread').turnStats
+    expect(original?.runId).toBe('run')
+    const compression = { threadId: 'thread', runId: 'compression' }
+    h.database.runs.createRun({ ...compression, operation: 'compression' })
+    expect(h.host.readSnapshot('thread').turnStats).toEqual(original)
+    await h.database.runs.enter('input', compression)
+    h.database.runs.store.finish({ ...compression, expectedRevisionId: h.database.runs.store.load('thread')!.revisionId }, 'completed')
+    const next = { threadId: 'thread', runId: 'next' }
+    const { handle } = await h.host.submitRunWithAttachments({ ...next, submissionId: randomUUID(), text: 'Next question' }, async () => {
+      await gate.promise
+      throw new Error('Preparation failed')
+    })
+    const pending = await h.host.readSnapshotWithPreviews('thread', async () => undefined)
+    expect(pending.messages.at(-1)?.runId).toBe('next')
+    expect(pending.turnStats).toBeUndefined()
+    gate.resolve()
+    await handle!.drained
+    expect(h.events.some(event => event.type === 'run_recovery_failed')).toBe(true)
+    expect(h.host.readSnapshot('thread').turnStats).toBeUndefined()
+    expect(h.host.cancel(next)).toBe(true)
+    await h.host.waitForIdle()
+    expect(h.host.readSnapshot('thread').turnStats).toEqual(original)
+  } finally { gate.resolve(); await h.close() }
+})
+
 it.each(['completed', 'failed'] as const)('retains committed %s when the renderer or disposal fails, then releases the run', async status => {
   const h = fixture()
   const cleanup = vi.spyOn(h.database.resources.fileEditStore, 'deleteFileEditRecordsForRequest').mockResolvedValue(undefined)
@@ -577,7 +640,7 @@ it.each([false, true])('retries only the failed model request, withholding resul
     return { message: { id: `answer-${state.context.modelCalls}`, value: { id: `answer-${state.context.modelCalls}`, kind: 'assistant', content: pending.length ? '' : 'Done',
       context: { toolRequest: { protocol: 'openai_responses', ids: state.messages.filter(item => item.value.kind === 'tool').map(item => item.id) } },
       calls: pending.map(call => ({ id: call.providerCallId, name: call.name, args: call.args })) } },
-      calls: pending, context: { ...state.context, modelCalls: state.context.modelCalls + 1 } }
+      calls: pending, modelSample: { durationMs: 150, firstTokenMs: 50 }, context: { ...state.context, modelCalls: state.context.modelCalls + 1 } }
   } })
   h.services.prepareTools = async state => ({ calls: state.calls.map(call => ({ callId: call.id, args: call.args })) })
   h.services.executeTool = tool
@@ -585,6 +648,9 @@ it.each([false, true])('retries only the failed model request, withholding resul
     const original = h.host.start(h.owner, 'input', async () => h.instance)
     expect((await original.completed).status).toBe('failed')
     await original.drained
+    const failedStats = h.host.readSnapshot('thread').turnStats
+    expect(failedStats).toMatchObject({ modelCalls: 1, toolCalls: 2, modelMs: 150 })
+    expect(h.events.filter(e => e.type === 'turn_stats_updated').map(e => e.stats.toolCalls)).toEqual([0, 1, 2])
     const retry = h.host.readSnapshot('thread').modelRetries![0]
     expect(retry.canWithholdToolResults).toBe(true)
     const saved = h.database.runs.store.load('thread')!.messages
@@ -597,6 +663,7 @@ it.each([false, true])('retries only the failed model request, withholding resul
     expect((await resumed.completed).status).toBe('completed')
     await resumed.drained
     expect(tool).toHaveBeenCalledTimes(2)
+    expect(h.host.readSnapshot('thread').turnStats).toMatchObject({ modelCalls: 2, toolCalls: 2, modelMs: 300, toolMs: failedStats?.toolMs })
     expect(requests).toHaveLength(3)
     const last = requests.at(-1)!
     expect(last.filter(message => message.kind === 'user')).toHaveLength(1)

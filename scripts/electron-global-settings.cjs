@@ -97,7 +97,12 @@ async function verifyGlobalSettings(launchApplication) {
       }
       const composer = page.locator('[data-agent-composer-input]')
       await composer.fill('/')
-      await expect(page.locator('.composer-suggestions')).toBeVisible()
+      const suggestions = page.locator('.composer-suggestions')
+      await expect(suggestions).toBeVisible()
+      await expect.poll(async () => {
+        const [form, panel] = await Promise.all([page.locator('form.composer').boundingBox(), suggestions.boundingBox()])
+        return form && panel && Math.abs(form.x - panel.x) <= 1 && Math.abs(form.width - panel.width) <= 1
+      }, { message: 'Slash suggestions must line up with both edges of the composer.' }).toBe(true)
       await page.locator('.sidebar-settings').click()
       await page.locator('.app-menu-item').first().click()
       await expect(page.locator('main.settings-workspace')).toBeVisible()

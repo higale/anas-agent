@@ -244,6 +244,7 @@ describe('agent IPC recovery', () => {
     const database = {
       listAttachmentsForMessages: (threadId: string, ids: string[]) => threadId === 'thread' && ids[0] === 'direction' ? [{ name: 'notes.txt' }] : [],
       messages: { activities: { getDisplayDetail: vi.fn(({ field }: { field?: string }) =>
+        field === 'usage' ? { usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 }, text: 'Hidden' } :
         field === 'reasoningPreview' ? { reasoningPreview: [{ offset: 7, text: 'Latest' }], reasoning: 'Hidden\nLatest' } :
         field === 'hasModelInput' ? { hasModelInput: true } : field === 'modelInput' ? { modelInput: 'Omitted', toolInputState: 'dispatched' }
           : { output: { content: [{ type: 'image', data: 'A'.repeat(250000), mimeType: 'image/png' }] } }) },
@@ -306,6 +307,8 @@ describe('agent IPC recovery', () => {
     expect(database.getSubagentActivity).toHaveBeenCalledTimes(2)
     const skill = handlers.get('agent:activities:detail')!
     const ref = { threadId: 'thread', runId: 'run', kind: 'tool', id: 'capture', subagentId: 'child' }
+    expect(skill(event, { ...ref, kind: 'model', field: 'usage' })).toEqual({ usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 } })
+    expect(() => skill(event, { ...ref, field: 'usage' })).toThrow()
     expect(skill(event, { ...ref, kind: 'model', field: 'reasoningPreview' })).toEqual({ reasoningPreview: [{ offset: 7, text: 'Latest' }] })
     const block = { ...ref, kind: 'model', field: 'reasoningPreview', previewFrom: 7 }
     expect(skill(event, block)).toEqual({ reasoningPreview: [{ offset: 7, text: 'Latest' }] })

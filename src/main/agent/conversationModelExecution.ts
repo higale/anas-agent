@@ -19,6 +19,7 @@ import { presentConversationMessage } from './conversationPresentation'
 import { projectConversationSupervision, reconcileConversationSupervision, type ConversationSupervisionOptions } from './conversationSupervision'
 import { annotateModelFailure } from '../../runtime/modelRecoveryDiagnostics'
 import type { NativeExecutionStore } from './nativeExecutionStore'
+import { modelRoundUsage } from '../../providers/modelUsage'
 
 export interface ConversationModelExecutionOptions extends Omit<ConversationCompressionOptions, 'runId' | 'signal' | 'observe' | 'resolveModel' | 'onToolRequest'> {
   store: Pick<NativeExecutionStore, 'readMessageRecord' | 'onToolRequest'>
@@ -141,6 +142,7 @@ export function createConversationModelPreparation(options: ConversationModelExe
           calls: calls.map(call => ({ id: call.id, name: call.name, args: call.args })),
           streamedText, streamedReasoning, usage: message.usage, responseMetadata: message.source?.metadata })
         return { message: { id, value: message }, calls, summary: result.summary,
+          modelSample: options.subagentId ? undefined : { ...result.timing, usage: modelRoundUsage(message) },
           context: { ...state.context, modelCalls: state.context.modelCalls + 1, threadModelCalls: (state.context.threadModelCalls ?? 0) + 1 } }
       } catch (error) {
         observer.model({ kind: 'incomplete', modelId, subagentId: options.subagentId })

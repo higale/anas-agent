@@ -121,19 +121,40 @@ export async function prepareConversationModelCall(model: ResolvedModelConfig, c
     ...(imageLimitWarnings.length ? { imageLimitWarnings } : {}),
     ...(Object.keys(toolInputChanges).length ? { toolInputChanges } : {})
   }
+  let startedAt = 0
   const connection = createConversationModel(model, { ...options, requestId: options.requestId ?? options.runId,
     onDispatch: () => {
-      if (!ids.length) return
-      try { options.onToolRequest?.(receipt) }
-      catch (error) { runtimeLog('warn', 'agent', 'Failed to record pending tool inputs.', { runId: options.runId, error }) }
+      if (ids.length) {
+        try { options.onToolRequest?.(receipt) }
+        catch (error) { runtimeLog('warn', 'agent', 'Failed to record pending tool inputs.', { runId: options.runId, error }) }
+      }
+      startedAt = performance.now()
     } })
   return { requestKey, systemMessage, messages, tools, async invoke(observe?: ObserveConversationProgress) {
     // The returned call can wait behind other preparation. Check selection at
     // dispatch as well; never discard a response because settings changed later.
     if (selection !== JSON.stringify(await options.resolveModel())) throw new ModelRequestChangedError()
     options.signal.throwIfAborted()
-    const result = await connection.invoke({ messages: input, tools, signal: options.signal, observe,
+    let first: number | undefined, last: number | undefined
+    let inBatch = false
+    const result = await connection.invoke({ messages: input, tools, signal: options.signal,
+      observe: (event, outputAt) => {
+        // The SDK can decode many buffered SSE events without yielding to I/O.
+        // Time the batch once so decoding work doesn't become a generation interval.
+        if (outputAt !== undefined && !inBatch) {
+          first ??= outputAt
+          last = outputAt
+          inBatch = true
+          setImmediate(() => { inBatch = false }).unref()
+        }
+        observe?.(event, outputAt)
+      },
       ...(context.review ? { toolChoice: 'required' } : {}), cacheControl })
+    const timing = {
+      durationMs: performance.now() - startedAt,
+      firstTokenMs: first === undefined ? undefined : first - startedAt,
+      outputMs: first !== undefined && last !== undefined && last > first ? last - first : undefined
+    }
     const invalid = result.message.invalidCalls?.length
       || result.message.calls?.some(call => typeof call.id !== 'string' || !call.id || typeof call.name !== 'string' || !call.name)
       || conversationContentBlocks(result.message).some(block => block.type === 'invalid_tool_call')
@@ -144,7 +165,7 @@ export async function prepareConversationModelCall(model: ResolvedModelConfig, c
     if (context.review && !result.message.calls?.length) {
       throw new Error('The model ended the review without the required structured report. No completed review is available.')
     }
-    return { ...result, message: { ...result.message, context: { ...result.message.context,
+    return { ...result, timing, message: { ...result.message, context: { ...result.message.context,
       ...receipt,
       ...(rulesReceipt ? { projectRulesReceipt: rulesReceipt } : {}),
       modelContextKey: modelContextKey(model), requestKey, runId: options.runId, createdAt: (options.now ?? (() => new Date().toISOString()))() } } }

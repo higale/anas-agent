@@ -1,4 +1,4 @@
-import type { AgentToolCall, AgentToolApproval } from '../shared/agentTypes'
+import type { AgentToolCall, AgentToolApproval, AgentServerTokenUsage, AgentTurnStats } from '../shared/agentTypes'
 import type { ModelRunObservation } from './modelEvents'
 import type { ToolRunObservation } from './toolEvents'
 
@@ -14,8 +14,16 @@ export interface RunCommitFacts {
   summary?: { id: string; modelContent: string; cutoffIndex: number }
 }
 
+export interface ModelCallSample {
+  durationMs: number
+  firstTokenMs?: number
+  outputMs?: number
+  usage?: AgentServerTokenUsage
+}
+
 export interface RunCommitObservation extends RunCommitFacts {
   commitId: string
+  turnStats?: AgentTurnStats
 }
 
 /** Durable progress supplied to the owning store in its commit transaction.

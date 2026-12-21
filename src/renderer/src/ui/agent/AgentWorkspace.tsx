@@ -299,6 +299,7 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
           || !contextStatus?.manualCompressionAvailable
         }
         contextStatus={contextStatus}
+        turnStats={props.snapshot?.turnStats}
         contextBudget={contextBudget}
         generationBusy={generationBusy}
         locked={threadLocked}

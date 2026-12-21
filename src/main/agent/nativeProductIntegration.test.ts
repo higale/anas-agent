@@ -225,6 +225,12 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         expect(database.messages.activities.getDisplayDetail({ threadId, runId: delegateRunId,
           kind: 'subagent', id: children[0].id }).result).toBe('Child completed')
         expect(reads).not.toHaveBeenCalled()
+        const childRounds = events.flatMap(event => event.type === 'model_completed' && event.runId === delegateRunId
+          && event.model.subagentId === children[0].id ? [event.model.id] : [])
+        expect(childRounds).toHaveLength(1)
+        expect(database.messages.activities.getDisplayDetail({ threadId, runId: delegateRunId, kind: 'model',
+          id: childRounds[0], subagentId: children[0].id, field: 'usage' })).toEqual({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+        expect(reads.mock.calls.map(([owner]) => owner)).toEqual([children[0].childThreadId])
         reads.mockRestore()
         expect(database.messages.activities.getDisplayDetail(selected!.delegation!.detail!).args).toMatchObject({ description: 'Independent child' })
         mode = 'plain'
@@ -368,14 +374,15 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
         bodies.push(JSON.parse(String(init?.body)))
         if (bodies.length === 1) {
           if (protocol === 'anthropic_messages') return Response.json({ id: 'tool-response', type: 'message', role: 'assistant', model: 'preview-model',
-            content: [{ type: 'tool_use', id: 'read-call', name: 'read_file', input: { path: source } }], stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 5 } })
+            content: [{ type: 'tool_use', id: 'read-call', name: 'read_file', input: { path: source } }], stop_reason: 'tool_use',
+            usage: { input_tokens: 10, cache_read_input_tokens: 80, cache_creation_input_tokens: 10, output_tokens: 5 } })
           if (protocol === 'openai_responses') return Response.json({ id: 'tool-response', object: 'response', status: 'completed', model: 'preview-model',
             output: [{ type: 'function_call', id: 'read-item', call_id: 'read-call', name: 'read_file', arguments: JSON.stringify({ path: source }), status: 'completed' }],
-            usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } })
+            usage: { input_tokens: 100, output_tokens: 5, total_tokens: 105, input_tokens_details: { cached_tokens: 80 }, output_tokens_details: { reasoning_tokens: 2 } } })
           return Response.json({ id: 'tool-response', object: 'chat.completion', created: 1, model: 'preview-model',
             choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
               tool_calls: [{ type: 'function', id: 'read-call', function: { name: 'read_file', arguments: JSON.stringify({ path: source }) } }] } }],
-            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
+            usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105, prompt_cache_hit_tokens: 80 } })
         }
         const content = `Answer ${bodies.length}`
         if (protocol === 'anthropic_messages') return Response.json({ id: 'response', type: 'message', role: 'assistant', model: 'preview-model',
@@ -443,6 +450,18 @@ it.each(['openai_chat_completions', 'openai_responses', 'anthropic_messages'] as
           await current.service.shutdown()
           current.database.close(); current = services()
         }
+        const rounds = events.flatMap(event => event.type === 'model_completed' && event.runId === 'first' ? [event.model.id] : [])
+        expect(rounds).toHaveLength(2)
+        const usage = (id: string, subagentId?: string) => current.reader.activities.getDisplayDetail({
+          kind: 'model', threadId: 'thread', runId: 'first', id, subagentId, field: 'usage'
+        })
+        expect(usage(rounds[0])).toEqual({ usage: {
+          inputTokens: 100, outputTokens: 5, totalTokens: 105,
+          inputTokenDetails: { cacheReadTokens: 80, ...(protocol === 'anthropic_messages' ? { cacheCreationTokens: 10 } : {}) },
+          ...(protocol === 'openai_responses' ? { outputTokenDetails: { reasoningTokens: 2 } } : {})
+        } })
+        expect(usage(rounds[1])).toEqual({ usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+        expect(() => usage(rounds[0], 'unrelated')).toThrow('not found')
         expect(events.find(event => event.type === 'run_started' && event.run.id === 'regenerated')).toMatchObject({ newUserTurn: false })
         expect(bodies).toHaveLength(4)
         expect(JSON.stringify(bodies[0])).toContain('Archived native attachment')

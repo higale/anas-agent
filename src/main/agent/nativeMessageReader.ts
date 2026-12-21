@@ -8,6 +8,7 @@ import { NativeExecutionStore } from './nativeExecutionStore'
 import { directionBatch } from './directionBatch'
 import { presentConversationMessage, sentTool, toolInputChange, toolInputDetail } from './conversationPresentation'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
+import { modelRoundUsage } from '../../providers/modelUsage'
 import type { ExecutionMessageRecord } from '../../runtime/executionState'
 import { rootActivityEvidence } from '../../runtime/runActivities'
 import { RunActivityReader, type ActivityPayloadReader, type ToolDetail } from './runActivityReader'
@@ -66,6 +67,11 @@ export class NativeMessageReader {
     this.store = new NativeExecutionStore(database)
     this.observations = new RunActivityObservations(database)
     this.activities = new RunActivityReader(database, {
+      usage: (runId, messageId, subagentId) => {
+        const source = this.activitySource(runId, subagentId)
+        const record = this.payloadRecord(source.threadId, messageId, source.runId)
+        return record && modelRoundUsage(record.value)
+      },
       model: (runId, modelId, messageId, subagentId) => this.modelPayload(runId, modelId, messageId, subagentId),
       tool: this.toolPayload
     })

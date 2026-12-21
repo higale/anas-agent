@@ -68,6 +68,69 @@ function mockToolDetail() {
 }
 
 describe('process display preferences', () => {
+  it.each(['tool', 'thought and tool', 'plain', 'thought with reply'] as const)(
+    'loads only visible round usage and displays the reply round once (%s)', async mode => {
+      const fixture = activity('completed')
+      const tool = mode.includes('tool')
+      if (!tool) fixture.tools = []
+      const model = (id: string, sequence: number, round: number, thought: boolean) => ({
+        id, sequence, round, status: 'completed' as const, messageId: id, text: '', reasoning: '', hasReasoning: thought,
+        toolCallIds: id === 'call' ? ['tool-1'] : [], detail: { kind: 'model' as const, threadId: 'thread', runId: fixture.runId, id }
+      })
+      const reply = { ...model('reply', 2, tool ? 2 : 1, mode === 'thought with reply'), hasText: true }
+      fixture.models = tool ? [model('call', 0, 1, mode === 'thought and tool')] : reply.hasReasoning ? [reply] : []
+      const atoms = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), [])).filter(isProcessAtom)
+      const builder = new ActivityGroupBuilder()
+      for (const atom of atoms) builder.push(atom)
+      const position = { key: 'text:model:root:reply', sequence: reply.sequence, part: 2 }
+      const outline = [...builder.finish(), { type: 'reply', key: position.key, position, start: position, end: position, model: reply }]
+      const members = atoms.map(atom => ({ ...atom, key: atom.position.key, start: atom.position, end: atom.position }))
+      const directory = vi.fn(async (input: ActivityDirectoryInput) => ({ version: '1', items: input.parentId ? members : outline, removed: [] }))
+      const detail = vi.fn(async ({ id, field }: { id: string; field?: string }) => {
+        if (field === 'reasoning') return { reasoning: 'Thought' }
+        if (field !== 'usage') throw new Error('Unexpected body read')
+        return { usage: id === 'reply'
+          ? { inputTokens: 12800, outputTokens: 800, totalTokens: 13600, inputTokenDetails: { cacheReadTokens: 10240, cacheCreationTokens: 512 }, outputTokenDetails: { reasoningTokens: 240 } }
+          : { inputTokens: 100, outputTokens: 0, totalTokens: 100, inputTokenDetails: { cacheReadTokens: 0 } } }
+      })
+      vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
+        activities: { directory, detail, cancel: vi.fn() },
+        onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
+      } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
+      const run = { ...fixture, models: [], tools: [], display: { modelCount: reply.round, toolCount: fixture.tools.length, subagentCount: 0, finalMessageId: 'reply' } }
+      const history: AgentMessage[] = [...messages, { id: 'reply', role: 'assistant', runId: run.runId, activityModelId: 'reply', content: [{ type: 'text', text: 'Final answer' }] }]
+      const content = (showModelRounds: boolean) => <ActivityPreferences value={{ runningProcessDisplay: 'collapsed', showModelRounds }}>
+        <MessageList navigationKey="thread" title="Thread" messages={history} activities={[run]}
+          panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
+      </ActivityPreferences>
+      const view = render(content(false))
+      fireEvent.click(view.container.querySelector('.agent-activity-range-toggle')!)
+      await waitFor(() => expect(directory).toHaveBeenCalledOnce())
+      if (mode !== 'plain') {
+        await waitFor(() => expect(view.container.querySelector('.agent-activity-process')).not.toBeNull())
+        expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+        if (mode === 'tool') await screen.findByText('result')
+      }
+      const reads = () => detail.mock.calls.filter(([input]) => input.field === 'usage')
+      expect(reads()).toHaveLength(0)
+      expect(screen.queryByText(/^round /)).toBeNull()
+      view.rerender(content(true))
+      const counts = await screen.findByText('· ↑12,800 ↓800')
+      expect(counts.parentElement).toHaveTextContent('agent.round_cache 80%')
+      expect(counts.parentElement?.dataset.tooltip).toMatch(/10,240[\s\S]*512[\s\S]*240[\s\S]*13,600/)
+      expect(screen.getAllByText(/^round /).map(el => el.textContent)).toEqual(tool ? ['round 1', 'round 2'] : ['round 1'])
+      if (tool) {
+        expect(await screen.findByText('· agent.round_cache 0%')).toBeVisible()
+        const preceding = mode === 'tool' ? screen.getByText('result') : screen.getByText('probe')
+        expect(preceding.compareDocumentPosition(counts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      }
+      expect(reads()).toHaveLength(reply.round)
+      expect(screen.getAllByText('Final answer')).toHaveLength(1)
+      view.rerender(content(false))
+      expect(screen.queryByText(/^round /)).toBeNull()
+      expect(screen.queryByText(/↑/)).toBeNull()
+    })
+
   it('ticks from the run start without new activity, includes waiting, freezes on completion, and releases its timer', () => {
     vi.useFakeTimers()
     const start = Date.parse('2026-11-06T00:00:00Z')
@@ -315,15 +378,15 @@ describe('process display preferences', () => {
     expect(await screen.findByText('result')).toBeVisible()
     expect(detail).toHaveBeenCalledTimes(2)
   })
-  function renderChangingProcess(outline: ActivityAtom[], members: ActivityAtom[], latest: ActivityAtom[]) {
-    let synced = false, refresh!: () => Promise<void>
+  function renderChangingProcess(outline: ActivityAtom[], members: ActivityAtom[], latest: ActivityAtom[], subagentId?: string) {
+    let revision = 1, refresh!: () => Promise<void>
     const directory = async (input: ActivityDirectoryInput) => {
-      const atoms = synced ? latest : input.parentId ? members : outline
+      const atoms = input.parentId ? members : outline
       const builder = new ActivityGroupBuilder()
       const items = input.parentId ? atoms.filter(isProcessAtom)
         .map(atom => ({ ...atom, key: atom.position.key, start: atom.position, end: atom.position }))
         : [...atoms.flatMap(atom => builder.push(atom)), ...builder.finish()]
-      return { version: atoms === latest ? '2' : '1', items, removed: [] }
+      return { version: String(revision), items, removed: [] }
     }
     const detail = vi.fn().mockResolvedValue({ args: {}, output: 'ok' })
     vi.spyOn(contentServiceModule, 'contentServices').mockReturnValue({ agent: {
@@ -335,10 +398,64 @@ describe('process display preferences', () => {
       }
     } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
     const run = { ...activity('running'), tools: [], display: { modelCount: 2, toolCount: 1, subagentCount: 0 } }
-    const view = render(<AgentMessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
-      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-    return { detail, container: view.container, sync: async () => { synced = true; await act(async () => refresh()) } }
+    if (subagentId) run.subagents = [{ id: subagentId, name: 'Child', sequence: 0, status: 'running' }]
+    const view = render(subagentId ? <AgentSubagentPanel threadId="thread" subagentId={subagentId} run={run} />
+      : <AgentMessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+        panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    return { detail, container: view.container, sync: async (nextOutline = latest, nextMembers = latest) => {
+      outline = nextOutline
+      members = nextMembers
+      revision++
+      await act(async () => refresh())
+    } }
   }
+  it.each([
+    ['outline', 'single'], ['members', 'single'], ['outline', 'child'], ['members', 'child'],
+    ['outline', 'group'], ['members', 'group']
+  ] as const)('keeps the reply round once after the tool when %s arrives first (%s)', async (first, mode) => {
+    const subagentId = mode === 'child' ? 'child' : undefined
+    const fixture = activity('completed')
+    fixture.tools[0].subagentId = subagentId
+    fixture.models = [
+      { id: 'call', subagentId, sequence: 0, round: 1, status: 'completed', reasoning: mode === 'group' ? 'Thought' : '', text: '', toolCallIds: ['tool-1'] },
+      { id: 'reply', subagentId, sequence: 2, round: 2, status: 'running', reasoning: '', text: 'Reply', toolCallIds: [] }
+    ]
+    const streaming = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), [], subagentId))
+    const completed = streaming.filter(atom => atom.type === 'reply' || atom.position.sequence !== 2)
+      .map(atom => atom.type === 'reply' ? { ...atom, model: { ...atom.model, status: 'completed' as const, messageId: 'answer',
+        detail: { kind: 'model' as const, threadId: 'thread', runId: fixture.runId, subagentId, id: atom.model.id } } } : atom)
+    const { sync, detail } = renderChangingProcess(streaming, streaming, completed, subagentId)
+    detail.mockResolvedValue({ text: 'Reply', usage: { inputTokens: 1250, outputTokens: 20, totalTokens: 1270 } })
+    const group = (await screen.findByText(mode === 'group' ? 'agent.process_thought_tools' : 'agent.process_tools')).closest('details')!
+    await act(async () => expand(group))
+    if (mode === 'group') expand(screen.getByText('probe').closest('details')!)
+    const toolDetail = screen.getByText('result')
+    const checkOrder = () => expect(screen.getAllByText(/^(round \d+|result|Reply)$/).map(row => row.textContent))
+      .toEqual(['round 1', 'result', 'round 2', 'Reply'])
+    checkOrder()
+    expect(screen.queryByText(/↑/)).toBeNull()
+    await sync(first === 'outline' ? completed : streaming, first === 'members' ? completed : streaming)
+    checkOrder()
+    expect(screen.getByText('result')).toBe(toolDetail)
+    expect(screen.queryAllByText(/↑/)).toHaveLength(first === 'outline' ? 1 : 0)
+    await sync()
+    checkOrder()
+    expect(screen.getByText('· ↑1,250 ↓20')).toBeVisible()
+    expect(detail.mock.calls.filter(([input]) => input.field === 'usage')).toHaveLength(1)
+  })
+  it('keeps a completed reply with another tool call after the preceding tool result', async () => {
+    const fixture = activity('completed')
+    fixture.models = [
+      { id: 'first', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] },
+      { id: 'second', sequence: 2, round: 2, status: 'completed', reasoning: '', text: 'Progress', toolCallIds: ['tool-2'] }
+    ]
+    fixture.tools.push({ ...fixture.tools[0], sequence: 3, call: { id: 'tool-2', name: 'next', args: {} } })
+    const view = render(<AgentMessageList title="Thread" messages={messages} activities={[fixture]}
+      panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expect(screen.getAllByText(/^(round \d+|result|Progress)$/).map(row => row.textContent))
+      .toEqual(['round 1', 'result', 'round 2', 'Progress'])
+  })
   it.each([
     ['members', false], ['outline', false], ['members', true]
   ] as const)('honors a single tool click across reply completion (%s first, close=%s)', async (first, close) => {

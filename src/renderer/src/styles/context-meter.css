@@ -1,3 +1,85 @@
+.composer-stats {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0 10px;
+  min-width: 0;
+  height: calc(var(--control-height) - 6px);
+  margin-top: 2px;
+  color: var(--text-subtle);
+  font-size: var(--font-size-small);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.68;
+  transition: opacity 120ms ease;
+}
+
+.composer-stats:empty {
+  visibility: hidden;
+}
+
+.composer-stats:hover,
+.composer-stats:focus-within,
+.composer-stats:has([data-state='open']) {
+  opacity: 1;
+}
+
+.composer-area:has(.composer-stats) {
+  margin-bottom: 2px;
+}
+
+.composer-stat {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 100%;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.composer-stat:hover,
+.composer-stat[data-state='open'] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+@container (max-width: 440px) {
+  .composer-stat-cache {
+    display: none;
+  }
+}
+
+.ui-stats-details {
+  display: grid;
+  min-width: min(260px, 70vw);
+  gap: 6px;
+  color: var(--text-subtle);
+  white-space: normal;
+}
+
+.ui-stats-details > strong {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 7px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-muted);
+  color: var(--text);
+}
+
+.ui-stats-details .context-meter-row span:last-child {
+  flex: 0 1 auto;
+  text-align: end;
+}
+
 .context-meter {
   display: inline-grid;
   place-items: center;

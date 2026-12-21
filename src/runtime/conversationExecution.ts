@@ -6,7 +6,8 @@ import { maxModelRecoveryAttempts, modelOutputWasTruncated, outputRecoveryReason
 import { IncompleteModelResponseError, ModelOutputLimitError } from './errors'
 import type { ModelRecoveryState } from '../shared/modelRecovery'
 import { annotateModelFailure, type ModelRecoveryEvent } from './modelRecoveryDiagnostics'
-import type { RunExecution, RunExecutionCommand, RunExecutionResult, RunObserver } from './runExecution'
+import { addModelSample, turnStats, type TurnTotals } from './turnStats'
+import type { ModelCallSample, RunExecution, RunExecutionCommand, RunExecutionResult, RunObserver } from './runExecution'
 
 type Request = { threadId: string; runId: string; signal: AbortSignal }
 type Summary = ManualContextCompression & { id: string }
@@ -35,6 +36,7 @@ export interface ConversationExecutionStore {
 }
 
 export interface ConversationModelResult {
+  modelSample?: ModelCallSample
   message: ExecutionMessageInput
   calls: ExecutionToolCall[]
   context: ExecutionContext
@@ -115,10 +117,15 @@ export function conversationExecution(services: ConversationExecutionServices): 
       return state
     }
     const scope = (state: ExecutionState): ExecutionCommitScope => ({ threadId: state.threadId, runId: state.runId, expectedRevisionId: state.revisionId })
+    let publishedTotals: TurnTotals | undefined
     const committed = () => {
-      const state = current(), summary = state.context.summary
+      const state = current(), { summary, turnTotals } = state.context
+      const changed = turnTotals?.runId === request.runId && (turnTotals.modelCalls !== publishedTotals?.modelCalls
+        || turnTotals.toolCalls !== publishedTotals?.toolCalls)
+      if (changed) publishedTotals = turnTotals
       const summaryMessage = summary ? services.store.readMessageRecord(state.threadId, summary.messageRecordId).value : undefined
       void safeObserver.committed({ commitId: state.revisionId, messageIds: state.messages.map(message => message.id),
+        ...(changed && { turnStats: turnStats(turnTotals) }),
         ...(summary && typeof summaryMessage?.content === 'string' ? { summary: {
           id: summary.id, cutoffIndex: summary.cutoffIndex, modelContent: summaryMessage.content
         } } : {}) })
@@ -224,8 +231,10 @@ export function conversationExecution(services: ConversationExecutionServices): 
                 outcome: 'recovered', details: { operation: 'compression', summaryId: step.summary.id } })
             } else {
               const attempted = current()
-              services.store.acceptModel(scope(current()), step.result.message, step.result.calls,
-                { ...step.result.context, modelRecovery: modelOutputWasTruncated(step.result.message.value) ? current().context.modelRecovery : undefined }, step.result.summary)
+              const { context, modelSample, message, calls, summary } = step.result
+              services.store.acceptModel(scope(attempted), message, calls, { ...context,
+                ...(modelSample && { turnTotals: addModelSample(request.runId, attempted.context.turnTotals, modelSample) }),
+                modelRecovery: modelOutputWasTruncated(message.value) ? attempted.context.modelRecovery : undefined }, summary)
               if (state.context.modelRecovery) {
                 logRecovery('response_accepted', current(), { recovery: attempted.context.modelRecovery,
                   outcome: modelOutputWasTruncated(step.result.message.value) ? 'truncated' : 'recovered',

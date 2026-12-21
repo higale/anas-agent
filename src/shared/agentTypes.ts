@@ -369,7 +369,21 @@ export interface AgentModelRetryState {
   requiresRollback: boolean
 }
 
+/** Display statistics for the latest user turn, independent of context occupancy. */
+export interface AgentTurnStats {
+  runId: string
+  modelCalls: number
+  modelMs: number
+  toolCalls: number
+  toolMs: number
+  averageFirstTokenMs?: number
+  tokensPerSecond?: number
+  usage?: AgentServerTokenUsage
+  usageCalls: number
+}
+
 export interface AgentThreadSnapshot {
+  turnStats?: AgentTurnStats
   modelRetries?: AgentModelRetryState[]
   thread: AgentThread
   pendingRun?: AgentRun
@@ -448,6 +462,7 @@ export interface ReasoningPreviewLine {
 }
 
 export interface AgentActivityDetail {
+  usage?: AgentServerTokenUsage
   toolInputState?: 'pending' | 'unsent' | 'dispatched' | 'unknown'
   /** Returned with the result when known, otherwise queried on expansion. */
   hasModelInput?: boolean
@@ -658,3 +673,4 @@ export type AgentRuntimeEvent =
   | { type: 'context_compression_completed'; runId: string; threadId: string; summary: AgentContextSummary }
   | { type: 'context_compression_discarded'; runId: string; threadId: string; summaryId: string }
   | { type: 'context_status_updated'; runId: string; threadId: string; status?: AgentContextStatus }
+  | { type: 'turn_stats_updated'; runId: string; threadId: string; stats: AgentTurnStats }

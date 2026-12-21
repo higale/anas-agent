@@ -9,6 +9,7 @@ import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
 import { FileEditStore } from '../fileEditStore'
 import { defaultCapabilities } from '../../shared/agentCapabilities'
 import type { ExecutionToolCall } from '../../runtime/executionState'
+import { addModelSample } from '../../runtime/turnStats'
 import { toolEffectArtifactPurposes } from '../../runtime/toolEffectIdentity'
 
 function fixture() {
@@ -40,6 +41,69 @@ function fixture() {
 }
 
 describe('native startup ownership recovery', () => {
+  it('resumes turn totals across an approval, a persisted tool result and a completed turn', async () => {
+    const h = fixture()
+    try {
+      const owner = h.submit('stats'), { threadId, runId } = owner
+      const head = () => h.db.runs.store.readHead(threadId)!
+      const scope = () => ({ ...owner, expectedRevisionId: head().revisionId })
+      const stats = () => h.db.readSnapshot(threadId).turnStats
+      await h.db.runs.enter('input', owner)
+      const call: ExecutionToolCall = { id: 'call', providerCallId: 'call', name: 'write_file', args: {},
+        artifacts: Object.fromEntries(toolEffectArtifactPurposes.map(purpose => [purpose, purpose])) as ExecutionToolCall['artifacts'] }
+      const usage = { inputTokens: 100, outputTokens: 101, totalTokens: 201, inputTokenDetails: { cacheReadTokens: 40, cacheCreationTokens: 10 },
+        outputTokenDetails: { reasoningTokens: 20 } }
+      const turnTotals = addModelSample(runId, undefined, { durationMs: 1500, firstTokenMs: 500, outputMs: 1000, usage })
+      h.db.runs.store.acceptModel(scope(), { id: 'first', value: { kind: 'assistant', content: '',
+        calls: [{ id: call.id, name: call.name, args: {} }] } }, [call], { modelCalls: 1, todos: [], turnTotals })
+      h.db.runs.store.prepareTools(scope(), [{ callId: call.id, args: {}, authorization: { approval: 'pending' } }], [{
+        id: 'approval', generation: 'one', kind: 'tool', callIds: [call.id], request: {
+          actionRequests: [{ name: call.name, args: {}, description: 'Confirm' }],
+          reviewConfigs: [{ actionName: call.name, allowedDecisions: ['approve', 'reject'] }] }
+      }])
+      h.reopen()
+      h.db.recover()
+      expect(stats()).toMatchObject({ modelCalls: 1, toolCalls: 0, tokensPerSecond: 100, averageFirstTokenMs: 500, usage })
+      h.db.runs.saveAnswers(scope(), [{ id: 'approval', generation: 'one', response: { decisions: [{ type: 'approve' }] } }])
+      await h.db.runs.enter('resume', owner)
+      const result = { id: 'result', value: { kind: 'tool' as const, content: 'ok', resultFor: call.id } }
+      h.db.runs.store.settleCall(owner, call.id, result)
+      const saved = stats()
+      expect(saved).toMatchObject({ toolCalls: 1, modelCalls: 1 })
+      const activity = h.db.readSnapshot(threadId).activities[0].tools[0]
+      expect(saved?.toolMs).toBe(Date.parse(activity.completedAt!) - Date.parse(activity.startedAt!))
+      h.reopen()
+      h.db.recover()
+      h.db.runs.store.settleCall(owner, call.id, result)
+      expect(stats()).toEqual(saved)
+      h.db.queue.createQueuedInput({ id: 'direction', threadId, text: 'One more detail' }, [])
+      expect(h.db.runs.queueDirection(owner, 'direction')).toBe(true)
+      const directions = await h.db.runs.directions(h.db.runs.store.load(threadId)!)
+      h.db.runs.store.finishBatch(scope(), directions)
+      expect(stats()).toEqual(saved)
+      h.db.runs.store.acceptModel(scope(), { id: 'second', value: { kind: 'assistant', content: 'Done' } }, [],
+        { modelCalls: 2, todos: [], turnTotals: addModelSample(runId, head().context.turnTotals,
+          { durationMs: 3300, firstTokenMs: 300, outputMs: 3000, usage }) })
+      h.db.runs.store.finish(scope(), 'completed')
+      h.reopen()
+      const completed = stats()
+      expect(completed).toMatchObject({ modelCalls: 2, toolCalls: 1, toolMs: saved?.toolMs, modelMs: 4800,
+        tokensPerSecond: 50, averageFirstTokenMs: 400, usageCalls: 2, usage: { totalTokens: 402,
+          inputTokenDetails: { cacheReadTokens: 80, cacheCreationTokens: 20 }, outputTokenDetails: { reasoningTokens: 40 } } })
+      const compression = { threadId, runId: 'compress' }
+      h.db.runs.createRun({ ...compression, operation: 'compression' })
+      await h.db.runs.enter('input', compression)
+      h.db.runs.store.finish({ ...compression, expectedRevisionId: head().revisionId }, 'cancelled')
+      expect(stats()).toEqual(completed)
+      const next = { threadId, runId: 'next' }
+      h.db.runs.createRun({ ...next, operation: 'agent', message: { id: 'next:input',
+        value: { id: 'next:input', kind: 'user', content: 'Another question', context: { runId: next.runId } } } })
+      await h.db.runs.enter('input', next)
+      h.reopen()
+      expect(stats()).toBeUndefined()
+    } finally { h.close() }
+  })
+
   it('leaves unanswered approvals waiting and returns saved answers for explicit resume without consuming them', async () => {
     const h = fixture()
     try {

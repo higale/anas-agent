@@ -51,6 +51,111 @@ function fixture(onCommit?: (commit: NativeExecutionCommit) => void, suppliedSto
 }
 
 describe('native model preparation in the durable conversation loop', () => {
+  it('counts reasoning and text arriving together as one output frame even with a separate usage trailer', async () => {
+    const h = fixture()
+    h.options.streaming = true
+    h.fetch.mockImplementation(async () => {
+      const base = { id: 'result', model: 'fixture', object: 'chat.completion.chunk', created: 1 }
+      const frames = [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: { reasoning_content: 'Think', content: 'Answer' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 80, completion_tokens: 15, total_tokens: 95, prompt_cache_hit_tokens: 50 } }
+      ]
+      return new Response(frames.map(frame => 'data: ' + JSON.stringify({ ...base, ...frame }) + '\n\n').join('') + 'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } })
+    })
+    h.begin()
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('fulfilled')
+    const samples = vi.mocked(h.observer.committed).mock.calls.flatMap(([item]) => item.turnStats ?? [])
+    expect(samples).toHaveLength(1)
+    expect(samples[0]).toMatchObject({ averageFirstTokenMs: expect.any(Number), tokensPerSecond: undefined,
+      usage: { totalTokens: 95, inputTokenDetails: { cacheReadTokens: 50 } } })
+  })
+
+  it.each(['buffered', 'separate'])('measures speed only for distinct deliveries of %s SSE events', async mode => {
+    const h = fixture()
+    h.options.streaming = true
+    h.fetch.mockImplementation(async () => {
+      const base = { id: 'result', model: 'fixture', object: 'chat.completion.chunk', created: 1 }
+      const frame = (content: string) => 'data: ' + JSON.stringify({ ...base,
+        choices: [{ index: 0, delta: { content }, finish_reason: null }] }) + '\n\n'
+      const tail = frame('second') + 'data: ' + JSON.stringify({ ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 200, total_tokens: 210 } }) + '\n\ndata: [DONE]\n\n'
+      const body = mode === 'buffered' ? frame('first') + tail : new ReadableStream({
+        start(controller) {
+          controller.enqueue(Buffer.from(frame('first')))
+          vi.mocked(h.observer.model).mockImplementation(event => {
+            if (event.kind === 'delta' && event.text === 'first') setImmediate(() => {
+              controller.enqueue(Buffer.from(tail))
+              controller.close()
+            })
+          })
+        }
+      })
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+    })
+    h.begin()
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('fulfilled')
+    const [stats] = vi.mocked(h.observer.committed).mock.calls.flatMap(([item]) => item.turnStats ?? [])
+    expect(stats).toMatchObject({ averageFirstTokenMs: expect.any(Number), usage: { outputTokens: 200 } })
+    if (mode === 'buffered') expect(stats.tokensPerSecond).toBeUndefined()
+    else expect(stats.tokensPerSecond).toBeGreaterThan(0)
+  })
+
+  it.each(['detail', 'total'])('commits the answer even when provider %s counts are unsafe', async field => {
+    const h = fixture()
+    h.fetch.mockImplementation(async () => Response.json({ id: 'result', object: 'chat.completion', model: 'fixture', created: 1,
+      choices: [{ index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: field === 'total' ? 1e18 : 12,
+        prompt_tokens_details: { cached_tokens: 1e18, cache_write_tokens: 1 } } }))
+    h.begin()
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('fulfilled')
+    const [stats] = vi.mocked(h.observer.committed).mock.calls.flatMap(([item]) => item.turnStats ?? [])
+    expect(stats.modelCalls).toBe(1)
+    if (field === 'total') expect(stats).toMatchObject({ usageCalls: 0, usage: undefined })
+    else {
+      expect(stats).toMatchObject({ usageCalls: 1, usage: { totalTokens: 12, inputTokenDetails: { cacheCreationTokens: 1 } } })
+      expect(stats.usage?.inputTokenDetails?.cacheReadTokens).toBeUndefined()
+    }
+  })
+
+  it('reports usage only for committed results, without making up a non-streaming speed', async () => {
+    const h = fixture()
+    h.begin()
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('fulfilled')
+    const samples = vi.mocked(h.observer.committed).mock.calls.flatMap(([item]) => item.turnStats ?? [])
+    expect(samples).toHaveLength(1)
+    expect(samples[0]).toMatchObject({ usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+      modelMs: expect.any(Number), averageFirstTokenMs: undefined, tokensPerSecond: undefined })
+  })
+
+  it('excludes subagent samples while preserving the model call budget', async () => {
+    const h = fixture()
+    h.options.subagentId = 'child'
+    h.begin()
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('fulfilled')
+    const { context } = h.store.load('thread')!
+    expect(context.modelCalls).toBe(1)
+    expect(context.turnTotals).toBeUndefined()
+    expect(vi.mocked(h.observer.committed).mock.calls.some(([item]) => item.turnStats)).toBe(false)
+  })
+
+  it('does not report a response rolled back by the store', async () => {
+    const h = fixture()
+    h.begin()
+    vi.spyOn(h.store, 'acceptModel').mockImplementation(() => { throw new Error('commit failed') })
+    const result = await conversationExecution(h.services()).execute('continue', request(), h.observer)
+    expect(result.result.status).toBe('rejected')
+    expect(vi.mocked(h.observer.committed).mock.calls.some(([item]) => item.turnStats)).toBe(false)
+  })
+
   it('commits a frozen rule snapshot before the SDK sees the request', async () => {
     await mkdir(join(process.cwd(), 'tmp'), { recursive: true })
     const root = await mkdtemp(join(process.cwd(), 'tmp', 'native-model-assembly-')); roots.push(root)

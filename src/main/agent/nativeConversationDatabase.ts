@@ -26,6 +26,7 @@ import { recoverNativeConversation } from './nativeRecovery'
 import { ContextSummaryStore } from './contextSummaryStore'
 import type { AgentThreadSnapshot, AgentRunActivity } from '../../shared/agentTypes'
 import { initialAgentMessageWindow } from '../../shared/agentMessageWindow'
+import { turnStats } from '../../runtime/turnStats'
 import { conversationSnapshot } from './conversationSnapshot'
 import { RunActivityMetadata } from './runActivityMetadata'
 import { normalizeRootActivityProjection, rootActivityEvidence } from '../../runtime/runActivities'
@@ -90,7 +91,8 @@ export class NativeConversationDatabase {
     activityDisplayProjection(database).resetTransient()
     const projection = new NativeMessageProjection(database)
     this.runs = new NativeRunOwner(database, commit => {
-      projection.commit(commit)
+      const { toolCalls, toolMs } = projection.commit(commit)
+      if (toolCalls) this.runs.store.commitToolStats(commit, toolCalls, toolMs)
       if (options.ownerThreadId === commit.threadId && commit.messageRecords.length) {
         const memory = options.memoryStore.preferences
         memory?.markDirty(commit.threadId)
@@ -228,6 +230,12 @@ export class NativeConversationDatabase {
           options.executingRunId === activity.runId, metadata.canonicalChildren(activity.runId), options.activeSubagentIds),
         decorateActivity: activity => this.decorateActivity(activity, options)
       })
+      // A newly submitted question is visible before execution consumes its input.
+      // Compression has its own run ID but keeps the last question's totals.
+      const totals = head?.context.turnTotals
+      if (totals && (snapshot.pendingRun?.operation !== 'agent' || snapshot.pendingRun.id === totals.runId)) {
+        snapshot.turnStats = turnStats(totals)
+      }
       if (!options.settlingRunId && !options.executingRunId && thread.status !== 'running' && thread.status !== 'interrupted'
         && !this.resources.getSubagentCallByChildThreadId(threadId)) {
         const retries = this.history.modelRetries(threadId)

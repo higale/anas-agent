@@ -566,6 +566,7 @@ export class NativeRunHost {
             emit(command === 'input' && userMessage ? { type: 'run_started', run, newUserTurn: active.newUserTurn, userMessage }
               : { type: 'run_started', run, newUserTurn: false })
           }, committed: async commit => {
+            if (commit.turnStats) emit({ type: 'turn_stats_updated', threadId, runId, stats: commit.turnStats })
             for (const direction of database.messages.committedDirections(threadId, runId, commit.messageIds)) {
               if (publishedDirections.has(direction.queuedInputId)) continue
               publishedDirections.add(direction.queuedInputId)

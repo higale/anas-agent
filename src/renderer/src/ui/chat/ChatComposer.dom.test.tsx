@@ -1,9 +1,10 @@
 import { createRef, useState, type ComponentProps } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { TFunction } from 'i18next'
 import { useComposerSuggestions } from './useComposerSuggestions'
+import { ActivityPreferences } from '../agent/ActivityPreferences'
 import { ChatComposer } from './ChatComposer'
 import { useComposerKeyDown } from './useComposerKeyDown'
 import { defaultModelConfig, resolveProviderModelConfig } from '@shared/modelConfig'
@@ -37,6 +38,83 @@ function composerProps(): ComponentProps<typeof ChatComposer> {
     onSteerQueuedMessage: vi.fn(), onSubmit: vi.fn(), onToggleSuggestionPinned: vi.fn()
   }
 }
+
+describe('session turn statistics', () => {
+  it('keeps a pinned statistic unobstructed while hovering its neighbor', () => {
+    vi.useFakeTimers()
+    try {
+      const stats = { runId: 'r', modelCalls: 1, modelMs: 910, toolCalls: 0, toolMs: 0, usageCalls: 1,
+        usage: { inputTokens: 123, outputTokens: 10, totalTokens: 133 } }
+      render(<ChatComposer {...composerProps()} turnStats={stats} />)
+      const performance = screen.getByRole('button', { name: /chat.turn_performance/ })
+      const usage = screen.getByRole('button', { name: /chat.turn_usage/ })
+      for (const [pin, other] of [[performance, usage], [usage, performance]]) {
+        fireEvent.click(pin)
+        fireEvent.pointerOver(other, { pointerType: 'mouse' })
+        act(() => vi.advanceTimersByTime(600))
+        expect(screen.getByRole('dialog')).toBeVisible()
+        expect(screen.queryByRole('tooltip')).toBeNull()
+        fireEvent.click(pin)
+      }
+    } finally { vi.useRealTimers() }
+  })
+
+  it('hides both task counters and pinned details with model rounds while keeping the context ring', () => {
+    const props = composerProps()
+    const stats = { runId: 'r', modelCalls: 1, modelMs: 910, toolCalls: 0, toolMs: 0, usageCalls: 1,
+      usage: { inputTokens: 123, outputTokens: 10, totalTokens: 133 } }
+    const budget = { maxContextTokens: 10000, maxOutputTokens: 1000, inputCapacityTokens: 9000,
+      compressionEnabled: true, compressionThreshold: 0.8, compressionThresholdTokens: 7200 }
+    const content = (showModelRounds: boolean) =>
+      <ActivityPreferences value={{ runningProcessDisplay: 'expanded', showModelRounds }}>
+        <ChatComposer {...props} turnStats={stats} contextBudget={budget} />
+      </ActivityPreferences>
+    const { rerender } = render(content(true))
+    fireEvent.click(screen.getByRole('button', { name: /chat.turn_usage/ }))
+    expect(screen.getByRole('dialog')).toBeVisible()
+    rerender(content(false))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: /chat.turn_(usage|performance)/ })).toBeNull()
+    expect(screen.getByRole('button', { name: /chat.context_window_title/ })).toBeVisible()
+    rerender(content(true))
+    expect(screen.getByRole('button', { name: /chat.turn_usage/ })).toHaveTextContent('133 tok')
+    expect(screen.getByRole('button', { name: /chat.turn_performance/ })).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('shows committed totals and opens precise performance and token details without submitting', async () => {
+    const props = composerProps()
+    const stats = { runId: 'r', modelCalls: 2, modelMs: 9800, toolCalls: 6, toolMs: 11600, usageCalls: 2,
+      averageFirstTokenMs: 400, tokensPerSecond: 246,
+      usage: { inputTokens: 113676, outputTokens: 1883, totalTokens: 115559,
+        inputTokenDetails: { cacheReadTokens: 86912, cacheCreationTokens: 0 }, outputTokenDetails: { reasoningTokens: 600 } } }
+    const { rerender } = render(<ChatComposer {...props} turnStats={stats} />)
+    const performance = screen.getByRole('button', { name: /chat.turn_performance/ })
+    expect(performance).toHaveTextContent('0.4 s · 246 tok/s')
+    fireEvent.click(performance)
+    expect(await screen.findByRole('dialog')).toHaveTextContent('9.8 s')
+    fireEvent.click(performance)
+    const usage = screen.getByRole('button', { name: /chat.turn_usage/ })
+    expect(usage).toHaveTextContent('116K tok')
+    fireEvent.click(usage)
+    const card = await screen.findByRole('dialog')
+    expect(card).toHaveTextContent('115,559 tok')
+    expect(card).toHaveTextContent('76.5%')
+    expect(card).toHaveTextContent('86,912')
+    expect(card).not.toHaveTextContent('chat.context_cache_creation')
+    expect(card).toHaveTextContent('1,883')
+    expect(card).toHaveTextContent('600')
+    expect(props.onSubmit).not.toHaveBeenCalled()
+    rerender(<ChatComposer {...props} turnStats={{ ...stats, usageCalls: 1 }} />)
+    expect(usage).toHaveTextContent('≥115,559 tok')
+    expect(card).toHaveTextContent('chat.turn_partial')
+    expect(card).not.toHaveTextContent('76.5%')
+    rerender(<ChatComposer {...props} generationBusy />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: /chat.turn_(usage|performance)/ })).toBeNull()
+    expect(screen.queryByText(/115,559/)).toBeNull()
+  })
+})
 
 describe('composer draft locking', () => {
   it('sends the typed draft on Enter until keyboard focus enters the suggestions', async () => {

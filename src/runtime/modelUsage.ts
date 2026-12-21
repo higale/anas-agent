@@ -30,8 +30,8 @@ export function latestModelUsageSnapshot(messageCount: number, evidenceAt: (inde
 }
 
 function tokenCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? Math.floor(value)
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
     : undefined
 }
 

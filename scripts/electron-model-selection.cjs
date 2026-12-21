@@ -127,10 +127,17 @@ async function verifyModelSelection(launchApplication) {
     await modelPicker.hover()
     await expect(page.getByRole('tooltip')).toContainText('80% (32,000)')
     await expect(page.getByRole('tooltip')).toContainText('Maximum image size (bytes): 1,500,000 (Base64 encoded)')
+    const stats = page.locator('.composer-stats')
+    const composerGap = () => page.locator('.composer').evaluate(form => globalThis.innerHeight - form.getBoundingClientRect().bottom)
     await page.locator('[data-agent-composer-input]').fill('Verify the model selected for the next request.')
+    await expect(stats).toBeHidden()
+    const idleGap = await composerGap()
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     await expect.poll(() => requests.length, { timeout: 20_000 }).toBe(1)
     assert.equal(requests[0].input.model, 'model-a')
+    await expect(stats).toBeHidden()
+    await expect(stats.getByRole('button')).toHaveCount(0)
+    await expect.poll(composerGap).toBe(idleGap)
     assert.equal(requests[0].input.max_tokens ?? requests[0].input.max_completion_tokens, 10000)
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeEnabled()
     await expect(modelPicker).toBeEnabled()
@@ -144,6 +151,12 @@ async function verifyModelSelection(launchApplication) {
     assert.ok(preparedStatus.estimatedInputTokens > preparedStatus.breakdown.messageTokens,
       'Switching models must retain a full local estimate, including request tools and instructions.')
     const meter = page.locator('.context-meter')
+    await expect(meter).toHaveText('')
+    const meterBox = await meter.boundingBox()
+    const modelBox = await modelPicker.boundingBox()
+    assert.ok(meterBox && modelBox && meterBox.x + meterBox.width <= modelBox.x
+      && Math.abs(meterBox.y + meterBox.height / 2 - modelBox.y - modelBox.height / 2) < 2,
+      'The context ring must sit to the left of the model picker on the same row.')
     const row = (label) => page.locator('.context-meter-row').filter({ has: page.getByText(label, { exact: true }) })
     await meter.click()
     await expect(row('Model context window')).toContainText('50k')
@@ -177,6 +190,11 @@ async function verifyModelSelection(launchApplication) {
     assert.equal(requests.length, 1, 'Changing settings must leave the first request pending.')
     const screenshot = process.env.ANAS_E2E_LIVE_MODEL_SCREENSHOT ?? join(tmpdir(), 'anas-live-model-selection.png')
     await page.screenshot({ path: screenshot })
+    const firstRound = page.getByText('round 1', { exact: true })
+    await expect(firstRound).toBeVisible()
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ showModelRounds: false }))
+    await expect(firstRound).toHaveCount(0)
+    await expect(stats).toBeHidden()
     finishRequest(0)
     await expect.poll(() => requests.length, { timeout: 20_000 }).toBe(2)
     assert.equal(requests[1].input.model, 'model-b-updated')
@@ -185,6 +203,21 @@ async function verifyModelSelection(launchApplication) {
     assert.ok(requests[1].input.messages.some(message => message.role === 'tool'))
     await expect(row('Model context window')).toContainText('80k')
     await expect(row('Automatic compression')).toContainText('38k · 50%')
+
+    // A hidden first round still contributes to the stored task totals.
+    await expect(page.locator('.composer-stats')).toHaveCount(0)
+    const hiddenTotals = await page.evaluate(async () => {
+      const [thread] = await globalThis.gale.agent.threads.list()
+      return (await globalThis.gale.agent.threads.get(thread.id)).turnStats
+    })
+    assert.equal(hiddenTotals?.usage?.totalTokens, 19030)
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ showModelRounds: true }))
+    await expect(firstRound).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Token usage/ })).toContainText('19K tok')
+    await expect(page.getByRole('button', { name: /^Current turn/ })).toBeVisible()
+    await expect(stats).toBeVisible()
+    await expect.poll(composerGap).toBe(idleGap)
+    await expect(meter).toBeVisible()
 
     // Deleting a selection during the second request must fail before a third
     // provider request, preserving the conversation and its explicit selection.
@@ -234,10 +267,10 @@ async function verifyModelSelection(launchApplication) {
     // An approval keeps the same persisted run ID across resumed execution.
     // Changing the profile while waiting must preview the resumed prompt now.
     await page.keyboard.press('Escape')
-    const access = page.getByRole('button', { name: 'Permission mode', exact: true })
+    const access = page.getByRole('button', { name: /^Permission mode: / })
     await access.click()
     await page.getByRole('menuitem', { name: /^Strict approval/ }).click()
-    await expect(access).toHaveAccessibleDescription('Strict approval')
+    await expect(access).toHaveAccessibleName('Permission mode: Strict approval')
     await page.locator('[data-agent-composer-input]').fill('Request a theme change, then continue after the approval decision.')
     await page.getByRole('button', { name: 'Send', exact: true }).click()
     await expect.poll(() => requests.length, { timeout: 20_000 }).toBe(3)
