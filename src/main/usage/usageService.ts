@@ -28,6 +28,7 @@ const errors: Record<string, [string, string]> = {
   bailian_member: ['请在百炼“账号管理”添加此 RAM 用户，再到“权限管理”配置北京业务空间权限。', 'Add this RAM user in Bailian Account Management, then configure Beijing workspace permissions in Permission Management.'],
   bailian_agent_permission: ['请在百炼“权限管理”中选择业务空间，同时勾选“智能体-操作”和“API-Key”两项权限。', 'In Bailian Permission Management, select the workspace and check both “Agent operations” (智能体-操作) and “API-Key”.'],
   bailian_permission: ['百炼查询权限不足，请检查用户授权，确认业务空间已授予“智能体-操作”和“API-Key”两项权限。', 'Check the Bailian user’s permissions. Make sure the workspace grants both “Agent operations” (智能体-操作) and “API-Key”.'],
+  bailian_usage_permission: ['无法查询按量用量，请检查 RAM 用户的 modelstudio:GetModelUsageOverview 权限。', 'Could not query pay-as-you-go usage. Check the RAM user’s modelstudio:GetModelUsageOverview permission.'],
   bailian_expired: ['百炼临时令牌失效，请刷新或检查查询凭据。', 'Bailian token expired. Refresh or check the credentials.'],
   bailian_mismatch: ['当前模型 API Key 与查询账户不匹配，或查询账户无权读取完整 Key。', 'The model API key does not match the query account, or the account cannot read its full key.'],
   bailian_disabled: ['当前模型 API Key 已停用。', 'The model API key is disabled.'],
@@ -50,11 +51,18 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
     case 'bailian': {
       const content: UsageContent = data.usage ? parseBailian(data.usage, language, model) : { title: bailianBrand(model.baseUrl, language), lines: [] }
       if (data.balance) content.lines.unshift(aliyunBalanceLine(data.balance, language))
-      const failures = [data.usageError, data.balanceError].filter(Boolean) as string[]
-      if (failures.length) {
-        content.error = failures.map(code => errors[code][zh ? 0 : 1]).join('\n')
-        content.configurationRequired = failures.some(code => /^(auth|bailian_)/.test(code))
+      const failures: string[] = []
+      const addError = (code?: string, label?: string) => {
+        if (!code) return
+        const message = (errors[code] ?? errors.network)[zh ? 0 : 1]
+        failures.push(label ? `${label}: ${message}` : message)
+        if (/^(auth|bailian_)/.test(code)) content.configurationRequired = true
       }
+      addError(data.usageError)
+      addError(data.usage?.freeError, zh ? '免费额度' : 'Free quota')
+      addError(data.usage?.statsError, zh ? '在线用量' : 'Online usage')
+      addError(data.balanceError)
+      if (failures.length) content.error = failures.join('\n')
       return content
     }
     case 'stepfun': return endpoint.kind === 'plan' ? parseStepPlan(data, language) : parseStepFunBalance(data, language)
@@ -65,7 +73,7 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
     case 'kimi': return parseKimiCode(data, language)
     case 'vercel': return parsers.parseVercel(data, language)
     case 'synthetic': return parsers.parseSynthetic(data, language)
-    case 'tencent': title = 'Tencent TokenHub'; parsed = tencent.parse(data, language); break
+    case 'tencent': title = tencent.title(endpoint.kind); parsed = tencent.parse(data, language); break
     case 'minimax': title = 'MiniMax M Plan'; parsed = parsers.parseQuota(data, language); break
     case 'deepseek': title = `DeepSeek ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseBalance(data, language); break
     case 'moonshot': title = `Moonshot ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseMoonshot(data, language, host.endsWith('.cn') ? 'CNY' : 'USD'); break
@@ -85,7 +93,7 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
 function queries(baseUrl: string, settings: UsageSettings): UsageQuery[] {
   const endpoint = usageEndpoint(baseUrl, settings.glmQuery)
   if (!endpoint || !settings.enabled) return []
-  if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind !== 'usage' && !endpoint.personalPlans) return []
+  if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind === 'balance') return []
   if (endpoint.provider === 'openrouter') return [endpoint, { provider: 'openrouter', kind: 'credits', url: 'https://openrouter.ai/api/v1/credits' }]
   if (endpoint.provider === 'polza') return [endpoint, { provider: 'polza', kind: 'key', url: 'https://polza.ai/api/v1/key' }]
   if (endpoint.provider === 'nanogpt') {
@@ -246,21 +254,24 @@ export function createUsageService() {
       }
       const controller = new AbortController()
       current.controller = controller
-      const timer = setTimeout(() => controller.abort(), endpoint.provider === 'bailian' ? 30_000 : 15_000)
+      const timeoutMs = endpoint.provider === 'bailian' ? 30_000 : 15_000
+      const startedAt = performance.now()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
       current.pending = Promise.resolve().then(async () => {
         try {
           let data: any
           if (endpoint.provider === 'tencent') {
             if (!settings.tencentSecretId.trim() || !settings.tencentSecretKey.trim()) throw new Error('tencent_config')
-            data = await tencent.query({ ...endpoint, usage: endpoint.kind === 'usage', showBalance: settings.tencentShowBalance }, { id: settings.tencentSecretId.trim(), key: settings.tencentSecretKey.trim() }, requestJson, controller.signal)
+            data = await tencent.query({ ...endpoint, showBalance: settings.tencentShowBalance }, { id: settings.tencentSecretId.trim(), key: settings.tencentSecretKey.trim() }, requestJson, controller.signal)
           } else if (current.bailian) {
             const queryModel = { ...model, apiKey: model.apiKey ?? '' }
-            if (!settings.bailianShowBalance) data = { usage: await current.bailian.read(queryModel, controller.signal) }
+            if (!settings.bailianShowBalance) data = { usage: await current.bailian.read(queryModel, controller.signal, startedAt + timeoutMs) }
             else {
               const usageController = new AbortController()
-              const usageSignal = AbortSignal.any([controller.signal, usageController.signal, AbortSignal.timeout(25_000)])
+              const usageTimeoutMs = 25_000
+              const usageSignal = AbortSignal.any([controller.signal, usageController.signal, AbortSignal.timeout(usageTimeoutMs)])
               const [usage, balance] = await Promise.allSettled([
-                current.bailian.read(queryModel, usageSignal).then(value => { parseBailian(value, language, model); return value })
+                current.bailian.read(queryModel, usageSignal, startedAt + usageTimeoutMs).then(value => { parseBailian(value, language, model); return value })
                   .catch(error => { throw new Error(usageSignal.aborted ? 'timeout' : errorCode(error)) })
                   .finally(() => usageController.abort()),
                 queryAliyunBalance(settings, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
@@ -303,7 +314,8 @@ export function createUsageService() {
     const { endpoint, error } = current
     const zh = language.startsWith('zh')
     const content: UsageContent = current.data ? presentation(endpoint, current.data, model, language)
-      : { title: endpoint.provider === 'bailian' ? bailianBrand(model.baseUrl, language) : endpoint.provider, lines: [] }
+      : { title: endpoint.provider === 'bailian' ? bailianBrand(model.baseUrl, language)
+        : endpoint.provider === 'tencent' ? tencent.title(endpoint.kind) : endpoint.provider, lines: [] }
     if (error) {
       content.error = errors[error][zh ? 0 : 1]
       content.configurationRequired = /^(auth|tencent_|bailian_)/.test(error)

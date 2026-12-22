@@ -9,7 +9,10 @@ async function verifyProviderTemplateHover(page, output) {
   // Move from the button through China without jumping over the other menu rows.
   async function moveTo(name, steps) {
     const item = page.getByRole('menuitem', { name, exact: true })
-    await expect(item).toBeVisible()
+    // Radix mounts a submenu off screen until it has measured and positioned it.
+    // Wait for a stable, reachable target before following the real pointer path.
+    await item.scrollIntoViewIfNeeded()
+    await expect(item).toBeInViewport({ ratio: 0.9 })
     const box = await item.boundingBox()
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps })
   }
@@ -43,6 +46,12 @@ async function verifyUsageMeter(launchApplication) {
   try {
     application = await launchApplication(home)
     const page = await application.firstWindow()
+    // Native cursor moves on Windows can interrupt the Playwright hover before
+    // Radix opens a submenu. Only the isolated test window needs CDP input alone.
+    if (process.platform === 'win32') {
+      const window = await application.browserWindow(page)
+      await window.evaluate(win => win.setIgnoreMouseEvents(true))
+    }
     page.setDefaultTimeout(15000)
     page.on('pageerror', error => errors.push(String(error)))
     await page.locator('[data-agent-composer-input]').waitFor()
@@ -69,9 +78,33 @@ async function verifyUsageMeter(launchApplication) {
           current_interval_status: 1, current_interval_used_percent: '10%', current_interval_total_percent: '100%',
           current_weekly_status: 1, current_weekly_used_percent: '1.5%', current_weekly_total_percent: '150%', end_time: Date.now() + 3600000, weekly_end_time: Date.now() + 86400000 }] })
         if (url.includes('deepseek')) return Response.json({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '12.34', granted_balance: '0', topped_up_balance: '12.34' }] })
-        if (url.includes('tencentcloudapi')) return Response.json({ Response: options.headers['X-TC-Action'] === 'DescribeAccountBalance' ? { RealBalance: 1234 } : { TotalStats: { TotalToken: 123 } } })
+        if (url.includes('tencentcloudapi')) {
+          const action = options.headers['X-TC-Action']
+          if (action === 'DescribeAccountBalance') return Response.json({ Response: { RealBalance: 1234 } })
+          if (action === 'DescribeTokenPlanPersonalPackage') return Response.json({ Response: {
+            ProductType: JSON.parse(options.body).ProductType, PackageStatus: 'UNPURCHASED'
+          } })
+          if (action === 'DescribeTokenPlanList') return Response.json({ Response: { TotalCount: 1, TokenPlanSet: [
+            { TeamId: 'team-demo', Name: 'Demo', Status: 'enable', ProductType: 'enterprise-auto', PackageInfo: { TotalQuota: '4000', TotalUsed: '500' } }
+          ] } })
+          return Response.json({ Response: { TotalStats: { TotalToken: 123 } } })
+        }
         if (url.includes('generateAccessToken')) return Response.json({ cliAccessToken: 'fixture-token' })
-        if (url.includes('bailian-cs')) return Response.json({ success: false, message: 'BailianGateway.AuthorityPolicies.NoPermission 智能体-操作' })
+        if (url.includes('bailian-cs')) {
+          if (!globalThis.usagePayg) return Response.json({ success: false, message: 'BailianGateway.AuthorityPolicies.NoPermission 智能体-操作' })
+          const api = new URL(url).searchParams.get('api')
+          if (api.endsWith('.loginInfo')) return Response.json({ loginStatus: 'ALIYUN_LOGINED', aliyun: { uid: 'fixture-user' } })
+          if (api.endsWith('.listApiKeys4Agent')) return Response.json({ total: 1, items: [{ id: 'key-id', key: 'sk-fixture' }] })
+          if (api.endsWith('.getApiKey')) return Response.json({ id: 'key-id', key: 'sk-fixture', workspace_id: 'fixture-space' })
+          if (api.endsWith('.queryFreeTierQuota')) return Response.json({ freeTierQuotas: [] })
+        }
+        if (url.includes('/modelstudio/model-usage/overview')) return Response.json({ success: true, data: { metrics: [
+          { metricCode: 'MODEL_USAGE_CALL_COUNT', value: '42' },
+          { metricCode: 'IMAGE_COUNT', value: '3' },
+          { metricCode: 'TOKEN', value: '1234500', groups: [
+            { key: 'input_token_cache', value: '800000' }, { key: 'input_token', value: '200000' }, { key: 'output_token', value: '234500' }
+          ] }
+        ] } })
         throw new Error('Unexpected test URL')
       }
     })
@@ -287,6 +320,37 @@ async function verifyUsageMeter(launchApplication) {
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible()
     await page.screenshot({ path: join(output, 'bailian-settings-large-font-en.png') })
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await application.evaluate(() => { globalThis.usagePayg = true })
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const p = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.updateSettings({ fontSize: 14, sidebarWidth: 260 })
+      await api.config.saveModelProvider({ ...p, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', apiKey: 'sk-fixture',
+        usage: { ...p.usage, displayMode: 'compact' } })
+    }, selected.providerId)
+    await page.reload()
+    await expect(summary).toContainText('7d tokens 1,234,500')
+    await summary.click()
+    const paygCard = page.getByRole('dialog').filter({ hasText: 'Qianwen AI' })
+    await expect(paygCard).toContainText('Images')
+    await expect(paygCard).toContainText('Cache hit rate')
+    await expect(paygCard).toContainText('80%')
+    await expect(paygCard).toContainText('234,500')
+    await page.screenshot({ path: join(output, 'qianwen-payg.png') })
+    await page.keyboard.press('Escape')
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.saveModelProvider({ ...provider, baseUrl: 'https://tokenhub-intl.tencentmaas.com/plan/v3' })
+    }, selected.providerId)
+    await expect(summary).toContainText('87.5%')
+    await summary.click()
+    const sgCard = page.getByRole('dialog', { name: 'Tencent Token Plan' })
+    await expect(sgCard).toContainText('Singapore')
+    await expect(sgCard).toContainText('3,500 tokens')
+    await expect(sgCard).not.toContainText('12.34')
+    await page.screenshot({ path: join(output, 'tencent-singapore-plan.png') })
+    await page.keyboard.press('Escape')
     await page.evaluate(async id => {
       const api = globalThis.gale
       const provider = (await api.config.get()).providers.find(p => p.id === id)

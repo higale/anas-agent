@@ -1,21 +1,17 @@
-## Anas v6.1.0
+## Anas v6.1.1
 
 ### 中文
 
-- 展开运行过程，即可查看每轮模型调用的用时、输入和输出 Token 数及缓存命中率。最后一轮只输出正文时也会显示轮次。历史对话可查看原回复中已有的用量。
-- 输入框下方新增本次提问的累计统计，可查看平均首 Token 延迟、输出速度、Token 用量和工具用时。中途追加指令会继续累计，切换对话或重启后可恢复最近一次提问的统计。
-- **显示轮次信息** 同时控制过程中的轮次和输入框下方的统计。开启时固定预留一行，发送新提问时输入框保持原位。关闭后收回空间，统计仍会累计并保存。
-- 悬停在任务统计或侧栏用量上可查看明细，点击可固定卡片并复制内容。缓存写入量大于零时才显示该项。
-- `/` 快捷输入面板与输入框等宽，间距缩至 3 像素。
+- 百炼中国站和千问 AI 北京地域的普通 API Key 现在可查看近 7 天的在线调用次数和 Token 总量。悬停查看接口返回的图片数量、输入和输出 Token、缓存读取及命中率。
+- 腾讯新加坡 Token Plan 新增个人版和企业版用量查询。每个企业套餐单独显示剩余额度，专业版按积分计量，轻享版按 Token 计量。侧栏标题会区分 TokenHub、Token Plan 和云账户余额。
+- 部分查询失败时，侧栏会提示原因，并保留已成功查询的腾讯套餐，以及通过账户核对的百炼或千问 AI 免费额度和在线用量。
 
 当前格式的数据可继续使用。6.0.0 之前的数据不支持升级。
 
 ### English
 
-- Expand the activity log to see each model call’s duration, input and output tokens, and cache hit rate. The final round now appears even when it contains only the answer. Earlier conversations show usage when the original responses include it.
-- Below the composer, you can now see the average time to first token, output speed, token usage, and tool time for the current request. Mid-task instructions keep the totals running. The latest request’s statistics are restored when you switch conversations or restart Anas.
-- **Show model rounds** controls both the round details and the statistics below the composer. When enabled, it reserves one line so the composer stays in place as you send a new request. Turning it off frees that space while Anas continues to collect and save the statistics.
-- Hover over task statistics or sidebar usage to see details. Click to pin the card and copy the text. Cache writes appear only when the count is positive.
-- The `/` shortcut menu now matches the composer’s width and sits 3 pixels above it.
+- For pay-as-you-go API keys on Bailian China and Qianwen AI in Beijing, the sidebar now shows online calls and total tokens over the past seven days. Hover for image counts, input and output tokens, cache reads, and cache hit rates when available.
+- Tencent Token Plan in Singapore now supports personal and enterprise usage queries. Each enterprise plan shows its remaining quota in credits for Pro or tokens for Auto. Sidebar titles distinguish TokenHub, Token Plan, and Tencent Cloud balance queries.
+- If a query fails, the sidebar explains why and keeps successful readings for other Tencent plans. Bailian and Qianwen AI also keep successful free quota or online usage readings after verifying the account.
 
 Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.

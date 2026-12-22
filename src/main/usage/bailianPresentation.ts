@@ -1,4 +1,5 @@
-import type { UsageContent } from '@shared/usageMeter'
+import type { UsageContent, UsageLine } from '@shared/usageMeter'
+import type { BailianOverview } from './bailian'
 
 function number(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 }
 function date(value: unknown, language: string): string | undefined {
@@ -11,6 +12,41 @@ export function bailianBrand(baseUrl: string, language: string): string {
   const zh = language.startsWith('zh')
   if (new URL(baseUrl).hostname.endsWith('.qianwenaiapi.com')) return zh ? '千问 AI' : 'Qianwen AI'
   return zh ? '百炼' : 'Bailian'
+}
+
+function addOverview(content: UsageContent, stats: BailianOverview, language: string) {
+  const zh = language.startsWith('zh')
+  const format = (value: number) => value.toLocaleString(language)
+  const { calls, images, tokens, breakdown } = stats
+  const period = zh ? '按北京时间统计最近 168 个小时段，含当前小时。' : 'Last 168 hourly periods in Beijing time, including the current hour.'
+  const imageCount = images === undefined ? undefined : { label: zh ? '图片数量' : 'Images', value: format(images) }
+  if (calls !== undefined) {
+    content.lines.push({ label: zh ? '此 Key 近 7 天在线调用' : 'This key: online calls over 7 days',
+      compactLabel: zh ? '7天调用' : '7d calls', value: format(calls), explanation: period,
+      breakdown: imageCount && [imageCount] })
+  } else if (imageCount) {
+    content.lines.push({ ...imageCount, compactLabel: zh ? '7天图片' : '7d images', explanation: period })
+  }
+  const unavailable = zh ? '接口未返回此 Key 的完整 Token 明细。' : 'No complete token breakdown was returned for this key.'
+  if (tokens === undefined) {
+    content.notes!.push(unavailable)
+    return
+  }
+  const rows: NonNullable<UsageLine['breakdown']> = []
+  if (breakdown) {
+    const { cached, uncached, output } = breakdown
+    const input = (cached ?? 0) + (uncached ?? 0)
+    if (cached !== undefined || uncached !== undefined) rows.push({ label: zh ? '输入 Token' : 'Input tokens', value: format(input) })
+    if (cached !== undefined) {
+      rows.push({ label: zh ? '缓存读取' : 'Cache reads', value: format(cached) })
+      if (uncached !== undefined) rows.push({ label: zh ? '未缓存输入' : 'Uncached input', value: format(uncached) })
+      if (input > 0) rows.push({ label: zh ? '缓存命中率' : 'Cache hit rate', value: (cached / input).toLocaleString(language, { style: 'percent', maximumFractionDigits: 2 }) })
+    }
+    if (output !== undefined) rows.push({ label: zh ? '输出 Token' : 'Output tokens', value: format(output) })
+  }
+  content.lines.push({ label: zh ? '此 Key 近 7 天在线 Token' : 'This key: online tokens over 7 days',
+    compactLabel: zh ? '7天 Token' : '7d tokens', value: format(tokens), breakdown: rows,
+    detail: breakdown ? undefined : unavailable, explanation: calls === undefined && !imageCount ? period : undefined })
 }
 
 export function parseBailian(data: any, language: string, { model, baseUrl }: { model: string; baseUrl: string }): UsageContent {
@@ -44,31 +80,13 @@ export function parseBailian(data: any, language: string, { model, baseUrl }: { 
     if (['EXPIRED', 'INVALID'].includes(sub.status)) content.notice = zh ? '套餐已到期或失效，请核对订阅状态。' : 'The plan has expired or is inactive. Check the subscription.'
     if (!content.lines.length) content.emptyLabel = zh ? '套餐未返回额度数据。' : 'No quota data returned for this plan.'
   } else {
-    if (!Array.isArray(data.free.freeTierQuotas)) throw new Error('response')
     content.detailGroups!.push({ text: `${zh ? '工作空间' : 'Workspace'}: ${data.keyInfo.workspaceName || data.keyInfo.workspace}` })
-    for (const row of data.free.freeTierQuotas.filter((row: any) => row.model === model)) {
-      if (row.quotaStatus !== 'VALID' || row.quotaTotal == null) continue
-      if (!number(row.quotaTotal)) throw new Error('response')
+    for (const row of data.free ?? []) {
       content.lines.push({ label: `${zh ? '当前模型免费额度' : 'Current model free quota'} · ${model}`, compactLabel: zh ? '免费' : 'Free', value: format(row.quotaTotal),
-        description: row.quotaValidityPeriod ? `${zh ? '额度到期' : 'Quota expires'}: ${date(row.quotaValidityPeriod, language)}` : undefined })
+        description: row.expiry ? `${zh ? '额度到期' : 'Quota expires'}: ${date(row.expiry, language)}` : undefined })
     }
-    if (!content.lines.length) content.notes!.push(zh ? '当前模型免费额度未知或不可用。' : 'Current model free quota is unknown or unavailable.')
-    if (data.stats.callCount !== undefined) {
-      if (!number(data.stats.callCount)) throw new Error('response')
-      content.lines.push({ label: zh ? '此 Key 近 7 天在线调用' : 'This key: online calls over 7 days', compactLabel: zh ? '7天调用' : '7d calls', value: format(data.stats.callCount) })
-    }
-    const details: string[] = []
-    if (data.stats.callFailedCount !== undefined) {
-      if (!number(data.stats.callFailedCount)) throw new Error('response')
-      details.push(`${zh ? '失败调用' : 'Failed calls'}: ${format(data.stats.callFailedCount)}`)
-    }
-    if (data.stats.usages !== undefined && !Array.isArray(data.stats.usages)) throw new Error('response')
-    for (const row of data.stats.usages ?? []) {
-      if (typeof row.key !== 'string' || !number(row.value)) throw new Error('response')
-      details.push(`${row.key}: ${format(row.value)}${typeof row.unit === 'string' ? ' ' + row.unit : ''}`)
-    }
-    if (!data.stats.usages?.length) details.push(zh ? '接口未返回此 Key 的 Token 明细。' : 'The API returned no token breakdown for this key.')
-    content.detailGroups!.push({ summary: zh ? '此 Key 近 7 天在线用量' : 'This key: online usage over 7 days', text: details.join('\n') })
+    if (data.free?.length === 0) content.notes!.push(zh ? '当前模型免费额度未知或不可用。' : 'Current model free quota is unknown or unavailable.')
+    if (data.stats) addOverview(content, data.stats, language)
   }
   return content
 }

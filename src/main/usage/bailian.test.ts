@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { normalizeUsageSettings } from '@shared/usageMeter'
-import { bailianApi, createBailianClient, maskedMatch, signTokenRequest, unwrapBailian } from './bailian'
+import { bailianApi, createBailianClient, maskedMatch, signBailianRequest, unwrapBailian } from './bailian'
 import { parseBailian } from './bailianPresentation'
 import { createUsageService } from './usageService'
 const url = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
@@ -15,7 +15,7 @@ const responses = () => ({
   [bailianApi.keys]: { total: 1, items: [{ id: 'ordinary-id', key: 'sk-ord***ending' }] },
   [bailianApi.key]: { id: 'ordinary-id', key: 'sk-ordinary-fixture-ending', workspace_id: 'workspace-fixture', blocked: false },
   [bailianApi.free]: { freeTierQuotas: [{ model: 'qwen4-max', quotaStatus: 'VALID', quotaTotal: 0, quotaInitTotal: 100 }] },
-  [bailianApi.monitor]: { callCount: 0, callFailedCount: 0, usages: [] }
+  overview: { success: true, data: { metrics: [{ metricCode: 'MODEL_USAGE_CALL_COUNT', value: '0', groups: [] }] } }
 })
 const fetcher = vi.fn()
 const balanceResponse = { Code: '200', Success: true, Data: { Currency: 'CNY', AvailableCashAmount: '692.06', AvailableAmount: '700.00', CreditAmount: '7.94' } }
@@ -24,12 +24,16 @@ beforeEach(() => {
   data = responses()
   fetcher.mockReset().mockImplementation(async (requestUrl: string) => {
     if (requestUrl.includes('generateAccessToken')) return Response.json({ cliAccessToken: 'fixture-token' })
+    if (requestUrl.includes('/modelstudio/model-usage/overview')) return Response.json(data.overview)
     const api = new URL(requestUrl).searchParams.get('api')!
     return Response.json({ successResponse: true, data: { DataV2: { ret: ['SUCCESS::ok'], data: { success: true, data: data[api] } } } })
   })
   vi.stubGlobal('fetch', fetcher)
 })
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
+function readFixture(selected: typeof model) {
+  return createBailianClient(settings).read(selected, AbortSignal.timeout(5000), performance.now() + 5000)
+}
 it.each(['failure', 'clear', 'timeout'])('cancels every parallel request on %s and permits a subsequent refresh', async reason => {
   if (reason === 'timeout') vi.useFakeTimers()
   const signals: AbortSignal[] = []
@@ -61,15 +65,14 @@ it.each(['failure', 'clear', 'timeout'])('cancels every parallel request on %s a
   service.clear()
 })
 it('uses the ACS3 empty-body signature with an independently calculated fixture', () => {
-  const request = signTokenRequest('fixture-id', 'fixture-secret', new Date('2026-11-24T00:00:00Z'), 'fixture-nonce')
+  const { init: request } = signBailianRequest('fixture-id', 'fixture-secret', { action: 'GenerateCLIAccessToken' }, new Date('2026-11-24T00:00:00Z'), 'fixture-nonce')
   expect((request.headers as Record<string, string>).Authorization).toContain('Signature=ee38b3265b116f684c08059bfdfdee44b1c8b2a73f9fc35e0bf4415bffe846b3')
   expect(request.body).toBe('')
   expect(JSON.stringify(request)).not.toContain('fixture-secret')
 })
 it('matches plan keys, preserves zero/false and supports actual quota windows', async () => {
   data[bailianApi.usage].per2DayPercentage = 1.2
-  const client = createBailianClient(settings)
-  const result = await client.read(model, AbortSignal.timeout(5000))
+  const result = await readFixture(model)
   const content = parseBailian(result, 'zh-CN', model)
   expect(content.lines.map(line => line.value)).toEqual(['96.39%', '0.00%'])
   expect(content.lines[0]).toMatchObject({ label: '月额度剩余', compactLabel: '月' })
@@ -105,7 +108,7 @@ it('queries Qianwen AI through Bailian RAM and keeps provider readings and title
 it('never accepts a trivial mask or displays another account’s plan', async () => {
   expect(maskedMatch('sk-sp-***end', model.apiKey)).toBe(false)
   data[bailianApi.planKey].mask_apikey = 'sk-sp-987654321-****123456789abcdef'
-  await expect(createBailianClient(settings).read(model, AbortSignal.timeout(5000))).rejects.toThrow('bailian_mismatch')
+  await expect(readFixture(model)).rejects.toThrow('bailian_mismatch')
   expect(fetcher.mock.calls.some(([request]) => request.includes(encodeURIComponent(bailianApi.usage)))).toBe(false)
 })
 it('checks errors at each envelope layer and separates the two permission stages', () => {
@@ -127,24 +130,214 @@ it('refreshes an expired token once and coalesces concurrent token requests', as
     ? Response.json({ cliAccessToken: 'bad' }) : Response.json({ success: false, message: 'NotLogined' }))
   await expect(createBailianClient(settings).call('fixture', {}, signal)).rejects.toThrow('bailian_expired')
 })
-it('matches the full ordinary key and sends only its workspace/key scope to online monitoring', async () => {
-  const ordinary = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
-  const result = await createBailianClient(settings).read(ordinary, AbortSignal.timeout(5000))
+const ordinary = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
+const overviewRequests = () => fetcher.mock.calls.filter(([url]) => url.includes('/modelstudio/model-usage/overview'))
+it('scopes the signed overview to the verified online key and the last 168 Beijing hours across New Year', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T16:42:00Z'))
+  const result = await readFixture(ordinary)
   const content = parseBailian(result, 'zh-CN', ordinary)
   expect(content.lines.map(line => line.value)).toEqual(['0', '0'])
-  expect(content.detailGroups?.at(-1)?.text).toContain('未返回此 Key 的 Token 明细')
-  const monitor = fetcher.mock.calls.find(([request]) => request.includes(encodeURIComponent(bailianApi.monitor)))!
-  const params = JSON.parse(new URLSearchParams(monitor[1].body).get('params')!)
-  expect(params.Data.reqDTO).toMatchObject({ workspaceId: 'workspace-fixture', apikeyIds: ['ordinary-id'], modelCallSource: 'Online' })
+  expect(content.notes).toContain('接口未返回此 Key 的完整 Token 明细。')
+  expect(overviewRequests()).toHaveLength(1)
+  const [[address, request]] = overviewRequests()
+  expect(request.method).toBe('GET')
+  expect(request.body).toBeUndefined()
+  expect(request.headers['x-acs-action']).toBe('GetModelUsageOverview')
+  expect(request.headers.Authorization).toMatch(/^ACS3-HMAC-SHA256 Credential=fixture-id,/)
+  expect(address).not.toContain('+')
+  const query = new URL(address).searchParams
+  expect(query.get('granularity')).toBe('HOUR')
+  expect(JSON.parse(query.get('timePeriod')!)).toEqual({ start: '2026-12-25 01', end: '2027-01-01 00' })
+  expect(JSON.parse(query.get('groupBy')!)).toEqual([{ code: 'AMOUNT_TYPE' }])
+  expect(JSON.parse(query.get('filter')!)).toEqual({ dimensions: [
+    { code: 'API_KEY_ID', values: ['ordinary-id'], selectType: 'IN' },
+    { code: 'WORKSPACE_ID', values: ['workspace-fixture'], selectType: 'IN' },
+    { code: 'INFERENCE_TYPE', values: ['online'], selectType: 'IN' }
+  ] })
+  for (const sensitive of [ordinary.apiKey, 'fixture-secret', 'fixture-token']) expect(JSON.stringify([address, request])).not.toContain(sensitive)
   data[bailianApi.key].key = 'sk-ord***ending'
-  await expect(createBailianClient(settings).read(ordinary, AbortSignal.timeout(5000))).rejects.toThrow('bailian_mismatch')
+  await expect(readFixture(ordinary)).rejects.toThrow('bailian_mismatch')
+  expect(overviewRequests()).toHaveLength(1)
+})
+it.each([{ id: [] }, { workspace_id: ' ' }, { id: Number.MAX_SAFE_INTEGER + 1 }])('never broadens the query for an invalid scope %j', async fields => {
+  Object.assign(data[bailianApi.key], fields)
+  await expect(readFixture(ordinary)).rejects.toThrow('response')
+  expect(overviewRequests()).toHaveLength(0)
+})
+it('combines context tiers once, computes cache hits on input only and relocalizes cached key usage', async () => {
+  data.overview.data.metrics = [
+    { metricCode: 'MODEL_USAGE_CALL_COUNT', value: '22' },
+    { metricCode: 'IMAGE_COUNT', value: '7' },
+    { metricCode: 'TOKEN', value: '1250', groups: [
+      { key: 'input_token_cache', value: '500' }, { key: 'input_token', value: '120' }, { key: 'output_token', value: '200' },
+      { key: 'context_0-256k_input_token_cache', value: '300' }, { key: 'context_0-256k_input_token', value: 80 },
+      { key: 'context_0-256k_output_token', value: 50 }
+    ] },
+    { metricCode: 'OTHER', value: '123.45' }
+  ]
+  const service = createUsageService()
+  const key = { ...ordinary, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1' }
+  const content = await service.read(key, 'zh-CN')
+  expect(content?.lines.map(line => line.value)).toEqual(['0', '22', '1,250'])
+  expect(content?.lines[1].breakdown).toEqual([{ label: '图片数量', value: '7' }])
+  expect(content?.lines[2].breakdown).toEqual([
+    { label: '输入 Token', value: '1,000' }, { label: '缓存读取', value: '800' }, { label: '未缓存输入', value: '200' },
+    { label: '缓存命中率', value: '80%' }, { label: '输出 Token', value: '250' }
+  ])
+  const english = await service.read(key, 'en', false, true)
+  expect(english?.lines[2].breakdown).toContainEqual({ label: 'Cache hit rate', value: '80%' })
+  expect(overviewRequests()).toHaveLength(1)
+  service.clear()
 })
 it('keeps unknown free quotas and missing statistics distinct from zero', async () => {
   data[bailianApi.free].freeTierQuotas[0] = { model: 'qwen4-max', quotaStatus: 'UNKNOWN' }
-  data[bailianApi.monitor] = {}
-  const ordinary = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: 'sk-ordinary-fixture-ending' }
-  const result = await createBailianClient(settings).read(ordinary, AbortSignal.timeout(5000))
+  data.overview.data.metrics = []
+  const result = await readFixture(ordinary)
   expect(parseBailian(result, 'en', ordinary).lines).toEqual([])
+})
+it('never infers cache reads from an omitted group or divides by zero', async () => {
+  for (const groups of [
+    [{ key: 'input_token', value: '100' }], [{ key: 'input_token_cache', value: '0' }, { key: 'output_token', value: '100' }]
+  ]) {
+    data.overview.data.metrics = [{ metricCode: 'TOKEN', value: '100', groups }]
+    const result = await readFixture(ordinary)
+    const rows = parseBailian(result, 'en', ordinary).lines.at(-1)?.breakdown
+    expect(rows?.map(item => item.label)).toEqual(groups.length === 1 ? ['Input tokens'] : ['Input tokens', 'Cache reads', 'Output tokens'])
+  }
+})
+it.each([
+  { groups: [] }, { groups: [{ key: 'input_token_cache', value: 80 }] },
+  { groups: [{ key: 'unknown', value: 20 }, { key: 'input_token_cache', value: 80 }] },
+  { groups: [{ key: 'input_token_cache', value: 50 }, { key: 'input_token_cache', value: 50 }] }
+])('keeps the token total without misleading subtotals for incomplete groups %j', async ({ groups }) => {
+  data.overview.data.metrics = [{ metricCode: 'TOKEN', value: '100', groups }]
+  const result = await readFixture(ordinary)
+  expect(parseBailian(result, 'en', ordinary).lines.at(-1)).toMatchObject({ value: '100', breakdown: [], detail: expect.stringContaining('No complete') })
+})
+it.each([null, '', -1, '1.5', '9007199254740992'])('rejects malformed key counts %j', async value => {
+  data.overview.data.metrics[0].value = value
+  const service = createUsageService()
+  const result = await service.read(ordinary, 'en')
+  expect(result?.lines).toMatchObject([{ compactLabel: 'Free', value: '0' }])
+  expect(result?.error).toContain('Online usage')
+  service.clear()
+})
+it.each([200, 403])('explains RAM overview permission failures (HTTP %i) without disclosing the response or losing the balance', async status => {
+  const original = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (...args) => {
+    if (args[0] === 'https://business.aliyuncs.com/') return Response.json(balanceResponse)
+    if (args[0].includes('/model-usage/overview')) return Response.json({ success: false, code: 'Forbidden', message: 'private payload' }, { status })
+    return original(...args)
+  })
+  const service = createUsageService()
+  const result = await service.read({ ...ordinary, usage: { ...settings, bailianShowBalance: true } }, 'zh-CN')
+  expect(result).toMatchObject({ configurationRequired: true, lines: [{ value: '692.06' }, { compactLabel: '免费', value: '0' }] })
+  expect(result?.error).toContain('modelstudio:GetModelUsageOverview')
+  expect(JSON.stringify(result)).not.toContain('private payload')
+  service.clear()
+})
+it.each(['denied', 'http denied', 'malformed', 'invalid date', 'timeout'])('preserves online usage when free quota is %s', async reason => {
+  const original = fetcher.getMockImplementation()!
+  if (reason === 'timeout') vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort())
+  data.overview.data.metrics.push({ metricCode: 'TOKEN', value: 123 }, { metricCode: 'OTHER' })
+  fetcher.mockImplementation(async (url, options) => {
+    if (url.includes(bailianApi.free)) {
+      options.signal.throwIfAborted()
+      if (reason === 'http denied') return new Response(null, { status: 403 })
+      if (reason === 'denied') return Response.json({ success: false, code: 'Forbidden', message: 'private response' })
+      if (reason === 'malformed') return Response.json({ freeTierQuotas: null })
+      if (reason === 'invalid date') data[bailianApi.free].freeTierQuotas[0].quotaValidityPeriod = 'bad'
+    }
+    return original(url, options)
+  })
+  const service = createUsageService()
+  const result = await service.read(ordinary, 'zh-CN')
+  expect(result?.lines.map(line => line.value)).toEqual(['0', '123'])
+  expect(result?.error).toContain('免费额度')
+  if (reason.endsWith('denied')) expect(result?.configurationRequired).toBe(true)
+  if (reason === 'timeout') expect(result?.error).toContain('超时')
+  expect(JSON.stringify(result)).not.toContain('private response')
+  expect(fetcher.mock.calls.filter(([url]) => url.includes(bailianApi.identity))).toHaveLength(2)
+  const english = await service.read(ordinary, 'en', false, true)
+  expect(english?.error).toContain('Free quota')
+  expect(overviewRequests()).toHaveLength(1)
+  service.clear()
+})
+it('keeps free quota if the overview times out or sends a malformed result', async () => {
+  const original = fetcher.getMockImplementation()!
+  const service = createUsageService()
+  const controller = new AbortController()
+  vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+  fetcher.mockImplementation(async (url, options) => {
+    if (url.includes('/model-usage/overview')) {
+      await new Promise(resolve => setTimeout(resolve, 5))
+      controller.abort()
+      options.signal.throwIfAborted()
+    }
+    return original(url, options)
+  })
+  const result = await service.read(ordinary, 'en')
+  expect(result?.error).toContain('timed out')
+  expect(result?.lines).toMatchObject([{ compactLabel: 'Free', value: '0' }])
+  expect(result?.notes).toEqual([])
+  service.clear()
+})
+it.each([
+  { balance: true, keyDelay: 11_000, stalled: 'overview' },
+  { balance: false, keyDelay: 16_000, stalled: 'free' },
+  { balance: true, keyDelay: 24_000, stalled: 'free' }
+])('rechecks identity and retains the successful reading after a slow key lookup %j', async ({ balance, keyDelay, stalled }) => {
+  vi.useFakeTimers()
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), ms)
+    return controller.signal
+  })
+  const original = fetcher.getMockImplementation()!
+  let checks = 0
+  fetcher.mockImplementation(async (url, options) => {
+    if (url === 'https://business.aliyuncs.com/') return Response.json(balanceResponse)
+    const api = new URL(url).searchParams.get('api')
+    if (api === bailianApi.key) await new Promise(resolve => setTimeout(resolve, keyDelay))
+    if (api === bailianApi.identity && ++checks === 2) await new Promise(resolve => setTimeout(resolve, 200))
+    if (stalled === 'free' ? api === bailianApi.free : url.includes('/model-usage/overview')) {
+      const signal: AbortSignal = options.signal
+      signal.throwIfAborted()
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    }
+    return original(url, options)
+  })
+  const service = createUsageService()
+  const pending = service.read({ ...ordinary, usage: { ...settings, bailianShowBalance: balance } }, 'en')
+  await vi.advanceTimersByTimeAsync(30_000)
+  const result = await pending
+  expect(checks).toBe(2)
+  expect(result?.lines.map(line => line.compactLabel)).toEqual([
+    ...(balance ? ['CNY'] : []), stalled === 'free' ? '7d calls' : 'Free'
+  ])
+  expect(result?.error).toContain(stalled === 'free' ? 'Free quota' : 'Online usage')
+  expect(result?.error).toContain('timed out')
+  service.clear()
+})
+it('discards partial results when the query account changes and never reuses a failed reading', async () => {
+  const service = createUsageService()
+  const key = { ...ordinary, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1' }
+  expect((await service.read(key, 'en'))?.lines).toHaveLength(2)
+  data.overview = { success: false, code: 'Forbidden' }
+  const partial = await service.read(key, 'en', true)
+  expect(partial?.lines).toMatchObject([{ compactLabel: 'Free' }])
+  expect(partial?.configurationRequired).toBe(true)
+  const original = fetcher.getMockImplementation()!
+  let checks = 0
+  fetcher.mockImplementation(async (url, options) => {
+    if (url.includes(bailianApi.identity) && ++checks === 2) return Response.json({ loginStatus: 'ALIYUN_LOGINED', aliyun: { uid: 'different' } })
+    return original(url, options)
+  })
+  const changed = await service.read(key, 'en', true)
+  expect(changed?.lines).toEqual([])
+  expect(changed?.error).toContain('does not match')
+  service.clear()
 })
 it('clears previous Bailian readings on a failed refresh and bounds cache lifetime', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })

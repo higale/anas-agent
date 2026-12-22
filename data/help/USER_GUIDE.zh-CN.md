@@ -410,8 +410,8 @@ API Key 可直接填写密钥，也可填写 `${VARIABLE_NAME}` 引用。下拉�
 - Polza AI 显示可用卢布余额和当前 Key 的剩余额度。Key 没有限额时显示今日消费。悬浮查看账户余额和消费明细。
 - NanoGPT 显示美元余额、适用的输入 Token 额度和当前 Key 自 UTC 零点以来的净消费。悬浮查看 Nano 余额、请求数和 Token 数。套餐计数暂不可读时显示“未知”。
 - OpenRouter 分开显示当前 Key 额度与账户剩余积分。有效赠额单列在详情中。组织账户查询积分需要管理员创建的 Key，权限不足时仍显示当前 Key 的额度与消费。
-- 腾讯：查询凭据对应云账户的余额、广州／新加坡普通 TokenHub 本月用量；广州个人 General／Hy 套餐分别显示。不是当前模型 Key 的专属统计，企业套餐不查询；新加坡套餐和 Coding Plan 仅显示云账户余额。
-- 百炼中国站和[千问 AI 北京地域](https://platform.qianwenai.com/docs/developer-guides/getting-started/regions)都通过百炼的 RAM 授权查询用量，无需安装 CLI 或浏览器登录。**Token Plan 用量查询仅支持个人版**。Anas 核对套餐 Key 脱敏后可见的首尾字符，匹配后显示各周期额度和订阅信息。普通 Key 完整匹配后，Anas 查询当前模型的免费额度及该 Key 近七天的在线调用次数。接口未返回 Token 明细时，Anas 会明确提示，不填零，也不用工作空间统计替代。暂不支持国际站用量查询。
+- 腾讯按查询凭据对应的云账户和地域统计。**Tencent TokenHub** 显示广州或新加坡普通 API 的当月用量。**Tencent Token Plan** 分别显示通用版和 Hy 个人套餐，新加坡入口还会逐项显示企业套餐，专业版以积分计量，轻享版以 Token 计量。套餐读数对应整个套餐，无法确定当前模型 Key 的独享额度。Coding Plan 入口显示 **Tencent Cloud**，仅查询云账户余额。
+- 百炼中国站和[千问 AI 北京地域](https://platform.qianwenai.com/docs/developer-guides/getting-started/regions)都通过百炼的 RAM 授权查询用量，无需安装 CLI 或浏览器登录。**Token Plan 用量查询仅支持个人版**。Anas 核对套餐 Key 脱敏后可见的首尾字符，匹配后显示各周期额度和订阅信息。普通 Key 完整匹配后，Anas 显示当前模型的免费额度，以及该 Key 下所有模型近七天的在线调用次数和 Token 总量。统计按北京时间覆盖含当前小时在内的最近 168 个小时段。悬停调用次数可查看图片数量，悬停 Token 总量可查看输入、输出和缓存明细。缓存命中率为缓存读取占全部输入的比例。仅显示接口提供的数据，明细不完整时会提示。免费额度或在线用量查询失败时，另一项成功的结果仍会显示。暂不支持国际站用量查询。
 
 MiMo 按量账户、OpenRouter、Polza AI 和 NanoGPT 的各项读数独立刷新。某项查询临时失败时，仪表会保留该项上次成功的读数并标明时间。认证失败或权限不足时，只清除受影响的读数。紧凑模式下看到 `!` 时，悬停或展开可查看原因。
 

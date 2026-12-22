@@ -116,7 +116,7 @@ it('distinguishes provider paths and regions without guessing proxy URLs', () =>
   expect(usageEndpoint('https://open.bigmodel.cn/api/paas/v4')?.kind).toBe('balance')
   expect(usageEndpoint('https://open.bigmodel.cn/api/coding/paas/v4')?.kind).toBe('plan')
   expect(usageEndpoint('https://api.z.ai/api/paas/v4')).toBeUndefined()
-  expect(usageEndpoint('https://tokenhub-intl.tencentmaas.com/plan/v3')).toMatchObject({ region: 'ap-singapore', personalPlans: false })
+  expect(usageEndpoint('https://tokenhub-intl.tencentmaas.com/plan/v3')).toMatchObject({ region: 'ap-singapore', kind: 'plan' })
   for (const url of ['https://api.deepseek.com.evil.test/v1', 'https://proxy.test/deepseek/v1', 'file:///v1', 'https://api.deepseek.com/unknown']) expect(usageEndpoint(url)).toBeUndefined()
 })
 it('rejects invalid settings while preserving false, empty fields and display preferences', () => {

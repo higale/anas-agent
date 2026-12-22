@@ -6,7 +6,6 @@ export interface UsageEndpoint {
   kind: string
   url?: string
   region?: string
-  personalPlans?: boolean
   glmQuerySelectable?: boolean
 }
 
@@ -59,7 +58,7 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
   if (['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(host)) {
     const region = host.includes('-intl.') ? 'ap-singapore' : 'ap-guangzhou'
     if (['', '/v1'].includes(path)) return { provider: 'tencent', kind: 'usage', region }
-    if (['/plan/v3', '/plan/anthropic'].includes(path)) return { provider: 'tencent', kind: 'plan', region, personalPlans: region === 'ap-guangzhou' }
+    if (['/plan/v3', '/plan/anthropic'].includes(path)) return { provider: 'tencent', kind: 'plan', region }
   }
   if (host === 'api.lkeap.cloud.tencent.com' && ['/coding/v3', '/coding/anthropic'].includes(path)) return { provider: 'tencent', kind: 'balance', region: 'ap-guangzhou' }
   if (host === 'dashscope.aliyuncs.com' && ['/compatible-mode/v1', '/apps/anthropic'].includes(path)) return { provider: 'bailian', kind: 'usage', region: 'cn-beijing' }

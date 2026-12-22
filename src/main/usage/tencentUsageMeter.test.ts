@@ -33,7 +33,8 @@ beforeEach(() => {
   displayMode = 'detailed'
   settings = { tencent_secret_id: 'AKIDfixture', tencent_secret_key: 'fixture-secret-key' }
   fetcher.mockReset().mockImplementation(async (_url, options) => Response.json({ Response:
-    options.headers['X-TC-Action'] === 'DescribeAccountBalance' ? balance
+    options.headers['X-TC-Action'] === 'DescribeTokenPlanList' ? { TotalCount: 0, TokenPlanSet: [] }
+      : options.headers['X-TC-Action'] === 'DescribeAccountBalance' ? balance
       : options.headers['X-TC-Action'] === 'DescribeTokenPlanPersonalPackage'
         ? { ProductType: JSON.parse(options.body).ProductType, PackageStatus: 'UNPURCHASED' }
       : JSON.parse(options.body).Period === 60 ? usage : { TotalStats: { TotalToken: 0, InputTotalToken: 0, OutputTotalToken: 0, CacheTotalToken: 0 } } }))
@@ -97,13 +98,14 @@ it('reuses cached data across layouts and models, and uses changed settings with
   expect(initial?.text).toContain('109.63')
 })
 
-it('queries the selected ordinary TokenHub region, and keeps Singapore and Coding Plan URLs limited to cloud account balance', async () => {
+it('queries the selected ordinary TokenHub region, and keeps Coding Plan URLs limited to cloud account balance', async () => {
   await call({ model: { ...model, baseUrl: 'https://tokenhub-intl.tencentmaas.com/' } })
   expect(fetcher.mock.calls.find(([, options]) => options.headers['X-TC-Action'] === 'DescribeUsageRankList')?.[1].headers['X-TC-Region']).toBe('ap-singapore')
-  for (const baseUrl of ['https://tokenhub-intl.tencentmaas.com/plan/v3', 'https://tokenhub-intl.tencentmaas.com/plan/anthropic',
-    'https://api.lkeap.cloud.tencent.com/coding/v3', 'https://api.lkeap.cloud.tencent.com/coding/anthropic']) {
+  for (const baseUrl of ['https://api.lkeap.cloud.tencent.com/coding/v3', 'https://api.lkeap.cloud.tencent.com/coding/anthropic']) {
     fetcher.mockClear()
     const result = await call({ model: { ...model, baseUrl }, action: 'refresh' })
+    expect(result?.title).toBe('Tencent Cloud')
+    expect(result?.details).not.toContain('TokenHub')
     expect(result?.text).toContain('云账户可用余额')
     expect(result?.text).not.toContain('本月用量')
     expect(fetcher).toHaveBeenCalledTimes(1)
@@ -137,7 +139,7 @@ it('keeps personal plan queries enabled with balance off and makes no calls for 
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(fetcher.mock.calls.every(([, options]) => options.headers['X-TC-Action'] === 'DescribeTokenPlanPersonalPackage')).toBe(true)
   fetcher.mockClear()
-  for (const baseUrl of ['https://tokenhub-intl.tencentmaas.com/plan/v3', 'https://api.lkeap.cloud.tencent.com/coding/v3']) {
+  for (const baseUrl of ['https://api.lkeap.cloud.tencent.com/coding/anthropic', 'https://api.lkeap.cloud.tencent.com/coding/v3']) {
     expect(await call({ model: { ...model, baseUrl }, showBalance: false })).toBeNull()
   }
   expect(fetcher).not.toHaveBeenCalled()
@@ -150,10 +152,191 @@ function mockPlans(hy: Record<string, unknown>, general: Record<string, unknown>
   })
 }
 
+const sgPlan = { ...model, baseUrl: 'https://tokenhub-intl.tencentmaas.com/plan/v3' }
+const team = { TeamId: 'team-fixture', ProductType: 'enterprise', Status: 'enable', StopReason: 'NORMAL', Name: 'One',
+  PackageInfo: { TotalQuota: '1000', TotalUsed: '250.5', ExpireTime: '2028-04-01T00:00:00Z' } }
+
+it.each(['/plan/v3', '/plan/anthropic'])('queries Singapore plan APIs independently of the balance toggle through %s', async path => {
+  const selected = { ...sgPlan, baseUrl: 'https://tokenhub-intl.tencentmaas.com' + path }
+  const result = await call({ model: selected, showBalance: false })
+  expect(result?.title).toBe('Tencent Token Plan')
+  expect(result?.details).toContain('新加坡')
+  expect(result?.details).toContain('未购买')
+  expect(result?.details).not.toContain('广州')
+  expect(result?.text).not.toContain('云账户可用余额')
+  expect(result?.error).toBeUndefined()
+  expect(fetcher.mock.calls.map(([,req]) => req.headers['X-TC-Action'])).toEqual([
+    'DescribeTokenPlanPersonalPackage', 'DescribeTokenPlanPersonalPackage', 'DescribeTokenPlanList'
+  ])
+  expect(fetcher.mock.calls.every(([,req]) => req.headers['X-TC-Region'] === 'ap-singapore')).toBe(true)
+  expect(fetcher.mock.calls.map(([,req]) => JSON.parse(req.body))).toEqual([
+    { ProductType: 'personal' }, { ProductType: 'personal-hunyuan' }, { Offset: 0, Limit: 100 }
+  ])
+  const other = await call({ model: planModel, showBalance: false })
+  expect(other?.details).toContain('广州')
+  expect(fetcher).toHaveBeenCalledTimes(5)
+})
+
+it('shows Singapore personal, pro and auto plans with independent units, paged by team', async () => {
+  const original = fetcher.getMockImplementation()!
+  const second = { ...team, TeamId: 'team-next', ProductType: 'enterprise-auto', Name: 'Two' }
+  fetcher.mockImplementation(async (url, options) => {
+    const params = JSON.parse(options.body)
+    if (params.ProductType === 'personal-hunyuan') return Response.json({ Response: personalPlan })
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlanList') return Response.json({ Response: {
+      TotalCount: 2, TokenPlanSet: [params.Offset === 0 ? team : { ...second, PackageInfo: undefined }]
+    } })
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlan') {
+      expect(params).toEqual({ TeamId: second.TeamId })
+      return Response.json({ Response: { ...second, StopReason: 'none', PackageInfo: { TotalQuota: '4000', TotalUsed: '800' } } })
+    }
+    return original(url, options)
+  })
+  const result = await call({ model: sgPlan })
+  expect(result?.title).toBe('Tencent Token Plan')
+  expect(result?.error).toBeUndefined()
+  expect(result?.text).toContain('109.63')
+  expect(result?.lines.map(item => item.label)).toEqual(['Hy Token Plan', '企业专业 · One', '企业轻享 · Two'])
+  expect(result?.lines.map(item => item.value)).toEqual(['99.56%', '74.95%', '80%'])
+  expect(result?.details).toContain('剩余额度: 749.5 积分')
+  expect(result?.details).toContain('剩余额度: 3,200 tokens')
+  const en = await call({ model: sgPlan, action: 'redisplay', language: 'en' })
+  expect(en?.details).toContain('Singapore')
+  expect(en?.details).toContain('749.5 Credits')
+  expect(fetcher).toHaveBeenCalledTimes(6)
+})
+
+it.each([
+  { Status: 'enable', StopReason: 'none', expected: '74.95%' },
+  { Status: 'disable', StopReason: 'none', expected: '已停用' },
+  { Status: 'enable', StopReason: 'none', ExpireTime: '2020-01-01T00:00:00Z', expected: '已到期' },
+  { Status: 'enable', StopReason: 'FROZEN', expected: '已冻结' },
+  { Status: 'enable', StopReason: 'ISOLATED', expected: '已隔离／欠费' },
+  { Status: 'enable', StopReason: 'UNKNOWN', expected: '已停用' }
+])('shows enterprise quota only for an available plan %j', async ({ Status, StopReason, ExpireTime, expected }) => {
+  const original = fetcher.getMockImplementation()!
+  const row = { ...team, Status, StopReason, PackageInfo: { ...team.PackageInfo, ExpireTime } }
+  fetcher.mockImplementation(async (url, options) => options.headers['X-TC-Action'] === 'DescribeTokenPlanList'
+    ? Response.json({ Response: { TotalCount: 1, TokenPlanSet: [row] } }) : original(url, options))
+  const result = await call({ model: sgPlan, showBalance: false })
+  expect(result?.error).toBeUndefined()
+  expect(result?.text).toContain(expected)
+  if (expected === '74.95%') expect(result?.details).toContain('剩余额度: 749.5 积分')
+  else expect(result?.details).not.toContain('剩余额度')
+})
+
+it('keeps healthy plans on malformed, missing, mismatched, or stopped enterprise packages', async () => {
+  const original = fetcher.getMockImplementation()!
+  const fields = [
+    {}, { PackageInfo: { TotalQuota: 'broken', TotalUsed: '1' } }, { PackageInfo: undefined },
+    { StopReason: 'FROZEN', Status: 'disable' }, { PackageInfo: { ...team.PackageInfo, ExpireTime: '2020-01-01T00:00:00Z' } }
+  ]
+  fetcher.mockImplementation(async (url, options) => {
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlanList') return Response.json({ Response: {
+      TotalCount: fields.length, TokenPlanSet: fields.map((item, i) => ({ ...team, TeamId: 'id-' + i, Name: 'Team ' + i, ...item }))
+    } })
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlan') return Response.json({ Response: { ...team, Name: 'Another team' } })
+    return original(url, options)
+  })
+  const result = await call({ model: sgPlan })
+  expect(result?.error).toContain('企业版')
+  expect(result?.lines).toHaveLength(1)
+  expect(result?.text).toContain('已冻结')
+  expect(result?.text).toContain('已到期')
+  expect(result?.text).not.toContain('Another team')
+})
+
+it.each(['rate', 'timeout'])('keeps complete teams after a detail request hits a %s limit and stops further requests', async failure => {
+  const original = fetcher.getMockImplementation()!
+  const controller = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+  const missing = { ...team, TeamId: 'needs-detail', PackageInfo: undefined }
+  const rows = [missing, { ...missing, TeamId: 'also-missing' }, team,
+    { ...missing, TeamId: 'stopped', Status: 'disable', StopReason: 'FROZEN' }]
+  const details: string[] = []
+  fetcher.mockImplementation(async (url, options) => {
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlanList')
+      return Response.json({ Response: { TotalCount: rows.length, TokenPlanSet: rows } })
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlan') {
+      details.push(JSON.parse(options.body).TeamId)
+      if (failure === 'timeout') controller.abort()
+      options.signal.throwIfAborted()
+      return Response.json({ Response: { Error: { Code: 'RequestLimitExceeded' } } })
+    }
+    return original(url, options)
+  })
+  try {
+    const result = await call({ model: sgPlan, showBalance: false })
+    expect(result?.error).toContain(failure === 'timeout' ? '超时' : '限流')
+    expect(result?.lines).toMatchObject([{ label: '企业专业 · One', value: '74.95%' }])
+    expect(result?.text).toContain('已冻结')
+    expect(details).toEqual(['needs-detail'])
+  } finally { timeout.mockRestore() }
+})
+
+it('keeps valid teams when a row has no ID and a subsequent page fails', async () => {
+  const original = fetcher.getMockImplementation()!
+  const offsets: number[] = []
+  fetcher.mockImplementation(async (url, options) => {
+    if (options.headers['X-TC-Action'] !== 'DescribeTokenPlanList') return original(url, options)
+    const { Offset } = JSON.parse(options.body)
+    offsets.push(Offset)
+    return Response.json({ Response: Offset === 0
+      ? { TotalCount: 3, TokenPlanSet: [{ ...team, TeamId: '' }, team] }
+      : { Error: { Code: 'RequestLimitExceeded' } } })
+  })
+  const result = await call({ model: sgPlan, showBalance: false })
+  expect(result?.lines).toMatchObject([{ label: '企业专业 · One', value: '74.95%' }])
+  expect(result?.error).toContain('限流')
+  expect(result?.error).toContain('未返回可识别的数据')
+  expect(offsets).toEqual([0, 2])
+})
+
+it('keeps Singapore personal plans when the enterprise list is unavailable', async () => {
+  mockPlans(personalPlan)
+  const original = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (url, options) => options.headers['X-TC-Action'] === 'DescribeTokenPlanList'
+    ? Response.json({ Response: { Error: { Code: 'UnauthorizedOperation', Message: 'private' } } }) : original(url, options))
+  const result = await call({ model: sgPlan, showBalance: false })
+  expect(result?.text).toContain('Hy Token Plan')
+  expect(result?.error).toContain('企业版')
+  expect(result?.details).not.toContain('private')
+  expect(fetcher).toHaveBeenCalledTimes(3)
+})
+
+it('preserves Singapore personal readings and balance on enterprise timeout', async () => {
+  mockPlans(personalPlan)
+  const original = fetcher.getMockImplementation()!
+  const controller = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal)
+  fetcher.mockImplementation(async (url, options) => {
+    if (options.headers['X-TC-Action'] === 'DescribeTokenPlanList') {
+      controller.abort()
+      options.signal.throwIfAborted()
+    }
+    return original(url, options)
+  })
+  try {
+    const result = await call({ model: sgPlan })
+    expect(result?.text).toContain('99.56%')
+    expect(result?.text).toContain('109.63')
+    expect(result?.error).toContain('超时')
+  } finally { timeout.mockRestore() }
+})
+
+it('retains the Tencent product title when credentials are missing', async () => {
+  settings = {}
+  expect((await call({ model: sgPlan }))?.title).toBe('Tencent Token Plan')
+  expect((await call({ model: planModel }))?.title).toBe('Tencent Token Plan')
+  expect((await call())?.title).toBe('Tencent TokenHub')
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
 it.each(['/plan/v3', '/plan/anthropic'])('shows personal plan credits and time precision through %s', async path => {
   vi.setSystemTime(new Date('2026-11-24T08:30:00Z'))
   mockPlans(personalPlan)
   const result = await call({ model: { ...model, baseUrl: 'https://tokenhub.tencentmaas.com' + path } })
+  expect(result?.title).toBe('Tencent Token Plan')
   expect(result?.text).toContain('Hy Token Plan')
   expect(result?.text).toContain('99.56%')
   expect(result?.text).toContain('周期结束: 2026-12-24')

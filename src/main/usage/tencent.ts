@@ -1,8 +1,13 @@
 import { createHash, createHmac } from 'node:crypto';
+import type { UsageEndpoint, UsageLine } from '@shared/usageMeter';
 // Cloud API credentials identify a cloud account, independently of the model API key.
 // https://cloud.tencent.com/document/api/555/20253
 // https://cloud.tencent.com/document/api/1823/132340
 // https://cloud.tencent.com/document/api/1823/140967
+export function title(kind: string) {
+    return kind === 'plan' ? 'Tencent Token Plan' : kind === 'usage' ? 'Tencent TokenHub' : 'Tencent Cloud';
+}
+
 const personalProducts = ['personal', 'personal-hunyuan'];
 function monthStart(now = Date.now()): string {
     // Request calendar months in China Standard Time in both regions.
@@ -86,7 +91,7 @@ function planDate(value: unknown) {
     if (typeof value !== 'string')
         throw new Error('response');
     // Date-only cycle ends have no reset time. Preserve their precision; timezone-
-    // less timestamps returned by the Guangzhou API are China Standard Time.
+    // less timestamps in Guangzhou and Singapore use UTC+8.
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
     const normalized = value.replace(' ', 'T');
     const local = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(normalized);
@@ -111,9 +116,7 @@ function validPlan(data: any, product: string): any {
         const value: any = data[key];
         if (value == null && (status !== 'active' || key === 'CycleCredits'))
             continue;
-        if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)) || Number(value) > Number.MAX_SAFE_INTEGER)
-            throw new Error('response');
-        result[key] = Number(value);
+        result[key] = quotaNumber(value);
     }
     for (const key of ['InputToken', 'OutputToken', 'CacheToken', 'TotalCycles', 'CurrentCycle', 'RemainCycles']) {
         if (data[key] == null)
@@ -136,20 +139,112 @@ function validPlan(data: any, product: string): any {
     }
     return result;
 }
-async function query(provider: any, auth: any, requestJson: any, signal: any): Promise<any> {
+function quotaNumber(value: unknown): number {
+    if (typeof value !== 'string' || !/^\d+(?:\.\d+)?$/.test(value) || Number(value) > Number.MAX_SAFE_INTEGER)
+        throw new Error('response');
+    return Number(value);
+}
+
+type PlanSummary = { TeamId: string; Name?: string; ProductType: string; Status: string; StopReason?: string;
+    PackageInfo?: { TotalQuota?: string; TotalUsed?: string; ExpireTime?: string; StartTime?: string } };
+
+function enterprisePlan(row: PlanSummary) {
+    if (!['enterprise', 'enterprise-auto'].includes(row.ProductType) || !['enable', 'disable'].includes(row.Status))
+        throw new Error('response');
+    const info = row.PackageInfo;
+    const total = info?.TotalQuota == null ? undefined : quotaNumber(info.TotalQuota);
+    const used = info?.TotalUsed == null ? undefined : quotaNumber(info.TotalUsed);
+    const start = info?.StartTime ? planDate(info.StartTime) : undefined;
+    const expiry = info?.ExpireTime ? planDate(info.ExpireTime) : undefined;
+    if (start && expiry && start.time >= expiry.time) throw new Error('response');
+    return {
+        id: row.TeamId, name: (typeof row.Name === 'string' && row.Name.trim()) || row.TeamId,
+        tokens: row.ProductType === 'enterprise-auto', enabled: row.Status === 'enable',
+        reason: row.StopReason, start, expiry, total, used
+    };
+}
+
+type EnterprisePlan = ReturnType<typeof enterprisePlan>;
+type PlanRequest = (action: 'DescribeTokenPlanPersonalPackage' | 'DescribeTokenPlanList' | 'DescribeTokenPlan', params: Record<string, unknown>) => Promise<any>;
+
+// The list normally includes PackageInfo. Only ask for details when the list lacks quota data.
+async function enterprisePlans(request: PlanRequest) {
+    const rows = new Map<string, PlanSummary>();
+    const errors = new Set<string>();
+    let offset = 0;
+    try {
+        for (;;) {
+            const page = await request('DescribeTokenPlanList', { Offset: offset, Limit: 100 });
+            if (!Number.isSafeInteger(page.TotalCount) || page.TotalCount < 0 || !Array.isArray(page.TokenPlanSet)
+                || page.TokenPlanSet.length > 100 || offset + page.TokenPlanSet.length > page.TotalCount)
+                throw new Error('response');
+            const previousSize = rows.size;
+            for (const row of page.TokenPlanSet) {
+                if (typeof row?.TeamId !== 'string' || !row.TeamId.trim() || rows.has(row.TeamId)) {
+                    errors.add('response');
+                    continue;
+                }
+                rows.set(row.TeamId, row);
+            }
+            offset += page.TokenPlanSet.length;
+            if (offset === page.TotalCount) break;
+            if (rows.size === previousSize) throw new Error('response');
+        }
+    } catch (error) {
+        if (!rows.size) throw error;
+        errors.add(queryError(error));
+    }
+    const plans: EnterprisePlan[] = [];
+    for (const row of rows.values()) {
+        try {
+            let item = row;
+            if (row.Status === 'enable' && (row.PackageInfo?.TotalQuota == null || row.PackageInfo.TotalUsed == null)) {
+                // A shared deadline or rate limit only prevents further network reads.
+                if (errors.has('timeout') || errors.has('rate')) continue;
+                const detail = await request('DescribeTokenPlan', { TeamId: row.TeamId });
+                if (detail.TeamId !== row.TeamId || detail.ProductType !== row.ProductType) throw new Error('response');
+                item = detail;
+            }
+            plans.push(enterprisePlan(item));
+        } catch (error) {
+            errors.add(queryError(error));
+        }
+    }
+    return { plans, errors: [...errors] };
+}
+
+function queryError(error: unknown) {
+    const code = error instanceof Error ? error.message : '';
+    if (code === 'auth') return 'tencent_auth';
+    return ['tencent_auth', 'tencent_permission', 'tencent_pending', 'rate', 'response', 'network', 'timeout'].includes(code) ? code : 'network';
+}
+async function query(provider: UsageEndpoint & { showBalance: boolean }, auth: { id: string; key: string }, requestJson: (url: string, options: RequestInit) => Promise<unknown>, signal: AbortSignal): Promise<any> {
     const now = Date.now(), start = monthStart(now), end = new Date(Math.floor(now / 60000) * 60000).toISOString();
-    const read: any = async (service: any, version: any, action: any, params: any, region: any) => {
-        const request: any = signedRequest(service, version, action, params, auth, region, now);
-        return response(await requestJson(request.url, { ...request.options, signal, redirect: 'error' }));
+    // Finish the individual reads before the service's outer deadline so a stalled
+    // plan cannot suppress the other plans or a successful account balance.
+    const deadline = provider.kind === 'plan' ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : signal;
+    const read = async (service: string, version: string, action: string, params: Record<string, unknown>, region?: string) => {
+        const request = signedRequest(service, version, action, params, auth, region, now);
+        try {
+            deadline.throwIfAborted();
+            return response(await requestJson(request.url, { ...request.options, signal: deadline, redirect: 'error' }));
+        } catch (error) {
+            if (deadline.aborted) throw new Error('timeout');
+            throw error;
+        }
     };
     const requests: any = [];
     if (provider.showBalance)
         requests.push({ name: 'balance', read: async () => validBalance(await read('billing', '2018-07-09', 'DescribeAccountBalance', {})) });
-    if (provider.personalPlans)
+    if (provider.kind === 'plan') {
+        const planRequest: PlanRequest = (action, params) => read('tokenhub', '2026-03-22', action, params, provider.region);
         for (const product of personalProducts)
             requests.push({ name: product,
-                read: async () => validPlan(await read('tokenhub', '2026-03-22', 'DescribeTokenPlanPersonalPackage', { ProductType: product }, provider.region), product) });
-    if (provider.usage)
+                read: async () => validPlan(await planRequest('DescribeTokenPlanPersonalPackage', { ProductType: product }), product) });
+        if (provider.region === 'ap-singapore')
+            requests.push({ name: 'enterprise', read: () => enterprisePlans(planRequest) });
+    }
+    if (provider.kind === 'usage')
         requests.push({ name: 'usage', read: async () => {
                 const windows: any = usageWindows(start, end);
                 if (!windows.length)
@@ -173,29 +268,56 @@ async function query(provider: any, auth: any, requestJson: any, signal: any): P
             const data: any = await item.read();
             return [item.name, { data }];
         }
-        catch (error: any) {
-            const code: any = error.message === 'auth' ? 'tencent_auth' : ['tencent_auth', 'tencent_permission', 'tencent_pending', 'rate', 'response', 'network'].includes(error.message) ? error.message : 'network';
-            return [item.name, { error: code }];
+        catch (error) {
+            return [item.name, { error: queryError(error) }];
         }
     }));
     signal.throwIfAborted();
     const data: any = Object.fromEntries(results);
     if (results.length && results.every(([, item]: any) => item.error))
         throw new Error(results[0][1].error);
-    return { ...data, personalPlans: provider.personalPlans === true, region: provider.region, start, end };
+    return { ...data, kind: provider.kind, region: provider.region, start, end };
 }
 const errors: Record<'zh' | 'en', Record<string, string>> = {
     zh: { tencent_config: '请在用量仪表的模型设置中填写腾讯 SecretId 和 SecretKey。',
         tencent_auth: '请检查模型设置中的腾讯 SecretId 和 SecretKey。',
         tencent_pending: '当月用量统计尚未生成，请稍后刷新。',
         tencent_permission: '腾讯查询凭据缺少此项查询权限。', rate: '查询受到限流，请稍后刷新。',
-        response: '腾讯接口未返回可识别的数据。', network: '腾讯查询失败，请稍后刷新。' },
+        response: '腾讯接口未返回可识别的数据。', timeout: '腾讯查询超时，请稍后刷新。', network: '腾讯查询失败，请稍后刷新。' },
     en: { tencent_config: 'Enter Tencent SecretId and SecretKey in Usage Meter model settings.',
         tencent_auth: 'Check Tencent SecretId and SecretKey in model settings.',
         tencent_pending: 'Monthly usage statistics are not available yet. Refresh shortly.',
         tencent_permission: 'The Tencent credentials lack permission for this query.', rate: 'Rate limited. Try again later.',
-        response: 'Unrecognized Tencent response.', network: 'Tencent query failed. Try again later.' }
+        response: 'Unrecognized Tencent response.', timeout: 'Tencent query timed out. Refresh to retry.', network: 'Tencent query failed. Try again later.' }
 };
+function enterpriseLine(plan: EnterprisePlan, index: number, language: string, now: number): UsageLine {
+    const zh = language.startsWith('zh');
+    const { total, used, expiry, start, tokens, reason } = plan;
+    const amount = (value: number) => `${value.toLocaleString(language, { maximumFractionDigits: 6 })} ${tokens ? 'tokens' : zh ? '积分' : 'Credits'}`;
+    const remaining = total !== undefined && used !== undefined ? Math.max(0, total - used) : undefined;
+    let state: string | undefined;
+    if (reason === 'DESTROYED') state = zh ? '已销毁' : 'Destroyed';
+    else if (expiry && expiry.time <= now) state = zh ? '已到期' : 'Expired';
+    else if (start && start.time > now) state = zh ? '未生效' : 'Pending';
+    else if (reason === 'EXHAUSTED') state = zh ? '额度用尽' : 'Quota exhausted';
+    else if (reason === 'ISOLATED') state = zh ? '已隔离／欠费' : 'Isolated / overdue';
+    else if (reason === 'FROZEN') state = zh ? '已冻结' : 'Frozen';
+    else if (!plan.enabled || (reason && reason !== 'NORMAL' && reason !== 'none')) state = zh ? '已停用' : 'Disabled';
+    const progress = !state && total && remaining !== undefined ? remaining / total : undefined;
+    const breakdown = [];
+    if (total !== undefined) breakdown.push({ label: zh ? '总额度' : 'Total quota', value: amount(total) });
+    if (used !== undefined) breakdown.push({ label: zh ? '已用' : 'Used', value: amount(used) });
+    if (remaining !== undefined && !state) breakdown.push({ label: zh ? '剩余额度' : 'Remaining', value: amount(remaining) });
+    const product = tokens ? (zh ? '企业轻享' : 'Enterprise Auto') : (zh ? '企业专业' : 'Enterprise Pro');
+    return {
+        metricId: `tencent-team-${plan.id}`, label: `${product} · ${plan.name}`, compactLabel: `${zh ? '企业' : 'Team'} ${index + 1}`,
+        value: state ?? (progress !== undefined ? `${Number((progress * 100).toFixed(2))}%`
+            : remaining !== undefined ? amount(remaining) : zh ? '暂无额度数据' : 'Quota unavailable'),
+        progress, breakdown,
+        description: expiry ? `${zh ? '套餐到期' : 'Plan expires'}: ${new Date(expiry.time).toLocaleString(language)}` : undefined
+    };
+}
+
 function parse(data: any, language: string, now = Date.now()): any {
     const zh = language.startsWith('zh'), lines: any = [], detailGroups: any = [], failures: string[] = [];
     const format = (value: number) => new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value);
@@ -224,7 +346,7 @@ function parse(data: any, language: string, now = Date.now()): any {
     }
     else if (data.usage?.error)
         failures.push(`${usageLabel}: ${errors[zh ? 'zh' : 'en'][data.usage.error]}`);
-    if (data.personalPlans)
+    if (data.kind === 'plan')
         for (const product of personalProducts) {
             const label = product === 'personal' ? (zh ? '通用 Token Plan' : 'General Token Plan') : 'Hy Token Plan';
             const item: any = data[product];
@@ -278,17 +400,35 @@ function parse(data: any, language: string, now = Date.now()): any {
                     : cycleEnded && !ended && plan.status === 'active' ? (zh ? '周期已结束，请刷新' : 'Period ended; refresh to check') : state,
                 description: plan.PeriodEndDate ? `${zh ? '周期结束' : 'Period ends'}: ${date(plan.PeriodEndDate)}` : undefined });
         }
-    if (data.personalPlans && personalProducts.every((product) => data[product]?.data?.status === 'active'))
+    if (data.kind === 'plan' && personalProducts.every((product) => data[product]?.data?.status === 'active'))
         detailGroups.push({
             summary: zh ? '套餐抵扣顺序' : 'Plan deduction order',
             text: zh ? '同一模型被两种套餐支持时，腾讯优先抵扣本计费周期内较早到期的套餐包。'
                 : 'For models supported by both plans, Tencent first debits the package that expires earlier in the current billing cycle.'
         });
-    detailGroups.unshift({ summary: zh ? '查询范围' : 'Query scope', text: zh
-            ? data.personalPlans ? '查询凭据对应云账户的余额及广州个人版通用、Hy Token Plan，未与当前模型 API Key 核对；云账户余额与套餐积分分别显示。'
-                : '模型设置中查询凭据对应的云账户。余额不含 Token Plan 套餐额度，用量仅含所选地域的普通 TokenHub API，不是当前模型密钥或对话的用量。'
-            : data.personalPlans ? 'Cloud account balance and Guangzhou personal General / Hy Token Plans identified by query credentials, not matched to the current model API key. Cash balance and plan Credits are shown separately.'
-                : 'Cloud account identified by the credentials in model settings. Balance excludes Token Plan quota; usage covers ordinary TokenHub API calls in the selected region, not the current model key or conversation.' });
+    if (data.enterprise) {
+        const label = zh ? '企业版 Token Plan' : 'Enterprise Token Plan';
+        const info = data.enterprise.data;
+        const issues: string[] = info?.errors ?? [data.enterprise.error];
+        for (const code of issues) failures.push(`${label}: ${errors[zh ? 'zh' : 'en'][code]}`);
+        if (info && !info.plans.length && !issues.length)
+            detailGroups.push({ summary: label, text: zh ? '状态: 未购买' : 'Status: Not purchased' });
+        info?.plans.forEach((plan: EnterprisePlan, index: number) => lines.push(enterpriseLine(plan, index, language, now)));
+    }
+    const scope = zh ? '统计范围为查询凭据对应的云账户。' : 'Figures cover the cloud account identified by the query credentials. ';
+    const region = data.region === 'ap-singapore' ? (zh ? '新加坡' : 'Singapore') : (zh ? '广州' : 'Guangzhou');
+    let details = '';
+    if (data.kind === 'plan') {
+        const plans = data.enterprise ? (zh ? '个人版通用、Hy 和企业版套餐' : 'personal General, Hy and enterprise plans')
+            : (zh ? '个人版通用和 Hy 套餐' : 'personal General and Hy plans');
+        details = zh ? `查询${region}${plans}，未与当前模型 API Key 核对。` : `${region} ${plans}, not matched to the current model API key.`;
+    } else if (data.kind === 'usage') {
+        details = zh ? '余额不含 Token Plan 套餐额度，用量仅含所选地域的普通 TokenHub API，不是当前模型密钥或对话的用量。'
+            : 'Balance excludes Token Plan quota. Usage covers ordinary TokenHub API calls in the selected region, not the current model key or conversation.';
+    } else {
+        details = zh ? '仅查询云账户余额，不含 Coding Plan 套餐额度。' : 'Account balance only. Coding Plan quota is excluded.';
+    }
+    detailGroups.unshift({ summary: zh ? '查询范围' : 'Query scope', text: scope + details });
     return { lines, detailGroups, ...(failures.length ? { error: failures.join('\n') } : {}) };
 }
 export { query, parse, monthStart, errors };

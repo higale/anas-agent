@@ -29,8 +29,8 @@
 | Synthetic | OpenAI 和 Anthropic 模板用同一模型 Key 查询 [`/v2/quotas`](https://dev.synthetic.new/docs/synthetic/quotas)。通过 `subscription.limit` 和 `subscription.requests` 计算剩余请求额度，按 `renewsAt` 显示重置时间。 |
 | Polza AI | 同一模型 Key 通过 Bearer 读取[账户可用余额](https://polza.ai/docs/api-reference/other/balance-v2)和[密钥限额](https://polza.ai/docs/api-reference/other/key)。主行使用 `available`，账户总额 `amount` 和预留金额单列明细。密钥无上限时显示今日消费。金额单位为卢布。 |
 | NanoGPT | 模型 Key 以 `x-api-key` 调用 [POST /api/check-balance](https://docs.nano-gpt.com/api-reference/endpoint/check-balance)，以 Bearer 读取[套餐](https://docs.nano-gpt.com/api-reference/endpoint/subscription-usage)和[当日消费](https://docs.nano-gpt.com/api-reference/endpoint/usage)。美元与 Nano 分开，日、周输入和试用 Token 按实际窗口显示，降级计数显示未知。消费只统计当前 Key 自 UTC 零点起的 `netCostUsd`。 |
-| 腾讯 | “显示余额”控制独立 `DescribeAccountBalance` 请求，缺失默认开启；关闭后保留支持的用量和套餐请求，仅余额地址隐藏仪表。余额开启时排在用量前面。TC3 签名查询云账户余额、广州／新加坡普通 TokenHub 当月用量和广州个人 General／Hy Token Plan。历史与当天统计使用不重叠区间；不标成当前模型 Key 用量，不查询企业套餐，新加坡套餐和 Coding Plan 只显示余额。 |
-| 百炼、千问 AI | 下述百炼 RAM AccessKey 直接 HTTP 链路，支持个人套餐、当前模型免费额度和完整匹配 Key 的近七天在线统计。 |
+| 腾讯 | 普通 TokenHub 查询广州或新加坡当月用量，历史与当天统计区间不重叠。Token Plan 查询广州、新加坡的个人版套餐，新加坡另查企业版。Coding Plan 仅查云账户余额。“显示余额”默认开启，关闭后保留用量与套餐请求，仅余额地址隐藏仪表。 |
+| 百炼、千问 AI | 下述百炼 RAM AccessKey 直接 HTTP 链路，支持个人套餐、当前模型免费额度和完整匹配 Key 近七天的在线调用、Token 及图片统计。 |
 
 MiMo 按量账户的余额与日用量、OpenRouter 的密钥额度与账户积分、Polza AI 的余额与密钥额度、NanoGPT 的余额与套餐额度及当日消费，均按接口独立缓存、刷新、重试和取消。单项临时失败时保留同一上下文的上次成功读数，详情标明失败项、原因及缓存时间。认证失败或权限不足时只清除对应项，附加查询无权限时不要求重新配置模型。MiMo 和 NanoGPT 的日用量缓存按 UTC 日期隔离。
 
@@ -43,6 +43,16 @@ Kimi Code 用量查询参考[官方客户端实现](https://github.com/MoonshotA
 针对[部分账户已用比例误报为零](https://github.com/MoonshotAI/kimi-code/issues/3908)，仅在同一响应已有对应周期且重置时间相差不足两秒时，用 300 分钟的 `limits[].detail` 或周额度的 `usage` 核对零值并在详情说明。计数须满足 `0 < used <= limit`。额度耗尽时接口可能省略 `remaining`，提供时须等于 `limit - used`。
 
 Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算总量、剩余量和已用量，进度为剩余量除以总量。总量为零时只显示数量。额度到期和订阅到期分别读取。当前不可调用时提示受限，`no_active_subscription` 显示“暂无有效套餐”，不沿用上一份套餐读数。快照不提供单个 Key 的调用明细。
+
+## 腾讯云账户与套餐
+
+按入口显示 `Tencent TokenHub`、`Tencent Token Plan` 或 `Tencent Cloud`。查询范围由 SecretId／SecretKey 和地域决定，未与模型 API Key 核对。云账户余额单独调用 `DescribeAccountBalance`，开启时排在首位。
+
+广州和新加坡分别使用 `ap-guangzhou` 和 `ap-singapore`。套餐入口调用[个人套餐详情](https://cloud.tencent.com/document/api/1823/140967)查询通用版和 Hy 版。新加坡入口 `tokenhub-intl.tencentmaas.com` 还按页读取[企业套餐列表](https://cloud.tencent.com/document/api/1823/132269)，按 TeamId 区分套餐。优先使用列表的 [PackageInfo](https://cloud.tencent.com/document/api/1823/132279)，启用中的套餐缺少额度时按 TeamId 读取[详情](https://cloud.tencent.com/document/api/1823/132270)。专业套餐以积分计量，轻享套餐以 Token 计量。只展示账户套餐总量和剩余量，不查询或推算单个 Key 的份额。
+
+企业套餐仅在 `Status=enable` 且处于有效期内时显示剩余额度。`StopReason` 缺失、为空、为 `NORMAL` 或 `none` 均表示没有停用原因，其他非空值按对应原因或停用状态显示。
+
+企业套餐分页或单项查询失败时，保留本次已取得的其他有效套餐并提示错误。限流或超时后停止补查详情，继续显示列表中已有完整额度或停用状态的套餐。
 
 ## 百炼 HTTP 链路
 
@@ -61,13 +71,19 @@ Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算�
 | 套餐读数 | 同前缀 `/usage`、`/subscription`；订阅参数 `queryInstanceInfoRequest: {}`。按实际 `per<数量><Hour|Day|Week|Month>Percentage/ResetTime` 解析，Percentage 为 0～1 已用比例，超额剩余钳制为零。 |
 | 普通 Key | `zeldaEasy.bailian-dash-workspace.api-key.listApiKeys4Agent` 分页；候选再通过 `.getApiKey` 完整匹配。返回仍脱敏时不能视为匹配。 |
 | 免费额度 | `zeldaEasy.bailian-commerce.freeTrial.queryFreeTierQuota`，`queryFreeTierQuotaRequest: {models:[模型名]}`；读取 `freeTierQuotas`，`UNKNOWN` 不显示成零。 |
-| Key 统计 | `zeldaEasy.bailian-telemetry.platform-model.getModelStatistic`，`reqDTO` 含 `workspaceId`、`apikeyIds:[字符串ID]`、毫秒 `startTime/endTime`、`modelCallSource: Online`。仅 taskId 时按 500ms 间隔、有限次数携带 `asyncTaskId` 轮询。 |
+| Key 统计 | 使用同一 RAM 凭据独立签名请求 `GET https://modelstudio.cn-beijing.aliyuncs.com/modelstudio/model-usage/overview`，Action `GetModelUsageOverview`、Version `2026-02-10`。查询串按参数名排序并进行 RFC 3986 编码，签名和请求共用同一串。 |
+
+[用量概览](https://help.aliyun.com/zh/model-studio/cli/usage-quota)按北京时间取含当前小时在内的最近 168 个小时段，`granularity=HOUR`，`timePeriod` 的起止小时均计入。只查询完整匹配的 `API_KEY_ID`、对应 `WORKSPACE_ID` 和 `INFERENCE_TYPE=online`，覆盖该 Key 下的所有模型。按 `AMOUNT_TYPE` 分组，一次请求读取 `MODEL_USAGE_CALL_COUNT`、`TOKEN` 和 `IMAGE_COUNT`。概览没有失败调用数，不额外轮询。
+
+普通 Key 的免费额度和在线用量并行请求，单项最长 15 秒。完成 Key 匹配后，先从剩余查询时间中为最终账户核对预留 3 秒，剩余不足 6 秒时预留一半。请求失败或数据无效只清除对应读数，保留另一项本次成功的结果。身份变化或核对失败时丢弃两项读数。余额查询独立处理。
+
+合并各上下文长度分档及未分档的输入、缓存读取和输出。输入总量为未缓存输入加缓存读取，命中率为缓存读取占输入总量的比例。未返回缓存读取或输入总量为零时不显示命中率。分组缺失、重复、无法识别或合计与总量不符时保留 Token 总量并提示明细不完整。
 
 用量设置直接显示两段授权说明，按用户指定列出 `AliyunTokenPlanReadOnlyAccess`、`AliyunBSSReadOnlyAccess`、`AliyunModelStudioFullAccess` 三项 RAM 系统策略；其中 `AliyunModelStudioFullAccess` 的[官方内容](https://help.aliyun.com/zh/ram/developer-reference/aliyunmodelstudiofullaccess)包含 `modelstudio:*`。`GenerateCLIAccessToken` 是 API 操作名，不是系统策略名。在百炼“账号管理”中添加 RAM 用户后，进入“权限管理 → 添加权限 → 选择业务空间”，同时勾选“智能体-操作”和“API-Key”两项权限，无需额外添加“订阅套餐”。用户步骤见[中文手册](../data/help/USER_GUIDE.zh-CN.md#百炼-ram-授权与查询排障)和[英文手册](../data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting)。不自动修改授权。
 
 2026-11-24 单项 RAM 系统策略复验：用户确认新测试用户仅保留 `AliyunModelStudioFullAccess` 后，使用该用户凭据独立查询，换令牌、身份、套餐 Key、用量、订阅均成功，成功返回月额度剩余、订阅状态 VALID。验证范围为该用户既有百炼业务授权下的个人套餐接口链路；未使用本机模型 Key 做匹配，也未复测普通 Key 链路。该策略属于模型服务管理权限，更小的自定义权限组合未验证。
 
-2026-11-24 Windows 本机直接查询：实际配置中的一项套餐 Key 和一项普通 Key 匹配成功；另一项套餐配置返回不匹配。普通 Key 的近七天调用查询成功；Key 范围与工作空间范围的调用数不同，均未返回 `usages` Token 明细。因此产品保留 Key 范围调用数及接口实际明细，并明确提示缺失；不接入另一个工作空间 Token 汇总接口来替代 Key 用量。完整最小 RAM 权限组合、主账号身份、国际站及团队版未实测；账单不在实现范围。
+本机只读验证了百炼普通 Key 的调用、Token 和图片数量，并核对过不同上下文长度分档的缓存读取。千问 AI 使用同一查询链路。未验证最小 RAM 权限组合、主账号身份、国际站及团队版。账单不在实现范围。
 
 ## 阿里云账户余额
 
