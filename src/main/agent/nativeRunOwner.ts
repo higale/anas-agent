@@ -96,6 +96,24 @@ export class NativeRunOwner {
     })()
   }
 
+  /** Regeneration replaces an existing question. Commit that question with
+   * the history cut so cancellation cannot discard the only remaining copy. */
+  createRegenerationRun(owner: RunOwner, message: ExecutionMessageInput): AgentRun {
+    if (!this.database.inTransaction) throw new Error('Regeneration requires the history revision transaction.')
+    const run = this.createRun({ ...owner, operation: 'agent', message })
+    this.acceptInput(owner, message, this.store.readHead(owner.threadId))
+    return run
+  }
+
+  private acceptInput(owner: RunOwner, message: ExecutionMessageInput | undefined,
+    history: Pick<ExecutionState, 'revisionId' | 'context'> | undefined): void {
+    // Compression measures the previous rule snapshot. Discovery and approvals belong to a single run.
+    this.store.start({ ...owner, expectedRevisionId: history?.revisionId, messages: message ? [message] : [],
+      context: { ...history?.context, modelCalls: 0, turnTotals: message ? undefined : history?.context.turnTotals,
+        todos: message ? [] : history?.context.todos ?? [],
+        projectRules: message ? undefined : history?.context.projectRules, rulePreparation: undefined } })
+  }
+
   getRunConfiguration(owner: RunOwner): RunConfiguration | undefined {
     this.requireRun(owner)
     return this.submissions.getRunConfiguration(owner.runId)
@@ -376,12 +394,7 @@ export class NativeRunOwner {
         const message = decodeExecutionInput(input.input_json)
         if ((run.operation === 'compression') !== (message === undefined)) throw new Error('The saved input does not match the run operation.')
         if (message && message.value.context?.runId !== owner.runId) throw new Error('Invalid owned user input.')
-        const history = state ?? this.store.readHistory(owner.threadId)
-        // Compression measures the previous rule snapshot. Discovery and approvals belong to a single run.
-        this.store.start({ ...owner, expectedRevisionId: history?.revisionId, messages: message ? [message] : [],
-          context: { ...history?.context, modelCalls: 0, turnTotals: message ? undefined : history?.context.turnTotals,
-            todos: message ? [] : history?.context.todos ?? [],
-            projectRules: message ? undefined : history?.context.projectRules, rulePreparation: undefined } })
+        this.acceptInput(owner, message, state ?? this.store.readHistory(owner.threadId))
         state = this.store.load(owner.threadId)!
       } else if (input) throw new Error('Accepted execution still has an unconsumed input intent.')
       const rows = this.database.prepare('SELECT interrupt_id,response_json FROM agent_run_resume_intents WHERE run_id=? ORDER BY interrupt_id')

@@ -76,6 +76,38 @@ function readingItems(values: string[]) {
   ))
 }
 
+function reading(line: UsageLine) {
+  const label = line.compactLabel === 'CNY' ? '￥' : line.compactLabel
+  const value = line.compactValue ?? line.value
+  return label ? `${label} ${value}` : value
+}
+
+function compactReadings(lines: UsageLine[]) {
+  const quotas = lines.filter(line => !line.compactRole || line.compactRole === 'optionalQuota')
+  const balances = lines.filter(line => line.compactRole === 'balance').map(reading)
+  if (quotas.length) {
+    const values = quotas.map(line => line.compactValue ?? line.value)
+    const required = values.filter((_, index) => !quotas[index].compactRole)
+    const canOmitQuota = required.length > 0 && required.length < values.length
+    return {
+      full: [...balances, ...values],
+      medium: balances.length && canOmitQuota ? values : undefined,
+      short: canOmitQuota ? required : balances.length ? values : undefined,
+      labelled: [...balances, ...quotas.map(reading)]
+    }
+  }
+
+  // A key cap can stand in for an unavailable wallet only with its own label.
+  const remaining = balances.length ? balances : lines.filter(line => line.compactRole === 'limit').map(reading)
+  const spend = lines.flatMap(line => {
+    if (line.compactRole === 'spend') return [reading(line)]
+    const item = line.breakdown?.find(row => row.compactSpendLabel)
+    return item ? [`${item.compactSpendLabel} ${item.value}`] : []
+  })
+  const used = spend.length ? spend : lines.filter(line => line.compactRole === 'tokens').map(reading)
+  return { full: [...remaining, ...used], short: remaining.length && used.length ? remaining : undefined }
+}
+
 export function UsageMeterContent({ content, language, compact, busy, onRefresh, onToggle, onSettings }: {
   content: UsageContent; language: string; compact: boolean; busy?: boolean; onRefresh(): void; onToggle(): void; onSettings(): void
 }) {
@@ -85,7 +117,10 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
   const zh = language.startsWith('zh')
   const toggle = compact ? (zh ? '展开用量详情' : 'Show usage details') : (zh ? '收起用量详情' : 'Collapse usage details')
   const status = [content.notice, content.error].filter(Boolean).join('\n')
-  const readings = content.lines.map(line => `${line.compactLabel === 'CNY' ? '￥' : line.compactLabel} ${line.value}`)
+  const { full: readings, medium, short, labelled = readings } = compact ? compactReadings(content.lines)
+    : { full: content.lines.map(line => `${line.label} ${line.value}`), short: undefined, medium: undefined }
+  const shortest = short && <span data-short-text className="usage-meter-readings">{readingItems(short)}</span>
+  const empty = content.lines.length ? (zh ? '查看用量' : 'View usage') : content.emptyLabel || (zh ? '暂无用量数据' : 'Usage unavailable')
   const refreshButton = <button type="button" className="ui-tool-button ui-tool-button-small usage-meter-refresh" disabled={busy} onClick={onRefresh}
     data-tooltip={zh ? '立即刷新' : 'Refresh now'} aria-label={zh ? '立即刷新' : 'Refresh now'}>
     {compact && <Gauge size={16} className="usage-meter-indicator" aria-hidden="true" />}
@@ -95,13 +130,16 @@ export function UsageMeterContent({ content, language, compact, busy, onRefresh,
     <header className={`ui-row-between usage-meter-header${compact ? ' ui-row-tight' : ''}`}>
       {compact && refreshButton}
       <DetailsPopover className="usage-meter-summary ui-row ui-row-tight ui-truncate" previewOnFocus previewGroup={root}
-        label={content.title} ariaLabel={[content.title, ...readings, !readings.length && content.emptyLabel, status].filter(Boolean).join(' · ')}
+        label={content.title} ariaLabel={[content.title, ...labelled, !readings.length && empty, status].filter(Boolean).join(' · ')}
         text={details.summary}>
-        {!compact ? content.title : !readings.length ? content.emptyLabel || (zh ? '暂无用量数据' : 'Usage unavailable')
-          : content.lines.every(line => line.progress !== undefined)
+        {!compact ? content.title : !readings.length ? empty
+          : short
             ? <span className="ui-numeric ui-adaptive-text">
                 <span data-full-text>{readings.join(' · ')}</span>
-                <span data-short-text className="usage-meter-readings">{readingItems(content.lines.map(line => line.value))}</span>
+                {medium ? <span data-short-text className="ui-adaptive-text">
+                  <span data-full-text>{medium.join(' · ')}</span>
+                  {shortest}
+                </span> : shortest}
               </span>
             : <span className="ui-numeric usage-meter-readings">{readingItems(readings)}</span>}
         {compact && status && <span role="status" aria-label={status}>!</span>}
@@ -141,9 +179,9 @@ export function UsageMeter({ model, usage, active, onSettings, onDisplayMode }: 
   model?: ResolvedModelConfig; usage?: UsageSettings; active: boolean; onSettings(): void; onDisplayMode(mode: 'compact' | 'detailed'): Promise<void>
 }) {
   const { i18n, t } = useTranslation()
-  const settings = normalizeUsageSettings(usage, model?.baseUrl ?? '')
+  const { displayMode, ...settings } = normalizeUsageSettings(usage, model?.baseUrl ?? '')
   const enabled = active && settings.enabled
-  const identity = JSON.stringify([model?.id, model?.baseUrl, model?.apiKey, model?.model, settings.enabled, settings.glmQuery, settings.tencentSecretId, settings.tencentSecretKey, settings.tencentShowBalance, settings.bailianAccessKeyId, settings.bailianAccessKeySecret, settings.bailianShowBalance])
+  const identity = JSON.stringify([model?.id, model?.baseUrl, model?.apiKey, model?.model, settings])
   const latest = useRef({ t, language: i18n.language })
   latest.current = { t, language: i18n.language }
   const redraw = useRef<() => void>(() => {})
@@ -178,7 +216,7 @@ export function UsageMeter({ model, usage, active, onSettings, onDisplayMode }: 
   if (content === null) return null
   return <section className="usage-meter" aria-label={t('usage.title')} aria-busy={state.busy}>
     <UsageMeterContent content={content ?? { title: t('usage.title'), lines: [], emptyLabel: t('common.loading') }} language={i18n.language}
-      compact={settings.displayMode === 'compact'} busy={state.busy} onRefresh={() => refresh.current()}
-      onToggle={() => { void onDisplayMode(settings.displayMode === 'compact' ? 'detailed' : 'compact').catch(() => setState({ identity, busy: false, content: { title: latest.current.t('usage.title'), lines: [], error: latest.current.t('usage.failed') } })) }} onSettings={onSettings} />
+      compact={displayMode === 'compact'} busy={state.busy} onRefresh={() => refresh.current()}
+      onToggle={() => { void onDisplayMode(displayMode === 'compact' ? 'detailed' : 'compact').catch(() => setState({ identity, busy: false, content: { title: latest.current.t('usage.title'), lines: [], error: latest.current.t('usage.failed') } })) }} onSettings={onSettings} />
   </section>
 }

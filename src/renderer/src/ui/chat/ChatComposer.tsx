@@ -39,6 +39,7 @@ interface ChatComposerProps {
   contextCompressionDisabled: boolean
   contextStatus?: AgentContextStatus
   turnStats?: AgentTurnStats
+  turnStatsPending?: boolean
   contextBudget?: AgentContextBudget
   generationBusy: boolean
   locked: boolean
@@ -98,6 +99,7 @@ export function ChatComposer({
   contextCompressionDisabled,
   contextStatus,
   turnStats,
+  turnStatsPending,
   contextBudget,
   generationBusy,
   locked,
@@ -399,7 +401,7 @@ export function ChatComposer({
             onToggleSuggestionPinned={onToggleSuggestionPinned}
           />
         </Popover.Root>
-        {showModelRounds && <ComposerTurnStats stats={turnStats} />}
+        {showModelRounds && <ComposerTurnStats stats={turnStats} pending={turnStatsPending} />}
       </div>
     </div>
   )

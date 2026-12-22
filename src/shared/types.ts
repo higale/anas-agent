@@ -201,6 +201,7 @@ export interface ResolvedModelConfig extends ProviderModelConfig {
 }
 
 export interface ModelListRequest {
+  volcengineCredentials?: import('./volcengine').VolcengineCredentials
   providerId?: string
   name?: string
   protocol: ModelProtocol

@@ -30,6 +30,75 @@ describe('model list configuration', () => {
     await rm(mocks.cacheDir, { recursive: true, force: true })
   })
 
+  const arkUrl = 'https://ark.cn-beijing.volcengineapi.com/?Action=ListArkAgentPlanModel&Version=2024-01-01'
+  const credentials = { volcengineAccessKeyId: 'catalog-id', volcengineSecretAccessKey: 'catalog-secret' }
+  const arkRequest = { protocol: 'openai_responses', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3' } as const
+
+  it.each([
+    ['openai_responses', '/v3'], ['openai_chat_completions', '/v3/'], ['anthropic_messages', '']
+  ] as const)('uses only the signed personal Agent Plan catalog for %s, even with a custom URL', async (protocol, suffix) => {
+    const fetch = vi.fn(async () => Response.json({ ResponseMetadata: {}, Result: { Datas: [
+      { ModelID: 'ark-code-latest' }, { ModelID: 'ARK-CODE-LATEST' }, { ModelID: 'other', ModelCapability: { OutputModalities: ['video'] } }
+    ] } }))
+    vi.stubGlobal('fetch', fetch)
+    mocks.getModelProviderConfig.mockResolvedValue({
+      id: 'ark', modelListUrl: 'https://other.example/models', usage: { ...credentials, enabled: false }
+    })
+    const request = { providerId: 'ark', protocol, baseUrl: 'https://ark.cn-beijing.volces.com/api/plan' + suffix, apiKey: 'inference-key' }
+    const expected = { models: ['ark-code-latest', 'other'] }
+    expect(await fetchAvailableModels(request)).toEqual(expected)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(arkUrl, expect.objectContaining({
+      method: 'POST', redirect: 'error', body: '{"Edition":"personal"}',
+      headers: expect.objectContaining({ Authorization: expect.stringMatching(/^HMAC-SHA256 Credential=catalog-id\//) })
+    }))
+    expect(JSON.stringify(fetch.mock.calls)).not.toMatch(/inference-key|catalog-secret/)
+    expect(mocks.resolveModelApiKey).not.toHaveBeenCalled()
+    expect(await getCachedAvailableModels({ ...request, modelListUrl: '/invalid' })).toEqual(expected)
+    for (const change of [{ volcengineAccessKeyId: 'next' }, { volcengineSecretAccessKey: 'next' }]) {
+      expect(await getCachedAvailableModels({ ...request, volcengineCredentials: { ...credentials, ...change } })).toBeNull()
+    }
+  })
+
+  it('does not fall back to a saved key, a custom URL or an inference key when the draft key is cleared', async () => {
+    mocks.getModelProviderConfig.mockResolvedValue({ id: 'ark', usage: credentials })
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const request = { ...arkRequest, providerId: 'ark', modelListUrl: 'https://other.example',
+      volcengineCredentials: { ...credentials, volcengineSecretAccessKey: ' ' } }
+    expect(await getCachedAvailableModels(request)).toBeNull()
+    expect(readModelListCache).not.toHaveBeenCalled()
+    await expect(fetchAvailableModels(request)).rejects.toThrow('volcengine_config')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(mocks.resolveModelApiKey).not.toHaveBeenCalled()
+  })
+
+  it('keeps ordinary model discovery on its configured URL after leaving Agent Plan', async () => {
+    mocks.resolveModelApiKey.mockReturnValue('inference-key')
+    const fetch = vi.fn(async () => Response.json({ data: [{ id: 'chat' }] }))
+    vi.stubGlobal('fetch', fetch)
+    for (const baseUrl of ['https://ark.cn-beijing.volces.com/api/coding/v3', 'https://ark.cn-beijing.volces.com/api/v3',
+      'https://ark.cn-beijing.volces.com.example/api/plan/v3', 'https://ark.cn-beijing.volces.com:8443/api/plan/v3']) {
+      await fetchAvailableModels({ ...arkRequest, baseUrl, volcengineCredentials: credentials, modelListUrl: 'https://custom.example/models' })
+      expect(fetch).toHaveBeenLastCalledWith('https://custom.example/models', expect.objectContaining({
+        headers: { Authorization: 'Bearer inference-key' }
+      }))
+    }
+    expect(JSON.stringify(fetch.mock.calls)).not.toContain('catalog-id')
+  })
+
+  it('rejects denied, malformed and empty signed catalogs without writing a cache', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ResponseMetadata: {}, Result: { Datas: [{ id: 'unknown' }] } }))
+      .mockResolvedValueOnce(Response.json({ ResponseMetadata: {}, Result: { Datas: [] } }))
+    vi.stubGlobal('fetch', fetch)
+    const request = { ...arkRequest, volcengineCredentials: credentials }
+    for (const error of ['volcengine_auth', 'response', 'No models were returned']) {
+      await expect(fetchAvailableModels(request)).rejects.toThrow(error)
+    }
+    expect(writeModelListCache).not.toHaveBeenCalled()
+  })
+
   it('uses active model names from the Cohere chat catalog without changing other catalogs', async () => {
     const fetch = vi.fn(async () => Response.json({ models: [
       { name: 'command-a', id: 'not-the-model-id' }, { name: 'retired', is_deprecated: true }, { name: 42 }

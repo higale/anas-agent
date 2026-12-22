@@ -17,6 +17,7 @@ interface QueuedLoadAttempt extends LoadAttempt {
 
 interface ThreadReadinessState {
   generation: number
+  projectionGeneration: number
   readyGeneration?: number
   active?: LoadAttempt
   queued?: QueuedLoadAttempt
@@ -69,14 +70,14 @@ export class AgentSnapshotReadiness {
     this.states.delete(threadId)
   }
 
-  guard(threadId: string): AgentSnapshotLoadGuard {
+  guard(threadId: string, scope: 'snapshot' | 'submission' = 'snapshot'): AgentSnapshotLoadGuard {
     const state = this.state(threadId)
-    const generation = state.generation
+    // Reopening a thread may read the old snapshot while a submission is
+    // still being saved. Only a run transition can supersede its receipt.
+    const key = scope === 'submission' ? 'projectionGeneration' : 'generation'
+    const generation = state[key]
     return {
-      isCurrent: () => (
-        this.states.get(threadId) === state
-        && state.generation === generation
-      )
+      isCurrent: () => this.states.get(threadId) === state && state[key] === generation
     }
   }
 
@@ -87,7 +88,7 @@ export class AgentSnapshotReadiness {
   ): Promise<void> {
     const state = this.state(threadId)
     if (refresh) {
-      this.advanceGeneration(state)
+      this.advanceGeneration(state, 'refresh')
       state.readyGeneration = undefined
     }
 
@@ -128,13 +129,14 @@ export class AgentSnapshotReadiness {
   private state(threadId: string): ThreadReadinessState {
     const existing = this.states.get(threadId)
     if (existing) return existing
-    const created: ThreadReadinessState = { generation: 0 }
+    const created: ThreadReadinessState = { generation: 0, projectionGeneration: 0 }
     this.states.set(threadId, created)
     return created
   }
 
-  private advanceGeneration(state: ThreadReadinessState): void {
+  private advanceGeneration(state: ThreadReadinessState, source: 'projection' | 'refresh' = 'projection'): void {
     state.generation += 1
+    if (source === 'projection') state.projectionGeneration = state.generation
     const queued = state.queued
     if (!queued) return
     state.queued = undefined

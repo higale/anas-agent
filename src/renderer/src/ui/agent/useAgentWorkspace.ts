@@ -10,9 +10,11 @@ import {
   type AgentContextStatus,
   type AgentMessage,
   type AgentRun,
+  type AgentRunSubmissionInput,
   type AgentRuntimeEvent,
   type AgentThread,
   type AgentThreadSnapshot,
+  type AgentTurnStats,
   type AgentWorkspaceState
 } from '@shared/agentTypes'
 import { applyRunActivityEvent } from '@shared/agentActivityProjection'
@@ -43,8 +45,13 @@ export type AgentRunView = RecoveredAgentRunView & {
   liveContextStatus?: AgentContextStatus
 }
 
+export interface AgentThreadView extends AgentThreadSnapshot {
+  /** Display only while awaiting the first response or a cancellation snapshot. */
+  previousTurnStats?: AgentTurnStats
+}
+
 interface AgentWorkspaceProjection {
-  snapshots: Record<string, AgentThreadSnapshot>
+  snapshots: Record<string, AgentThreadView>
   runs: Record<string, AgentRunView>
 }
 
@@ -77,6 +84,13 @@ function sameWorkspaceState(left: AgentWorkspaceState | undefined, right: AgentW
 function isApprovalGenerationMismatch(error: unknown): boolean {
   return error instanceof Error
     && error.message.includes('does not match its current approval generation')
+}
+
+function statsForRun(snapshot: AgentThreadView, run: AgentRun): Pick<AgentThreadView, 'turnStats' | 'previousTurnStats'> {
+  if (run.operation !== 'agent' || snapshot.turnStats?.runId === run.id) {
+    return { turnStats: snapshot.turnStats, previousTurnStats: undefined }
+  }
+  return { turnStats: undefined, previousTurnStats: snapshot.turnStats ?? snapshot.previousTurnStats }
 }
 
 function updateMessage(
@@ -137,6 +151,37 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     setErrors((current) => updateThreadError(current, activeThreadId, error))
   }, [activeThreadId])
 
+  // The saved input belongs to the new run even if preparation fails before
+  // run_started. Invalidate older reads without waiting for another snapshot.
+  const projectSubmittedRun = useCallback((run: AgentRun, message?: AgentMessage): void => {
+    if (run.status !== 'running') return
+    const { threadId } = run
+    projectedRunIdsRef.current.set(threadId, run.id)
+    snapshotReadinessRef.current.markProjected(threadId)
+    const userMessage = message && displayMessage(threadId, message)
+    // A receipt can update the display without enabling execution controls.
+    setSnapshots(current => {
+      const snapshot = current[threadId]
+      if (!snapshot || snapshot.pendingRun?.id === run.id) return current
+      return {
+        ...current,
+        [threadId]: {
+          ...(userMessage ? updateMessage(snapshot, userMessage) : snapshot),
+          ...statsForRun(snapshot, run),
+          pendingRun: run,
+          modelRetries: undefined
+        }
+      }
+    })
+  }, [setSnapshots])
+
+  const submitRun = useCallback(async (input: AgentRunSubmissionInput) => {
+    const guard = input.threadId ? snapshotReadinessRef.current.guard(input.threadId, 'submission') : undefined
+    const submission = await window.gale.agent.runs.submit(input)
+    if (guard?.isCurrent()) projectSubmittedRun(submission.run, submission.userMessage)
+    return submission
+  }, [projectSubmittedRun])
+
   const handleQueuedDispatchError = useCallback((threadId: string | undefined): void => {
     setThreadError(threadId, t('chat.failed_send'))
   }, [setThreadError, t])
@@ -147,6 +192,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
   ), [threads])
   const queuedMessages = useQueuedAgentMessages({
     readyThreadIds,
+    submitRun,
     onDispatchError: handleQueuedDispatchError
   })
 
@@ -177,16 +223,20 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     }
     mergeThread(snapshot.thread)
     setProjection((current) => {
-      const liveStats = current.snapshots[snapshot.thread.id]?.turnStats
+      const previous = current.snapshots[snapshot.thread.id]
+      const liveStats = previous?.turnStats
       const stats = snapshot.turnStats
+      // An earlier snapshot read may arrive after a live update.
+      const turnStats = liveStats && liveStats.runId === projectedRun?.id &&
+        (!stats || stats.modelCalls < liveStats.modelCalls || stats.toolCalls < liveStats.toolCalls)
+        ? liveStats : stats
       const mergedSnapshot = {
         ...snapshot,
-        // An earlier snapshot read may arrive after a live update.
-        turnStats: liveStats && liveStats.runId === projectedRun?.id &&
-          (!stats || stats.modelCalls < liveStats.modelCalls || stats.toolCalls < liveStats.toolCalls)
-          ? liveStats : stats,
+        turnStats,
+        previousTurnStats: !turnStats && snapshot.pendingRun?.operation === 'agent'
+          ? liveStats ?? previous?.previousTurnStats : undefined,
         activities: snapshot.activities.map((activity) => preserveEarlierActivities(
-          current.snapshots[snapshot.thread.id]?.activities.find((previous) => previous.runId === activity.runId),
+          previous?.activities.find((item) => item.runId === activity.runId),
           activity,
           current.runs[snapshot.thread.id]
         ))
@@ -201,22 +251,31 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
   const finishProjectedRun = useCallback((run: AgentRun): void => {
     setProjection((current) => {
       const live = current.runs[run.threadId]
-      if (!live || live.runId !== run.id) return current
       const snapshot = current.snapshots[run.threadId]
-      const stored = snapshot?.activities.find((activity) => activity.runId === run.id)
-      const settled = { ...live, status: run.status, error: run.error, backgroundCleanup: run.backgroundCleanup, updatedAt: run.updatedAt }
-      const activity = snapshot ? displaySnapshot({ ...snapshot, activities: [stored ? mergeActivityPage(settled, stored) : settled] }).activities[0] : settled
+      if (live ? live.runId !== run.id : snapshot?.pendingRun?.id !== run.id) return current
       const nextRuns = { ...current.runs }
       delete nextRuns[run.threadId]
+      if (!snapshot) return { ...current, runs: nextRuns }
+
+      // A cancellation before run_started has no live activity to archive.
+      let activities = snapshot.activities
+      if (live) {
+        const stored = activities.find(activity => activity.runId === run.id)
+        const settled = { ...live, status: run.status, error: run.error, backgroundCleanup: run.backgroundCleanup, updatedAt: run.updatedAt }
+        const activity = displaySnapshot({ ...snapshot, activities: [stored ? mergeActivityPage(settled, stored) : settled] }).activities[0]
+        activities = stored ? activities.map(item => item.runId === run.id ? activity : item) : [...activities, activity]
+      }
       return {
         runs: nextRuns,
-        snapshots: snapshot ? { ...current.snapshots, [run.threadId]: {
+        snapshots: { ...current.snapshots, [run.threadId]: {
           ...snapshot,
+          // Keep a visible preview until the cancellation snapshot arrives.
+          // A preparation error already hid it, so stopping must not reveal it again.
+          previousTurnStats: run.status === 'cancelled' && live?.error === undefined ? snapshot.previousTurnStats : undefined,
           pendingRun: snapshot.pendingRun?.id === run.id ? undefined : snapshot.pendingRun,
           settlingRun: snapshot.settlingRun?.id === run.id ? undefined : snapshot.settlingRun,
-          activities: stored ? snapshot.activities.map((item) => item.runId === run.id ? activity : item)
-            : [...snapshot.activities, activity]
-        } } : current.snapshots
+          activities
+        } }
       }
     })
   }, [])
@@ -331,8 +390,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       setSnapshots(current => {
         const previous = current[threadId]
         if (!previous) return current
-        return { ...current, [threadId]: { ...previous, modelRetries: undefined,
-          turnStats: event.run.operation === 'agent' && previous.turnStats?.runId !== event.run.id ? undefined : previous.turnStats } }
+        return { ...current, [threadId]: { ...previous, modelRetries: undefined, ...statsForRun(previous, event.run) } }
       })
       setThreadError(threadId, undefined)
       projectedRunIdsRef.current.set(threadId, event.run.id)
@@ -407,23 +465,25 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       return
     }
     if (event.type === 'run_recovery_failed') {
+      const projectedRunId = projectedRunIdsRef.current.get(threadId)
+      if (projectedRunId && projectedRunId !== event.run.id) return
       if (event.snapshot) {
         const authoritativeSnapshot = recoveryFailedSnapshotProjection(undefined, event.snapshot)
         snapshotReadinessRef.current.markReady(threadId)
         acceptSnapshot(authoritativeSnapshot)
       } else {
+        projectedRunIdsRef.current.set(threadId, event.run.id)
         setSnapshots((current) => {
           const snapshot = current[threadId]
           const projected = recoveryFailedSnapshotProjection(snapshot)
-          return !projected || projected === snapshot
-            ? current
-            : { ...current, [threadId]: projected }
+          return projected
+            ? { ...current, [threadId]: { ...projected, ...statsForRun(projected, event.run) } }
+            : current
         })
       }
       setRuns((current) => reconcileRecoveryFailedAgentRunViews(
         current,
-        threadId,
-        event.run.id,
+        event.run,
         event.error,
         event.snapshot
       ))
@@ -435,7 +495,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       setSnapshots(current => {
         const snapshot = current[threadId]
         if (!snapshot) return current
-        return { ...current, [threadId]: { ...snapshot, turnStats: event.stats } }
+        return { ...current, [threadId]: { ...snapshot, turnStats: event.stats, previousTurnStats: undefined } }
       })
       return
     }
@@ -577,10 +637,17 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       ))
       finishProjectedRun(event.run)
       void loadThreadSnapshot(threadId, true)
-        .catch(() => setThreadError(
-          threadId,
-          translationRef.current('chat.failed_load_app')
-        ))
+        .catch(() => {
+          if (event.type === 'run_cancelled' && !projectedRunIdsRef.current.has(threadId)) {
+            setSnapshots(current => {
+              const snapshot = current[threadId]
+              return snapshot?.previousTurnStats
+                ? { ...current, [threadId]: { ...snapshot, previousTurnStats: undefined } }
+                : current
+            })
+          }
+          setThreadError(threadId, translationRef.current('chat.failed_load_app'))
+        })
       setThreadError(threadId, event.type === 'run_failed' ? event.error : undefined)
     }
   }, async () => {
@@ -649,7 +716,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     const thread = activeThreadId
       ? threads.find((item) => item.id === activeThreadId)
       : undefined
-    const submission = await dispatchWorkspaceAction(() => window.gale.agent.runs.submit({
+    const submission = await dispatchWorkspaceAction(() => submitRun({
       requestId: globalThis.crypto.randomUUID(),
       ...(thread
         ? { threadId: thread.id }
@@ -691,7 +758,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
       }
     }
     return submission.thread.id
-  }, [activeThreadId, draftProjectId, loadThreadSnapshot, saveWorkspaceState, setThreadError, threads])
+  }, [activeThreadId, draftProjectId, loadThreadSnapshot, saveWorkspaceState, setThreadError, submitRun, threads])
 
   const cancel = useCallback(async (threadId: string): Promise<void> => {
     const run = runs[threadId]
@@ -849,18 +916,20 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
     if (messageIndex < 0) throw new Error('Message was not found.')
     const targetRunId = previousSnapshot.messages[messageIndex].runId
     if (!targetRunId) throw new Error('Message is missing its run association.')
+    const guard = snapshotReadinessRef.current.guard(threadId, 'submission')
     const run = await window.gale.agent.messages.regenerate({
       threadId,
       messageId: userMessageId,
       skillPromptText
     })
+    if (guard.isCurrent()) projectSubmittedRun(run)
     setSnapshots((current) => {
       const snapshot = current[threadId]
       if (!snapshot) return current
       const currentMessageIndex = snapshot.messages.findIndex(
         (message) => message.id === userMessageId
       )
-      if (currentMessageIndex < 0 || snapshot.messages[currentMessageIndex].runId === run.id) {
+      if (currentMessageIndex < 0 || snapshot.messages[currentMessageIndex].runId !== targetRunId) {
         return current
       }
       const currentActivityIndex = snapshot.activities.findIndex(
@@ -894,7 +963,7 @@ export function useAgentWorkspace({ onAppError }: UseAgentWorkspaceOptions) {
         }
       }
     })
-  }, [snapshots])
+  }, [projectSubmittedRun, snapshots])
 
   const removeThreads = useCallback((threadIds: string[]): void => {
     const ids = new Set(threadIds)

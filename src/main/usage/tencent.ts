@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import type { UsageEndpoint, UsageLine } from '@shared/usageMeter';
+import { compactTokenReading, type UsageEndpoint, type UsageLine } from '@shared/usageMeter';
 // Cloud API credentials identify a cloud account, independently of the model API key.
 // https://cloud.tencent.com/document/api/555/20253
 // https://cloud.tencent.com/document/api/1823/132340
@@ -325,7 +325,7 @@ function parse(data: any, language: string, now = Date.now()): any {
     const accountLabel = zh ? '云账户可用余额' : 'Cloud account available balance';
     if (data.balance?.data) {
         const balance: any = validBalance(data.balance.data);
-        lines.push({ label: accountLabel, compactLabel: 'CNY', value: money(balance.RealBalance), breakdown: [
+        lines.push({ label: accountLabel, compactRole: 'balance', compactLabel: 'CNY', value: money(balance.RealBalance), breakdown: [
                 ['CashAccountBalance', zh ? '现金余额' : 'Cash balance'], ['IncomeIntoAccountBalance', zh ? '收益转入' : 'Income transferred'],
                 ['PresentAccountBalance', zh ? '赠送余额' : 'Gift balance'], ['FreezeAmount', zh ? '冻结金额' : 'Frozen funds'], ['OweAmount', zh ? '欠费金额' : 'Amount owed']
             ].filter(([key]: any) => balance[key] !== undefined).map(([key, label]: any) => ({ label, value: `CNY ${money(balance[key])}` })) });
@@ -335,7 +335,7 @@ function parse(data: any, language: string, now = Date.now()): any {
     const usageLabel = zh ? '本月用量' : 'Usage this month';
     if (data.usage?.data) {
         const usage: any = validUsage({ TotalStats: data.usage.data });
-        lines.push({ label: usageLabel, compactLabel: zh ? '本月' : 'Month', value: `${format(usage.TotalToken)} tokens`, breakdown: [
+        lines.push({ label: usageLabel, ...compactTokenReading(usage.TotalToken), value: `${format(usage.TotalToken)} tokens`, breakdown: [
                 ['InputTotalToken', zh ? '输入' : 'Input'], ['OutputTotalToken', zh ? '输出' : 'Output'], ['CacheTotalToken', zh ? '缓存命中' : 'Cache reads']
             ].filter(([key]: any) => usage[key] !== undefined).map(([key, label]: any) => ({ label, value: `${format(usage[key])} tokens` })) });
         detailGroups.push({ summary: usageLabel, text: [

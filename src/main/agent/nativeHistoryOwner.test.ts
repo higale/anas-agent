@@ -202,9 +202,9 @@ describe('native product history revisions', () => {
       expect(revision.replacement?.message.value.content).toEqual([{ type: 'text', text: refreshed }, ...content.slice(1)])
       const { run } = h.history().commit(revision)
       expect(run).toMatchObject({ id: 'replacement', status: 'running' })
-      expect(h.owner.store.readHistory(h.thread.id)?.messages.map(message => message.id)).toEqual(['first:input', 'first:answer'])
-      expect(h.reader().window(h.thread.id).messages.map(message => message.id)).toEqual(['first:input', 'first:answer', 'second:input'])
-      expect(h.reader().submittedUserMessage('replacement')?.skillInvocation?.promptText).toBe(refreshed)
+      expect(h.owner.store.readHistory(h.thread.id)?.messages.map(message => message.id)).toEqual(['first:input', 'first:answer', 'second:input'])
+      expect(h.reader().window(h.thread.id).messages.at(-1)?.skillInvocation?.promptText).toBe(refreshed)
+      expect(h.reader().submittedUserMessage('replacement')).toBeUndefined()
       expect(h.product.resources.listAttachmentsForMessages(h.thread.id, ['second:input'])).toMatchObject([{ id: archived[0].artifact.id, runId: 'replacement', path: archived[0].artifact.path }])
       expect(h.product.resourceCleanup.listAttachmentFileCleanup().map(item => item.id)).toEqual([later[0].artifact.id])
       h.reopen(); await h.owner.enter('continue', { threadId: h.thread.id, runId: 'replacement' })
@@ -215,6 +215,25 @@ describe('native product history revisions', () => {
       expect(h.product.getThread(h.thread.id)?.modelConfigId).toBe('chosen-model')
       expect(readFileSync(archived[0].artifact.path, 'utf8')).toBe('second attachment')
       expect(h.sql.pragma('foreign_key_check')).toEqual([])
+    } finally { h.dispose() }
+  })
+
+  it('preserves a regenerated question across saved cancellation, reopen and a later question', async () => {
+    const h = fixture()
+    try {
+      await h.complete('first')
+      const replacement = { threadId: h.thread.id, runId: 'replacement' }
+      h.history().commit(h.history().prepare({ ...replacement, messageId: 'first:input', kind: 'regenerate' }))
+      h.owner.requestCancellation(replacement)
+      h.reopen()
+      h.product.recover()
+      h.reopen()
+      expect(h.reader().window(h.thread.id).messages).toMatchObject([{ id: 'first:input', runId: 'replacement' }])
+      expect(h.product.readModel.getRun('replacement')?.status).toBe('cancelled')
+      await h.complete('next')
+      expect(h.owner.store.readHistory(h.thread.id)?.messages.map(message => message.id))
+        .toEqual(['first:input', 'next:input', 'next:answer'])
+      h.product.validate()
     } finally { h.dispose() }
   })
 

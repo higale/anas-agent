@@ -364,10 +364,13 @@ describe('bundled model templates', () => {
     for (const id of ['responses', 'openai', 'anthropic']) {
       const template = getModelTemplate(`china/${path}/${id}`)!
       expect(template.baseUrl).toBe(root + (id === 'anthropic' ? anthropic : openai))
-      expect(automaticUrl(template)).toBe(root + openai + '/models')
+      expect(automaticUrl(template)).toBe(path === 'volcengine/agent-plan'
+        ? 'https://ark.cn-beijing.volcengineapi.com/?Action=ListArkAgentPlanModel&Version=2024-01-01'
+        : root + openai + '/models')
       if (path.startsWith('mimo/')) {
         expect(usageEndpoint(template.baseUrl)).toMatchObject({ kind: 'plan', url: root + '/v1/platform/token_plan' })
-      } else expect(template.usage?.enabled).toBe(false)
+      } else expect(usageEndpoint(template.baseUrl)).toMatchObject({ provider: 'volcengine', kind: path.endsWith('coding-plan') ? 'coding' : 'plan' })
+      expect(template.usage?.enabled).toBe(true)
     }
   })
 
@@ -482,7 +485,12 @@ describe('bundled model templates', () => {
       const prefix = template.name === 'Magnitude' ? '/inference' : ''
       expect(automaticUrl({ ...template, baseUrl: address.href })).toBe(`http://192.168.1.4:8091${prefix}/v1/models`)
     }
-    expect(cloudTemplates.every(template => new URL(automaticUrl(template)).origin === new URL(template.baseUrl).origin)).toBe(true)
+    for (const template of cloudTemplates) {
+      const expectedOrigin = template.templateId.startsWith('china/volcengine/agent-plan/')
+        ? 'https://ark.cn-beijing.volcengineapi.com'
+        : new URL(template.baseUrl).origin
+      expect(new URL(automaticUrl(template)).origin, template.templateId).toBe(expectedOrigin)
+    }
   })
 
   it.each([

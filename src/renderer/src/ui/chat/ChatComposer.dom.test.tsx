@@ -40,6 +40,30 @@ function composerProps(): ComponentProps<typeof ChatComposer> {
 }
 
 describe('session turn statistics', () => {
+  it('shows a first-turn status or dimmed previous readings and closes pinned details until replacement', () => {
+    const props = composerProps()
+    const stats = { runId: 'first', modelCalls: 1, modelMs: 910, toolCalls: 0, toolMs: 0, usageCalls: 1,
+      usage: { inputTokens: 123, outputTokens: 10, totalTokens: 133 } }
+    const { rerender } = render(<ChatComposer {...props} />)
+    expect(screen.queryByText('chat.turn_pending')).toBeNull()
+    rerender(<ChatComposer {...props} turnStatsPending />)
+    expect(screen.getByText('chat.turn_pending')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /chat.turn_/ })).toBeNull()
+    rerender(<ChatComposer {...props} turnStats={stats} />)
+    expect(screen.queryByText('chat.turn_pending')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /chat.turn_usage/ }))
+    expect(screen.getByRole('dialog')).toBeVisible()
+    rerender(<ChatComposer {...props} turnStats={stats} turnStatsPending />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByText('133 tok')).toBeVisible()
+    expect(screen.queryByText('chat.turn_pending')).toBeNull()
+    const next = { ...stats, runId: 'second', usage: { inputTokens: 45, outputTokens: 10, totalTokens: 55 } }
+    rerender(<ChatComposer {...props} turnStats={next} />)
+    expect(screen.queryByText('133 tok')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /chat.turn_usage/ }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('55 tok')
+  })
+
   it('keeps a pinned statistic unobstructed while hovering its neighbor', () => {
     vi.useFakeTimers()
     try {

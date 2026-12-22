@@ -290,7 +290,7 @@ export class NativeRunHost {
     return this.withConversationMutation(input.threadId, async () => {
       const result = await this.commitHistory(this.database.history.prepare({ ...input, kind: 'regenerate' }))
       if (!result.run) throw new Error(`Failed to create regeneration run ${input.runId}.`)
-      return { run: result.run, handle: this.launch({ threadId: input.threadId, runId: result.run.id }, 'input', create) }
+      return { run: result.run, handle: this.launch({ threadId: input.threadId, runId: result.run.id }, 'continue', create) }
     })
   }
 

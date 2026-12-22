@@ -34,6 +34,26 @@ it.each(['v1', 'anthropic'])('selects the GLM reading for shared %s addresses wi
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
   expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ enabled: false, glmQuery: 'plan' }))
 })
+it('keeps Volcengine credentials isolated, masks the secret on blur and saves the balance choice', () => {
+  const onChange = vi.fn(), baseUrl = 'https://ark.cn-beijing.volces.com/api/plan'
+  const value = normalizeUsageSettings({ enabled: false, bailianAccessKeyId: 'other', tencentSecretKey: 'other' }, baseUrl)
+  render(<UsageSettingsField baseUrl={baseUrl} value={value} onChange={onChange} />)
+  fireEvent.click(screen.getByRole('button', { name: 'usage.settings' }))
+  expect(screen.getByText('usage.volcengine_help')).toBeVisible()
+  const id = screen.getByLabelText('AccessKeyID'), secret = screen.getByLabelText('SecretAccessKey')
+  expect(id).toHaveValue('')
+  expect(secret).toHaveValue('')
+  fireEvent.change(id, { target: { value: 'fixture-id' } })
+  fireEvent.focus(secret)
+  expect(secret).toHaveAttribute('type', 'text')
+  fireEvent.change(secret, { target: { value: 'fixture-secret' } })
+  fireEvent.blur(secret)
+  expect(secret).toHaveAttribute('type', 'password')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'usage.show_balance' }))
+  expect(onChange).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }))
+  expect(onChange).toHaveBeenCalledWith({ ...value, volcengineAccessKeyId: 'fixture-id', volcengineSecretAccessKey: 'fixture-secret', volcengineShowBalance: false })
+})
 it('allows credentials to be edited while off and only commits on save', async () => {
   const onChange = vi.fn(), url = 'https://tokenhub.tencentmaas.com/v1'
   render(<UsageSettingsField baseUrl={url} value={normalizeUsageSettings({ enabled: false }, url)} onChange={onChange} />)

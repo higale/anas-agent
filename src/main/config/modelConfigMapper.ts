@@ -359,9 +359,12 @@ export function usageFromRaw(raw: RawModelProviderConfig['usage'], baseUrl: stri
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new Error('Invalid usage settings.')
   return normalizeUsageSettings(raw === undefined ? undefined : { enabled: raw.enabled, displayMode: raw.display_mode, glmQuery: raw.glm_query,
     tencentSecretId: raw.tencent_secret_id, tencentSecretKey: raw.tencent_secret_key, tencentShowBalance: raw.tencent_show_balance,
+    volcengineAccessKeyId: raw.volcengine_access_key_id, volcengineSecretAccessKey: raw.volcengine_secret_access_key, volcengineShowBalance: raw.volcengine_show_balance,
     bailianAccessKeyId: raw.bailian_access_key_id, bailianAccessKeySecret: raw.bailian_access_key_secret, bailianShowBalance: raw.bailian_show_balance }, baseUrl)
 }
 export function usageToRaw(value: UsageSettings): NonNullable<RawModelProviderConfig['usage']> {
-  return { enabled: value.enabled, display_mode: value.displayMode, glm_query: value.glmQuery, tencent_secret_id: value.tencentSecretId, tencent_show_balance: value.tencentShowBalance,
-    tencent_secret_key: value.tencentSecretKey, bailian_access_key_id: value.bailianAccessKeyId, bailian_access_key_secret: value.bailianAccessKeySecret, bailian_show_balance: value.bailianShowBalance }
+  return { enabled: value.enabled, display_mode: value.displayMode, glm_query: value.glmQuery,
+    tencent_secret_id: value.tencentSecretId, tencent_secret_key: value.tencentSecretKey, tencent_show_balance: value.tencentShowBalance,
+    volcengine_access_key_id: value.volcengineAccessKeyId, volcengine_secret_access_key: value.volcengineSecretAccessKey, volcengine_show_balance: value.volcengineShowBalance,
+    bailian_access_key_id: value.bailianAccessKeyId, bailian_access_key_secret: value.bailianAccessKeySecret, bailian_show_balance: value.bailianShowBalance }
 }

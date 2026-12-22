@@ -270,11 +270,13 @@ describe('field-level recovery', () => {
   it('repairs only invalid usage fields and preserves model credentials and explicit choices', () => {
     const provider = { ...models.provider_defaults, id: 'provider', name: 'Usage', api_key: 'model-fixture', protocol: 'openai_chat_completions',
       base_url: 'https://api.deepseek.com/v1', model_list_url: '', models: [], usage: { enabled: false, display_mode: 'invalid',
-        glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42 } }
+        glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42,
+        volcengine_access_key_id: 'ark-id', volcengine_secret_access_key: 42, volcengine_show_balance: false } }
     const original = { version: 0, providers: [provider] }
     const repaired = repairDocument('models.json', original)
-    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, display_mode: 'compact', glm_query: 'balance', bailian_access_key_secret: '' } }])
-    expect(repaired.fields).toHaveLength(3)
+    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, display_mode: 'compact', glm_query: 'balance',
+      bailian_access_key_secret: '', volcengine_secret_access_key: '' } }])
+    expect(repaired.fields).toHaveLength(4)
     expect(provider.usage.display_mode).toBe('invalid')
     expect(repairDocument('models.json', repaired.value).fields).toEqual([])
   })

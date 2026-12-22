@@ -11,6 +11,41 @@ afterEach(() => {
 })
 
 describe('cached model candidates', () => {
+  it('changes Agent Plan cache identity with credentials and only passes these credentials for the plan', async () => {
+    const getCachedModels = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ models: ['cached'] })
+    const fetchModels = vi.fn().mockRejectedValue(new Error('Error invoking remote method: Error: volcengine_config'))
+    vi.stubGlobal('gale', { config: { getCachedModels, fetchModels } })
+    const error = vi.spyOn(notice, 'error').mockReturnValue(1)
+    const draft = { ...emptyModelDraft(), modelListUrl: 'https://example.com/catalog', apiKey: 'model-key' }
+    const translate = ((key: string) => key) as typeof t
+    const plan = 'https://ark.cn-beijing.volces.com/api/plan/v3'
+    const { result, rerender } = renderHook(({ baseUrl, secret }) => useModelCandidates({
+      ...draft, baseUrl, usage: { ...draft.usage, enabled: false, volcengineAccessKeyId: 'id', volcengineSecretAccessKey: secret }
+    }, true, translate), { initialProps: { baseUrl: plan, secret: 'secret' } })
+    await waitFor(() => expect(result.current.modelCandidates).toEqual(['cached']))
+    const request = getCachedModels.mock.calls[0][0]
+    expect(request.volcengineCredentials).toEqual({ volcengineAccessKeyId: 'id', volcengineSecretAccessKey: 'secret' })
+    expect(request).not.toHaveProperty('apiKey')
+    expect(request).not.toHaveProperty('modelListUrl')
+    await act(async () => rerender({ baseUrl: plan, secret: '' }))
+    expect(result.current.modelCandidates).toEqual([])
+    await act(async () => result.current.refreshModelCandidates())
+    expect(error).toHaveBeenLastCalledWith('settings.model_list_volcengine_config')
+    for (const [code, key] of [
+      ['volcengine_auth', 'settings.model_list_volcengine_auth'],
+      ['volcengine_clock', 'settings.model_list_volcengine_clock'],
+      ['private response', 'settings.failed_fetch_model_list']
+    ]) {
+      fetchModels.mockRejectedValueOnce(new Error(code))
+      await act(async () => result.current.refreshModelCandidates())
+      expect(error).toHaveBeenLastCalledWith(key)
+    }
+    await act(async () => rerender({ baseUrl: 'https://example.com/v1', secret: 'secret' }))
+    const ordinary = getCachedModels.mock.calls.at(-1)![0]
+    expect(ordinary).not.toHaveProperty('volcengineCredentials')
+    expect(ordinary).toMatchObject({ apiKey: draft.apiKey, modelListUrl: draft.modelListUrl })
+  })
+
   it('does not reuse old options on a cache miss or when reopening the same provider', async () => {
     const getCachedModels = vi.fn().mockResolvedValue(null).mockResolvedValueOnce({ models: ['old'] })
     vi.stubGlobal('gale', { config: { getCachedModels } })

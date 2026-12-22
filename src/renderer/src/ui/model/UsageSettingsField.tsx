@@ -6,6 +6,21 @@ import { normalizeUsageSettings, usageEndpoint, type UsageSettings } from '@shar
 import { SegmentedControl } from '../SegmentedControl'
 import { CheckboxField } from '../CheckboxField'
 
+const credentialForms = {
+  tencent: {
+    fields: [['tencentSecretId', 'SecretId'], ['tencentSecretKey', 'SecretKey']],
+    balanceKey: 'tencentShowBalance', help: 'usage.tencent_help', balanceHelp: 'usage.tencent_balance_help'
+  },
+  volcengine: {
+    fields: [['volcengineAccessKeyId', 'AccessKeyID'], ['volcengineSecretAccessKey', 'SecretAccessKey']],
+    balanceKey: 'volcengineShowBalance', help: 'usage.volcengine_help', balanceHelp: 'usage.volcengine_balance_help'
+  },
+  bailian: {
+    fields: [['bailianAccessKeyId', 'AccessKey ID'], ['bailianAccessKeySecret', 'AccessKey Secret']],
+    balanceKey: 'bailianShowBalance', help: 'usage.bailian_help', balanceHelp: 'usage.balance_help'
+  }
+} as const
+
 export function UsageSettingsField({ baseUrl, value, onChange }: {
   baseUrl: string; value: UsageSettings; onChange(value: UsageSettings): void
 }) {
@@ -14,11 +29,9 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
   const settings = normalizeUsageSettings(value, baseUrl)
   const [draft, setDraft] = useState<UsageSettings>()
   const [visible, setVisible] = useState<string>()
-  const extra = endpoint?.glmQuerySelectable || endpoint?.provider === 'tencent' || endpoint?.provider === 'bailian'
-  const balanceKey = endpoint?.provider === 'tencent' ? 'tencentShowBalance' : 'bailianShowBalance'
-  const fields = endpoint?.provider === 'tencent'
-    ? [['tencentSecretId', 'SecretId'], ['tencentSecretKey', 'SecretKey']] as const
-    : [['bailianAccessKeyId', 'AccessKey ID'], ['bailianAccessKeySecret', 'AccessKey Secret']] as const
+  const provider = endpoint?.provider
+  const form = provider === 'tencent' || provider === 'volcengine' || provider === 'bailian' ? credentialForms[provider] : undefined
+  const extra = endpoint?.glmQuerySelectable || form
   return <span className="ui-row usage-settings-actions">
     <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t('usage.show')}
       tooltip={!endpoint ? t('usage.unsupported') : undefined}
@@ -35,21 +48,21 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
           <div className="ui-dialog-body ui-form-section">
             <Dialog.Description asChild>
               <div className="ui-dialog-description ui-field-stack">
-                {t(endpoint.glmQuerySelectable ? 'usage.glm_help' : endpoint.provider === 'tencent' ? 'usage.tencent_help' : 'usage.bailian_help').split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
+                {t(form?.help ?? 'usage.glm_help').split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
               </div>
             </Dialog.Description>
-            {endpoint.glmQuerySelectable ? <SegmentedControl<UsageSettings['glmQuery']> ariaLabel={t('usage.settings')}
+            {!form ? <SegmentedControl<UsageSettings['glmQuery']> ariaLabel={t('usage.settings')}
               value={draft.glmQuery} onChange={glmQuery => setDraft({ ...draft, glmQuery })}
               options={[{ value: 'balance', label: t('usage.account_balance') }, { value: 'plan', label: 'Coding Plan' }]} /> : <>
-              {fields.map(([key, label]) => <label className="ui-field-stack" key={key}>
+              {form.fields.map(([key, label]) => <label className="ui-field-stack" key={key}>
                 <span>{label}</span><input className="ui-input" value={draft[key]} maxLength={256}
                   type={key.endsWith('Id') || visible === key ? 'text' : 'password'} autoComplete="off" spellCheck={false}
                   onFocus={() => setVisible(key)} onBlur={() => setVisible(undefined)}
                   onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
               </label>)}
-              <CheckboxField label={t('usage.show_balance')} checked={draft[balanceKey]}
-                tooltip={t(endpoint.provider === 'tencent' ? 'usage.tencent_balance_help' : 'usage.balance_help')}
-                onChange={showBalance => setDraft({ ...draft, [balanceKey]: showBalance })} />
+              <CheckboxField label={t('usage.show_balance')} checked={draft[form.balanceKey]}
+                tooltip={t(form.balanceHelp)}
+                onChange={showBalance => setDraft({ ...draft, [form.balanceKey]: showBalance })} />
             </>}
           </div>
           <footer className="ui-dialog-footer">

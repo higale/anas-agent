@@ -1,5 +1,6 @@
 import { iconChoiceFromFields, iconFieldsFromChoice, type IconFields } from '@shared/iconAppearance'
 import { requireModelImageLimits, type ModelImageLimits } from '@shared/modelImageLimits'
+import { usesAgentPlanCatalog } from '@shared/modelListEndpoint'
 import { normalizeUsageSettings, type UsageSettings } from '@shared/usageMeter'
 import type { TFunction } from 'i18next'
 import {
@@ -20,6 +21,7 @@ import type {
   ProviderModelConfigDetail,
   ProviderModelConfigSave
 } from '@shared/types'
+import type { VolcengineCredentials } from '@shared/volcengine'
 import type { ModelProviderTemplate } from '@shared/modelTemplates'
 
 export const minModelMaxContextTokens = 2000
@@ -325,14 +327,14 @@ export function validateProviderModelDraft(draft: ModelDraft, t: TFunction): str
   return undefined
 }
 
-export function buildModelListRequest(draft: Pick<ModelDraft, 'providerId' | 'baseUrl' | 'name' | 'modelListUrl' | 'protocol' | 'apiKey'>): ModelListRequest | undefined {
+export function buildModelListRequest(
+  draft: Pick<ModelDraft, 'providerId' | 'baseUrl' | 'name' | 'modelListUrl' | 'protocol' | 'apiKey'> & { usage: VolcengineCredentials }
+): ModelListRequest | undefined {
   if (!draft.baseUrl.trim()) return undefined
-  return {
-    providerId: draft.providerId,
-    name: draft.name,
-    protocol: draft.protocol,
-    baseUrl: draft.baseUrl,
-    modelListUrl: draft.modelListUrl,
-    apiKey: draft.apiKey.trim() || undefined
+  const { providerId, name, protocol, baseUrl } = draft
+  if (usesAgentPlanCatalog(baseUrl)) {
+    const { volcengineAccessKeyId, volcengineSecretAccessKey } = draft.usage
+    return { providerId, name, protocol, baseUrl, volcengineCredentials: { volcengineAccessKeyId, volcengineSecretAccessKey } }
   }
+  return { providerId, name, protocol, baseUrl, modelListUrl: draft.modelListUrl, apiKey: draft.apiKey.trim() || undefined }
 }

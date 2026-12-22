@@ -1,13 +1,23 @@
 import { findModelTemplate, type ModelProviderTemplate } from './modelTemplates'
+import { usageEndpoint } from './usageMeter'
+import { volcengineApiUrl } from './volcengine'
 import type { ModelProtocol, ModelProviderConfig } from './types'
 
 type ModelListSettings = Pick<ModelProviderConfig, 'protocol' | 'baseUrl' | 'modelListUrl'>
 
 type ModelListEndpoint =
+  | { source: 'agentPlan'; url: string }
   | { source: 'custom' | 'default'; url: string }
   | { source: 'template'; url: string; template: ModelProviderTemplate }
 
+export function usesAgentPlanCatalog(baseUrl: string): boolean {
+  const endpoint = usageEndpoint(baseUrl)
+  return endpoint?.provider === 'volcengine' && endpoint.kind === 'plan'
+}
+
 export function resolveModelListEndpoint({ protocol, baseUrl, modelListUrl }: ModelListSettings): ModelListEndpoint {
+  // Signed discovery always uses the fixed control-plane URL, never a saved override.
+  if (usesAgentPlanCatalog(baseUrl)) return { source: 'agentPlan', url: volcengineApiUrl('ListArkAgentPlanModel') }
   const custom = modelListUrl.trim()
   if (custom) return { source: 'custom', url: resolveExpression(baseUrl, custom) }
   if (!baseUrl.trim()) return { source: 'default', url: '' }

@@ -1,17 +1,19 @@
-## Anas v6.1.1
+## Anas v6.1.2
 
 ### 中文
 
-- 百炼中国站和千问 AI 北京地域的普通 API Key 现在可查看近 7 天的在线调用次数和 Token 总量。悬停查看接口返回的图片数量、输入和输出 Token、缓存读取及命中率。
-- 腾讯新加坡 Token Plan 新增个人版和企业版用量查询。每个企业套餐单独显示剩余额度，专业版按积分计量，轻享版按 Token 计量。侧栏标题会区分 TokenHub、Token Plan 和云账户余额。
-- 部分查询失败时，侧栏会提示原因，并保留已成功查询的腾讯套餐，以及通过账户核对的百炼或千问 AI 免费额度和在线用量。
+- 在模型的用量查询设置中填写火山引擎访问密钥后，可查看账户余额、方舟近 7 天的按量推理用量、个人版 Agent Plan 的 5 小时、周和月剩余额度，以及个人版 Coding Plan 的状态和到期时间。Agent Plan 也可用这组密钥获取模型列表。
+- 侧栏紧凑模式会随宽度调整。按量计费优先显示余额，有空间时再显示消费金额或 Token 用量。套餐优先显示剩余额度。悬停可查看完整明细。
+- 等待新提问的首轮响应时，输入框下方会淡显上次统计，首次提问显示“统计中”。本次统计就绪后原位更新。
+- 修复重新发送或重新生成在准备阶段失败后，点击停止可能丢失原提问和附件、短暂闪现旧统计的问题。
 
 当前格式的数据可继续使用。6.0.0 之前的数据不支持升级。
 
 ### English
 
-- For pay-as-you-go API keys on Bailian China and Qianwen AI in Beijing, the sidebar now shows online calls and total tokens over the past seven days. Hover for image counts, input and output tokens, cache reads, and cache hit rates when available.
-- Tencent Token Plan in Singapore now supports personal and enterprise usage queries. Each enterprise plan shows its remaining quota in credits for Pro or tokens for Auto. Sidebar titles distinguish TokenHub, Token Plan, and Tencent Cloud balance queries.
-- If a query fails, the sidebar explains why and keeps successful readings for other Tencent plans. Bailian and Qianwen AI also keep successful free quota or online usage readings after verifying the account.
+- Add Volcengine access keys in the model usage settings to see your account balance, seven days of Ark pay-as-you-go inference usage, remaining 5-hour, weekly and monthly quotas for personal Agent Plans, and personal Coding Plan status and expiration. Agent Plan uses the same access keys to fetch the model list.
+- The compact sidebar prioritizes the balance for pay-as-you-go accounts and remaining quotas for plans. When space allows, it also shows spending or token usage for pay-as-you-go accounts. Hover for details.
+- While waiting for the first response to a new question, the composer keeps the previous statistics dimmed or shows a progress indicator for your first question. New readings appear in place.
+- Fixed an issue where stopping a resend or regeneration after a setup failure could remove the original question and attachments and briefly show outdated statistics.
 
 Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.

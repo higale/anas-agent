@@ -55,9 +55,13 @@ function Readings({ stats, previewGroup }: ReadingProps) {
   </>
 }
 
-export function ComposerTurnStats({ stats }: { stats?: AgentTurnStats }) {
+export function ComposerTurnStats({ stats, pending = false }: { stats?: AgentTurnStats; pending?: boolean }) {
+  const { t } = useTranslation()
   const group = useRef<HTMLDivElement>(null)
-  return <div className="composer-stats" ref={group}>
-    {stats && <Readings key={stats.runId} stats={stats} previewGroup={group} />}
+  return <div className="composer-stats" ref={group} aria-busy={pending} inert={pending && !!stats}>
+    {stats ? <Readings key={pending ? null : stats.runId} stats={stats} previewGroup={group} />
+      : pending && <span className="composer-stat" role="status">
+        <Timer size={15} aria-hidden="true" />{t('chat.turn_pending')}
+      </span>}
   </div>
 }

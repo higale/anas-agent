@@ -1,6 +1,7 @@
 import { dispatchWorkspaceAction } from './workspaceDispatch'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AgentApi,
   AgentQueuedInput,
   AgentQueuedInputCreate,
   AgentRuntimeEvent
@@ -17,6 +18,7 @@ export interface QueuedAgentMessage extends Omit<AgentQueuedInput, 'status'> {
 
 interface UseQueuedAgentMessagesOptions {
   readyThreadIds: ReadonlySet<string>
+  submitRun: AgentApi['runs']['submit']
   onDispatchError(threadId: string | undefined): void
 }
 
@@ -80,6 +82,7 @@ function mergeLoadedMessages(
 
 export function useQueuedAgentMessages({
   readyThreadIds,
+  submitRun,
   onDispatchError
 }: UseQueuedAgentMessagesOptions) {
   const [messagesByThread, setMessagesByThread] = useState<Record<string, QueuedAgentMessage[]>>({})
@@ -182,7 +185,7 @@ export function useQueuedAgentMessages({
           candidate.id === item.id ? { ...candidate, status: 'dispatching' as const } : candidate
         )
       }))
-      void window.gale.agent.runs.submit({
+      void submitRun({
         requestId: item.id,
         threadId,
         text: item.text,
@@ -225,7 +228,7 @@ export function useQueuedAgentMessages({
         dispatchingThreadsRef.current.delete(threadId)
       })
     }
-  }, [availabilityRevision, loaded, messagesByThread, onDispatchError, readyThreadIds])
+  }, [availabilityRevision, loaded, messagesByThread, onDispatchError, readyThreadIds, submitRun])
 
   const enqueue = useCallback(async (
     threadId: string,

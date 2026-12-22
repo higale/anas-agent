@@ -24,6 +24,14 @@
   opacity: 1;
 }
 
+.composer-stats[aria-busy='true'] {
+  pointer-events: none;
+}
+
+.composer-stats[inert] {
+  opacity: 0.4;
+}
+
 .composer-area:has(.composer-stats) {
   margin-bottom: 2px;
 }

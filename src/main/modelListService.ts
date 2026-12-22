@@ -1,6 +1,9 @@
 import { getModelProviderConfig } from './config/appConfig'
 import { resolveModelApiKey } from './config/apiKeys'
 import { modelListCacheFileName, normalizeModelList, readModelListCache, writeModelListCache } from './modelListCache'
+import { normalizeUsageSettings } from '@shared/usageMeter'
+import type { VolcengineCredentials } from '@shared/volcengine'
+import { listAgentPlanModels } from './volcengineApi'
 import { requireModelProtocol } from '@shared/modelConfig'
 import { resolveModelListEndpoint } from '@shared/modelListEndpoint'
 import type { ModelListRequest, ModelListResponse, ModelProviderConfig } from '@shared/types'
@@ -18,12 +21,12 @@ function modelListHeaders(endpoint: string, apiKey: string | undefined): Record<
   }
 }
 
-interface ModelListRequestRuntime {
-  endpoint: string
-  apiKey: string | undefined
-}
+type ModelListRequestRuntime = { endpoint: string; cacheCredential: string | undefined } & (
+  | { volcengineCredentials: VolcengineCredentials }
+  | { apiKey: string | undefined }
+)
 
-async function modelListRequestRuntime(request: ModelListRequest): Promise<ModelListRequestRuntime> {
+async function modelListRequestRuntime(request: ModelListRequest): Promise<ModelListRequestRuntime | { error: 'volcengine_config' }> {
   const existing = request.providerId === undefined ? undefined : await getModelProviderConfig(request.providerId)
   const provider: ModelProviderConfig = {
     id: existing?.id ?? 'model-list-request',
@@ -38,9 +41,18 @@ async function modelListRequestRuntime(request: ModelListRequest): Promise<Model
     models: existing?.models ?? []
   }
   if (!provider.baseUrl) throw new Error('Base URL is required.')
-  const { url: endpoint } = resolveModelListEndpoint(provider)
+  const { url: endpoint, source } = resolveModelListEndpoint(provider)
+  if (source === 'agentPlan') {
+    const settings = normalizeUsageSettings(request.volcengineCredentials ?? existing?.usage, provider.baseUrl)
+    const volcengineCredentials = {
+      volcengineAccessKeyId: settings.volcengineAccessKeyId.trim(),
+      volcengineSecretAccessKey: settings.volcengineSecretAccessKey.trim()
+    }
+    if (!volcengineCredentials.volcengineAccessKeyId || !volcengineCredentials.volcengineSecretAccessKey) return { error: 'volcengine_config' }
+    return { endpoint, volcengineCredentials, cacheCredential: JSON.stringify(volcengineCredentials) }
+  }
   const apiKey = resolveModelApiKey(provider)
-  return { endpoint, apiKey }
+  return { endpoint, apiKey, cacheCredential: apiKey }
 }
 
 function modelListItems(value: unknown): unknown[] {
@@ -61,8 +73,9 @@ function modelListItemId(value: unknown, catalog: 'tencent' | 'cohere' | 'standa
 }
 
 export async function getCachedAvailableModels(request: ModelListRequest): Promise<ModelListResponse | null> {
-  const { endpoint, apiKey } = await modelListRequestRuntime(request)
-  const cache = await readModelListCache(endpoint, apiKey)
+  const runtime = await modelListRequestRuntime(request)
+  if ('error' in runtime) return null
+  const cache = await readModelListCache(runtime.endpoint, runtime.cacheCredential)
   return cache
     ? {
         models: cache.models
@@ -70,10 +83,14 @@ export async function getCachedAvailableModels(request: ModelListRequest): Promi
     : null
 }
 
-async function requestModelList({ endpoint, apiKey }: ModelListRequestRuntime): Promise<string[]> {
+async function requestModelList(runtime: ModelListRequestRuntime): Promise<string[]> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 10000)
   try {
+    if ('volcengineCredentials' in runtime) {
+      return normalizeModelList(await listAgentPlanModels(runtime.volcengineCredentials, controller.signal))
+    }
+    const { endpoint, apiKey } = runtime
     const headers = modelListHeaders(endpoint, apiKey)
     const response = await fetch(endpoint, { headers, signal: controller.signal })
     const text = await response.text()
@@ -83,10 +100,8 @@ async function requestModelList({ endpoint, apiKey }: ModelListRequestRuntime): 
     const catalog = url.pathname.replace(/\/+$/, '') !== '/v1/models' ? 'standard'
       : ['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(url.hostname) ? 'tencent'
         : url.origin === 'https://api.cohere.com' ? 'cohere' : 'standard'
-    const models = normalizeModelList(modelListItems(JSON.parse(text))
+    return normalizeModelList(modelListItems(JSON.parse(text))
       .map(item => modelListItemId(item, catalog)))
-    if (models.length === 0) throw new Error('No models were returned.')
-    return models
   } catch (error) {
     if ((error as Error).name === 'AbortError') throw new Error('Model list request timed out.')
     throw error
@@ -105,14 +120,16 @@ export async function fetchAvailableModels(request: ModelListRequest): Promise<M
   activeRefreshes++
   try {
     const runtime = await modelListRequestRuntime(request)
-    const key = modelListCacheFileName(runtime.endpoint, runtime.apiKey)
+    if ('error' in runtime) throw new Error(runtime.error)
+    const key = modelListCacheFileName(runtime.endpoint, runtime.cacheCredential)
     const writes = cacheWrites.get(key) ?? { latestId: id, pending: Promise.resolve() }
     writes.latestId = Math.max(writes.latestId, id)
     cacheWrites.set(key, writes)
     const models = await requestModelList(runtime)
+    if (!models.length) throw new Error('No models were returned.')
     if (writes.latestId === id) {
       const published = writes.pending.then(() => {
-        if (writes.latestId === id) return writeModelListCache(runtime.endpoint, runtime.apiKey, models)
+        if (writes.latestId === id) return writeModelListCache(runtime.endpoint, runtime.cacheCredential, models)
       })
       writes.pending = published.catch(() => undefined)
       await published

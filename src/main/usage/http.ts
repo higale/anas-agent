@@ -5,6 +5,10 @@ export async function requestJson(url: string, options: RequestInit): Promise<an
     await response.body?.cancel()
     throw new Error(response.status === 401 || response.status === 403 ? 'auth' : response.status === 429 ? 'rate' : 'network')
   }
+  return readJsonBody(response)
+}
+
+export async function readJsonBody(response: Response): Promise<unknown> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('response')
   const chunks: Uint8Array[] = []

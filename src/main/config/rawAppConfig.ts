@@ -53,7 +53,12 @@ export interface RawProviderModelConfig {
 }
 
 export interface RawModelProviderConfig {
-  usage?: { enabled?: boolean; glm_query?: 'balance' | 'plan'; display_mode?: 'compact' | 'detailed'; tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean; bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean }
+  usage?: {
+    enabled?: boolean; glm_query?: 'balance' | 'plan'; display_mode?: 'compact' | 'detailed'
+    tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean
+    volcengine_access_key_id?: string; volcengine_secret_access_key?: string; volcengine_show_balance?: boolean
+    bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean
+  }
   icon_choice?: import('@shared/iconChoice').RawIconChoice
   id?: string
   name?: string

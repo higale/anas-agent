@@ -6,7 +6,7 @@ import { UsageMeterContent } from './UsageMeter'
 
 const content: UsageContent = {
   title: 'Account', updatedAt: 1000,
-  lines: [{ label: 'Available', compactLabel: 'CNY', value: '12.34', description: 'Balance after fees',
+  lines: [{ label: 'Available', compactRole: 'balance', compactLabel: 'CNY', value: '12.34', description: 'Balance after fees',
     breakdown: [{ label: 'Granted', value: '0.00' }], detail: 'Account balance', explanation: 'Excludes credits' }],
   notes: ['Personal plan'], detailGroups: [{ summary: 'Available', text: 'Total: 15.00\nUsed: 2.66' },
     { summary: 'Subscription', text: 'No renewal' }], notice: 'Cached reading', error: 'Refresh failed'

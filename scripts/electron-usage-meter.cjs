@@ -63,9 +63,25 @@ async function verifyUsageMeter(launchApplication) {
         globalThis.usageTestCalls++
         if (url === 'https://business.aliyuncs.com/') {
           globalThis.usageBalanceCalls++
-          return Response.json({ Success: true, Code: '200', Data: { Currency: 'CNY', AvailableCashAmount: '12.34', AvailableAmount: '12.34', CreditAmount: '0.00' } })
+          const amount = globalThis.usageCashAmount ?? '12.34'
+          return Response.json({ Success: true, Code: '200', Data: { Currency: 'CNY', AvailableCashAmount: amount, AvailableAmount: amount, CreditAmount: '0.00' } })
         }
         if (url.endsWith('/models')) return Response.json({ data: [{ id: 'fixture-model' }] })
+        if (url.startsWith('https://open.volcengineapi.com/?Action=QueryBalanceAcct&')) {
+          return Response.json({ ResponseMetadata: {}, Result: { Currency: 'CNY', AvailableBalance: '18.56' } })
+        }
+        if (url.startsWith('https://ark.cn-beijing.volcengineapi.com/?Action=GetAFPUsage&')) {
+          return Response.json({ ResponseMetadata: {}, Result: {
+            PlanType: 'Large', AFPFiveHour: { Quota: '50', Used: '12.34', ResetTime: -1 },
+            AFPDaily: { Quota: '100', Used: '22.5', ResetTime: Date.now() + 86400000 },
+            AFPWeekly: { Quota: '500', Used: '150', ResetTime: Date.now() + 604800000 },
+            AFPMonthly: { Quota: '2000', Used: '850.5', ResetTime: Date.now() + 2592000000 }
+          } })
+        }
+        if (url.startsWith('https://ark.cn-beijing.volcengineapi.com/?Action=ListArkAgentPlanModel&')) {
+          if (!options.headers.Authorization.startsWith('HMAC-SHA256 Credential=ark-id/')) return new Response(null, { status: 401 })
+          return Response.json({ ResponseMetadata: {}, Result: { Datas: [{ ModelID: 'ark-code-latest' }] } })
+        }
         if (url === 'https://api.kimi.com/coding/v1/usages') return Response.json({ usages: {
           limit_5h: { used_ratio: 0.1234 }, limit_7d: { used_ratio: 0.3322 }, limit_month_total: { used_ratio: 0.1212 }
         } })
@@ -80,13 +96,15 @@ async function verifyUsageMeter(launchApplication) {
         if (url.includes('deepseek')) return Response.json({ is_available: true, balance_infos: [{ currency: 'CNY', total_balance: '12.34', granted_balance: '0', topped_up_balance: '12.34' }] })
         if (url.includes('tencentcloudapi')) {
           const action = options.headers['X-TC-Action']
-          if (action === 'DescribeAccountBalance') return Response.json({ Response: { RealBalance: 1234 } })
+          if (action === 'DescribeAccountBalance') return Response.json({ Response: { RealBalance: 12379 } })
           if (action === 'DescribeTokenPlanPersonalPackage') return Response.json({ Response: {
             ProductType: JSON.parse(options.body).ProductType, PackageStatus: 'UNPURCHASED'
           } })
-          if (action === 'DescribeTokenPlanList') return Response.json({ Response: { TotalCount: 1, TokenPlanSet: [
-            { TeamId: 'team-demo', Name: 'Demo', Status: 'enable', ProductType: 'enterprise-auto', PackageInfo: { TotalQuota: '4000', TotalUsed: '500' } }
-          ] } })
+          if (action === 'DescribeTokenPlanList') {
+            const plans = [{ TeamId: 'team-demo', Name: 'Demo', Status: 'enable', ProductType: 'enterprise-auto', PackageInfo: { TotalQuota: '10000', TotalUsed: '9' } }]
+            if (globalThis.usageSecondPlan) plans.push({ ...plans[0], TeamId: 'team-extra', Name: 'Extra', PackageInfo: { TotalQuota: '10000', TotalUsed: '8650' } })
+            return Response.json({ Response: { TotalCount: plans.length, TokenPlanSet: plans } })
+          }
           return Response.json({ Response: { TotalStats: { TotalToken: 123 } } })
         }
         if (url.includes('generateAccessToken')) return Response.json({ cliAccessToken: 'fixture-token' })
@@ -202,7 +220,7 @@ async function verifyUsageMeter(launchApplication) {
     assert.equal(await application.evaluate(() => globalThis.usageTestCalls), count)
     await page.mouse.move(600, 300)
     await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 22 }))
-    await expect(meter.locator('[data-short-text]')).toBeVisible()
+    await expect(summary).toHaveText('90% · 148.5%')
     await page.screenshot({ path: join(output, 'compact-large-font.png') })
     await page.evaluate(() => globalThis.gale.config.updateSettings({ fontSize: 14, sidebarWidth: 260 }))
     await page.locator('.sidebar-settings').click()
@@ -267,6 +285,35 @@ async function verifyUsageMeter(launchApplication) {
     await expect(page.getByRole('checkbox', { name: '显示余额', exact: true })).not.toBeChecked()
     await page.screenshot({ path: join(output, 'tencent-settings.png') })
     await page.getByRole('button', { name: '取消', exact: true }).click()
+    await baseUrl.fill('https://ark.cn-beijing.volces.com/api/plan/v3')
+    await baseUrl.press('Tab')
+    await settings.click()
+    await expect(page.getByRole('checkbox', { name: '显示余额', exact: true })).toBeChecked()
+    await page.getByLabel('AccessKeyID', { exact: true }).fill('ark-id')
+    await page.getByLabel('SecretAccessKey', { exact: true }).fill('ark-secret')
+    await page.getByLabel('SecretAccessKey', { exact: true }).press('Tab')
+    await page.getByRole('dialog', { name: '用量查询设置' }).screenshot({ path: join(output, 'volcengine-settings.png') })
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => page.evaluate(async id => (await globalThis.gale.usage.read(id))?.lines.map(l => l.value), selected.modelId))
+      .toEqual(['18.56', '75.32%', '70%', '57.48%'])
+    const modelSection = page.locator('[data-settings-group="models"]')
+    await modelSection.getByRole('button', { name: '编辑模型列表设置' }).click()
+    const catalogPopover = page.locator('.model-list-url-popover')
+    await expect(catalogPopover.getByRole('textbox')).toHaveAttribute('readonly', '')
+    await expect(catalogPopover).toContainText('Access Key')
+    await catalogPopover.screenshot({ path: join(output, 'volcengine-catalog.png') })
+    await page.keyboard.press('Escape')
+    await expect(catalogPopover).toBeHidden()
+    await modelSection.getByRole('button', { name: '添加模型', exact: true }).click()
+    const arkCatalog = page.getByRole('dialog', { name: '添加模型', exact: true })
+    await expect(arkCatalog).toContainText('ark-code-latest')
+    await arkCatalog.getByRole('button', { name: '编辑模型列表设置' }).click()
+    await expect(catalogPopover.getByRole('textbox')).toHaveAttribute('readonly', '')
+    await expect(catalogPopover).toContainText('Access Key')
+    await page.keyboard.press('Escape')
+    await expect(catalogPopover).toBeHidden()
+    await page.keyboard.press('Escape')
+    await expect(arkCatalog).toBeHidden()
     await baseUrl.fill('https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1')
     await baseUrl.press('Tab')
     await settings.click()
@@ -324,14 +371,29 @@ async function verifyUsageMeter(launchApplication) {
     await page.evaluate(async id => {
       const api = globalThis.gale
       const p = (await api.config.get()).providers.find(p => p.id === id)
-      await api.config.updateSettings({ fontSize: 14, sidebarWidth: 260 })
+      await api.config.updateSettings({ fontSize: 14, sidebarWidth: 400 })
       await api.config.saveModelProvider({ ...p, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1', apiKey: 'sk-fixture',
         usage: { ...p.usage, displayMode: 'compact' } })
     }, selected.providerId)
     await page.reload()
-    await expect(summary).toContainText('7d tokens 1,234,500')
+    const visibleSummary = () => summary.evaluate(el => el.innerText.trim().replace(/\s+/g, ' '))
+    await expect.poll(visibleSummary).toBe('￥ 12.34 · 1.23M')
+    await page.screenshot({ path: join(output, 'compact-payg.png') })
+    await application.evaluate(() => { globalThis.usageCashAmount = '1234567.89' })
+    await meter.getByRole('button', { name: 'Refresh now' }).click()
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89 · 1.23M')
+    const usageCalls = await application.evaluate(() => globalThis.usageTestCalls)
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 18 }))
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89')
+    await page.screenshot({ path: join(output, 'compact-narrow-payg.png') })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 400, fontSize: 14 }))
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89 · 1.23M')
+    assert.equal(await application.evaluate(() => globalThis.usageTestCalls), usageCalls)
     await summary.click()
     const paygCard = page.getByRole('dialog').filter({ hasText: 'Qianwen AI' })
+    await expect(paygCard).toContainText('online tokens over 7 days')
+    await expect(paygCard).toContainText('1,234,500')
+    await expect(paygCard).toContainText('42')
     await expect(paygCard).toContainText('Images')
     await expect(paygCard).toContainText('Cache hit rate')
     await expect(paygCard).toContainText('80%')
@@ -343,13 +405,32 @@ async function verifyUsageMeter(launchApplication) {
       const provider = (await api.config.get()).providers.find(p => p.id === id)
       await api.config.saveModelProvider({ ...provider, baseUrl: 'https://tokenhub-intl.tencentmaas.com/plan/v3' })
     }, selected.providerId)
-    await expect(summary).toContainText('87.5%')
+    await expect.poll(visibleSummary).toBe('99.91%')
     await summary.click()
     const sgCard = page.getByRole('dialog', { name: 'Tencent Token Plan' })
     await expect(sgCard).toContainText('Singapore')
-    await expect(sgCard).toContainText('3,500 tokens')
-    await expect(sgCard).not.toContainText('12.34')
+    await expect(sgCard).toContainText('9,991 tokens')
+    await expect(sgCard).not.toContainText('123.79')
     await page.screenshot({ path: join(output, 'tencent-singapore-plan.png') })
+    await page.keyboard.press('Escape')
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.saveModelProvider({ ...provider, usage: { ...provider.usage, tencentShowBalance: true } })
+    }, selected.providerId)
+    await expect.poll(visibleSummary).toBe('￥ 123.79 · 99.91%')
+    await meter.screenshot({ path: join(output, 'compact-single-plan.png') })
+    await application.evaluate(() => { globalThis.usageSecondPlan = true })
+    await meter.getByRole('button', { name: 'Refresh now' }).click()
+    await expect.poll(visibleSummary).toBe('￥ 123.79 · 99.91% · 13.5%')
+    await meter.screenshot({ path: join(output, 'compact-two-plans.png') })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 18 }))
+    await expect.poll(visibleSummary).toBe('99.91% · 13.5%')
+    await page.screenshot({ path: join(output, 'compact-narrow-plan.png') })
+    await summary.click()
+    await expect(sgCard).toContainText('123.79')
+    await expect(sgCard).toContainText('Demo')
+    await expect(sgCard).toContainText('Extra')
     await page.keyboard.press('Escape')
     await page.evaluate(async id => {
       const api = globalThis.gale
@@ -363,10 +444,11 @@ async function verifyUsageMeter(launchApplication) {
     await application.evaluate(() => { globalThis.usageLimited = true })
     await meter.getByRole('button', { name: 'Refresh now' }).click()
     await expect(meter.getByRole('status')).toHaveAccessibleName(/Account credits refresh failed/)
-    await expect(summary).toContainText('Key USD 100')
-    await expect(summary).toContainText('Account 0')
-    assert.ok(await summary.evaluate(el => [el, ...el.querySelectorAll('span')].every(item =>
-      item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)), 'Both readings must fit with the warning visible')
+    await expect(summary.locator('[data-short-text]')).toBeVisible()
+    await expect(summary.locator('[data-short-text]')).toHaveText('Account 0')
+    assert.ok(await summary.evaluate(el => [el, ...el.querySelectorAll('span')]
+      .filter(item => globalThis.getComputedStyle(item).visibility === 'visible').every(item =>
+        item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)), 'Account balance must fit with the warning visible')
     await page.screenshot({ path: join(output, 'compact-account-warning.png') })
     await page.evaluate(async id => {
       const api = globalThis.gale
@@ -383,7 +465,42 @@ async function verifyUsageMeter(launchApplication) {
           visible.every(item => item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)
       }), { message: `All three quota values must fit at ${sidebarWidth}px with ${fontSize}px text` }).toBe(true)
     }
-    await expect(summary.locator('[data-full-text]')).toBeVisible()
+    await expect.poll(visibleSummary).toBe('87.66% · 66.78% · 87.88%')
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.saveModelProvider({ ...provider, baseUrl: 'https://ark.cn-beijing.volces.com/api/plan' })
+    }, selected.providerId)
+    const allReadings = '￥ 18.56 · 75.32% · 70% · 57.48%'
+    const quotas = '75.32% · 70% · 57.48%'
+    const priorities = '75.32% · 70%'
+    await expect.poll(visibleSummary).toBe(allReadings)
+    const arkCalls = await application.evaluate(() => globalThis.usageTestCalls)
+    await meter.screenshot({ path: join(output, 'volcengine-wide-plan.png') })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 260, fontSize: 16 }))
+    await expect.poll(visibleSummary).toBe(quotas)
+    await meter.screenshot({ path: join(output, 'volcengine-medium-plan.png') })
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 18 }))
+    await expect.poll(visibleSummary).toBe(priorities)
+    await meter.screenshot({ path: join(output, 'volcengine-narrow-plan.png') })
+    await summary.click()
+    const arkDetails = page.getByRole('dialog', { name: 'Volcengine Ark Agent Plan' })
+    await expect(arkDetails).toContainText('12.34 AFP')
+    await expect(arkDetails).toContainText('57.48%')
+    await expect(arkDetails).not.toContainText('1d remaining')
+    await page.screenshot({ path: join(output, 'volcengine-details.png') })
+    await page.keyboard.press('Escape')
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 400, fontSize: 14 }))
+    await expect.poll(visibleSummary).toBe(allReadings)
+    assert.equal(await application.evaluate(() => globalThis.usageTestCalls), arkCalls)
+    await page.evaluate(async id => {
+      const api = globalThis.gale
+      const provider = (await api.config.get()).providers.find(p => p.id === id)
+      await api.config.saveModelProvider({ ...provider, usage: { ...provider.usage, volcengineShowBalance: false } })
+    }, selected.providerId)
+    await expect.poll(visibleSummary).toBe(quotas)
+    await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 18 }))
+    await expect.poll(visibleSummary).toBe(priorities)
     assert.deepEqual(errors, [])
     await closeElectronTestApplication(application)
     application = undefined

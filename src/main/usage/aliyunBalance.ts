@@ -55,7 +55,7 @@ export async function queryAliyunBalance(settings: UsageSettings, signal: AbortS
 export function aliyunBalanceLine(balance: AliyunBalance, language: string): UsageLine {
   const zh = language.startsWith('zh')
   return {
-    label: zh ? '阿里云账户余额' : 'Alibaba Cloud account balance', compactLabel: balance.Currency, value: balance.AvailableCashAmount,
+    label: zh ? '阿里云账户余额' : 'Alibaba Cloud account balance', compactRole: 'balance', compactLabel: balance.Currency, value: balance.AvailableCashAmount,
     detail: zh ? 'RAM 凭据对应的云账户现金余额' : 'Cloud account cash balance identified by the RAM credentials',
     breakdown: [
       { label: zh ? '可用额度' : 'Available credit', value: `${balance.Currency} ${balance.AvailableAmount}` },

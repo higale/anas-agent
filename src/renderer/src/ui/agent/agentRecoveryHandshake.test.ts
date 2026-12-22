@@ -433,8 +433,7 @@ describe('agent recovery handshake', () => {
 
     const projected = reconcileRecoveryFailedAgentRunViews(
       current,
-      'thread-1',
-      'run-1',
+      authoritative.pendingRun,
       'Recovery unavailable',
       authoritative
     )['thread-1']

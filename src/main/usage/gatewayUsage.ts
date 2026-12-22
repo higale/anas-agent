@@ -17,7 +17,7 @@ export function parsePolzaBalance(payload: unknown, language: string): UsageCont
   const breakdown = [{ label: zh ? '账户余额' : 'Account balance', value: `RUB ${amount}` }]
   if (reservedAmount !== undefined) breakdown.push({ label: zh ? '预留金额' : 'Reserved', value: `RUB ${reservedAmount}` })
   return { title: 'Polza AI', lines: [{
-    label: zh ? '可用余额 (RUB)' : 'Available (RUB)', compactLabel: 'RUB', value: String(available), breakdown
+    label: zh ? '可用余额 (RUB)' : 'Available (RUB)', compactRole: 'balance', compactLabel: 'RUB', value: String(available), breakdown
   }] }
 }
 
@@ -28,18 +28,18 @@ export function parsePolzaKey(payload: unknown, language: string): UsageContent 
   if ((limit == null) !== (left == null) || (limit == null) !== (period == null)) throw new Error('response')
   const zh = language.startsWith('zh')
   const breakdown = [
-    { label: zh ? '密钥今日消费' : 'Key spend today', value: `RUB ${usage_daily}` },
+    { label: zh ? '密钥今日消费' : 'Key spend today', value: `RUB ${usage_daily}`, compactSpendLabel: zh ? '密钥今日' : 'Key today' },
     { label: zh ? '密钥本月消费' : 'Key spend this month', value: `RUB ${usage_monthly}` },
     { label: zh ? '密钥累计消费' : 'Key spend to date', value: `RUB ${usage}` }
   ]
   if (limit === null || left === null || !period) return { title: 'Polza AI', lines: [{
-    label: zh ? '密钥今日消费' : 'Key spend today', compactLabel: zh ? '今日' : 'Today', value: `₽${usage_daily}`,
+    label: zh ? '密钥今日消费' : 'Key spend today', compactRole: 'spend', compactLabel: zh ? '密钥今日' : 'Key today', value: `₽${usage_daily}`,
     breakdown: breakdown.slice(1)
   }] }
   const periods = zh ? { daily: '日', weekly: '周', monthly: '月', never: '总' }
     : { daily: 'daily', weekly: 'weekly', monthly: 'monthly', never: 'lifetime' }
   return { title: 'Polza AI', lines: [{
-    label: zh ? `密钥${periods[period]}额度剩余` : `Key ${periods[period]} remaining`, compactLabel: zh ? '密钥' : 'Key',
+    label: zh ? `密钥${periods[period]}额度剩余` : `Key ${periods[period]} remaining`, compactRole: 'limit', compactLabel: zh ? '密钥' : 'Key',
     value: `₽${left} / ${limit}`, progress: progress(left, limit), breakdown
   }] }
 }
@@ -61,7 +61,7 @@ export function parseNanoBalance(payload: unknown, language: string): UsageConte
   const { usd_balance, nano_balance } = result.data
   const zh = language.startsWith('zh')
   return { title: 'NanoGPT', lines: [{
-    label: zh ? '账户余额 (USD)' : 'Account balance (USD)', compactLabel: 'USD', value: String(usd_balance),
+    label: zh ? '账户余额 (USD)' : 'Account balance (USD)', compactRole: 'balance', compactLabel: 'USD', value: String(usd_balance),
     breakdown: [{ label: zh ? 'Nano 余额' : 'Nano balance', value: `XNO ${nano_balance}` }]
   }] }
 }
@@ -72,7 +72,7 @@ export function parseNanoDaily(payload: unknown, language: string, day: string):
   const { netCostUsd, requests, totalTokens } = result.data.totals
   const zh = language.startsWith('zh')
   return { title: 'NanoGPT', lines: [{
-    label: zh ? '密钥今日净消费' : 'Key net spend today', compactLabel: zh ? '今日' : 'Today', value: `$${netCostUsd}`,
+    label: zh ? '密钥今日净消费' : 'Key net spend today', compactRole: 'spend', compactLabel: zh ? '今日' : 'Today', value: `$${netCostUsd}`,
     explanation: `${day} UTC`, breakdown: [
       { label: zh ? '请求数' : 'Requests', value: String(requests) },
       { label: 'Tokens', value: String(totalTokens) }

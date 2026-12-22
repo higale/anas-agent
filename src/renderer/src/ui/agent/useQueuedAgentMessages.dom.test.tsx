@@ -156,6 +156,7 @@ describe('useQueuedAgentMessages', () => {
     const readyThreadIds = new Set(['thread-1'])
     const onDispatchError = vi.fn()
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))
@@ -181,6 +182,7 @@ describe('useQueuedAgentMessages', () => {
     const onDispatchError = vi.fn()
     const readyThreadIds = new Set(['thread-1'])
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))
@@ -202,6 +204,7 @@ describe('useQueuedAgentMessages', () => {
     const readyThreadIds = new Set<string>()
     const onDispatchError = vi.fn()
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))
@@ -217,6 +220,7 @@ describe('useQueuedAgentMessages', () => {
   it('removes a locally stale item when an authoritative refresh no longer contains it', async () => {
     const api = installAgentApi([queued('1', 'failed')])
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds: new Set<string>(),
       onDispatchError: vi.fn()
     }))
@@ -232,6 +236,7 @@ describe('useQueuedAgentMessages', () => {
     const existing = queued('1', 'failed')
     const api = installAgentApi([existing])
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds: new Set<string>(),
       onDispatchError: vi.fn()
     }))
@@ -261,7 +266,7 @@ describe('useQueuedAgentMessages', () => {
     const api = installAgentApi([queued('1')])
     const onDispatchError = vi.fn()
     const { rerender } = renderHook(
-      ({ readyThreadIds }) => useQueuedAgentMessages({ readyThreadIds, onDispatchError }),
+      ({ readyThreadIds }) => useQueuedAgentMessages({ readyThreadIds, submitRun: window.gale.agent.runs.submit, onDispatchError }),
       { initialProps: { readyThreadIds: new Set<string>() } }
     )
     await waitFor(() => expect(api.list).toHaveBeenCalledOnce())
@@ -295,6 +300,7 @@ describe('useQueuedAgentMessages', () => {
     const readyThreadIds = new Set<string>()
     const onDispatchError = vi.fn()
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))
@@ -334,6 +340,7 @@ describe('useQueuedAgentMessages', () => {
     const readyThreadIds = new Set<string>()
     const onDispatchError = vi.fn()
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))
@@ -374,6 +381,7 @@ describe('useQueuedAgentMessages', () => {
     const readyThreadIds = new Set<string>()
     const onDispatchError = vi.fn()
     const { result } = renderHook(() => useQueuedAgentMessages({
+      submitRun: window.gale.agent.runs.submit,
       readyThreadIds,
       onDispatchError
     }))

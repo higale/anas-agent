@@ -13,6 +13,27 @@ const input = () => screen.getByLabelText('settings.model_list_url')
 const clearButton = () => screen.getByRole('button', { name: 'settings.clear_model_list_url' })
 
 describe('model list URL settings', () => {
+  it('locks the Agent Plan catalog and restores custom editing when leaving the plan', async () => {
+    const user = userEvent.setup()
+    const props = { protocol: 'anthropic_messages' as const, modelListUrl: 'https://example.com/catalog', onChange: vi.fn() }
+    const { rerender } = render(<ModelListUrlPopover {...props} baseUrl="https://ark.cn-beijing.volces.com/api/plan/" />)
+    await user.click(trigger())
+    expect(trigger()).toHaveAttribute('data-custom', 'false')
+    expect(input()).toHaveAttribute('readonly')
+    expect(input()).toHaveValue('https://ark.cn-beijing.volcengineapi.com/?Action=ListArkAgentPlanModel&Version=2024-01-01')
+    expect(screen.getByText('settings.model_list_volcengine_fixed')).toBeVisible()
+    expect(screen.queryByText('settings.clear_model_list_url')).toBeNull()
+    await user.type(input(), 'test')
+    await user.tab()
+    expect(props.onChange).not.toHaveBeenCalled()
+    rerender(<ModelListUrlPopover {...props} baseUrl="https://ark.cn-beijing.volces.com/api/coding" />)
+    expect(input()).not.toHaveAttribute('readonly')
+    expect(input()).toHaveValue(props.modelListUrl)
+    expect(trigger()).toHaveAttribute('data-custom', 'true')
+    await user.click(clearButton())
+    expect(props.onChange).toHaveBeenCalledWith({ modelListUrl: '' })
+  })
+
   it('shows the current automatic rule and address when the protocol or Base URL changes', async () => {
     const user = userEvent.setup()
     const props = { baseUrl: 'https://open.bigmodel.cn/api/v1', modelListUrl: '', onChange: vi.fn() }

@@ -21,7 +21,7 @@ import { workspacePanelGroup, workspacePanelScope, type WorkspacePanelsControlle
 import { normalizeChatContentWidth, WORKSPACE_PANEL_WIDTH_DEFAULT } from '@shared/uiPreferences'
 import { interruptActions } from './agentApproval'
 import { AgentMessageList } from './AgentMessageList'
-import type { AgentRunView } from './useAgentWorkspace'
+import type { AgentRunView, AgentThreadView } from './useAgentWorkspace'
 import type { QueuedAgentMessage } from './useQueuedAgentMessages'
 import {
   isAgentThreadLocked,
@@ -29,8 +29,7 @@ import {
   type AgentAccessMode,
   type AgentInterruptResponse,
   type AgentMessage,
-  type AgentThread,
-  type AgentThreadSnapshot
+  type AgentThread
 } from '@shared/agentTypes'
 import type { AgentSpeechState } from '../speech/useAgentSpeech'
 import { useTranslation } from 'react-i18next'
@@ -70,7 +69,7 @@ interface AgentWorkspaceProps {
   selectedProjectThreadCount: number
   showComposerSuggestions: boolean
   sidebarVisible: boolean
-  snapshot?: AgentThreadSnapshot
+  snapshot?: AgentThreadView
   thread?: AgentThread
   speech: AgentSpeechState
   suggestions: ComposerSuggestion[]
@@ -159,6 +158,9 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
     (preset) => preset.id === props.selectedModelParameterPresetId
   )
   const currentRun = props.run ?? props.snapshot?.pendingRun
+  const turnStatsPending = !props.snapshot?.turnStats && (currentRun
+    ? currentRun.operation === 'agent' && currentRun.status === 'running' && currentRun.error === undefined
+    : !!props.snapshot?.previousTurnStats)
   const continuationRunId = currentRun?.status === 'running' || currentRun?.status === 'interrupted'
     ? 'runId' in currentRun ? currentRun.runId : currentRun.id : undefined
   const continuationStatus = currentRun?.status === 'running' || currentRun?.status === 'interrupted'
@@ -299,7 +301,8 @@ export function AgentWorkspace(props: AgentWorkspaceProps) {
           || !contextStatus?.manualCompressionAvailable
         }
         contextStatus={contextStatus}
-        turnStats={props.snapshot?.turnStats}
+        turnStats={turnStatsPending ? props.snapshot?.previousTurnStats : props.snapshot?.turnStats}
+        turnStatsPending={turnStatsPending}
         contextBudget={contextBudget}
         generationBusy={generationBusy}
         locked={threadLocked}

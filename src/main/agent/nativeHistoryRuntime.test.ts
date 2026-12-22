@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AgentRuntimeEvent } from '../../shared/agentTypes'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
 import { conversationExecution, type ConversationExecutionServices } from '../../runtime/conversationExecution'
+import { ModelSelectionError } from '../../runtime/errors'
 import { defaultCapabilities } from '../../shared/agentCapabilities'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { NativeRunHost } from './nativeRunHost'
@@ -121,6 +122,58 @@ it.each(['completed', 'failed', 'cancelled'] as const)('regenerates a %s input w
     expect(h.database.resources.listAttachmentsForMessages(h.threadId, [first.messageId])).toMatchObject([{ runId, path: first.attachments[0].artifact.path }])
     expect(existsSync(first.attachments[0].artifact.path)).toBe(true)
     expect(h.database.resources.getThread(h.threadId)?.userTurnCount).toBe(1)
+  } finally { await h.close() }
+})
+
+it('keeps the original question and its attachment when regeneration is stopped after assembly fails', async () => {
+  const h = fixture()
+  try {
+    const first = await h.input()
+    await h.complete(first)
+    const question = await h.input({ attachments: true, content: 'Second question', displayText: 'Second question' })
+    await h.complete(question)
+    const { run, handle } = await h.host.regenerateMessage({ ...question, runId: randomUUID() }, async () => {
+      throw new Error('Assembly unavailable')
+    })
+    await handle.drained
+    expect(h.events).toContainEqual(expect.objectContaining({ type: 'run_recovery_failed', error: 'Assembly unavailable' }))
+    expect(h.host.cancel({ threadId: h.threadId, runId: run.id })).toBe(true)
+    await h.host.waitForIdle()
+    const snapshot = h.host.readSnapshot(h.threadId)
+    expect(snapshot.messages.map(message => message.id)).toEqual([first.messageId, first.runId + ':answer', question.messageId])
+    expect(snapshot.messages.at(-1)).toMatchObject({ role: 'user', runId: run.id })
+    expect(snapshot.pendingRun).toBeUndefined()
+    expect(snapshot.turnStats).toBeUndefined()
+    expect(h.database.runs.store.load(h.threadId)).toMatchObject({ runId: run.id, phase: 'cancelled' })
+    expect(h.database.resources.listAttachmentsForMessages(h.threadId, [question.messageId]))
+      .toMatchObject([{ runId: run.id, path: question.attachments[0].artifact.path }])
+    expect(readFileSync(question.attachments[0].artifact.path, 'utf8')).toBe('Original attachment')
+    expect(h.requests).toBe(2)
+
+    const retry = await h.host.regenerateMessage({ ...question, runId: randomUUID() }, h.create)
+    await retry.handle.drained
+    expect(h.requests).toBe(3)
+    expect(h.host.readSnapshot(h.threadId).messages.map(message => message.id))
+      .toEqual([first.messageId, first.runId + ':answer', question.messageId, retry.run.id + ':answer'])
+  } finally { await h.close() }
+})
+
+it('keeps the question editable if model selection rejects a regeneration before execution starts', async () => {
+  const h = fixture()
+  try {
+    const question = await h.input()
+    await h.complete(question)
+    const { handle } = await h.host.regenerateMessage({ ...question, runId: randomUUID() }, async () => {
+      throw new ModelSelectionError('Model removed')
+    })
+    expect((await handle.completed).status).toBe('failed')
+    await handle.drained
+    const snapshot = h.host.readSnapshot(h.threadId)
+    expect(snapshot.pendingRun).toBeUndefined()
+    expect(snapshot.messages).toMatchObject([{ id: question.messageId, role: 'user' }])
+    expect(h.requests).toBe(1)
+    const draft = await h.host.prepareMessageEdit(question, h.temporaryRoot)
+    expect(draft.snapshot.messages).toHaveLength(0)
   } finally { await h.close() }
 })
 

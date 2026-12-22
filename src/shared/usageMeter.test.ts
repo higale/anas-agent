@@ -80,6 +80,29 @@ it('uses Bailian RAM settings for the Beijing Qianwen AI gateways only', () => {
   ]) expect(usageEndpoint(address), address).toBeUndefined()
 })
 
+it('only enables Volcengine account queries on the official Beijing Ark template routes', () => {
+  const presets = modelTemplates.filter(t => t.templateId.startsWith('china/volcengine/'))
+  expect(presets).toHaveLength(9)
+  const origin = 'https://ark.cn-beijing.volces.com'
+  for (const { baseUrl, templateId, usage } of presets) {
+    const kind = templateId.includes('/payg-api/') ? 'usage' : templateId.includes('/agent-plan/') ? 'plan' : 'coding'
+    expect(usageEndpoint(baseUrl + '/')).toEqual({ provider: 'volcengine', kind })
+    expect(usage?.enabled).toBe(true)
+  }
+  const base = origin + '/api/v3'
+  const off = normalizeUsageSettings({ enabled: false, volcengineAccessKeyId: 'fixture' }, base)
+  expect(off.volcengineShowBalance).toBe(true)
+  expect(changeUsageEndpoint(off, base, origin + '/api/compatible')).toEqual(off)
+  expect(changeUsageEndpoint(off, base, origin + '/api/plan')).toMatchObject({ enabled: true, volcengineAccessKeyId: 'fixture' })
+  for (const url of [base.replace('https:', 'http:'), origin + ':8443/api/v3', origin + '.example/api/v3',
+    base.replace('cn-beijing', 'cn-shanghai'), base + '/models', origin + '/api', origin + '/api/plan/v4']) {
+    expect(usageEndpoint(url)).toBeUndefined()
+  }
+  for (const value of [{ volcengineAccessKeyId: 1 }, { volcengineSecretAccessKey: 'x'.repeat(257) }, { volcengineShowBalance: null }]) {
+    expect(() => normalizeUsageSettings(value, base)).toThrow()
+  }
+})
+
 it('supports every bundled Bailian protocol and plan template', () => {
   const urls: string[] = []
   function visit(value: unknown): void {

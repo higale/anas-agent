@@ -127,8 +127,13 @@ it('turns off the independent balance call while preserving monthly usage and re
   expect(off?.text).not.toContain('109.63')
   expect(fetcher).toHaveBeenCalledTimes(2)
   expect(fetcher.mock.calls.every(([, options]) => options.headers['X-TC-Action'] === 'DescribeUsageRankList')).toBe(true)
+  const tokensOnly = await call({ showBalance: false, action: 'show_compact' })
+  expect(tokensOnly?.text).toBe('1.2K')
   const restored = await call({ showBalance: true, action: 'show_compact' })
-  expect(restored?.text).toContain('￥ 109.63')
+  expect(restored?.dom.querySelector('[data-full-text]')?.textContent).toBe('￥ 109.63 · 1.2K')
+  expect(restored?.dom.querySelector('[data-short-text]')?.textContent).toBe('￥ 109.63')
+  expect(restored?.details).toContain('本月用量 1,200 tokens')
+  expect(fetcher).toHaveBeenCalledTimes(2)
 })
 
 it('keeps personal plan queries enabled with balance off and makes no calls for balance-only URLs', async () => {
@@ -366,7 +371,8 @@ it.each(['/plan/v3', '/plan/anthropic'])('shows personal plan credits and time p
     expect(options.headers.Authorization).toContain('TC3-HMAC-SHA256 Credential=AKIDfixture/')
   }
   const english = await call({ model: planModel, language: 'en', action: 'show_compact' })
-  expect(english?.text).toContain('Hy 99.56%')
+  expect(english?.dom.querySelector('[data-full-text]')?.textContent).toBe('￥ 109.63 · 99.56%')
+  expect(english?.dom.querySelector('[data-short-text]')?.textContent).toBe('99.56%')
   expect(english?.details).toContain('557.53142 Credits')
   expect(english?.details).toContain('Auto-renew: Off')
   expect(fetcher).toHaveBeenCalledTimes(3)
@@ -382,6 +388,9 @@ it('keeps General and Hy quota independent when both subscriptions exist, withou
   expect((result?.html.match(/<progress /g) ?? [])).toHaveLength(2)
   const other = await call({ model: { ...planModel, model: 'glm-5.3' } })
   expect(other?.text).toEqual(result?.text)
+  const compact = await call({ model: planModel, action: 'show_compact' })
+  expect(compact?.dom.querySelector('[data-full-text]')?.textContent).toBe('￥ 109.63 · 50% · 99.56%')
+  expect(compact?.dom.querySelector('[data-short-text]')?.textContent).toBe('50% · 99.56%')
   expect(fetcher).toHaveBeenCalledTimes(3)
 })
 

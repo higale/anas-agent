@@ -1,6 +1,7 @@
 import type {
   AgentApi,
   AgentInterrupt,
+  AgentRun,
   AgentRunActivity,
   AgentSubagentActivityStatus,
   AgentThreadSnapshot
@@ -115,6 +116,9 @@ function mergeRecoveredRunView(
     .map((subagent) => [subagent.id, subagent.status]))
   return {
     ...recovered,
+    // A saved input stays running after assembly fails. Only run_started
+    // confirms that a new executor has actually resumed the same run.
+    error: recovered.error ?? (recovered.status === 'running' ? existing.error : undefined),
     activityWindow: mergeActivityWindow(recovered.activityWindow, existing.activityWindow),
     models: preserveModelRounds(mergeRecoveredActivities(
       recovered.models,
@@ -178,31 +182,37 @@ export function reconcileRecoveredAgentRunViews(
 
 export function reconcileRecoveryFailedAgentRunViews(
   current: Record<string, RecoveredAgentRunView>,
-  threadId: string,
-  runId: string,
+  failed: AgentRun,
   error: string,
   authoritativeSnapshot?: AgentThreadSnapshot
 ): Record<string, RecoveredAgentRunView> {
-  const reconciled = authoritativeSnapshot
-    ? reconcileRecoveredAgentRunViews(current, authoritativeSnapshot)
-    : current
-  const run = reconciled[threadId]
-  if (!run || run.runId !== runId) return reconciled
+  const { threadId, id: runId } = failed
+  if (authoritativeSnapshot) {
+    const reconciled = reconcileRecoveredAgentRunViews(current, authoritativeSnapshot)
+    const run = reconciled[threadId]
+    if (run?.runId !== runId) return reconciled
+    return { ...reconciled, [threadId]: { ...run, status: 'running', error } }
+  }
+  const run = current[threadId]
+  if (run && run.runId !== runId) return current
+  // A first submission can fail before run_started creates a live view.
   return {
-    ...reconciled,
-    [threadId]: authoritativeSnapshot
-      ? { ...run, status: 'running', error }
-      : {
-          ...run,
-          status: 'running',
-          error,
-          models: [],
-          tools: [],
-          subagents: [],
-          memoryRecalls: [],
-          summaries: [],
-          interrupts: []
-        }
+    ...current,
+    [threadId]: {
+      ...run,
+      runId,
+      operation: failed.operation,
+      createdAt: failed.createdAt,
+      updatedAt: failed.updatedAt,
+      status: 'running',
+      error,
+      models: [],
+      tools: [],
+      subagents: [],
+      memoryRecalls: [],
+      summaries: [],
+      interrupts: []
+    }
   }
 }
 

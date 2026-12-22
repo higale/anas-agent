@@ -1,10 +1,13 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { createUsageService } from './usageService'
+import { renderUsageMeter } from './usageMeterTestView'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { parseNanoPlan, parsePolzaKey } from './gatewayUsage'
 
 const polza = { id: 'model', model: 'sample', providerId: 'p', baseUrl: 'https://polza.ai/api', apiKey: 'fixture' }
 const nano = { ...polza, baseUrl: 'https://api.nano-gpt.com/api/v1' }
+const nanoPro = { ...nano, baseUrl: 'https://api.nano-gpt.com/api/subscription/v1' }
 const key = {
   limit: 100, limit_remaining: 73.25, limit_reset: 'monthly', usage_daily: 5, usage_monthly: 26.75, usage: 350
 }
@@ -18,6 +21,11 @@ const daily = (day: string) => ({
   object: 'usage', scope: 'current_key', timezone: 'UTC', from: day, to: day,
   totals: { requests: 5, netCostUsd: 0.125, totalTokens: 234 }
 })
+async function nanoResponse(url: string) {
+  if (url.endsWith('/check-balance')) return Response.json({ usd_balance: '3.14000000', nano_balance: '2.125' })
+  if (url.endsWith('/subscription/v1/usage')) return Response.json(plan)
+  return Response.json(daily(new URL(url).searchParams.get('from')!))
+}
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
@@ -53,16 +61,46 @@ it('does not invent a remaining limit for an unrestricted Polza key', () => {
   expect(() => parsePolzaKey({ ...key, limit_remaining: null }, 'en')).toThrow('response')
 })
 
+it('keeps NanoGPT compact priorities tied to the current route across shared requests and cached redraws', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  const service = createUsageService()
+  const fetcher = vi.fn(nanoResponse)
+  vi.stubGlobal('fetch', fetcher)
+  const [payg, pro] = await Promise.all([service.read(nano, 'en'), service.read(nanoPro, 'en')])
+  const ordinary = renderUsageMeter(payg!, 'en', true)
+  const subscription = renderUsageMeter(pro!, 'en', true)
+  expect(ordinary.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · Today $0.125')
+  expect(ordinary.dom.querySelector('[data-short-text]')?.textContent).toBe('USD 3.14')
+  expect(subscription.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · 0 / 500 · 1,800 / 2,000')
+  expect(subscription.dom.querySelector('[data-short-text]')?.textContent).toBe('0 / 500 · 1,800 / 2,000')
+  expect(ordinary.details).toContain('Daily input tokens left 0 / 500')
+  expect(subscription.details).toContain('Key net spend today $0.125')
+  expect(renderUsageMeter(payg!, 'en', false).text).toBe(renderUsageMeter(pro!, 'en', false).text)
+  const other = { ...nano, baseUrl: 'https://api.nano-gpt.com/api/' }
+  service.reconcile([other])
+  const cached = await service.read(other, 'zh-CN', false, true)
+  expect(renderUsageMeter(cached!, 'zh-CN', true).dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · 今日 $0.125')
+  expect(fetcher).toHaveBeenCalledTimes(3)
+})
+
+it.each(['plan', 'daily'])('does not promote the other NanoGPT reading when %s is unavailable', async missing => {
+  const service = createUsageService()
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/check-balance')) return Response.json({ usd_balance: '0', nano_balance: '0' })
+    const kind = url.endsWith('/subscription/v1/usage') ? 'plan' : 'daily'
+    return kind === missing ? new Response(null, { status: 403 }) : nanoResponse(url)
+  }))
+  const content = await service.read(missing === 'plan' ? nanoPro : nano, 'en')
+  const compact = renderUsageMeter(content!, 'en', true)
+  expect(compact.text).toBe('USD 0!')
+  expect(compact.details).toContain(missing === 'plan' ? 'Key net spend today $0.125' : 'Daily input tokens left 0 / 500')
+})
+
 it('reads NanoGPT balance, input quotas and per-key daily net spend and refreshes just spend at UTC rollover', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-10-10T23:59:50Z'))
   const service = createUsageService()
-  const fetcher = vi.fn(async (url: string) => {
-    if (url.endsWith('/check-balance')) return Response.json({ usd_balance: '3.14000000', nano_balance: '2.125' })
-    if (url.endsWith('/subscription/v1/usage')) return Response.json(plan)
-    const date = new URL(url).searchParams.get('from')!
-    return Response.json(daily(date))
-  })
+  const fetcher = vi.fn(nanoResponse)
   vi.stubGlobal('fetch', fetcher)
   const result = await service.read(nano, 'en')
   expect(result?.lines.map(l => l.value)).toEqual(['3.14', '0 / 500', '1,800 / 2,000', '$0.125'])
@@ -79,8 +117,9 @@ it('reads NanoGPT balance, input quotas and per-key daily net spend and refreshe
     }))
   }
   vi.setSystemTime(new Date('2026-10-11T00:00:01Z'))
-  const updated = await service.read({ ...nano, baseUrl: 'https://api.nano-gpt.com/api/subscription/v1' }, 'zh-CN')
+  const updated = await service.read(nanoPro, 'zh-CN')
   expect(updated?.lines[3].explanation).toBe('2026-10-11 UTC')
+  expect(renderUsageMeter(updated!, 'zh-CN', true).dom.querySelector('[data-short-text]')?.textContent).toBe('0 / 500 · 1,800 / 2,000')
   expect(fetcher).toHaveBeenCalledTimes(4)
 })
 
@@ -93,6 +132,7 @@ it('keeps independent readings on partial failure and omits inactive subscriptio
   }))
   const result = await service.read(nano, 'en')
   expect(result?.lines.map(l => l.value)).toEqual(['$0.125'])
+  expect(renderUsageMeter(result!, 'en', true).text).toBe('Today $0.125!')
   expect(result?.error).toContain('Account balance')
   expect(result?.notice).toBeUndefined()
 })

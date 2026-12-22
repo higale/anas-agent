@@ -19,7 +19,7 @@ export function parseStepFunBalance(payload: unknown, language: string): UsageCo
   return {
     title: zh ? 'StepFun 余额' : 'StepFun Balance',
     lines: [{
-      label: zh ? 'CNY 可用余额' : 'CNY available', compactLabel: 'CNY', value: String(account.balance), breakdown,
+      label: zh ? 'CNY 可用余额' : 'CNY available', compactRole: 'balance', compactLabel: 'CNY', value: String(account.balance), breakdown,
       explanation: account.type === 'prepaid' ? (zh ? '预付费账户' : 'Prepaid account') : (zh ? '后付费账户' : 'Postpaid account')
     }]
   }

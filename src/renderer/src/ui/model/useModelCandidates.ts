@@ -7,10 +7,27 @@ import { buildModelListRequest, type ModelDraft } from './modelDraft'
 
 const emptyCandidates: string[] = []
 
+function modelListErrorMessage(request: ModelListRequest, error: unknown, t: TFunction): string {
+  if (request.volcengineCredentials) {
+    // Electron can prefix a remote error. Only translate known codes, never the remote message.
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+    switch (/(?:^|Error: )volcengine_(config|auth|clock)$/.exec(message)?.[1]) {
+      case 'config': return t('settings.model_list_volcengine_config')
+      case 'auth': return t('settings.model_list_volcengine_auth')
+      case 'clock': return t('settings.model_list_volcengine_clock')
+      default: return t('settings.failed_fetch_model_list')
+    }
+  }
+  const missing = missingModelApiKeyEnvironmentVariable(error)
+  return missing ? t('settings.api_key_variable_missing', { name: missing }) : t('settings.failed_fetch_model_list')
+}
+
 export function useModelCandidates(draft: ModelDraft, enabled: boolean, t: TFunction) {
-  const { providerId, baseUrl, name, modelListUrl, protocol, apiKey } = draft
-  const request = useMemo(() => enabled ? buildModelListRequest({ providerId, baseUrl, name, modelListUrl, protocol, apiKey }) : undefined,
-    [enabled, providerId, baseUrl, name, modelListUrl, protocol, apiKey])
+  const { providerId, baseUrl, name, modelListUrl, protocol, apiKey, usage } = draft
+  const { volcengineAccessKeyId, volcengineSecretAccessKey } = usage
+  const request = useMemo(() => enabled ? buildModelListRequest({
+    providerId, baseUrl, name, modelListUrl, protocol, apiKey, usage: { volcengineAccessKeyId, volcengineSecretAccessKey }
+  }) : undefined, [enabled, providerId, baseUrl, name, modelListUrl, protocol, apiKey, volcengineAccessKeyId, volcengineSecretAccessKey])
   // Hide stale results during render, without a second synchronous render on every provider switch.
   const [result, setResult] = useState<{ request: ModelListRequest; models: string[] }>()
   const modelCandidates = result && result.request === request ? result.models : emptyCandidates
@@ -47,8 +64,7 @@ export function useModelCandidates(draft: ModelDraft, enabled: boolean, t: TFunc
     } catch (reason) {
       if (generation.current !== id) return
       setResult(undefined)
-      const missing = missingModelApiKeyEnvironmentVariable(reason)
-      notice.error(missing ? t('settings.api_key_variable_missing', { name: missing }) : t('settings.failed_fetch_model_list'))
+      notice.error(modelListErrorMessage(request, reason, t))
     } finally {
       if (generation.current === id) setLoading(false)
     }

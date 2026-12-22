@@ -135,6 +135,7 @@ function installAgentApi(restoredWorkspace: AgentWorkspaceState) {
   const recover = vi.fn(async () => false)
   const resume = vi.fn(async () => undefined)
   const submit = vi.fn<GaleApi['agent']['runs']['submit']>()
+  const regenerate = vi.fn<GaleApi['agent']['messages']['regenerate']>()
   const loadEarlierActivities = vi.fn<() => Promise<AgentRunActivity>>()
   const loadSubagentDetails = vi.fn<() => Promise<AgentSubagentActivity>>()
   const eventSubscriptions = new Set<{
@@ -165,6 +166,7 @@ function installAgentApi(restoredWorkspace: AgentWorkspaceState) {
           markFailed: vi.fn(),
           retry: vi.fn()
         },
+        messages: { regenerate },
         runs: { recover, resume, submit },
         activities: { loadEarlier: loadEarlierActivities, subagent: loadSubagentDetails },
         onEvent: vi.fn((
@@ -184,6 +186,7 @@ function installAgentApi(restoredWorkspace: AgentWorkspaceState) {
     recover,
     resume,
     submit,
+    regenerate,
     loadEarlierActivities,
     loadSubagentDetails,
     setAccessMode,
@@ -198,6 +201,62 @@ function installAgentApi(restoredWorkspace: AgentWorkspaceState) {
 }
 
 describe('useAgentWorkspace startup restoration', () => {
+  it('keeps a first submission failure visible until its executor actually starts', async () => {
+    const api = installAgentApi({ mode: 'new_thread', projectId: thread.projectId, modelParameterPresetId: null })
+    api.listThreads.mockResolvedValue([])
+    const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))
+    await waitFor(() => expect(result.current.loadingThreads).toBe(false))
+    const pending = runningSnapshot('')
+    pending.activities = []
+    const run = pending.pendingRun!
+    const userMessage = { id: 'run-1:input', runId: run.id, role: 'user' as const, content: [] }
+    api.submit.mockResolvedValue({ thread: pending.thread, run, userMessage })
+    await act(async () => { await result.current.send('hello', []) })
+    act(() => {
+      api.emit({ type: 'run_recovery_failed', run, error: 'Preparation failed' })
+      api.emit({ type: 'run_settled', threadId: thread.id, runId: run.id, operation: run.operation, status: 'running' })
+    })
+    expect(result.current.activeRun).toMatchObject({ runId: run.id, error: 'Preparation failed' })
+    api.getThread.mockResolvedValue(pending)
+    await act(async () => { await result.current.openThread(thread.id) })
+    expect(result.current.activeRun?.error).toBe('Preparation failed')
+    act(() => api.emit({ type: 'run_started', run, newUserTurn: false, userMessage }))
+    expect(result.current.activeRun?.error).toBeUndefined()
+    expect(result.current.activeError).toBeUndefined()
+    act(() => api.emit({ type: 'run_recovery_failed', run: { ...run, id: 'older' }, error: 'Late failure' }))
+    expect(result.current.activeRun).toMatchObject({ runId: run.id, status: 'running' })
+    expect(result.current.activeError).toBeUndefined()
+  })
+
+  it.each(['restored', 'empty', 'read failure'])('keeps only a preview until cancellation is confirmed (%s)', async outcome => {
+    const api = installAgentApi({ mode: 'thread', threadId: thread.id })
+    const stats = { runId: 'previous', modelCalls: 1, modelMs: 900, toolCalls: 0, toolMs: 0, usageCalls: 0 }
+    api.getThread.mockResolvedValue({ ...snapshot, turnStats: stats })
+    const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))
+    await waitFor(() => expect(result.current.activeSnapshot?.turnStats).toEqual(stats))
+    const pending = runningSnapshot('')
+    const run = pending.pendingRun!
+    api.getThread.mockResolvedValue(pending)
+    await act(async () => { await result.current.openThread(thread.id) })
+    let resolveSnapshot!: (value: AgentThreadSnapshot) => void
+    let rejectSnapshot!: (error: Error) => void
+    api.getThread.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      resolveSnapshot = resolve
+      rejectSnapshot = reject
+    }))
+    act(() => api.emit({ type: 'run_cancelled', run: { ...run, status: 'cancelled' } }))
+    expect(result.current.activeRun).toBeUndefined()
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    await act(async () => {
+      if (outcome === 'read failure') rejectSnapshot(new Error('Could not read snapshot'))
+      else resolveSnapshot(outcome === 'restored' ? { ...snapshot, turnStats: stats } : snapshot)
+    })
+    expect(result.current.activeSnapshot?.turnStats).toEqual(outcome === 'restored' ? stats : undefined)
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+    expect(result.current.activeError).toBe(outcome === 'read failure' ? 'chat.failed_load_app' : undefined)
+  })
+
   it('keeps turn totals through resume, repeated events and settlement, then resets on a new question', async () => {
     const api = installAgentApi({ mode: 'thread', threadId: thread.id })
     const pending = runningSnapshot('')
@@ -224,12 +283,131 @@ describe('useAgentWorkspace startup restoration', () => {
       api.emit(event)
     })
     expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    const next = { ...stats, runId: 'run-2', modelCalls: 1, toolCalls: 0 }
+    act(() => api.emit({ ...event, runId: next.runId, stats: next }))
+    expect(result.current.activeSnapshot?.turnStats).toEqual(next)
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+  })
+
+  async function renderPreviousTurn() {
+    const api = installAgentApi({ mode: 'thread', threadId: thread.id })
+    const stats = { runId: 'previous', modelCalls: 1, modelMs: 900, toolCalls: 0, toolMs: 0, usageCalls: 0 }
+    const original = { id: 'question', runId: stats.runId, role: 'user' as const, content: [] }
+    api.getThread.mockResolvedValue({ ...snapshot, messages: [original], turnStats: stats })
+    const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))
+    await waitFor(() => expect(result.current.activeSnapshot?.turnStats).toEqual(stats))
+    const pending = runningSnapshot('')
+    const run = pending.pendingRun!
+    return { api, result, run, stats, original, pending }
+  }
+
+  it.each(['regenerate', 'queue'] as const)('projects a saved %s input before preparation and keeps failures separate from the previous stats', async (source) => {
+    const { api, result, run, stats, original, pending } = await renderPreviousTurn()
+    if (source === 'regenerate') {
+      api.regenerate.mockRejectedValueOnce(new Error('Not saved')).mockResolvedValue(run)
+      await act(async () => {
+        await expect(result.current.regenerateMessage(thread.id, original.id)).rejects.toThrow('Not saved')
+      })
+      expect(result.current.activeSnapshot?.turnStats).toEqual(stats)
+      await act(async () => { await result.current.regenerateMessage(thread.id, original.id) })
+    } else {
+      const userMessage = { ...original, id: 'queued:input', runId: run.id }
+      vi.mocked(window.gale.agent.queuedInputs.enqueue).mockImplementation(async input => ({
+        ...input, displayText: input.text, attachments: [], status: 'queued', createdAt: run.createdAt
+      }))
+      let acknowledge!: () => void
+      api.submit.mockImplementation(() => new Promise(resolve => {
+        acknowledge = () => resolve({ thread: pending.thread, run, userMessage })
+      }))
+      await act(async () => { await result.current.queueMessage(thread.id, 'Next') })
+      await waitFor(() => expect(api.submit).toHaveBeenCalledOnce())
+      // The user returns while the queued input is still being saved.
+      act(() => result.current.startNewThread())
+      await act(async () => { await result.current.openThread(thread.id) })
+      expect(result.current.activeSnapshot?.turnStats).toEqual(stats)
+      await act(async () => acknowledge())
+      expect(result.current.activeQueuedMessages).toHaveLength(0)
+    }
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    expect(result.current.activeSnapshot?.messages.at(-1)?.runId).toBe(run.id)
+    expect(result.current.activeSnapshot?.pendingRun?.id).toBe(run.id)
+    expect(result.current.activeRun).toBeUndefined()
+    act(() => api.emit({ type: 'run_recovery_failed', run, error: 'Preparation failed' }))
+    expect(result.current.activeRun?.error).toBe('Preparation failed')
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    act(() => api.emit({ type: 'run_started', run, newUserTurn: false }))
+    expect(result.current.activeRun?.error).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    const next = { ...stats, runId: run.id }
+    act(() => api.emit({ type: 'turn_stats_updated', threadId: thread.id, runId: run.id, stats: next }))
+    expect(result.current.activeSnapshot?.turnStats).toEqual(next)
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+  })
+
+  it('does not flash a hidden preview when stopping after a preparation error', async () => {
+    const { api, result, run, original, stats } = await renderPreviousTurn()
+    api.regenerate.mockResolvedValue(run)
+    await act(async () => { await result.current.regenerateMessage(thread.id, original.id) })
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    act(() => api.emit({ type: 'run_recovery_failed', run, error: 'Preparation failed' }))
+    expect(result.current.activeRun?.error).toBe('Preparation failed')
+    let refresh!: (snapshot: AgentThreadSnapshot) => void
+    api.getThread.mockImplementationOnce(() => new Promise(resolve => { refresh = resolve }))
+    act(() => api.emit({ type: 'run_cancelled', run: { ...run, status: 'cancelled' } }))
+    expect(result.current.activeRun).toBeUndefined()
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+    await act(async () => refresh({ ...snapshot, messages: [{ ...original, runId: run.id }] }))
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+  })
+
+  it('releases an acknowledged input cancelled before execution even when the refresh fails', async () => {
+    const { api, result, run, original } = await renderPreviousTurn()
+    api.regenerate.mockResolvedValue(run)
+    await act(async () => { await result.current.regenerateMessage(thread.id, original.id) })
+    api.getThread.mockRejectedValueOnce(new Error('Read failed'))
+    await act(async () => api.emit({ type: 'run_cancelled', run: { ...run, status: 'cancelled' } }))
+    expect(result.current.activeError).toBe('chat.failed_load_app')
+    expect(result.current.activeSnapshot?.pendingRun).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+  })
+
+  it.each(['failure', 'response', 'completion'] as const)('preserves an early %s when regeneration acknowledgement arrives late', async (outcome) => {
+    const { api, result, run, stats, original } = await renderPreviousTurn()
+    let acknowledge!: () => void
+    api.regenerate.mockImplementation(() => new Promise(resolve => { acknowledge = () => resolve(run) }))
+    const submission = result.current.regenerateMessage(thread.id, original.id)
+    const next = { ...stats, runId: run.id }
+    act(() => {
+      if (outcome === 'failure') api.emit({ type: 'run_recovery_failed', run, error: 'Preparation failed' })
+      else {
+        api.emit({ type: 'run_started', run, newUserTurn: false })
+        api.emit({ type: 'turn_stats_updated', threadId: thread.id, runId: run.id, stats: next })
+        if (outcome === 'completion') {
+          api.emit({
+            type: 'run_completed', run: { ...run, status: 'completed' },
+            snapshot: { ...snapshot, messages: [{ ...original, runId: run.id }], turnStats: next }
+          })
+        }
+      }
+    })
+    expect(result.current.activeSnapshot?.turnStats).toEqual(outcome === 'failure' ? undefined : next)
+    await act(async () => { acknowledge(); await submission })
+    expect(result.current.activeRun?.runId).toBe(outcome === 'completion' ? undefined : run.id)
+    expect(result.current.activeRun?.error).toBe(outcome === 'failure' ? 'Preparation failed' : undefined)
+    expect(result.current.activeSnapshot?.turnStats).toEqual(outcome === 'failure' ? undefined : next)
+    expect(result.current.activeSnapshot?.messages[0].runId).toBe(run.id)
   })
 
   it('shows an acknowledged message in an existing conversation before any run event', async () => {
     const api = installAgentApi({ mode: 'thread', threadId: thread.id })
+    const stats = { runId: 'previous', modelCalls: 2, modelMs: 900, toolCalls: 1, toolMs: 80, usageCalls: 0 }
+    api.getThread.mockResolvedValue({ ...snapshot, turnStats: stats })
     const { result } = renderHook(() => useAgentWorkspace({ onAppError: vi.fn() }))
-    await waitFor(() => expect(result.current.activeThreadId).toBe(thread.id))
+    await waitFor(() => expect(result.current.activeSnapshot?.turnStats).toEqual(stats))
     const pending = runningSnapshot('')
     pending.activities = []
     pending.messages = [{ id: 'run-1:input', runId: 'run-1', role: 'user', content: [{ type: 'text', text: '你好' }] }]
@@ -241,8 +419,22 @@ describe('useAgentWorkspace startup restoration', () => {
     await act(async () => { await result.current.send('你好', []) })
     expect(result.current.activeSnapshot?.messages).toEqual(pending.messages)
     expect(result.current.activeSnapshot?.pendingRun?.id).toBe('run-1')
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
     act(() => api.emit({ type: 'run_started', run: pending.pendingRun!, newUserTurn: true, userMessage: pending.messages[0] }))
     expect(result.current.activeSnapshot?.messages).toHaveLength(1)
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+
+    const other = { ...snapshot, thread: { ...thread, id: 'other' } }
+    api.getThread.mockResolvedValueOnce(other)
+    await act(async () => { await result.current.openThread(other.thread.id) })
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
+    await act(async () => { await result.current.openThread(thread.id) })
+    expect(result.current.activeSnapshot?.previousTurnStats).toEqual(stats)
+    api.getThread.mockResolvedValue(snapshot)
+    await act(async () => api.emit({ type: 'run_cancelled', run: { ...pending.pendingRun!, status: 'cancelled' } }))
+    expect(result.current.activeSnapshot?.turnStats).toBeUndefined()
+    expect(result.current.activeSnapshot?.previousTurnStats).toBeUndefined()
   })
 
   it('shows the failed conversation path on startup and on a manual retry without reporting an app failure', async () => {

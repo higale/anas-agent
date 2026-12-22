@@ -1151,7 +1151,7 @@
                     "name": "VolcEngine (Agent Plan)",
                     "protocol": "anthropic_messages",
                     "base_url": "https://ark.cn-beijing.volces.com/api/plan",
-                    "model_list_url": "{origin}/api/plan/v3/models"
+                    "model_list_url": ""
                   }
                 }
               ]

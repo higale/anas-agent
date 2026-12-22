@@ -1,4 +1,4 @@
-import type { UsageContent, UsageLine } from '@shared/usageMeter'
+import { compactTokenReading, type UsageContent, type UsageLine } from '@shared/usageMeter'
 import type { BailianOverview } from './bailian'
 
 function number(value: unknown): value is number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 }
@@ -22,10 +22,10 @@ function addOverview(content: UsageContent, stats: BailianOverview, language: st
   const imageCount = images === undefined ? undefined : { label: zh ? '图片数量' : 'Images', value: format(images) }
   if (calls !== undefined) {
     content.lines.push({ label: zh ? '此 Key 近 7 天在线调用' : 'This key: online calls over 7 days',
-      compactLabel: zh ? '7天调用' : '7d calls', value: format(calls), explanation: period,
+      compactRole: 'detail', compactLabel: zh ? '7天调用' : '7d calls', value: format(calls), explanation: period,
       breakdown: imageCount && [imageCount] })
   } else if (imageCount) {
-    content.lines.push({ ...imageCount, compactLabel: zh ? '7天图片' : '7d images', explanation: period })
+    content.lines.push({ ...imageCount, compactRole: 'detail', compactLabel: zh ? '7天图片' : '7d images', explanation: period })
   }
   const unavailable = zh ? '接口未返回此 Key 的完整 Token 明细。' : 'No complete token breakdown was returned for this key.'
   if (tokens === undefined) {
@@ -45,7 +45,7 @@ function addOverview(content: UsageContent, stats: BailianOverview, language: st
     if (output !== undefined) rows.push({ label: zh ? '输出 Token' : 'Output tokens', value: format(output) })
   }
   content.lines.push({ label: zh ? '此 Key 近 7 天在线 Token' : 'This key: online tokens over 7 days',
-    compactLabel: zh ? '7天 Token' : '7d tokens', value: format(tokens), breakdown: rows,
+    ...compactTokenReading(tokens), value: format(tokens), breakdown: rows,
     detail: breakdown ? undefined : unavailable, explanation: calls === undefined && !imageCount ? period : undefined })
 }
 
@@ -64,8 +64,9 @@ export function parseBailian(data: any, language: string, { model, baseUrl }: { 
       const label = `${match[1]} ${units[match[2]]}`, remaining = Math.max(0, 1 - used)
       const monthly = Number(match[1]) === 1 && match[2] === 'Month'
       const reset = date(data.usage[key.replace('Percentage', 'ResetTime')], language)
+      const percent = (remaining * 100).toFixed(2)
       content.lines.push({ label: monthly ? (zh ? '月额度剩余' : 'Monthly quota remaining') : `${label} ${zh ? '剩余' : 'remaining'}`,
-        compactLabel: monthly ? (zh ? '月' : 'Month') : label, value: `${(remaining * 100).toFixed(2)}%`, progress: remaining,
+        compactLabel: monthly ? (zh ? '月' : 'Month') : label, compactValue: `${Number(percent)}%`, value: `${percent}%`, progress: remaining,
         description: reset ? `${zh ? '重置时间' : 'Resets'}: ${reset}` : undefined })
     }
     const sub = data.subscription, details: string[] = []
@@ -82,7 +83,7 @@ export function parseBailian(data: any, language: string, { model, baseUrl }: { 
   } else {
     content.detailGroups!.push({ text: `${zh ? '工作空间' : 'Workspace'}: ${data.keyInfo.workspaceName || data.keyInfo.workspace}` })
     for (const row of data.free ?? []) {
-      content.lines.push({ label: `${zh ? '当前模型免费额度' : 'Current model free quota'} · ${model}`, compactLabel: zh ? '免费' : 'Free', value: format(row.quotaTotal),
+      content.lines.push({ label: `${zh ? '当前模型免费额度' : 'Current model free quota'} · ${model}`, compactRole: 'detail', compactLabel: zh ? '免费' : 'Free', value: format(row.quotaTotal),
         description: row.expiry ? `${zh ? '额度到期' : 'Quota expires'}: ${date(row.expiry, language)}` : undefined })
     }
     if (data.free?.length === 0) content.notes!.push(zh ? '当前模型免费额度未知或不可用。' : 'Current model free quota is unknown or unavailable.')

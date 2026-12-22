@@ -3,6 +3,7 @@ import { normalizeUsageSettings, usageEndpoint, type UsageContent, type UsageEnd
 import { requestJson } from './http'
 import * as parsers from './parsers'
 import * as tencent from './tencent'
+import * as volcengine from './volcengine'
 import { createBailianClient } from './bailian'
 import { bailianBrand, parseBailian } from './bailianPresentation'
 import { aliyunBalanceLine, queryAliyunBalance } from './aliyunBalance'
@@ -23,6 +24,9 @@ const errors: Record<string, [string, string]> = {
   tencent_config: ['请在模型设置的用量设置中填写 SecretId 和 SecretKey。', 'Enter SecretId and SecretKey in the model usage settings.'],
   tencent_auth: ['腾讯查询凭据无效，请检查 SecretId 和 SecretKey。', 'Check the Tencent SecretId and SecretKey.'],
   tencent_permission: ['腾讯查询权限不足，请检查云账户授权。', 'Check the Tencent cloud account permissions.'],
+  volcengine_config: ['请在用量查询设置中填写火山引擎 AccessKeyID 和 SecretAccessKey。', 'Enter the Volcengine AccessKeyID and SecretAccessKey in usage settings.'],
+  volcengine_clock: ['火山引擎请求签名时间异常，请同步系统时间后重试。', 'Volcengine rejected the request timestamp. Sync your system clock and retry.'],
+  volcengine_auth: ['请检查火山引擎访问密钥是否有效。', 'Check that your Volcengine access key is valid.'],
   bailian_config: ['请在模型设置的用量设置中填写 AccessKey ID 和 Secret。', 'Enter AccessKey ID and Secret in the model usage settings.'],
   bailian_token: ['百炼临时令牌获取失败，请检查 RAM AccessKey 及其阿里云 API 权限。', 'Could not obtain a Bailian token. Check the RAM AccessKey and Alibaba Cloud API permissions.'],
   bailian_member: ['请在百炼“账号管理”添加此 RAM 用户，再到“权限管理”配置北京业务空间权限。', 'Add this RAM user in Bailian Account Management, then configure Beijing workspace permissions in Permission Management.'],
@@ -74,6 +78,7 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
     case 'vercel': return parsers.parseVercel(data, language)
     case 'synthetic': return parsers.parseSynthetic(data, language)
     case 'tencent': title = tencent.title(endpoint.kind); parsed = tencent.parse(data, language); break
+    case 'volcengine': return volcengine.parse(data, language)
     case 'minimax': title = 'MiniMax M Plan'; parsed = parsers.parseQuota(data, language); break
     case 'deepseek': title = `DeepSeek ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseBalance(data, language); break
     case 'moonshot': title = `Moonshot ${zh ? '余额' : 'Balance'}`; parsed = parsers.parseMoonshot(data, language, host.endsWith('.cn') ? 'CNY' : 'USD'); break
@@ -94,6 +99,10 @@ function queries(baseUrl: string, settings: UsageSettings): UsageQuery[] {
   const endpoint = usageEndpoint(baseUrl, settings.glmQuery)
   if (!endpoint || !settings.enabled) return []
   if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind === 'balance') return []
+  if (endpoint.provider === 'volcengine') {
+    const primary = endpoint.kind === 'usage' ? { ...endpoint, day: volcengine.beijingDay() } : endpoint
+    return settings.volcengineShowBalance ? [primary, { provider: 'volcengine', kind: 'balance' }] : [primary]
+  }
   if (endpoint.provider === 'openrouter') return [endpoint, { provider: 'openrouter', kind: 'credits', url: 'https://openrouter.ai/api/v1/credits' }]
   if (endpoint.provider === 'polza') return [endpoint, { provider: 'polza', kind: 'key', url: 'https://polza.ai/api/v1/key' }]
   if (endpoint.provider === 'nanogpt') {
@@ -126,6 +135,8 @@ function combinedUsage(parts: UsagePart[], language: string): UsageContent {
     key: zh ? '密钥额度' : 'Key limit',
     credits: zh ? '账户积分' : 'Account credits',
     plan: zh ? '套餐额度' : 'Subscription quota',
+    coding: zh ? '套餐状态' : 'Subscription status',
+    usage: zh ? '推理用量' : 'Inference usage',
     daily: zh ? '今日消费' : 'Daily spend'
   }
   const messages = parts.map(({ content }) => content.notice)
@@ -157,8 +168,10 @@ function combinedUsage(parts: UsagePart[], language: string): UsageContent {
       }
     }
   }
+  const readings = endpoint.provider === 'volcengine' ? [...parts].reverse() : parts
   return {
-    ...primary, title, lines: parts.flatMap(({ content }) => content.lines), detailGroups, updatedAt,
+    ...primary, title, lines: readings.flatMap(({ content }) => content.lines), detailGroups, updatedAt,
+    configurationRequired: endpoint.provider === 'volcengine' ? parts.some(({ content }) => content.configurationRequired) : primary.configurationRequired,
     notice: notices(...messages, ...parts.slice(1).map(failure)),
     error: failure(parts[0])
   }
@@ -188,6 +201,7 @@ export function createUsageService() {
   const cache = new Map<string, Entry>()
   const signature = (model: UsageModel, settings: UsageSettings, endpoint: UsageEndpoint) => {
     const credentials = endpoint.provider === 'tencent' ? [settings.tencentSecretId, settings.tencentSecretKey]
+      : endpoint.provider === 'volcengine' ? [settings.volcengineAccessKeyId, settings.volcengineSecretAccessKey]
       : endpoint.provider === 'bailian' ? [model.apiKey, settings.bailianAccessKeyId, settings.bailianAccessKeySecret] : [model.apiKey]
     return createHash('sha256').update(JSON.stringify([endpoint.url ?? endpoint, credentials, endpoint.provider === 'tencent' ? tencent.monthStart() : '',
       endpoint.provider === 'tencent' ? settings.tencentShowBalance : endpoint.provider === 'bailian' && settings.bailianShowBalance])).digest('hex')
@@ -215,13 +229,20 @@ export function createUsageService() {
       if (!presentationOnly && entries.some(({ current }) => current.pending)) {
         await Promise.all(entries.map(({ current }) => current.pending))
       }
+      // Different model routes can share all cached responses. Apply the current route on each read.
+      const { detailOnlyKind } = endpoints[0]
       const parts: UsagePart[] = []
       for (const { key, current } of entries) {
         const { endpoint } = current
-        if (endpoint.day && endpoint.day !== utcDay()) continue
+        if (endpoint.day && endpoint.day !== (endpoint.provider === 'volcengine' ? volcengine.beijingDay() : utcDay())) continue
         if (cache.get(key) !== current) return null
-        parts.push({ endpoint, content: cachedContent(current, model, language) })
+        const content = cachedContent(current, model, language)
+        if (endpoint.kind === detailOnlyKind) {
+          for (const line of content.lines) line.compactRole = 'detail'
+        }
+        parts.push({ endpoint, content })
       }
+      if (!parts.length) return null
       return parts.length === 1 ? parts[0].content : combinedUsage(parts, language)
     } finally {
       for (const { current } of entries) current.readers--
@@ -263,6 +284,8 @@ export function createUsageService() {
           if (endpoint.provider === 'tencent') {
             if (!settings.tencentSecretId.trim() || !settings.tencentSecretKey.trim()) throw new Error('tencent_config')
             data = await tencent.query({ ...endpoint, showBalance: settings.tencentShowBalance }, { id: settings.tencentSecretId.trim(), key: settings.tencentSecretKey.trim() }, requestJson, controller.signal)
+          } else if (endpoint.provider === 'volcengine') {
+            data = await volcengine.query(endpoint, settings, controller.signal)
           } else if (current.bailian) {
             const queryModel = { ...model, apiKey: model.apiKey ?? '' }
             if (!settings.bailianShowBalance) data = { usage: await current.bailian.read(queryModel, controller.signal, startedAt + timeoutMs) }
@@ -296,7 +319,7 @@ export function createUsageService() {
           current.error = controller.signal.aborted ? 'timeout' : errorCode(error)
           const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || endpoint.provider === 'polza'
             || endpoint.provider === 'nanogpt' || (endpoint.provider === 'mimo' && endpoint.kind !== 'plan'))
-          if (endpoint.provider === 'bailian' || denied) { current.data = undefined; current.updatedAt = undefined }
+          if (endpoint.provider === 'bailian' || denied || current.error === 'volcengine_auth') { current.data = undefined; current.updatedAt = undefined }
           current.nextAt = Date.now() + Math.min(300_000, 60_000 * 2 ** Math.min(current.failures++, 3))
         } finally {
           // Promise.all can reject while sibling provider requests are still pending.
@@ -315,10 +338,11 @@ export function createUsageService() {
     const zh = language.startsWith('zh')
     const content: UsageContent = current.data ? presentation(endpoint, current.data, model, language)
       : { title: endpoint.provider === 'bailian' ? bailianBrand(model.baseUrl, language)
+        : endpoint.provider === 'volcengine' ? volcengine.title(endpoint.kind, language)
         : endpoint.provider === 'tencent' ? tencent.title(endpoint.kind) : endpoint.provider, lines: [] }
     if (error) {
       content.error = errors[error][zh ? 0 : 1]
-      content.configurationRequired = /^(auth|tencent_|bailian_)/.test(error)
+      content.configurationRequired = /^(auth|tencent_|bailian_|volcengine_config|volcengine_auth)/.test(error)
     }
     if (current.locallyLimited) {
       const warning = zh ? '本地并发查询已达上限，本次刷新受到限流。' : 'Rate limited locally. Too many usage queries are running.'

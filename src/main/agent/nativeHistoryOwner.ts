@@ -254,7 +254,9 @@ export class NativeHistoryOwner {
         FROM agent_tool_messages WHERE thread_id=? AND tool_message_id IN (SELECT value FROM json_each(?))`)
         .all(revision.threadId, JSON.stringify(idsToRefresh)) as { runId: string; callId: string }[] : []
       if (!revision.replacement) return { run: undefined, pendingTools }
-      const run = this.owner.createRun({ threadId: revision.threadId, runId: revision.replacement.runId, operation: 'agent', message: revision.replacement.message })
+      const run = this.owner.createRegenerationRun(
+        { threadId: revision.threadId, runId: revision.replacement.runId }, revision.replacement.message
+      )
       this.resources.restoreAttachments(plan, run.id)
       return { run, pendingTools }
     })()

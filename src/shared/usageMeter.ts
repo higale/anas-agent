@@ -1,12 +1,15 @@
 import { providerUrlForMatching } from './modelProviderUrl'
+import type { VolcengineCredentials } from './volcengine'
 
-export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'bailian' | 'vercel' | 'synthetic' | 'polza' | 'nanogpt'
+export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'volcengine' | 'bailian' | 'vercel' | 'synthetic' | 'polza' | 'nanogpt'
 export interface UsageEndpoint {
   provider: UsageProvider
   kind: string
   url?: string
   region?: string
   glmQuerySelectable?: boolean
+  /** Companion query whose readings belong only in the details for this model route. */
+  detailOnlyKind?: 'plan' | 'daily'
 }
 
 /** The settings form and query service use the same exact endpoint classification. */
@@ -18,7 +21,8 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
     return { provider: 'polza', kind: 'balance', url: 'https://polza.ai/api/v2/balance' }
   }
   if (url.origin === 'https://api.nano-gpt.com' && ['/api', '/api/v1', '/api/subscription/v1'].includes(path)) {
-    return { provider: 'nanogpt', kind: 'balance', url: 'https://api.nano-gpt.com/api/check-balance' }
+    return { provider: 'nanogpt', kind: 'balance', url: 'https://api.nano-gpt.com/api/check-balance',
+      detailOnlyKind: path === '/api/subscription/v1' ? 'daily' : 'plan' }
   }
   if (url.origin === 'https://ai-gateway.vercel.sh' && ['', '/v1'].includes(path)) {
     return { provider: 'vercel', kind: 'credits', url: 'https://ai-gateway.vercel.sh/v1/credits' }
@@ -55,6 +59,11 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
     if (['', '/v1'].includes(path)) return { provider: 'stepfun', kind: 'balance', url: 'https://api.stepfun.com/v1/accounts' }
     if (['/step_plan', '/step_plan/v1'].includes(path)) return { provider: 'stepfun', kind: 'plan', url: 'https://api.stepfun.com/step_plan/v1/usage' }
   }
+  if (url.origin === 'https://ark.cn-beijing.volces.com') {
+    if (['/api/v3', '/api/compatible'].includes(path)) return { provider: 'volcengine', kind: 'usage' }
+    if (['/api/plan/v3', '/api/plan'].includes(path)) return { provider: 'volcengine', kind: 'plan' }
+    if (['/api/coding/v3', '/api/coding'].includes(path)) return { provider: 'volcengine', kind: 'coding' }
+  }
   if (['tokenhub.tencentmaas.com', 'tokenhub-intl.tencentmaas.com'].includes(host)) {
     const region = host.includes('-intl.') ? 'ap-singapore' : 'ap-guangzhou'
     if (['', '/v1'].includes(path)) return { provider: 'tencent', kind: 'usage', region }
@@ -70,18 +79,19 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
   }
 }
 
-export interface UsageSettings {
+export interface UsageSettings extends VolcengineCredentials {
   enabled: boolean
   displayMode: 'compact' | 'detailed'
   glmQuery: 'balance' | 'plan'
   tencentSecretId: string
   tencentSecretKey: string
   tencentShowBalance: boolean
+  volcengineShowBalance: boolean
   bailianAccessKeyId: string
   bailianAccessKeySecret: string
   bailianShowBalance: boolean
 }
-export const usageCredentialKeys = ['tencentSecretId', 'tencentSecretKey', 'bailianAccessKeyId', 'bailianAccessKeySecret'] as const
+export const usageCredentialKeys = ['tencentSecretId', 'tencentSecretKey', 'volcengineAccessKeyId', 'volcengineSecretAccessKey', 'bailianAccessKeyId', 'bailianAccessKeySecret'] as const
 export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSettings {
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('Invalid usage settings.')
   const raw = (value ?? {}) as Partial<UsageSettings>
@@ -90,9 +100,11 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
   if (raw.glmQuery !== undefined && !['balance', 'plan'].includes(raw.glmQuery)) throw new Error('Invalid GLM usage query.')
   if (raw.bailianShowBalance !== undefined && typeof raw.bailianShowBalance !== 'boolean') throw new Error('Invalid Bailian balance setting.')
   if (raw.tencentShowBalance !== undefined && typeof raw.tencentShowBalance !== 'boolean') throw new Error('Invalid Tencent balance setting.')
+  if (raw.volcengineShowBalance !== undefined && typeof raw.volcengineShowBalance !== 'boolean') throw new Error('Invalid Volcengine balance setting.')
   const result: UsageSettings = { enabled: Boolean(usageEndpoint(baseUrl)) && raw.enabled !== false, displayMode: raw.displayMode ?? 'compact',
     glmQuery: raw.glmQuery ?? 'balance',
     tencentSecretId: '', tencentSecretKey: '', tencentShowBalance: raw.tencentShowBalance ?? true,
+    volcengineAccessKeyId: '', volcengineSecretAccessKey: '', volcengineShowBalance: raw.volcengineShowBalance ?? true,
     bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: raw.bailianShowBalance ?? false }
   for (const key of usageCredentialKeys) {
     if (raw[key] !== undefined && (typeof raw[key] !== 'string' || raw[key].length > 256)) throw new Error('Invalid usage credentials.')
@@ -111,12 +123,20 @@ export interface UsageLine {
   metricId?: string
   label: string
   compactLabel: string
+  /** Unmarked quotas and plan status stay visible. Optional quotas yield space after the balance. */
+  compactRole?: 'balance' | 'limit' | 'spend' | 'tokens' | 'detail' | 'optionalQuota'
+  compactValue?: string
   value: string
   progress?: number
   description?: string
   detail?: string
   explanation?: string
-  breakdown?: { label: string; value: string }[]
+  breakdown?: { label: string; value: string; compactSpendLabel?: string }[]
+}
+
+const compactCount = new Intl.NumberFormat('en-US', { notation: 'compact', maximumSignificantDigits: 3 })
+export function compactTokenReading(tokens: number) {
+  return { compactRole: 'tokens' as const, compactLabel: '', compactValue: compactCount.format(tokens) }
 }
 export interface UsageContent {
   title: string

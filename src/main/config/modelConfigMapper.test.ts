@@ -79,7 +79,9 @@ describe('model provider configuration mapper', () => {
     expect(normalizeModelProvider(initial, 0).usage?.enabled).toBe(true)
     expect(initial).not.toHaveProperty('usage')
     const saved = rawModelProviderFromSave(providerSave({ baseUrl: 'https://api.deepseek.com/v1', usage: {
-      enabled: false, displayMode: 'detailed', glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false, bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
+      enabled: false, displayMode: 'detailed', glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false,
+      volcengineAccessKeyId: 'ark-id', volcengineSecretAccessKey: 'ark-secret', volcengineShowBalance: false,
+      bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
     } }), 'provider-id', initial)
     expect(saved.usage).toMatchObject({ enabled: false, display_mode: 'detailed', glm_query: 'plan', tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
     const provider = normalizeModelProvider(saved, 0)
@@ -87,6 +89,7 @@ describe('model provider configuration mapper', () => {
     expect(provider.usage?.glmQuery).toBe('plan')
     expect(provider.usage?.bailianShowBalance).toBe(true)
     expect(provider.usage?.tencentShowBalance).toBe(false)
+    expect(provider.usage).toMatchObject({ volcengineAccessKeyId: 'ark-id', volcengineSecretAccessKey: 'ark-secret', volcengineShowBalance: false })
     const resolved = resolveModelConfig(provider, provider.models[0])
     expect(resolved).not.toHaveProperty('usage')
     expect(JSON.stringify(resolved)).not.toContain('secret')
@@ -94,6 +97,7 @@ describe('model provider configuration mapper', () => {
     expect(unsupported.usage?.enabled).toBe(false)
     const supportedAgain = rawModelProviderFromSave(providerSave({ baseUrl: 'https://api.deepseek.com/v1' }), 'provider-id', unsupported)
     expect(supportedAgain.usage).toMatchObject({ enabled: true, tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
+    expect(supportedAgain.usage).toMatchObject({ volcengine_access_key_id: 'ark-id', volcengine_secret_access_key: 'ark-secret', volcengine_show_balance: false })
   })
   it('round-trips an unresolved environment reference without storing its value', () => {
     for (const apiKey of ['${NOT_CONFIGURED_YET}', '${ TEST_API_KEY }', '${9provider-token}', '${中文密钥}']) {

@@ -5,8 +5,9 @@ import type { AgentContextStatus, AgentInterrupt, AgentThreadSnapshot } from '@s
 import type { AppConfigSnapshot } from '@shared/types'
 import { defaultModelConfig, modelContextKey } from '@shared/modelConfig'
 import { defaultCapabilities } from '@shared/agentCapabilities'
-import type { AgentContextBudget } from '@shared/contextWindow'
 import { ComposerContextMeter } from '../chat/ComposerContextMeter'
+import { ComposerTurnStats } from '../chat/ComposerTurnStats'
+import type { ChatComposer } from '../chat/ChatComposer'
 import { AgentWorkspace } from './AgentWorkspace'
 import type { AgentRunView } from './useAgentWorkspace'
 import { workspacePanelScope } from './useWorkspacePanels'
@@ -16,9 +17,10 @@ vi.mock('react-i18next', () => ({
 }))
 
 vi.mock('../chat/ChatComposer', () => ({
-  ChatComposer: ({ contextStatus, contextBudget }: { contextStatus?: AgentContextStatus; contextBudget?: AgentContextBudget }) => (
+  ChatComposer: ({ contextStatus, contextBudget, turnStats, turnStatsPending }: ComponentProps<typeof ChatComposer>) => (
     <div data-testid="chat-composer">
       <ComposerContextMeter status={contextStatus} budget={contextBudget} compressionBusy={false} disabled={false} onCompress={() => {}} />
+      <ComposerTurnStats stats={turnStats} pending={turnStatsPending} />
     </div>
   )
 }))
@@ -136,6 +138,26 @@ function workspaceProps(
 describe('AgentWorkspace', () => {
   beforeEach(() => vi.stubGlobal('gale', { panels: { onEscape: () => () => {} }, agent: { context: { status: vi.fn(async () => undefined) } } }))
   afterEach(() => vi.unstubAllGlobals())
+  it('stops showing pending stats on preparation failure and keeps cancelled previews inert until refreshed', () => {
+    const run = { ...interruptedRun([]), status: 'running' as const }
+    const props = workspaceProps(run)
+    const snapshot: AgentThreadSnapshot = {
+      thread: { id: 'thread-1', projectId: 'project', title: 'Test', pinned: false, accessMode: 'smart_approval',
+        status: 'running', userTurnCount: 1, createdAt: '', updatedAt: '' },
+      messages: [], activities: [], todos: [], interrupts: [],
+      messageWindow: { startIndex: 0, shown: 0, total: 0, remaining: 0 }
+    }
+    const stats = { runId: 'previous', modelCalls: 1, modelMs: 10, toolCalls: 0, toolMs: 0, usageCalls: 1,
+      usage: { inputTokens: 120, outputTokens: 3, totalTokens: 123 } }
+    const { rerender } = render(<AgentWorkspace {...props} snapshot={snapshot} />)
+    expect(screen.getByText('chat.turn_pending')).toBeVisible()
+    rerender(<AgentWorkspace {...props} snapshot={snapshot} run={{ ...run, error: 'Preparation failed' }} />)
+    expect(screen.queryByText('chat.turn_pending')).toBeNull()
+    rerender(<AgentWorkspace {...props} snapshot={{ ...snapshot, previousTurnStats: stats }} run={undefined} />)
+    expect(screen.getByText('123 tok').closest('[inert]')).not.toBeNull()
+    rerender(<AgentWorkspace {...props} snapshot={{ ...snapshot, turnStats: stats }} run={undefined} />)
+    expect(screen.getByText('123 tok').closest('[inert]')).toBeNull()
+  })
   it('hides only the theme shortcut when its titlebar preference is disabled', () => {
     const props = workspaceProps(interruptedRun([]))
     const { rerender } = render(<AgentWorkspace {...props} />)

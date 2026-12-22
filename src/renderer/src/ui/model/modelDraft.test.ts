@@ -248,11 +248,15 @@ describe('model draft configuration', () => {
         iconData: template.iconData,
         parameters: template.parameters,
       })
-      expect(buildModelListRequest(draft)).toMatchObject({
-        protocol: template.protocol,
-        baseUrl: template.baseUrl,
-        modelListUrl: '',
-      })
+      const request = buildModelListRequest(draft)
+      expect(request).toMatchObject({ protocol: template.protocol, baseUrl: template.baseUrl })
+      if (template.templateId.startsWith('china/volcengine/agent-plan/')) {
+        expect(request?.volcengineCredentials).toEqual({ volcengineAccessKeyId: '', volcengineSecretAccessKey: '' })
+        expect(request).not.toHaveProperty('modelListUrl')
+      } else {
+        expect(request?.modelListUrl).toBe('')
+        expect(request).not.toHaveProperty('volcengineCredentials')
+      }
     }
   )
 
