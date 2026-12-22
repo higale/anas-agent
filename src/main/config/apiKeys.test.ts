@@ -28,6 +28,19 @@ afterEach(async () => {
 })
 
 describe('environment values', () => {
+  it('resolves search keys from the same sources as model keys and never treats a missing variable as anonymous', async () => {
+    vi.stubEnv('EXAMPLE_SEARCH_KEY', 'system-token')
+    await loadApiKeysWithEnv('EXAMPLE_SEARCH_KEY=file-token\n')
+    const { searchCredentials, searchToolIssues } = await import('./searchTools')
+    const config = { enabled: true, apiKey: '${EXAMPLE_SEARCH_KEY}' }
+    expect(searchCredentials('firecrawl_search', config)).toEqual({ key: 'file-token' })
+    const { writeDataEnvFile } = await import('./apiKeys')
+    writeDataEnvFile('')
+    expect(searchCredentials('firecrawl_search', config)).toEqual({ key: 'system-token' })
+    vi.stubEnv('EXAMPLE_SEARCH_KEY', '')
+    expect(searchToolIssues({ firecrawl_search: config }).firecrawl_search).toBe('missing_variable')
+    expect(searchCredentials('firecrawl_search', { enabled: true, apiKey: '${}' })).toEqual({ issue: 'invalid_key' })
+  })
   it('keeps reporting a failed .env reload instead of using a system credential, and recovers after repair', async () => {
     vi.stubEnv('ANAS_RELOAD_KEY', 'system-key')
     const { apiKeys, envPath } = await loadApiKeysWithEnv('ANAS_RELOAD_KEY=local-key\n')
@@ -37,9 +50,12 @@ describe('environment values', () => {
     await mkdir(envPath)
     expect(() => apiKeys.listApiKeyEnvironmentVariables()).toThrow()
     expect(() => apiKeys.resolveModelApiKey(model)).toThrow()
+    const { searchCredentials } = await import('./searchTools')
+    expect(searchCredentials('firecrawl_search', { ...model, enabled: true })).toEqual({ issue: 'env_unavailable' })
     await rmdir(envPath)
     await writeFile(envPath, 'ANAS_RELOAD_KEY=repaired-key\n')
     expect(apiKeys.resolveModelApiKey(model)).toBe('repaired-key')
+    expect(searchCredentials('firecrawl_search', { ...model, enabled: true })).toEqual({ key: 'repaired-key' })
   })
 
   it('discovers and resolves OS names exactly, including whitespace, Unicode, punctuation, and leading digits', async () => {

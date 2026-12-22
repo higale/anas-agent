@@ -50,6 +50,29 @@ describe('field-level recovery', () => {
     expect(repairDocument('experts.json', result.value).fields).toEqual([])
     expect(raw).toEqual(original)
   })
+  it('repairs search fields independently without enabling anonymous access or losing valid references', () => {
+    const search_tools = {
+      firecrawl_search: { enabled: true, api_key: 42 },
+      baidu_search: { enabled: 'no', api_key: '${SEARCH_KEY}' },
+      exa_search: { enabled: false, api_key: '' },
+      searxng_search: { enabled: true, base_url: 'https://example.org', extra: true },
+      tavily_search: null, unknown_search: { enabled: true }
+    }
+    const result = repairDocument('settings.json', { ...settings, search_tools })
+    expect(result.value.search_tools).toEqual({
+      firecrawl_search: { enabled: false },
+      baidu_search: { enabled: false, api_key: '${SEARCH_KEY}' },
+      exa_search: search_tools.exa_search,
+      searxng_search: { enabled: true, base_url: 'https://example.org' },
+      tavily_search: { enabled: false }
+    })
+    expect(result.fields).toContain('settings.json: search_tools.firecrawl_search.api_key')
+    expect(repairDocument('settings.json', result.value).fields).toEqual([])
+    expect(repairDocument('settings.json', settings).value).not.toHaveProperty('search_tools')
+    const broken = repairDocument('settings.json', { ...settings, search_tools: [] })
+    expect(broken.value.search_tools).toEqual({ firecrawl_search: { enabled: false }, anysearch_search: { enabled: false } })
+  })
+
   it('repairs only damaged inline avatar metadata, retaining vector bytes and unrelated settings', () => {
     const data = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
     const raw = { ...structuredClone(settings), profile: { ...settings.profile, assistant: {

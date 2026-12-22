@@ -12,6 +12,8 @@ import { dirname } from 'node:path'
 import type { CustomToolSave } from '@shared/customTools'
 import { listToolSnapshot, saveToolPackage, deleteToolPackage, moveToolPackage } from '../toolsStore'
 import { clampSpeechReplySpeed, defaultSpeechReplyVoice } from '@shared/speechText'
+import { parseSearchTools, searchToolIssues, validateSearchConfig } from './searchTools'
+import type { SearchToolId, SearchToolConfig, SearchToolSnapshot } from '@shared/searchTools'
 import type { AppConfigSnapshot, AppProfile, AppProfileUpdate, AppSettings, AppSettingsUpdate, AttachmentTextOverflowMode, ChatContentWidth, McpServerConfigSave, McpServerUpdate, ModelProviderConfig, ModelProviderConfigSave, ProviderModelConfigSave, ResolvedModelConfig, RuntimeLogLevel, SidebarCollapsedSections, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { normalizeSidebarWidth, normalizeUiFontSize, normalizeWorkspacePanelWidth } from '@shared/uiPreferences'
 import { mcpServerConfigDetail, normalizeMcpDefinition, normalizeMcpServer, resolveMcpDefinition, rawMcpServerFromSave, type McpServerConfig } from './mcpServerConfigMapper'
@@ -326,7 +328,7 @@ export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot
   if (defaultModelId && !defaultModel) {
     throw new Error(`Default model configuration ID "${defaultModelId}" is not configured.`)
   }
-  return { experts: raw.experts ?? [], customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId, defaultModel }
+  return { searchTools: parseSearchTools(raw.settings?.search_tools), experts: raw.experts ?? [], customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId, defaultModel }
 }
 
 const maxConfigValueBytes = 256 * 1024
@@ -418,10 +420,11 @@ function serializeEnvironmentContext(context: AppSettings['environmentContext'])
   }
 }
 
-function rawSettingsFromSnapshot(snapshot: AppConfigSnapshot, previousProfile?: RawAppSettings['profile']): RawAppSettings {
+function rawSettingsFromSnapshot(snapshot: AppConfigSnapshot, previous: RawAppSettings): RawAppSettings {
   const settings = snapshot.settings
   return {
-    profile: rawAppProfile(settings.profile, previousProfile),
+    profile: rawAppProfile(settings.profile, previous.profile),
+    ...(previous.search_tools === undefined ? {} : { search_tools: previous.search_tools }),
     speech_reply: {
       enabled: settings.speechReply.enabled,
       voice: settings.speechReply.voice,
@@ -805,7 +808,7 @@ export async function updateConfigValue(
       ...raw,
       settings: currentSettings as RawAppSettings
     })
-    const canonicalSettings = rawSettingsFromSnapshot(candidateSnapshot, raw.settings.profile)
+    const canonicalSettings = rawSettingsFromSnapshot(candidateSnapshot, raw.settings)
     const acceptedValue = readSettingsPath(canonicalSettings, segments)
     if (!acceptedValue.found) {
       throw new Error(`Config key settings.${normalizedKey} is not mapped by the application.`)
@@ -884,6 +887,22 @@ export async function fillEmptyCustomEnvironmentInformation(content: string): Pr
     const snapshot = await getAppConfigSnapshot()
     emitAppConfigChanged({ config: 'settings', key: 'environment_context.custom_information', snapshot })
     return true
+  })
+}
+
+export async function getSearchTools(): Promise<SearchToolSnapshot> {
+  const tools = parseSearchTools((await readSettingsDocument()).search_tools)
+  return { tools, issues: searchToolIssues(tools) }
+}
+
+export async function saveSearchTool(id: SearchToolId, input: SearchToolConfig): Promise<SearchToolSnapshot> {
+  const { enabled, apiKey, baseUrl } = validateSearchConfig(id, input)
+  return serializeConfigMutation(async () => {
+    const settings = await readSettingsDocument()
+    const search_tools = { ...settings.search_tools, [id]: { enabled, api_key: apiKey, base_url: baseUrl } }
+    const tools = parseSearchTools(search_tools)
+    await writeRawSettingsConfig({ settings: { ...settings, search_tools } })
+    return { tools, issues: searchToolIssues(tools) }
   })
 }
 

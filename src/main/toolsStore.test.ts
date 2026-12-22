@@ -316,17 +316,17 @@ describe('tool directory imports', () => {
     const examples = join(root, 'bundled-examples/tools')
     expect(await readdir(join(root, 'tools'))).toEqual([])
     const exampleNames = await readdir(examples)
-    expect(exampleNames).toEqual(expect.arrayContaining(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format']))
+    expect(exampleNames).toEqual(expect.arrayContaining(['read_text_raw', 'file_sha256', 'json_format']))
     expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user')).toEqual([])
-    const result = await importToolDirectories(['read_text_raw', 'baidu-search', 'file_sha256', 'json_format'].map(name => join(examples, name)), await toolRoot('user'))
-    expect(result.ids).toEqual([await toolId('user', 'read_text_raw'), await toolId('user', 'baidu_search'), await toolId('user', 'file_sha256'), await toolId('user', 'json_format')])
-    expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user').map(tool => tool.name)).toEqual(['read_text_raw', 'baidu_search', 'file_sha256', 'json_format'])
+    const result = await importToolDirectories(['read_text_raw', 'file_sha256', 'json_format'].map(name => join(examples, name)), await toolRoot('user'))
+    expect(result.ids).toEqual([await toolId('user', 'read_text_raw'), await toolId('user', 'file_sha256'), await toolId('user', 'json_format')])
+    expect((await store.listToolSnapshot()).tools.filter(tool => tool.source === 'user').map(tool => tool.name)).toEqual(['read_text_raw', 'file_sha256', 'json_format'])
     const hash = (await store.listToolSnapshot()).tools.find(tool => tool.name === 'file_sha256')!
     expect((await store.readToolFile(hash.id, 'scripts/run.py')).editable).toBe(true)
     await saveToolPackage({ originalId: hash.definition!.id, ...hash.definition!, description: 'User hash tool' })
     expect((await store.listToolSnapshot()).tools.find(tool => tool.id === hash.id)?.description).toBe('User hash tool')
-    expect(await readFile(join(root, 'tools/baidu_search/scripts/run.py'), 'utf8')).toBe(
-      await readFile(join(examples, 'baidu-search/scripts/run.py'), 'utf8'))
+    expect(await readFile(join(root, 'tools/file_sha256/scripts/run.py'), 'utf8')).toBe(
+      await readFile(join(examples, 'file_sha256/scripts/run.py'), 'utf8'))
     const importedScript = join(root, 'tools/read_text_raw/scripts/run.py')
     expect(await readFile(importedScript, 'utf8')).toContain('sys.stdout.buffer.write(content)')
     await writeFile(importedScript, '# user edit')

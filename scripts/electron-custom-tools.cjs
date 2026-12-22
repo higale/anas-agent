@@ -279,13 +279,13 @@ async function verifyCustomTools(launchApplication) {
         globalThis.__toolImportDialogs.push(args.at(-1))
         return { canceled: false, filePaths: paths }
       }
-    }, ['read_text_raw', 'baidu-search'].map(name => join(exampleRoot, name)))
+    }, ['read_text_raw', 'json_format'].map(name => join(exampleRoot, name)))
     if (await customToolsToggle.getAttribute('aria-expanded') === 'true') await customToolsToggle.click()
     await page.getByRole('button', { name: /^User\s*1$/ }).click()
     await expect(importTools).toBeVisible()
     await importTools.click()
     await expect(page.locator('.settings-skill-tree-select').filter({ hasText: /^read_text_raw(?:\s*User)?$/ })).toBeVisible()
-    await expect(page.locator('.settings-skill-tree-select').filter({ hasText: /^baidu_search(?:\s*User)?$/ })).toBeVisible()
+    await expect(page.locator('.settings-skill-tree-select').filter({ hasText: /^json_format(?:\s*User)?$/ })).toBeVisible()
     assert.deepEqual(await application.evaluate(() => globalThis.__toolImportDialogs), [{ defaultPath: exampleRoot, properties: ['openDirectory', 'multiSelections'] }])
     const importedConfig = await page.evaluate(() => globalThis.gale.config.get())
     assert.equal(importedConfig.customTools.length, 3 + systemTools.length)

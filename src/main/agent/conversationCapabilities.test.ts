@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { beforeAll, afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { defaultCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
+import { defaultCapabilities, serializeCapabilities, toolAllowed } from '@shared/agentCapabilities'
 import { seedBuiltinAgentRegistration, config, thread, defaultWorkspaceProject, previewConfig } from '../../test/agentConfigurationFixture'
 import { NativeConversationDatabase } from './nativeConversationDatabase'
 import { SqliteMemoryStore } from '../../test/legacyMemoryFixture'
@@ -263,8 +263,11 @@ describe('native capability snapshots', () => {
       })
       const configuration = structuredClone(resolved.mock.lastCall![0])
       const parentTools = (await definitions.mock.results.at(-1)!.value).map((tool: { name: string }) => tool.name)
-      expect(configuration.capabilities).toMatchObject({ profile: true, workspace: true,
-        toolMode: customized ? 'selected' : 'all', tools: customized ? ['read_file'] : [] })
+      expect(configuration.capabilities).toMatchObject({ profile: true, workspace: true })
+      expect(toolAllowed(configuration.capabilities, 'read_file')).toBe(true)
+      expect(toolAllowed(configuration.capabilities, 'http_request')).toBe(!customized)
+      expect(toolAllowed(configuration.capabilities, 'firecrawl_search')).toBe(!customized)
+      expect(toolAllowed(configuration.capabilities, 'baidu_search')).toBe(false)
       expect(configuration.capabilities.subagents.ids).toEqual([fixtureKey('general-purpose')])
       const prompt = await prepareAgentSystemPrompt(owner, snapshot)
       expect(prompt.systemPrompt.sections.some(section => section.kind === 'workspace')).toBe(true)
@@ -283,7 +286,9 @@ describe('native capability snapshots', () => {
       expect(resolved.mock.lastCall![0].compressionPrompt).toBeUndefined()
       const childCapabilities = resolved.mock.lastCall![0].capabilities
       expect(childCapabilities.profile).toBe(true)
-      expect(childCapabilities.toolMode).toBe('all')
+      expect(toolAllowed(childCapabilities, 'http_request')).toBe(true)
+      expect(toolAllowed(childCapabilities, 'firecrawl_search')).toBe(true)
+      expect(toolAllowed(childCapabilities, 'baidu_search')).toBe(false)
       project.capabilities.tools = []
       await prepareAgentRuntimeResources(owner, database.resources, await appConfigMocks.getAppConfigSnapshot(), { configuration }, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
@@ -292,7 +297,8 @@ describe('native capability snapshots', () => {
       await prepareAgentRuntimeResources(owner, database.resources, await appConfigMocks.getAppConfigSnapshot(), { onConfigurationResolved: resolved }, {
         persistent: true, prepareWorkspace: false, requestSubagentApproval: async () => { throw new Error('Unexpected approval during resource preparation') }
       })
-      expect(resolved.mock.lastCall![0].capabilities.tools).toEqual([])
+      expect(toolAllowed(resolved.mock.lastCall![0].capabilities, 'read_file')).toBe(!customized)
+      expect(project.capabilities.tools).toEqual([])
     } finally { database.close() }
   })
 

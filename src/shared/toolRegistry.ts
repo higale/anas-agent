@@ -1,3 +1,4 @@
+import { searchToolIds } from './searchTools'
 import type { AgentFeatures, RuntimeToolDefinition } from './types'
 
 export interface BuiltinToolCatalogEntry {
@@ -26,6 +27,7 @@ export const builtinToolCatalog = [
   { id: 'sleep', feature: undefined },
   { id: 'run_shell', feature: 'commandExecution' },
   { id: 'http_request', feature: 'networkAccess' },
+  ...searchToolIds.map(id => ({ id, feature: 'networkAccess' } as const)),
   { id: 'read_call', feature: 'backgroundTools' },
   { id: 'read_call_output', feature: 'backgroundTools' },
   { id: 'write_call', feature: 'backgroundTools' },

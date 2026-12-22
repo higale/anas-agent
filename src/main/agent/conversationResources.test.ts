@@ -880,6 +880,7 @@ describe('native run configuration freezing', () => {
 
   it.each([false, true])('freezes coding mode %s across recreation and reopen, then refreshes the next run', async codingMode => {
     const snapshot = previewConfig()
+    snapshot.searchTools = { anysearch_search: { enabled: false } }
     appConfigMocks.getAppConfigSnapshot.mockResolvedValue(snapshot)
     const project = { ...defaultWorkspaceProject(), codingMode, compressionPrompt: 'Keep sources: {conversation}' }
     projectStoreMocks.getProject.mockResolvedValue(project)
@@ -897,7 +898,10 @@ describe('native run configuration freezing', () => {
       const configuration = database.runs.getRunConfiguration(identity)!
       expect(configuration.codingMode).toBe(codingMode)
       expect(configuration.compressionPrompt).toBe(project.compressionPrompt)
-      expect(configuration.capabilities).toMatchObject({ memory: true, workspace: true, toolMode: 'all' })
+      expect(configuration.capabilities).toMatchObject({ memory: true, workspace: true })
+      expect(originalTools).toContain('firecrawl_search')
+      expect(originalTools).not.toContain('anysearch_search')
+      snapshot.searchTools = { anysearch_search: { enabled: true } }
       expect((await prepareAgentSystemPrompt(owner, snapshot)).systemPrompt.text.includes('<coding_instruction>')).toBe(codingMode)
       await pauseForRules(database, identity)
       projectStoreMocks.getProject.mockResolvedValue({ ...project, codingMode: !codingMode, compressionPrompt: 'New sources: {conversation}' })
@@ -916,6 +920,7 @@ describe('native run configuration freezing', () => {
       const instance = await createConversationInstance(owner, database.resources, snapshot,
         { requestId: next.id, prepareWorkspace: false }, database.execution)
       expect(database.runs.getRunConfiguration({ threadId: owner.id, runId: next.id })?.codingMode).toBe(!codingMode)
+      expect((await definitions.mock.results.at(-1)!.value).map((tool: { name: string }) => tool.name)).toContain('anysearch_search')
       expect((await instance.context.status({ messages: [] })).breakdown.systemInstructionTokens).not.toBe(originalStatus.breakdown.systemInstructionTokens)
       await instance.dispose()
     } finally { database.close() }

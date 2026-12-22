@@ -39,7 +39,7 @@ function plugin(id: string, enabled = true): PluginSummary {
   }
 }
 
-beforeEach(() => { vi.stubGlobal('gale', { tools: { get: vi.fn(async () => ({ roots: [], tools: [] })) } }) })
+beforeEach(() => { vi.stubGlobal('gale', { config: { getSearchTools: async () => ({ tools: {}, issues: {} }) }, tools: { get: vi.fn(async () => ({ roots: [], tools: [] })) } }) })
 
 describe('tool catalog', () => {
   it('resets detail scrolling between catalog groups but keeps runtime updates in place', async () => {
@@ -109,11 +109,11 @@ describe('tool catalog', () => {
       fileRead: ['list_directory', 'directory_tree', 'get_file_info', 'read_file', 'read_multiple_files', 'view_image', 'view_multiple_images'],
       fileWrite: ['create_directory', 'document_to_markdown', 'write_file', 'apply_patch', 'get_file_edit_diff', 'restore_file_edit', 'move_file', 'delete_file'],
       commandExecution: ['run_shell'],
-      networkAccess: ['http_request'],
+      networkAccess: ['http_request', 'firecrawl_search', 'baidu_search', 'exa_search', 'tavily_search', 'brave_search', 'perplexity_search', 'anysearch_search', 'searxng_search'],
       configuration: ['update_config']
     }
     for (const [group, names] of Object.entries(expected)) {
-      expect(within(screen.getByRole('region', { name: `settings.capability_${group}` })).getAllByRole('button').map(button => button.textContent)).toEqual(names)
+      expect(within(screen.getByRole('region', { name: `settings.capability_${group}` })).getAllByRole('button', { name: /settings.tools_view_details/ }).map(button => button.querySelector('code')?.textContent)).toEqual(names)
     }
     for (const group of ['profile', 'environment', 'workspaceContext', 'applicationEnvironment', 'skills', 'memory_recall', 'memory']) {
       expect(screen.queryByText(`settings.capability_${group}`)).not.toBeInTheDocument()

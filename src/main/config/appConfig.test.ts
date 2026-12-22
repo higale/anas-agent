@@ -5,6 +5,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RawAppConfig, RawMcpServer } from './rawAppConfig'
 import { customToolDefaults } from '@shared/customTools'
 
+it('persists one global search setting at a time and keeps variable references unexpanded', async () => {
+  const raw = rawConfig()
+  raw.settings!.search_tools = { firecrawl_search: { enabled: false } }
+  const { appConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
+  const key = '${BAIDU_KEY}'
+  await appConfig.saveSearchTool('baidu_search', { enabled: false, apiKey: key })
+  const settings = writeRawSettingsConfig.mock.lastCall![0].settings
+  expect(settings.search_tools).toEqual({ firecrawl_search: { enabled: false }, baidu_search: { enabled: false, api_key: key } })
+  expect(appConfig.normalizeAppConfigSnapshot({ ...raw, settings }).searchTools).toMatchObject({
+    baidu_search: { enabled: false, apiKey: key }, firecrawl_search: { enabled: false }
+  })
+  await expect(appConfig.saveSearchTool('baidu_search', { enabled: true, apiKey: 1 as unknown as string })).rejects.toThrow()
+  expect(writeRawSettingsConfig).toHaveBeenCalledOnce()
+})
+
 it('reads and remembers the backup directory without loading or initializing unrelated resources', async () => {
   const raw = rawConfig()
   const { appConfig, readRawConfig, writeRawSettingsConfig } = await loadAppConfig(raw)

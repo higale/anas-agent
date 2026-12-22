@@ -16,7 +16,9 @@ import { basename } from 'node:path'
 import type { AgentThread } from '@shared/agentTypes'
 import type { CodeReviewSnapshot } from '@shared/codeReview'
 import { type AppConfigSnapshot, type AppSettings, type Project, type ResolvedModelConfig } from '@shared/types'
-import { capabilityFeatures, defaultCapabilities, mcpToolAllowed, resolvePluginCapabilities, resolveSkillSelection, toolAllowed, type AgentCapabilities, type ResolvedAgentCapabilities, type RunConfiguration } from '@shared/agentCapabilities'
+import { searchToolIds, searchToolConfig } from '@shared/searchTools'
+import { searchCredentials } from '../config/searchTools'
+import { setToolSelection, capabilityFeatures, defaultCapabilities, mcpToolAllowed, resolvePluginCapabilities, resolveSkillSelection, toolAllowed, type AgentCapabilities, type ResolvedAgentCapabilities, type RunConfiguration } from '@shared/agentCapabilities'
 import { builtinToolCatalog, enabledBuiltinFileToolNames, sortToolDefinitions } from '@shared/toolRegistry'
 import { customToolCapabilityIssue, resolveCustomTool } from '@shared/customTools'
 import { resourcePlatform } from '../resourcePlatform'
@@ -227,11 +229,16 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
   const projectToolSources = runConfiguration ? [] : options.project
     ? await discoverResourceDirectories(project.toolDirectories ?? [], 'tool')
     : await registerProjectResources(thread.projectId, 'tool')
+  // Freeze availability with the other tool selections, never credentials.
+  const unavailableSearch = searchToolIds.filter(id => {
+    const settings = searchToolConfig(config.searchTools, id)
+    return !settings.enabled || searchCredentials(id, settings).issue
+  })
   async function resolveConfiguration(selection: AgentCapabilities, expert?: Expert, loadErrors?: PackageLoadIssue[]): Promise<RunConfiguration> {
     const expertPluginSources = expert ? await freezeExpertPlugins(expert) : []
     const expertSources = expert?.packageSkillSource
       ? [{ id: expert.key!, directories: [], packageSource: expert.packageSkillSource }] : []
-    const ownCapabilities = resolvePluginCapabilities(selection, await pluginRuntime().store.list(), Boolean(activeSubagent))
+    const ownCapabilities = resolvePluginCapabilities(setToolSelection(selection, unavailableSearch, false), await pluginRuntime().store.list(), Boolean(activeSubagent))
     const skillsEnabled = capabilityFeatures(ownCapabilities).skills
     const globalCatalog = expert ? await listExpertSkillSource(expert.key!, expert.packageSkillSource!, true)
       : skillsEnabled ? await listSkillSnapshot({ projectId: thread.projectId, skillDirectories: projectSkillSources }) : { roots: [], skills: [] }
@@ -431,6 +438,7 @@ export async function prepareAgentRuntimeResources(thread: AgentThread, database
         ...(context.subagentCall ? { agentName: context.subagentCall.agentName } : {}) }
     },
     network: features.networkAccess,
+    searchTools: config.searchTools,
     shell: features.commandExecution,
     commandShell,
     mcp: activeMcpTools.length > 0,

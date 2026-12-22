@@ -61,24 +61,6 @@ describe('custom command tools', () => {
     await expect(invokeText(tool, { title: 'test' })).rejects.toMatchObject({ name: 'AbortError' })
   })
 
-  it('runs the copied Baidu search example and reports missing credentials and invalid queries without a request', async ({ skip }) => {
-    if (!await runtimeDiscovery.discoverPython3()) return skip()
-    const { directory } = await fixture('')
-    const packageDirectory = join(directory, '百度 search tool')
-    await cp(resolve('data/examples/tools/baidu-search'), packageDirectory, { recursive: true })
-    const definition = parseToolManifest(JSON.parse(await readFile(join(packageDirectory, 'TOOL.json'), 'utf8')))
-    const [tool] = customToolDefinitions([{ ...definition, directory: packageDirectory }], {
-      env: { ...process.env, BAIDU_SEARCH_API_KEY: '' }, backgroundTools: false
-    })
-    expect(JSON.parse(await invokeText(tool, { query: '上海 "天气" & $()' }))).toMatchObject({
-      ok: false, exit_code: 2, stdout: '', stderr: expect.stringContaining('Missing environment variable: BAIDU_SEARCH_API_KEY')
-    })
-    expect(JSON.parse(await invokeText(tool, { query: '中'.repeat(37) }))).toMatchObject({
-      ok: false, exit_code: 2, stdout: '', stderr: expect.stringContaining('72')
-    })
-    await expect(invokeText(tool, { query: 'test', timeout: true })).rejects.toThrow()
-    await expect(invokeText(tool, { query: 'test', timeout: 121 })).rejects.toThrow()
-  })
   it('runs the tool-manager template from a copied package and reports invalid business input as failure', async ({ skip }) => {
     if (!await runtimeDiscovery.discoverPython3()) return skip()
     const { directory } = await fixture('')

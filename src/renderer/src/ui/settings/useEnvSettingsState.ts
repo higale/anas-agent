@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import type { EnvFileSnapshot } from '@shared/types'
 import { notice } from '../notice'
+import { refreshSearchTools } from '../searchToolSnapshot'
 import { useQueuedAutosave } from '../useQueuedAutosave'
 import type { SettingsTab } from './settingsTabs'
 
@@ -50,6 +51,7 @@ export function useEnvSettingsState({ settingsOpen, settingsTab, t }: UseEnvSett
     void envAutosave.enqueue(revision, async (request) => {
       try {
         const snapshot = await window.gale.app.saveEnvFile(value)
+        void refreshSearchTools()
         if (!request.isCurrent()) return
         dirtyRef.current = false
         setEnvFile(snapshot)

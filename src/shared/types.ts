@@ -604,6 +604,7 @@ export interface AppProfileUpdate {
 }
 
 export interface AppConfigSnapshot {
+  searchTools?: import('./searchTools').SearchTools
   experts?: import('./expert').Expert[]
   customTools: import('./toolPackages').ToolPackage[]
   providers: ModelProviderConfigDetail[]
@@ -809,6 +810,9 @@ export interface GaleApi {
     moveSubagent(index: number | string, direction: -1 | 1): Promise<SubagentConfig[]>
     getCachedModels(request: ModelListRequest): Promise<ModelListResponse | null>
     fetchModels(request: ModelListRequest): Promise<ModelListResponse>
+    getSearchTools(): Promise<import('./searchTools').SearchToolSnapshot>
+    saveSearchTool(id: import('./searchTools').SearchToolId, config: import('./searchTools').SearchToolConfig): Promise<import('./searchTools').SearchToolSnapshot>
+    testSearchTool(id: import('./searchTools').SearchToolId, config: import('./searchTools').SearchToolConfig): Promise<import('./searchTools').SearchTestResult>
     updateSettings(settings: AppSettingsUpdate): Promise<AppConfigSnapshot>
     updateProfile(profile: AppProfileUpdate): Promise<AppConfigSnapshot>
     onChanged(listener: (change: AppConfigChange) => void): () => void

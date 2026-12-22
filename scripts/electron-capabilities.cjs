@@ -194,6 +194,7 @@ async function verifyCapabilities(launchApplication) {
     }
     await page.evaluate(async projectId => {
       const api = globalThis.gale
+      await api.config.saveSearchTool('baidu_search', { enabled: true })
       for (const id of ['alpha', 'beta']) await api.config.saveMcpServer({ id, name: id + ' MCP', enabled: false,
         type: 'stdio', command: 'unused-fixture', args: [], env: {} }, null)
       const catalog = await api.skills.get({ projectId })
@@ -202,7 +203,35 @@ async function verifyCapabilities(launchApplication) {
     }, projectId)
     await page.reload()
     dialog = await openCapabilityProject(page, 'Capability fixture')
-    for (const name of ['File read', 'File write']) await dialog.locator('summary').filter({ hasText: name }).click()
+    for (const name of ['Network access', 'File read', 'File write']) await dialog.locator('summary').filter({ hasText: name }).click()
+    const baidu = dialog.getByRole('checkbox', { name: 'baidu_search', exact: true })
+    await expect(baidu).toHaveAccessibleDescription('Enter an API key.')
+    await expect(dialog.getByRole('checkbox', { name: 'exa_search', exact: true })).toHaveAccessibleDescription('Disabled in global settings.')
+    await baidu.uncheck()
+    await page.evaluate(() => globalThis.gale.app.saveEnvFile('ANAS_E2E_SEARCH_KEY=fixture-search-secret'))
+    await dialog.getByRole('button', { name: 'Baidu search settings' }).click()
+    const search = page.getByRole('dialog', { name: 'Baidu search settings' })
+    const enabled = search.getByRole('checkbox', { name: 'Enabled' })
+    const website = search.getByRole('button', { name: 'Official website' })
+    await expect(enabled).toBeVisible()
+    const [toggleBox, siteBox] = await Promise.all([enabled.boundingBox(), website.boundingBox()])
+    assert.ok(toggleBox.x + toggleBox.width < siteBox.x && Math.abs(toggleBox.y + toggleBox.height / 2 - siteBox.y - siteBox.height / 2) < 3)
+    await expect(enabled).toBeChecked()
+    await enabled.uncheck()
+    await enabled.check()
+    await search.getByRole('button', { name: 'API key' }).click()
+    await page.getByRole('option', { name: 'ANAS_E2E_SEARCH_KEY', exact: true }).click()
+    await expect(search.getByRole('combobox')).toHaveValue('${ANAS_E2E_SEARCH_KEY}')
+    await search.screenshot({ path: join(__dirname, '../tmp/search-settings.png') })
+    await search.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(search).toHaveCount(0)
+    await expect(baidu).not.toBeChecked()
+    await expect(baidu).toHaveAccessibleDescription('')
+    await baidu.check()
+    const network = dialog.locator('.ui-capability-group').filter({ has: page.getByRole('checkbox', { name: 'baidu_search' }) })
+    await network.screenshot({ path: join(__dirname, '../tmp/search-capabilities.png') })
+    const savedKey = JSON.parse(await readFile(join(home, 'config/settings.json'), 'utf8')).search_tools.baidu_search
+    assert.deepEqual(savedKey, { enabled: true, api_key: '${ANAS_E2E_SEARCH_KEY}' })
     const lists = dialog.locator('.ui-capability-group .ui-capability-tools')
     for (const name of ['Custom tools', 'MCP', 'Subagents', 'Skills']) await dialog.getByRole('button', { name, exact: true }).click()
     const toolSection = dialog.getByRole('region', { name: 'Custom tools', exact: true })
@@ -225,7 +254,10 @@ async function verifyCapabilities(launchApplication) {
       for (const theme of ['light', 'dark']) {
         root.setAttribute('data-theme', theme)
         const styles = globalThis.getComputedStyle(element)
+        const toolColor = name => globalThis.getComputedStyle(globalThis.document.querySelector(
+          `label:has(input[aria-label="${name}"]) code`)).color
         results.push({ color: styles.color, warning: globalThis.getComputedStyle(reference).color,
+          unavailable: toolColor('exa_search'), available: toolColor('baidu_search'),
           font: styles.fontStyle, decoration: styles.textDecorationLine })
       }
       reference.remove()
@@ -234,6 +266,7 @@ async function verifyCapabilities(launchApplication) {
       return results
     })
     assert.ok(colors.every(item => item.color === item.warning && item.font === 'normal' && item.decoration === 'none'))
+    assert.ok(colors.every(item => item.unavailable === item.warning && item.available !== item.warning))
     await serverLabel.scrollIntoViewIfNeeded()
     await serverLabel.locator('.ui-checkbox-field-label').hover()
     await expect(page.getByRole('tooltip')).toHaveText('Disabled in global settings.')
@@ -364,6 +397,10 @@ async function verifyCapabilities(launchApplication) {
       return { capabilities: project.capabilities, preview: preview.content, ordinary, manual, localId,
         mcpKey: config.mcpServers.find(server => server.id === 'alpha').key }
     }, projectId)
+    assert.match(saved.preview, /firecrawl_search/)
+    assert.match(saved.preview, /anysearch_search/)
+    assert.match(saved.preview, /baidu_search/)
+    assert.doesNotMatch(saved.preview, /fixture-search-secret|ANAS_E2E_SEARCH_KEY|exa_search|tavily_search/)
     assert.equal(saved.capabilities.skills.entries.find(entry => entry.id === saved.localId).model, true)
     assert.equal(saved.capabilities.skills.entries.find(entry => entry.id === saved.localId).shortcut, true)
     assert.equal(saved.preview.includes('CAPABILITY_PROFILE_MARKER'), false)

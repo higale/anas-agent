@@ -235,6 +235,9 @@ const api: GaleApi = {
     moveSubagent: (index: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> => ipcRenderer.invoke('config:moveSubagent', index, direction),
     getCachedModels: (request: ModelListRequest): Promise<ModelListResponse | null> => ipcRenderer.invoke('config:getCachedModels', request),
     fetchModels: (request: ModelListRequest): Promise<ModelListResponse> => ipcRenderer.invoke('config:fetchModels', request),
+    getSearchTools: () => ipcRenderer.invoke('config:getSearchTools'),
+    saveSearchTool: (id, config) => ipcRenderer.invoke('config:saveSearchTool', id, config),
+    testSearchTool: (id, config) => ipcRenderer.invoke('config:testSearchTool', id, config),
     updateSettings: (settings: AppSettingsUpdate): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateSettings', settings),
     updateProfile: (profile: AppProfileUpdate): Promise<AppConfigSnapshot> => ipcRenderer.invoke('config:updateProfile', profile),
     onChanged: (listener: (change: AppConfigChange) => void): (() => void) => {

@@ -17,6 +17,7 @@ Anas is a local desktop AI agent with support for multiple models, projects, too
 - Connect to OpenAI-compatible and Anthropic-compatible model services, with streamed replies and context compression.
 - Organize conversations, working folders, and capabilities by project; configure separate models and tools for subagents. Add custom project skill directories, browse skills by source, and open their directories directly.
 - Use file, image, network, memory, and command tools, and extend capabilities through MCP, custom tool packages, and Skills.
+- Select multiple search engines under **Network access**. Firecrawl and AnySearch are enabled by default and support limited searches without an API key. Engines with missing required settings are unavailable to the model.
 - Attach text and images and use speech input and output. The built-in file tool converts PDF, DOCX, and PPTX to Markdown offline and exports embedded images without requiring Python.
 - View subagents, help, file differences, and plugin pages in the right workspace or separate windows.
 - Extend the application with plugin interfaces, tools, and skills; use usage information in model settings to check supported providers' quotas or balances.

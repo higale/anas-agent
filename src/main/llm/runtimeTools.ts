@@ -1,6 +1,7 @@
 import { defineTool, defineContentTool, jsonToolResult, type ToolDefinition } from '../../runtime/toolDefinition'
 import { z } from 'zod/v3'
 import { configToolDefinitions } from './configTools'
+import { searchToolDefinitions } from './searchTools'
 import { httpRequestDefinition } from './httpRequestTool'
 import {
   describeCommandShellArgument,
@@ -39,6 +40,8 @@ export interface RuntimeToolOptions {
   runId?: string
   userInputSource?: () => Promise<UserInputSource>
   network: boolean
+  searchTools?: import('@shared/searchTools').SearchTools
+  previewSearchTools?: boolean
   backgroundTools?: boolean
   interactiveCustomTools?: boolean
   shell: boolean
@@ -237,6 +240,8 @@ export async function runtimeToolDefinitions(options: RuntimeToolOptions): Promi
       signal: options.signal
     }))
   }
+
+  if (options.network) tools.push(...searchToolDefinitions(options.searchTools, includesTool, options.previewSearchTools))
 
   if (options.backgroundTools || options.managedCallSupervision) {
     tools.push(...managedCallToolDefinitions(options))

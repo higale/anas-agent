@@ -124,6 +124,7 @@ export interface RawAppSettings {
   max_model_calls_per_run?: number
   running_process_display?: 'expanded' | 'collapsed'
   show_model_rounds?: boolean
+  search_tools?: import('./searchTools').RawSearchTools
   memory_mode?: 'background' | 'foreground'
   memory_model_id?: string | null
   show_memory_activity_in_titlebar?: boolean

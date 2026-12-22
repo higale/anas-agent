@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto'
 import { z } from 'zod'
 import { volcengineApiUrl, type VolcengineAction, type VolcengineCredentials } from '@shared/volcengine'
-import { readJsonBody } from './usage/http'
+import { readJsonBody } from './httpJson'
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex')
 

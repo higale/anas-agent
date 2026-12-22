@@ -25,6 +25,7 @@ export async function getRuntimeToolStatus(
 
     projectId: DEFAULT_WORKSPACE_PROJECT_ID,
     network: true,
+    previewSearchTools: true,
     shell: true,
     backgroundTools: true,
     shellRunner: async () => JSON.stringify({

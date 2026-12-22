@@ -39,6 +39,7 @@ import type {
   AgentSkillInvocation,
   ReasoningPreviewLine
 } from '@shared/agentTypes'
+import { isSearchTool } from '@shared/searchTools'
 import { isCommandShellToolName } from '@shared/commandShell'
 import { skillShortcutCommand } from '@shared/skillShortcuts'
 import {
@@ -546,6 +547,7 @@ function BackgroundCleanupDisclosure({ entry }: { entry: TurnTimelineCleanupItem
 }
 
 function toolActivityIcon(name: string, expertKey?: string) {
+  if (isSearchTool(name)) return <Globe size={13} />
   if (isCommandShellToolName(name)) return <Terminal size={13} />
   switch (name.toLowerCase()) {
     case 'load_expert': return <ResourceActivityIcon kind="experts" resourceKey={expertKey} size={13} />

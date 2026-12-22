@@ -14,6 +14,7 @@ import type { ToolPackage } from '@shared/toolPackages'
 import { pluginDisplayText, type PluginSummary } from '@shared/plugins'
 import { pluginToolName, type PluginToolDefinition } from '@shared/pluginTools'
 import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
+import { useSearchToolSettings } from '../SearchToolSettings'
 import { SegmentedControl } from '../SegmentedControl'
 import type { AgentAccessMode } from '@shared/agentTypes'
 
@@ -82,6 +83,7 @@ export function mcpToolDisplayGroups(
 
 export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools, onConfigChange, mcpServers, mcpStatus, runtimeToolStatus }: ToolsSettingsProps) {
   const reasonId = useId()
+  const search = useSearchToolSettings()
   const { t, i18n } = useTranslation()
   const [selectedGroup, setSelectedGroup] = useState<'builtin' | 'mcp' | 'plugins' | 'customTools'>('builtin')
   const [selectedToolKey, setSelectedToolKey] = useState<string>()
@@ -138,8 +140,9 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
   function renderToolRow(key: string, catalogName: string) {
     const entry = toolDefinitions.get(key)
     const name = entry?.name ?? catalogName
-    const inactiveReason = entry?.inactiveReason
-    return (
+    const engine = key.startsWith('runtime:') ? search.entry(catalogName) : undefined
+    const inactiveReason = engine?.reason ?? entry?.inactiveReason
+    const button = (
       <button
         aria-label={`${name}: ${t('settings.tools_view_details')}`}
         aria-describedby={inactiveReason ? `${reasonId}-${key}` : undefined}
@@ -149,14 +152,16 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
         type="button"
         onClick={() => { setSelectedFormat('json'); setSelectedToolKey(key) }}
       >
-        <code className={`settings-tool-catalog-name ui-tool-name${inactiveReason ? ' ui-resource-unavailable' : ''}`}>{name}</code>
+        <code className={`settings-tool-catalog-name ui-tool-name ${inactiveReason ? 'ui-resource-unavailable' : ''}`}>{name}</code>
         {inactiveReason && <span id={`${reasonId}-${key}`} hidden>{inactiveReason}</span>}
       </button>
     )
+    return engine ? <span className="search-tool-row" key={key}>{button}{engine.button}</span> : button
   }
 
   return (
     <>
+      {search.dialog}
       <CustomToolsGroup actionsTarget={actionsTarget} tools={customTools} onConfigChange={onConfigChange} onSelectCustom={() => setSelectedGroup('customTools')}
         catalogKey={selectedGroup}
         catalogNavigation={<>{(['builtin', 'mcp', 'plugins'] as const).map(group => <button key={group} type="button"

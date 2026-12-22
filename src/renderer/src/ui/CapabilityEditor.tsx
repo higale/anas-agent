@@ -21,13 +21,14 @@ import { ProjectSkillGroup } from './projects/ProjectSkillGroup'
 import { CapabilityResourceGroup } from './CapabilityResourceGroup'
 import { MissingResourceGroups } from './MissingResourceGroups'
 import { CustomToolSelectionEditor } from './CustomToolSelectionEditor'
+import { useSearchToolSettings } from './SearchToolSettings'
 import { useResourceCatalog } from './useResourceCatalog'
 import { resourceInSources, resourceSourceMode, resourceSourcesMode, setResourceSourceMode, type ResourceSelectionMode } from '@shared/resourceSelection'
 
 const capabilityGroupOrder = [
   'profile', 'environment', 'workspace', 'applicationEnvironment',
-  'backgroundTools', 'planning', 'commandExecution', 'networkAccess',
-  'configuration', 'request_user_input', 'sleep', 'memory', 'fileRead', 'fileWrite'
+  'backgroundTools', 'planning', 'commandExecution',
+  'configuration', 'request_user_input', 'sleep', 'memory', 'networkAccess', 'fileRead', 'fileWrite'
 ]
 
 interface Props {
@@ -60,6 +61,7 @@ interface Props {
 
 export function CapabilityEditor({ builtinOnly = false, customTools: incomingTools = [], customToolRoots: incomingToolRoots, value: incomingValue, skills: incomingSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, packageSkillSourceId, packageToolSourceId, disabled = false, pending = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
   const { t } = useTranslation()
+  const search = useSearchToolSettings()
   const packageIds = expertId ? `expert:${expertId}` : subagent && subagentId ? `agent:${subagentId}` : ''
   const packageScope = packageIds ? JSON.stringify([packageIds, packageDirectory]) : ''
   const packageCatalog = useResourceCatalog(packageScope, packageRevision ?? '',
@@ -129,10 +131,12 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
     ...(missingTools.length ? [{ id: 'missing-tools', name: t('capabilities.other_tools'), tools: missingTools.map((id) => ({ id, name: id, unavailable: true })) }] : [])
   ]
   function renderCapabilityTool(tool: typeof groups[number]['tools'][number]) {
-    return <CheckboxField key={tool.id} checked={toolSelected(value, tool.id)} aria-label={tool.name}
-      inactiveReason={tool.unavailable ? t('capabilities.deleted') : undefined}
+    const engine = search.entry(tool.id)
+    const checkbox = <CheckboxField key={tool.id} checked={toolSelected(value, tool.id)} aria-label={tool.name}
+      inactiveReason={tool.unavailable ? t('capabilities.deleted') : engine?.reason}
       label={<code className="ui-tool-name">{tool.name}</code>}
       onChange={checked => setTools([tool.id], checked)} />
+    return engine ? <div key={tool.id} className="search-tool-row">{checkbox}{engine.button}</div> : checkbox
   }
   const isDirectToggle = (group: typeof groups[number]) => (group.tools.length === 1 && group.id !== 'missing-tools') || (!group.tools.length && Boolean(group.flag))
   const groupOrder = new Map<string, number>(capabilityGroupOrder.map((id, index) => [id, index]))
@@ -209,6 +213,7 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
     else onChange(next)
   }
   return <>
+    {search.dialog}
     {packageCatalog.failed && <div role="alert" className="ui-row">
       <span className="ui-status-danger">{String(packageCatalog.error)}</span>
       <button type="button" className="ui-button" onClick={packageCatalog.retry}>{t('common.retry')}</button>

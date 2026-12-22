@@ -3,6 +3,8 @@ import pluginDefaults from '../../data/config/plugins.json'
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
+import { isSearchTool, searchToolConfig, searchToolIds } from '@shared/searchTools'
+import { parseSearchTools } from './config/searchTools'
 import { normalizeAnthropicUseBearer } from '@shared/modelConfig'
 import { mcpTimeoutSeconds } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
@@ -132,6 +134,31 @@ class Repair {
     if (!isObject(owner.capabilities)) this.replace(owner, 'capabilities', defaults, field)
     this.validated(owner.capabilities as RecordValue, defaults, parseCapabilities, field)
   }
+  searchTools(settings: RecordValue): void {
+    const tools = settings.search_tools
+    if (tools === undefined) return
+    if (!isObject(tools)) {
+      const enabledByDefault = searchToolIds.filter(id => searchToolConfig(undefined, id).enabled)
+      this.replace(settings, 'search_tools', Object.fromEntries(enabledByDefault.map(id => [id, { enabled: false }])), 'search_tools')
+      return
+    }
+    for (const [id, item] of Object.entries(tools)) {
+      const path = `search_tools.${id}`
+      if (!isSearchTool(id)) {
+        delete tools[id]
+        this.record(path)
+      } else if (!isObject(item)) {
+        this.replace(tools, id, { enabled: false }, path)
+      } else {
+        const hadKey = Object.hasOwn(item, 'api_key')
+        this.validated(item, { enabled: false }, entry => parseSearchTools({ [id]: entry }), path)
+        // Never turn a damaged credential into an anonymous request.
+        if (hadKey && !Object.hasOwn(item, 'api_key') && item.enabled !== false) {
+          this.replace(item, 'enabled', false, `${path}.enabled`)
+        }
+      }
+    }
+  }
   // Test each setting in an otherwise valid default document using the actual
   // parser. Recovery must not maintain a second set of accepted modes or IDs.
   validated(object: RecordValue, defaults: RecordValue, validate: (value: RecordValue) => unknown, path = ''): void {
@@ -238,6 +265,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     if (file !== 'subagents.json' && file !== 'plugins.json' && file !== 'skills.json') repair.fill(value, templates[file] as RecordValue, '',
       file === 'settings.json' ? { 'profile.assistant.new_avatar': normalizeAvatarRequest } : {})
     if (file === 'settings.json') {
+      repair.searchTools(value)
       const assistant = (value.profile as RecordValue).assistant as RecordValue
       try {
         const choice = iconChoiceFromRaw(assistant.icon_choice)

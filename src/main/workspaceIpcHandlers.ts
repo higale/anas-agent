@@ -15,7 +15,9 @@ import { BrowserWindow, shell } from 'electron'
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import type { AppAvatar, AppConfigSnapshot, AppProfileUpdate, AppSettingsUpdate, AttachmentPreview, AttachmentPreviewOptions, FileIconImage, FileIconSize, InputHistorySnapshot, McpServerConfigSave, McpServerUpdate, McpToolStatus, ModelListRequest, ModelListResponse, ModelProviderConfigSave, Project, ProjectCreateRequest, ProjectStateUpdate, ProjectUpdateRequest, ProviderModelConfigSave, SelectedAttachment, SkillAvailabilityUpdate, SkillDirectoryAddResult, SkillFileNode, SkillFilePreview, SkillImportResult, SkillInvocationResult, SkillRootUpdate, SkillSnapshot, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
-import { setMcpToolEnabled, saveCustomTool, deleteCustomTool, moveCustomTool, addProviderModels, deleteMcpServer, deleteModelProvider, deleteProviderModel, deleteSubagent, getAppConfigSnapshot, moveMcpServer, moveModelProvider, moveProviderModel, moveSubagent, onAppConfigChanged, saveMcpServer, saveModelProvider, saveProviderModel, saveSubagent, selectDefaultModel, updateMcpServer, updateProfile, updateSettings, updateSpeechReply } from './config/appConfig'
+import type { SearchToolId, SearchToolConfig } from '@shared/searchTools'
+import { testSearchTool } from './llm/searchTools'
+import { getSearchTools, saveSearchTool, setMcpToolEnabled, saveCustomTool, deleteCustomTool, moveCustomTool, addProviderModels, deleteMcpServer, deleteModelProvider, deleteProviderModel, deleteSubagent, getAppConfigSnapshot, moveMcpServer, moveModelProvider, moveProviderModel, moveSubagent, onAppConfigChanged, saveMcpServer, saveModelProvider, saveProviderModel, saveSubagent, selectDefaultModel, updateMcpServer, updateProfile, updateSettings, updateSpeechReply } from './config/appConfig'
 import { validateCustomToolSchema } from '@shared/customTools'
 import { createSkillPackage, deleteSkillPackage, newSkillDraft, addExternalSkillDirectory, buildUserSkillInvocation, importSkillDirectories, listSkillFiles, listSkillSnapshot, listProjectSkillShortcuts, moveExternalSkillDirectory, readSkillFile, saveSkillFile, removeExternalSkillDirectory, toSkillImportError, updateExternalSkillDirectory, updateSkillAvailability } from './skillsStore'
 import { getSkillExamplesDir, getSubagentExamplesDir, getToolExamplesDir } from './config/dataDir'
@@ -238,6 +240,9 @@ export function registerWorkspaceIpcHandlers(): void {
   handleMainIpc('config:moveSubagent', async (_event, index: number | string, direction: -1 | 1): Promise<import('@shared/types').SubagentConfig[]> => moveSubagent(index, direction))
   handleMainIpc('config:getCachedModels', async (_event, request: ModelListRequest): Promise<ModelListResponse | null> => getCachedAvailableModels(request))
   handleMainIpc('config:fetchModels', async (_event, request: ModelListRequest): Promise<ModelListResponse> => fetchAvailableModels(request))
+  handleMainIpc('config:getSearchTools', async () => getSearchTools())
+  handleMainIpc('config:saveSearchTool', async (_event, id: SearchToolId, config: SearchToolConfig) => saveSearchTool(id, config))
+  handleMainIpc('config:testSearchTool', async (_event, id: SearchToolId, config: SearchToolConfig) => testSearchTool(id, config))
   handleMainIpc('config:updateSettings', async (_event, settings: AppSettingsUpdate): Promise<AppConfigSnapshot> => {
     const snapshot = await updateSettings(settings)
     if (settings.language !== undefined) {

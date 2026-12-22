@@ -460,7 +460,7 @@ export function capabilityFeatures(value: AgentCapabilities): AgentFeatures {
     planning: value.planning,
     backgroundTools: value.backgroundTools,
     commandExecution: toolAllowed(value, 'run_shell'),
-    networkAccess: toolAllowed(value, 'http_request'),
+    networkAccess: groupEnabled('networkAccess'),
     fileRead: groupEnabled('fileRead'),
     fileWrite: groupEnabled('fileWrite'),
     mcp: mcpDefaultMode(value.mcp) === 'all' || value.mcp.servers.some(({ id }) => {
