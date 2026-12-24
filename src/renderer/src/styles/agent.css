@@ -400,6 +400,15 @@
   white-space: nowrap;
 }
 
+.agent-activity-tool > summary .agent-activity-summary-label:has(> .agent-activity-argument) {
+  display: flex;
+  align-items: center;
+}
+
+.agent-activity-tool > summary .agent-activity-summary-label > code {
+  flex-shrink: 0;
+}
+
 .agent-activity-tool > summary .agent-activity-summary-label > code,
 .agent-activity-tool > summary .agent-activity-argument {
   display: inline-block;

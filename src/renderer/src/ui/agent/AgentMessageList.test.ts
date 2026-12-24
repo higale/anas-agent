@@ -11,8 +11,8 @@ import {
 import type { AgentRunView } from './useAgentWorkspace'
 import { ActivityPreferences } from './ActivityPreferences'
 
-const AgentMessageList = (props: ComponentProps<typeof MessageList>) => createElement(ActivityPreferences,
-  { value: { runningProcessDisplay: 'collapsed', showModelRounds: true } }, createElement(MessageList, props))
+const AgentMessageList = (props: ComponentProps<typeof MessageList>) =>
+  createElement(ActivityPreferences, { value: { runningProcessDisplay: 'collapsed', showModelRounds: true } }, createElement(MessageList, props))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { resolvedLanguage: 'en' }, t: (key: string) => key })
@@ -146,7 +146,7 @@ describe('AgentMessageList', () => {
       sequence: 2,
       status: 'running'
     })
-    const html = renderToStaticMarkup(createElement(AgentMessageList, {
+    const html = renderToStaticMarkup(createElement(MessageList, {
       ...commonProps,
       messages: [{
         ...messages[0],
@@ -421,7 +421,7 @@ describe('AgentMessageList', () => {
   })
 
   it.each(['running', 'completed'] as const)('shows the shell name and summary with the icon for its %s state', status => {
-    const run = activity(status)
+    const run = activity('running')
     run.tools.push({
       call: {
         id: 'shell-1',
@@ -437,14 +437,14 @@ describe('AgentMessageList', () => {
       completedAt: status === 'completed' ? '2026-08-04T10:00:00.312Z' : undefined
     })
 
-    const html = renderToStaticMarkup(createElement(AgentMessageList, {
+    const html = renderToStaticMarkup(createElement(MessageList, {
       ...commonProps,
       messages,
       activities: [run]
     }))
 
     const toolSummary = html.match(/agent-activity-tool[^"]*"><summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ''
-    expect(toolSummary).toContain(status === 'running' ? 'lucide-terminal' : 'lucide-activity')
+    expect(toolSummary).toContain('lucide-terminal')
     expect(html).toContain('<code>pwsh</code>')
     expect(toolSummary).toContain('Query Shanghai weather via wttr.in')
     expect(toolSummary).not.toContain('curl wttr.in/Shanghai')
@@ -452,7 +452,7 @@ describe('AgentMessageList', () => {
   })
 
   it.each(['running', 'completed'] as const)('shows the HTTP tool name and URL with the icon for its %s state', status => {
-    const run = activity(status)
+    const run = activity('running')
     run.tools.push({
       call: {
         id: 'http-1',
@@ -465,20 +465,20 @@ describe('AgentMessageList', () => {
       completedAt: status === 'completed' ? '2026-08-04T10:00:00.056Z' : undefined
     })
 
-    const html = renderToStaticMarkup(createElement(AgentMessageList, {
+    const html = renderToStaticMarkup(createElement(MessageList, {
       ...commonProps,
       messages,
       activities: [run]
     }))
 
     const toolSummary = html.match(/agent-activity-tool[^"]*"><summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? ''
-    expect(toolSummary).toContain(status === 'running' ? 'lucide-globe' : 'lucide-activity')
+    expect(toolSummary).toContain('lucide-globe')
     expect(html).toContain('<code>http_request</code>')
     expect(toolSummary).toContain('https://example.com/image.png')
   })
 
   it('prefers a model-provided summary for every tool type', () => {
-    const run = activity('completed')
+    const run = activity('running')
     run.tools.push({
       call: {
         id: 'read-1',
@@ -494,7 +494,7 @@ describe('AgentMessageList', () => {
       completedAt: '2026-08-04T10:00:00.010Z'
     })
 
-    const html = renderToStaticMarkup(createElement(AgentMessageList, {
+    const html = renderToStaticMarkup(createElement(MessageList, {
       ...commonProps,
       messages,
       activities: [run]

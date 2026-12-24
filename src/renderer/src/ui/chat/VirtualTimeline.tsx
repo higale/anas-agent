@@ -4,15 +4,38 @@ import { scrollLayoutEvent } from './ScrollBoundaryNavigation'
 
 export interface TimelineRow {
   key: string
-  /** Shared scroll identity when a single detail replaces its group heading. */
-  anchorKey?: string
   content: ReactNode
   className?: string
   parentKey?: string
   estimatedHeight?: number
   activityKey?: string
 }
-interface Layout { keys: string[]; offsets: number[]; total: number }
+interface Layout { keys: string[]; indices: Map<string, number>; offsets: number[]; total: number }
+interface ReadingAnchor { key: string; offset: number; index: number; parent?: string; keys: string[] }
+
+function readingPosition(layout: Layout, rows: TimelineRow[], saved: ReadingAnchor) {
+  const { indices, offsets, total } = layout
+  let index = indices.get(saved.key)
+  if (index !== undefined) {
+    const height = (offsets[index + 1] ?? total) - offsets[index]
+    return offsets[index] + (saved.offset < height ? saved.offset : 0)
+  }
+  // Removing a header can leave its group open. Prefer the adjacent content
+  // in that group, then the parent if the whole group was collapsed.
+  if (saved.parent) {
+    for (const neighbor of [saved.index + 1, saved.index - 1]) {
+      index = indices.get(saved.keys[neighbor])
+      if (index !== undefined && rows[index].parentKey === saved.parent) return offsets[index]
+    }
+    index = indices.get(saved.parent)
+    if (index !== undefined) return offsets[index]
+  }
+  for (let distance = 1; distance < saved.keys.length; distance++) {
+    index = indices.get(saved.keys[saved.index - distance]) ?? indices.get(saved.keys[saved.index + distance])
+    if (index !== undefined) return offsets[index]
+  }
+}
+
 function rowAt(offsets: number[], position: number) {
   let lower = 0, upper = Math.max(0, offsets.length - 1)
   while (lower < upper) {
@@ -48,13 +71,19 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
   const [viewport, setViewport] = useState({ top: 0, height: 800 })
   const layout = useMemo<Layout>(() => {
     let total = 0
-    const offsets = rows.map(row => { const top = total; total += heights.current.get(row.key) ?? row.estimatedHeight ?? 40; return top })
-    return { keys: rows.map(row => row.key), offsets, total }
+    const indices = new Map<string, number>()
+    const offsets = rows.map((row, index) => {
+      indices.set(row.key, index)
+      const top = total
+      total += heights.current.get(row.key) ?? row.estimatedHeight ?? 40
+      return top
+    })
+    return { keys: rows.map(row => row.key), indices, offsets, total }
   // Heights mutate in ResizeObserver callbacks; the counter invalidates this cached layout.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, measured])
   const latest = useRef({ layout, rows }); latest.current = { layout, rows }
-  const anchor = useRef<{ key: string; anchorKey: string; offset: number; index: number; parent?: string; keys: string[] } | undefined>(undefined)
+  const anchor = useRef<ReadingAnchor | undefined>(undefined)
   const measure = useCallback((key: string, height: number) => {
     const previous = heights.current.get(key)
     if (height >= 0 && (previous === undefined || Math.abs(previous - height) > 0.5)) {
@@ -71,7 +100,7 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
     const { layout: current, rows: entries } = latest.current
     const top = Math.max(0, panel.scrollTop - origin()), index = rowAt(current.offsets, top)
     const row = entries[index]
-    anchor.current = row ? { key: row.key, anchorKey: row.anchorKey ?? row.key, offset: top - current.offsets[index], index,
+    anchor.current = row ? { key: row.key, offset: top - current.offsets[index], index,
       parent: row.parentKey, keys: current.keys } : undefined
     setViewport(previous => Math.abs(previous.top - top) < 0.5 && previous.height === panel.clientHeight ? previous : { top, height: panel.clientHeight })
   }, [origin, panelRef])
@@ -83,26 +112,8 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
     if (!panel?.clientHeight || !root.current?.getClientRects().length) return
     if (followOutput.current) panel.scrollTop = panel.scrollHeight
     else if (saved) {
-      // Prefer the original member when a group grows. Only use the shared
-      // heading if toggling between a summary and a single detail replaced it.
-      const findAnchor = (key: string) => latest.current.rows.findIndex(row => row.key === key || row.anchorKey === key)
-      let index = current.keys.indexOf(saved.key), offset = saved.offset
-      if (index < 0) index = findAnchor(saved.anchorKey)
-      if (index < 0) {
-        offset = 0
-        index = saved.parent ? findAnchor(saved.parent) : -1
-        for (let distance = 1; index < 0 && distance <= saved.keys.length; distance++) {
-          index = current.keys.indexOf(saved.keys[saved.index - distance])
-          if (index < 0) index = current.keys.indexOf(saved.keys[saved.index + distance])
-        }
-      }
-      if (index >= 0) {
-        const height = (current.offsets[index + 1] ?? current.total) - current.offsets[index]
-        // A shrinking detail can invalidate its saved internal position while
-        // keeping the same row identity. Return to that row, not a later one.
-        if (offset >= height) offset = 0
-        panel.scrollTop = origin() + current.offsets[index] + offset
-      }
+      const position = readingPosition(current, latest.current.rows, saved)
+      if (position !== undefined) panel.scrollTop = origin() + position
     }
     panel.dispatchEvent(new Event(scrollLayoutEvent)); capture()
   }, [capture, followOutput, origin, panelRef])
@@ -126,10 +137,12 @@ export function VirtualTimeline({ rows, panelRef, followOutput, resetKey }: {
   }, [capture, restore, panelRef])
   useLayoutEffect(() => {
     restore()
-    const keys = new Set(layout.keys)
-    for (const key of heights.current.keys()) if (!keys.has(key)) heights.current.delete(key)
+    for (const key of heights.current.keys()) if (!layout.indices.has(key)) heights.current.delete(key)
   }, [layout, restore])
-  const top = followOutput.current ? Math.max(0, layout.total - viewport.height) : viewport.top
+  // Mount the destination before restoring scroll so a large layout change
+  // cannot unmount the reader's detail and discard its measured content.
+  const top = followOutput.current ? Math.max(0, layout.total - viewport.height)
+    : (anchor.current && readingPosition(layout, rows, anchor.current)) ?? viewport.top
   let start = rowAt(layout.offsets, Math.max(0, top - viewport.height))
   // Empty status rows share the next row's offset. Mount them at the visible
   // boundary too, so a later loading/error state can grow and be measured.

@@ -202,7 +202,7 @@ Provides `sleep` so the Agent can pause before continuing, for example before ch
 
 This capability has its own switch in project and subagent settings, independent of **Command execution** and **Background tools**. It waits inline without switching to a background call after 10 seconds. Stopping the run cancels the wait.
 
-The chat entry shows a clock icon and remaining seconds. When the countdown reaches zero it waits for the actual result, then shows the elapsed time.
+The waiting tool shows a clock icon and the remaining seconds. Collapsing the process group moves the countdown to its header. At zero, the tool waits for the actual result, then shows the elapsed time.
 
 The background tool `wait_call` also shows an approximate countdown for the current wait, defaulting to 30 seconds when no duration is supplied. The background task may finish early or continue running after this wait returns.
 
@@ -554,13 +554,13 @@ Automatic speech reads the main model's reply in chunks. If a subsequent tool ca
 
 In the chat activity, a tool call with a nonblank `summary` string shows the model’s description beside the tool name. This applies to built-in, shell, custom, plugin and MCP tools. Tools can omit this parameter from their schema. When the call has no summary, the activity shows the first available description, path, URL, query or command. If none is available, it shows the tool name alone.
 
-In **Settings → Conversation → Chat display**, adjust chat content width, running process display, and round and task statistics. **Running process display** controls whether groups of reasoning steps and tool calls start expanded. Single steps start collapsed. When a reply appears or the run ends, the preceding steps collapse. You can reopen them at any time.
+In **Settings → Conversation → Chat display**, adjust chat content width, running process display, and round and task statistics. **Running process display** controls whether activity groups start expanded during a run. Individual steps start collapsed. When a reply appears or the run ends, the preceding activity collapses. You can reopen it at any time.
 
 With **Show model rounds** on, expand the process to see the number, duration, and token usage of each model call. The final round appears at the end even if it only produced the reply. ↑ shows input tokens and ↓ shows output tokens. The cache hit rate is the percentage of that round’s input read from cache. Hover over the counts or focus them with the keyboard to see cache reads and writes, reasoning tokens, and totals. Past conversations also show any usage recorded for each round. Missing figures stay hidden.
 
 A single row below the composer is reserved for task stats. When you send or resend a message or regenerate a reply, the previous stats dim and their details become unavailable. Queued messages trigger this change only when sent. If there are no previous stats, the row shows “Calculating stats”. If setup fails before the first response, the dimmed stats or placeholder disappear and the error stays visible. After cancellation, the row shows only the stats retained in the conversation. Stopping a resend or regeneration keeps the original question and attachments. Deleted replies stay deleted. Once the first model call finishes, the row shows the current task’s average time to first token, output speed, and total token usage. Hover for details or click to pin the card. Turning this setting off hides both round details and task stats. The app continues to update and save the totals. Turn the setting back on to see them. The context ring to the left of the model picker works independently. Click it to see context usage and the breakdown.
 
-For a single reasoning step, click the heading to read the full text. For a single tool call, click the heading to access its arguments and result. Multiple steps are grouped automatically. Any step you opened stays open when the group forms.
+Expand a group, then click a reasoning step to read the full text or a tool name to access its arguments and result. Showing or hiding round information leaves groups and details in their current expanded or collapsed state.
 
 Reasoning starts collapsed. While the model is thinking, the last three lines appear live below the reasoning heading. If the entire process is collapsed, the preview appears below the process heading. The preview has no separate scrolling. Expand the reasoning entry to read the full text.
 

@@ -86,27 +86,30 @@ describe('one virtual timeline per panel', () => {
     view.update([...head, parent, ...tail])
     expect(view.panel.scrollTop).toBe(800)
   })
-  it('keeps the reading offset through a merged heading, preferring the same member when the group grows', () => {
+  it('keeps the same mounted detail and reading offset when many headers appear or disappear', () => {
     const head = Array.from({ length: 40 }, (_, index) => row(index))
     const tail = Array.from({ length: 20 }, (_, index) => row(index + 50))
-    const heading = { ...row(40), parentKey: head[0].key }
-    const merged = { ...row(41, 800), parentKey: head[0].key, anchorKey: heading.key }
-    const member = { ...row(41, 800), parentKey: heading.key }
-    const view = harness([...head, heading, ...tail])
-    act(() => { view.panel.scrollTop = 1603; fireEvent.scroll(view.panel) }); measure()
-    view.update([...head, merged, ...tail])
-    expect(view.panel.scrollTop).toBe(1603)
-    expect(view.getByText('row 41')).toBeInTheDocument()
-    view.update([...head, heading, ...tail])
-    expect(view.panel.scrollTop).toBe(1603)
-    view.update([...head, merged, ...tail])
+    const heading = row(40)
+    const rounds = Array.from({ length: 40 }, (_, index) => ({ ...row(100 + index), parentKey: heading.key }))
+    const member = { ...row(42, 800), parentKey: heading.key }
+    const view = harness([...head, heading, member, ...tail])
     act(() => { view.panel.scrollTop = 1850; fireEvent.scroll(view.panel) }); measure()
-    view.update([...head, heading, member, row(42), ...tail])
-    expect(view.panel.scrollTop).toBe(1890)
-    view.update([...head, merged, ...tail])
+    const detail = view.getByText('row 42')
+    view.update([...head, heading, ...rounds, member, ...tail])
+    expect(view.panel.scrollTop).toBe(3450)
+    expect(view.getByText('row 42')).toBe(detail)
+    view.update([...head, heading, member, ...tail])
     expect(view.panel.scrollTop).toBe(1850)
-    view.update([...head, heading, ...tail])
-    expect(view.panel.scrollTop).toBe(1600)
+    expect(view.getByText('row 42')).toBe(detail)
+  })
+  it('stays at the adjacent member when the header at the top of the viewport disappears', () => {
+    const heading = row(0)
+    const members = Array.from({ length: 200 }, (_, index) => ({ ...row(index + 1), parentKey: heading.key }))
+    const view = harness([heading, ...members])
+    act(() => { view.panel.scrollTop = 4045; fireEvent.scroll(view.panel) }); measure()
+    view.update([heading, ...members.filter((_, index) => index % 2 === 1)])
+    expect(view.panel.scrollTop).toBe(2040)
+    expect(view.getByText('row 102')).toBeInTheDocument()
   })
   it('restores a hidden panel against its updated directory without overwriting the anchor', () => {
     const rows = Array.from({ length: 500 }, (_, index) => row(index)), view = harness(rows)

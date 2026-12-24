@@ -1087,7 +1087,7 @@
     "memory_no_model_status": "No model selected — background memory paused",
     "chat_display": "Chat display",
     "running_process_display": "Running process display",
-    "running_process_display_hint": "Choose whether groups of reasoning steps and tool calls start expanded. Single steps start collapsed. Steps and groups collapse when a reply starts or the run ends. You can reopen them at any time.",
+    "running_process_display_hint": "Choose whether activity groups start expanded during a run. Individual steps start collapsed. When a reply starts or the run ends, the preceding activity collapses. You can reopen it at any time.",
     "process_expanded": "Expanded",
     "process_collapsed": "Collapsed",
     "show_model_rounds": "Show model rounds",

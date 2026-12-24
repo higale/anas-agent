@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
+import http.client
 import json
+import re
 import socket
 import sys
 import urllib.error
@@ -42,6 +44,30 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def valid_report(view: str, body: str) -> bool:
+    # wttr.in also serves the j1 JSON view as text/plain.
+    if view == "json":
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return False
+        if not isinstance(data, dict) or data.get("error"):
+            return False
+        for section, key in (("current_condition", "temp_C"), ("weather", "date")):
+            rows = data.get(section)
+            if not isinstance(rows, list) or not rows:
+                return False
+            if any(not isinstance(row, dict) or row.get(key) in (None, "") for row in rows):
+                return False
+        return True
+    if body.lstrip().startswith(("<", "{", "[")):
+        return False
+    if view == "rain":
+        return re.search(r"\d\s*(?:mm|in)\b", body) is not None
+    # Text reports can include the apparent temperature, e.g. +15(11) °C.
+    return re.search(r"[\d)]\s*(?:°[CF]|℃|℉)", body) is not None
+
+
 def main() -> int:
     configure_stdio()
     args = parse_args()
@@ -58,7 +84,7 @@ def main() -> int:
 
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read().decode("utf-8", errors="replace")
+            body = response.read().decode("utf-8-sig")
     except urllib.error.HTTPError as error:
         target = location or "the current network"
         print_error("wttr.in returned HTTP {} for {}".format(error.code, target), status=error.code)
@@ -70,12 +96,21 @@ def main() -> int:
             error_type="TimeoutError" if timed_out else type(error.reason).__name__,
         )
         return 1
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         print_error("The wttr.in request timed out.", error_type="TimeoutError")
+        return 1
+    except (OSError, http.client.HTTPException) as error:
+        print_error("The wttr.in transfer failed.", error_type=type(error).__name__)
+        return 1
+    except UnicodeDecodeError:
+        print_error("wttr.in returned invalid UTF-8.", error_type="InvalidResponse")
         return 1
 
     if not body.strip():
-        print_error("wttr.in returned an empty response.")
+        print_error("wttr.in returned an empty response.", error_type="InvalidResponse")
+        return 1
+    if not valid_report(args.view, body):
+        print_error("wttr.in returned an invalid weather report.", error_type="InvalidResponse")
         return 1
 
     sys.stdout.write(body)

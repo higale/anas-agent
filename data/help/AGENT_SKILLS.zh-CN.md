@@ -71,7 +71,7 @@ Markdown 文件默认显示排版预览，可切换“源码”；顶部元数�
 
 | 示例 | 用途与主要依赖 |
 | --- | --- |
-| `weather` | 天气查询；Python 3 和可访问 wttr.in 的网络。 |
+| `weather` | 通过 wttr.in 查询天气简报、机场天气或按出口 IP 估算的当地天气。通过 Open-Meteo 查询指定地点的当前天气、逐小时预报或含今天在内最多 16 天的逐日预报。需要 Python 3.9+ 和网络，无需 API Key。Open-Meteo [免费接口](https://open-meteo.com/en/terms)仅限非商业用途，使用数据时须署名。 |
 | `ip-location` | 公网 IP 与粗略归属地；Python 3.8+ 和可访问 ipinfo.io 的网络。 |
 
 系统技能与 `data/examples/` 中的示例直接从程序包读取，不释放到用户数据目录；旧副本保留但不再作为内置来源加载。需要修改时，先导入到“用户”或复制到项目技能目录。

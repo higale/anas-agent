@@ -1681,6 +1681,24 @@ Body
     await expect(readFile(join(first, 'first-skill', 'SKILL.md'), 'utf8')).resolves.toContain('first-skill')
   })
 
+  it('imports both weather providers under one user shortcut only on demand', async () => {
+    const { store, skillsDir } = await loadSkillsStore()
+    const source = join(process.cwd(), 'data/examples/skills/weather')
+    const weatherSkills = async () => (await store.listSkillSnapshot()).skills.filter(skill => skill.name === 'weather')
+    expect(await weatherSkills()).toEqual([])
+    await expect(store.importSkillDirectories([source], await skillRoot('user'), skillsDir))
+      .resolves.toEqual({ names: ['weather'], failures: [] })
+    expect(await weatherSkills()).toMatchObject([{ source: 'user', shortcut: '/weather' }])
+    const installed = join(skillsDir, 'weather')
+    const invocation = await store.buildUserSkillInvocation(undefined, 'weather', undefined, 'Tokyo')
+    expect(invocation.promptText).toContain(join(installed, 'SKILL.md'))
+    for (const script of ['wttr.py', 'open_meteo.py']) {
+      const relative = 'scripts/' + script
+      expect(invocation.promptText).toContain(relative)
+      expect(await readFile(join(installed, relative))).toEqual(await readFile(join(source, relative)))
+    }
+  })
+
   it('imports multiple selected Skill directories into Anas User', async () => {
     const fixture = await loadSkillsStore()
     const first = await writeSkill(join(fixture.root, 'imports'), 'first-import')

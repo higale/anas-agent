@@ -71,7 +71,7 @@ Anas reads these system skills directly from `data/skills/` in the application p
 
 | Example | Purpose and main dependencies |
 | --- | --- |
-| `weather` | Weather queries; Python 3 and network access to wttr.in. |
+| `weather` | Get quick summaries, airport weather or approximate local weather based on the network exit IP via wttr.in. Use Open-Meteo for current conditions, hourly forecasts or up to 16 days of daily forecasts including today. Requires Python 3.9+ and internet access. No API key needed. Open-Meteo's [free API](https://open-meteo.com/en/terms) is for non-commercial use only and requires attribution. |
 | `ip-location` | Public IP and approximate network location; Python 3.8+ and network access to ipinfo.io. |
 
 System skills and examples in `data/examples/` are read directly from the application package. They are not copied into user data; old copies are preserved but no longer used as built-in sources. Import a skill into User or copy it into a project skill directory before customizing it.

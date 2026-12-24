@@ -15,9 +15,11 @@ import { displayActivityPage } from '@shared/activityDisplay'
 import type { ActivityDirectoryInput } from '@shared/activityDirectory'
 import { notice } from '../notice'
 
-// Existing disclosure cases exercise the collapsed preference explicitly.
-const AgentMessageList = (props: ComponentProps<typeof MessageList>) => <ActivityPreferences value={{ runningProcessDisplay: 'collapsed', showModelRounds: true }}><MessageList {...props} /></ActivityPreferences>
-const AgentSubagentPanel = (props: ComponentProps<typeof SubagentPanel>) => <ActivityPreferences value={{ runningProcessDisplay: 'collapsed', showModelRounds: true }}><SubagentPanel {...props} /></ActivityPreferences>
+// Exercise the collapsed preference without showing round metadata by default.
+const AgentMessageList = ({ showModelRounds = false, ...props }: ComponentProps<typeof MessageList> & { showModelRounds?: boolean }) =>
+  <ActivityPreferences value={{ runningProcessDisplay: 'collapsed', showModelRounds }}><MessageList {...props} /></ActivityPreferences>
+const AgentSubagentPanel = ({ showModelRounds = false, ...props }: ComponentProps<typeof SubagentPanel> & { showModelRounds?: boolean }) =>
+  <ActivityPreferences value={{ runningProcessDisplay: 'collapsed', showModelRounds }}><SubagentPanel {...props} /></ActivityPreferences>
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { resolvedLanguage: 'en' }, t: (key: string, options?: { summary?: string; index?: number; seconds?: number; duration?: string }) => options?.duration
@@ -56,6 +58,11 @@ function activity(status: 'running' | 'completed'): AgentRunActivity {
 function expand(details: HTMLDetailsElement): void {
   fireEvent.click(details.querySelector('summary')!)
   fireEvent(details, new Event('toggle'))
+}
+
+function revealTool(container: HTMLElement) {
+  expand(container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+  return container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
 }
 
 function mockToolDetail() {
@@ -109,7 +116,11 @@ describe('process display preferences', () => {
       if (mode !== 'plain') {
         await waitFor(() => expect(view.container.querySelector('.agent-activity-process')).not.toBeNull())
         expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
-        if (mode === 'tool') await screen.findByText('result')
+        if (mode === 'tool') {
+          expand((await screen.findByText('probe')).closest('details')!)
+          expect(await screen.findByText('result')).toBeVisible()
+          expand(screen.getByText('arguments').closest('details')!)
+        }
       }
       const reads = () => detail.mock.calls.filter(([input]) => input.field === 'usage')
       expect(reads()).toHaveLength(0)
@@ -119,6 +130,11 @@ describe('process display preferences', () => {
       expect(counts.parentElement).toHaveTextContent('agent.round_cache 80%')
       expect(counts.parentElement?.dataset.tooltip).toMatch(/10,240[\s\S]*512[\s\S]*240[\s\S]*13,600/)
       expect(screen.getAllByText(/^round /).map(el => el.textContent)).toEqual(tool ? ['round 1', 'round 2'] : ['round 1'])
+      if (mode === 'tool') {
+        expect(screen.getByText('agent.process_tools').closest('details')).toHaveAttribute('open')
+        expect(screen.getByText('probe').closest('details')).toHaveAttribute('open')
+        expect(screen.getByText('arguments').closest('details')).toHaveAttribute('open')
+      }
       if (tool) {
         expect(await screen.findByText('· agent.round_cache 0%')).toBeVisible()
         const preceding = mode === 'tool' ? screen.getByText('result') : screen.getByText('probe')
@@ -129,6 +145,11 @@ describe('process display preferences', () => {
       view.rerender(content(false))
       expect(screen.queryByText(/^round /)).toBeNull()
       expect(screen.queryByText(/↑/)).toBeNull()
+      if (mode === 'tool') {
+        expect(screen.getByText('agent.process_tools').closest('details')).toHaveAttribute('open')
+        expect(screen.getByText('probe').closest('details')).toHaveAttribute('open')
+        expect(screen.getByText('arguments').closest('details')).toHaveAttribute('open')
+      }
     })
 
   it('ticks from the run start without new activity, includes waiting, freezes on completion, and releases its timer', () => {
@@ -161,6 +182,7 @@ describe('process display preferences', () => {
       run.status = 'running'
       const reopened = render(content())
       expect(reopened.container.querySelector('.agent-run-elapsed')).toHaveTextContent('agent.run_elapsed_active: 30s')
+      act(() => vi.advanceTimersByTime(0))
       reopened.unmount()
       expect(vi.getTimerCount()).toBe(0)
     } finally { view.unmount(); vi.useRealTimers() }
@@ -192,9 +214,12 @@ describe('process display preferences', () => {
     run.models.push({ id: 'next', subagentId, sequence: 3, round: 3, status: 'running', text: '', reasoning: 'Next thought', toolCallIds: [] })
     view.rerender(content())
     expect(groups()).toHaveLength(2)
-    expect(groups()[1].open).toBe(false)
-    expand(groups()[1])
-    expect(groups()[1].querySelector('pre')).toHaveTextContent('Next thought')
+    expect(groups()[1].open).toBe(mode === 'expanded')
+    if (!groups()[1].open) expand(groups()[1])
+    const next = view.container.querySelectorAll<HTMLDetailsElement>('.agent-activity-reasoning')[1]
+    expect(next.open).toBe(false)
+    expand(next)
+    expect(next.querySelector('pre')).toHaveTextContent('Next thought')
     run.models[2] = { ...run.models[2], text: 'Next reply' }
     view.rerender(content())
     expect(groups()[0].open).toBe(true)
@@ -205,23 +230,25 @@ describe('process display preferences', () => {
     expect(groups()[0].open).toBe(true)
     expect(groups()[1].open).toBe(false)
   })
-  it('also closes an expanded standalone tool when the following reply appears', () => {
+  it('closes the process and its inspected tool at the following reply with rounds hidden', () => {
     const run = activity('running')
-    const content = () => <MessageList title="Thread" messages={messages} activities={[{ ...run }]} panelRef={{ current: null }}
+    const content = () => <AgentMessageList title="Thread" messages={messages} activities={[{ ...run }]} panelRef={{ current: null }}
       followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
     const view = render(content())
-    const tool = () => view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
-    expand(tool()); expect(tool().open).toBe(true)
+    const tool = revealTool(view.container)
+    expand(tool)
+    expect(tool.open).toBe(true)
     run.models = [{ id: 'reply', sequence: 2, status: 'completed', text: 'Reply', reasoning: '', toolCallIds: [] }]
     view.rerender(content())
     // The reply closes the process even while the enclosing run remains active.
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     expect(group.open).toBe(false)
-    expand(group); view.rerender(content())
-    expect(tool().open).toBe(true)
-    expect(tool().querySelector('.agent-activity-arguments > summary')).toBeVisible()
+    expect(tool).not.toBeInTheDocument()
+    expand(group)
+    expect(view.container.querySelector('.agent-activity-tool')).not.toHaveAttribute('open')
+    expect(view.container.querySelector('.agent-activity-arguments')).toBeNull()
   })
-  it.each([false, true])('opens historical reasoning in one click, with optional round information (rounds=%s)', async showModelRounds => {
+  it.each([false, true])('groups historical reasoning and loads it only on demand (rounds=%s)', async showModelRounds => {
     const fixture = activity('completed')
     fixture.tools = []
     fixture.models = [{ id: 'reason', sequence: 1, status: 'completed', round: 3, text: '', reasoning: '', hasReasoning: true,
@@ -243,42 +270,46 @@ describe('process display preferences', () => {
     const card = (await screen.findByText('agent.process_thought')).closest('details')!
     expect(detail).not.toHaveBeenCalled()
     expand(card)
-    expect(await within(card).findByText('Only thought')).toBeVisible()
-    expect(card.querySelector('details')).toBeNull()
-    expect(view.container.querySelectorAll('summary')).toHaveLength(1)
-    if (showModelRounds) expect(card.querySelector('header')).toHaveTextContent('round 3· 1.0 s')
-    else expect(card.querySelector('header')).toBeNull()
+    if (showModelRounds) expect(screen.getByText('round 3').closest('header')).toHaveTextContent('round 3· 1.0 s')
+    else expect(screen.queryByText('round 3')).toBeNull()
+    expect(detail).not.toHaveBeenCalled()
+    const thought = screen.getByText('reasoning').closest('details')!
+    expect(thought.open).toBe(false)
+    expand(thought)
+    expect(await screen.findByText('Only thought')).toBeVisible()
+    expect(view.container.querySelectorAll('summary')).toHaveLength(2)
     expect(detail).toHaveBeenCalledExactlyOnceWith({ ...fixture.models[0].detail, field: 'reasoning' })
     expect(directory).toHaveBeenCalledOnce()
     expand(card)
-    expect(card.querySelector('pre,header,button')).toBeNull()
+    expect(view.container.querySelector('pre,header')).toBeNull()
   })
   it.each([
     ['expanded', 'default', true], ['collapsed', 'default', false],
     ['expanded', 'closed', false], ['collapsed', 'inspecting', true]
-  ] as const)('promotes a thought to a group with %s preference and %s choice', (mode, choice, expectedOpen) => {
+  ] as const)('keeps the group when a thought gains a tool (%s preference, %s choice)', (mode, choice, expectedOpen) => {
     const run = activity('running'), tool = run.tools[0]
     run.tools = []
     run.models = [{ id: 'model', sequence: 0, round: 1, status: 'running', text: '', reasoning: 'Keep reading', toolCallIds: [] }]
-    const content = () => <ActivityPreferences value={{ runningProcessDisplay: mode, showModelRounds: true }}>
+    const content = () => <ActivityPreferences value={{ runningProcessDisplay: mode, showModelRounds: false }}>
       <MessageList title="Thread" messages={messages} activities={[{ ...run }]} panelRef={{ current: null }}
         followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
     </ActivityPreferences>
     const view = render(content())
-    const thought = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
-    expect(thought.open).toBe(false)
-    if (choice !== 'default') expand(thought)
-    if (choice === 'closed') expand(thought)
-    const body = thought.querySelector('pre')
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expect(group.open).toBe(mode === 'expanded')
+    if (choice !== 'default') expand(group)
+    if (choice === 'inspecting') {
+      expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
+      expect(view.container.querySelector('pre')).toHaveTextContent('Keep reading')
+    }
     run.models[0] = { ...run.models[0], status: 'completed', toolCallIds: [tool.call.id] }
     run.tools = [tool]
     view.rerender(content())
-    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expect(view.container.querySelector('.agent-activity-process')).toBe(group)
     expect(group.open).toBe(expectedOpen)
     if (!expectedOpen) expand(group)
     expect(view.container.querySelector('.agent-activity-tool[open]')).toBeNull()
-    expect(view.container.querySelector('.agent-activity-reasoning pre')).toBe(body)
-    if (choice === 'inspecting') expect(body).toBeVisible()
+    expect(view.container.querySelector('.agent-activity-reasoning')).not.toHaveAttribute('open')
     expect(view.container.querySelector('.agent-reasoning-preview')).toBeNull()
   })
   it.each([false, true])('keeps a manually closed process closed across the draft-to-tool gap (child=%s)', child => {
@@ -293,6 +324,7 @@ describe('process display preferences', () => {
     const view = render(content())
     const process = () => view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     expand(process())
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
     run.models = [{ ...model, toolCallProgress: [{ index: 0, name: tool.call.name, characterCount: 2, complete: false }] }]
     view.rerender(content())
     expect(view.container.querySelector('pre')).toHaveTextContent(model.reasoning)
@@ -307,6 +339,8 @@ describe('process display preferences', () => {
     view.rerender(content())
     expect(process().open).toBe(false)
     expand(process())
+    expect(view.container.querySelector('.agent-activity-reasoning')).not.toHaveAttribute('open')
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
     expect(view.container.querySelector('pre')).toHaveTextContent(model.reasoning)
     expect(view.container.querySelector('.agent-activity-tool[open]')).toBeNull()
   })
@@ -343,9 +377,11 @@ describe('process display preferences', () => {
     expect(await screen.findByText('arguments')).toBeVisible()
     expect(detail).toHaveBeenCalledOnce()
   })
-  it('applies the first click once when the directory returns a tool with round metadata', async () => {
+  it.each([false, true])('defers a single tool body until its own disclosure opens (rounds=%s)', async showModelRounds => {
     const fixture = activity('completed')
     fixture.models = [{ id: 'model', sequence: 0, status: 'completed', round: 5, reasoning: '', text: '', toolCallIds: ['tool-1'] }]
+    fixture.tools[0].startedAt = fixture.createdAt
+    fixture.tools[0].completedAt = '2026-08-19T00:00:00.127Z'
     fixture.tools[0].detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: 'tool-1' }
     const atoms = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
     const builder = new ActivityGroupBuilder()
@@ -360,25 +396,33 @@ describe('process display preferences', () => {
       onEvent: (_listener: unknown, synchronize: () => Promise<void>) => { void synchronize(); return vi.fn() }
     } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
     const run = { ...fixture, models: [], tools: [], display: { modelCount: 1, toolCount: 1, subagentCount: 0 } }
-    const view = render(<MessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+    const view = render(<AgentMessageList showModelRounds={showModelRounds} navigationKey="thread" title="Thread" messages={messages} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     const group = (await screen.findByText('agent.process_tools')).closest('details')!
     expect(directory).toHaveBeenCalledOnce()
     expect(detail).not.toHaveBeenCalled()
     expand(group)
+    const tool = (await screen.findByText('probe')).closest('details')!
+    expect(tool.querySelector('summary')).toHaveTextContent(/probe.*127 ms/)
+    expect(group.open).toBe(true)
+    if (showModelRounds) expect(screen.getByText('round 5')).toBeVisible()
+    else expect(screen.queryByText('round 5')).toBeNull()
+    expect(tool.open).toBe(false)
+    expect(detail).not.toHaveBeenCalled()
+    expand(tool)
     expect(await screen.findByText('result')).toBeVisible()
-    expect(screen.getByText('round 5')).toBeVisible()
-    expect(screen.queryByText('agent.process_tools')).toBeNull()
+    expect(tool).toHaveTextContent(/probe.*127 ms.*arguments.*result/)
     expect(view.container.querySelector('.agent-activity-tool details details')).toBeNull()
     expect(directory).toHaveBeenCalledTimes(2)
     expect(detail).toHaveBeenCalledOnce()
-    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+    expand(tool)
     expect(screen.queryByText('result')).toBeNull()
-    expand((await screen.findByText('agent.process_tools')).closest('details')!)
+    expect(group.open).toBe(true)
+    expand(tool)
     expect(await screen.findByText('result')).toBeVisible()
     expect(detail).toHaveBeenCalledTimes(2)
   })
-  function renderChangingProcess(outline: ActivityAtom[], members: ActivityAtom[], latest: ActivityAtom[], subagentId?: string) {
+  function renderChangingProcess(outline: ActivityAtom[], members: ActivityAtom[], latest: ActivityAtom[], subagentId?: string, rounds = false) {
     let revision = 1, refresh!: () => Promise<void>
     const directory = async (input: ActivityDirectoryInput) => {
       const atoms = input.parentId ? members : outline
@@ -399,16 +443,36 @@ describe('process display preferences', () => {
     } } as unknown as ReturnType<typeof contentServiceModule.contentServices>)
     const run = { ...activity('running'), tools: [], display: { modelCount: 2, toolCount: 1, subagentCount: 0 } }
     if (subagentId) run.subagents = [{ id: subagentId, name: 'Child', sequence: 0, status: 'running' }]
-    const view = render(subagentId ? <AgentSubagentPanel threadId="thread" subagentId={subagentId} run={run} />
-      : <AgentMessageList navigationKey="thread" title="Thread" messages={messages} activities={[run]}
-        panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-    return { detail, container: view.container, sync: async (nextOutline = latest, nextMembers = latest) => {
+    const content = (showModelRounds: boolean) => subagentId
+      ? <AgentSubagentPanel showModelRounds={showModelRounds} threadId="thread" subagentId={subagentId} run={run} />
+      : <AgentMessageList showModelRounds={showModelRounds} navigationKey="thread" title="Thread" messages={messages} activities={[run]}
+        panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
+    const view = render(content(rounds))
+    const setRounds = (enabled: boolean) => view.rerender(content(enabled))
+    return { detail, container: view.container, setRounds, sync: async (nextOutline = latest, nextMembers = latest) => {
       outline = nextOutline
       members = nextMembers
       revision++
       await act(async () => refresh())
     } }
   }
+  it.each([false, true])('keeps tool details closed while switching rounds during a directory read (switch back=%s)', async switchBack => {
+    const fixture = activity('completed')
+    fixture.models = [{ id: 'call', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] }]
+    fixture.tools[0].detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: 'tool-1' }
+    const atoms = activityAtomsFromItems(projectRunActivityItems(fixture, new Map(), []))
+    const { setRounds, detail, sync } = renderChangingProcess(atoms, [], atoms)
+    const group = (await screen.findByText('agent.process_tools')).closest('details')!
+    await act(async () => expand(group))
+    setRounds(true)
+    if (switchBack) setRounds(false)
+    await sync()
+    expect(screen.getByText('probe').closest('details')).not.toHaveAttribute('open')
+    expect(detail).not.toHaveBeenCalled()
+    if (!switchBack) expect(screen.getByText('round 1')).toBeVisible()
+    expand(screen.getByText('probe').closest('details')!)
+    expect(await screen.findByText('result')).toBeVisible()
+  })
   it.each([
     ['outline', 'single'], ['members', 'single'], ['outline', 'child'], ['members', 'child'],
     ['outline', 'group'], ['members', 'group']
@@ -424,14 +488,15 @@ describe('process display preferences', () => {
     const completed = streaming.filter(atom => atom.type === 'reply' || atom.position.sequence !== 2)
       .map(atom => atom.type === 'reply' ? { ...atom, model: { ...atom.model, status: 'completed' as const, messageId: 'answer',
         detail: { kind: 'model' as const, threadId: 'thread', runId: fixture.runId, subagentId, id: atom.model.id } } } : atom)
-    const { sync, detail } = renderChangingProcess(streaming, streaming, completed, subagentId)
+    const { sync, detail } = renderChangingProcess(streaming, streaming, completed, subagentId, true)
     detail.mockResolvedValue({ text: 'Reply', usage: { inputTokens: 1250, outputTokens: 20, totalTokens: 1270 } })
     const group = (await screen.findByText(mode === 'group' ? 'agent.process_thought_tools' : 'agent.process_tools')).closest('details')!
     await act(async () => expand(group))
-    if (mode === 'group') expand(screen.getByText('probe').closest('details')!)
+    expect(screen.queryByText('result')).toBeNull()
+    expand(screen.getByText('probe').closest('details')!)
     const toolDetail = screen.getByText('result')
-    const checkOrder = () => expect(screen.getAllByText(/^(round \d+|result|Reply)$/).map(row => row.textContent))
-      .toEqual(['round 1', 'result', 'round 2', 'Reply'])
+    const checkOrder = () => expect(screen.getAllByText(/^(round \d+|probe|arguments|result|Reply)$/).map(row => row.textContent))
+      .toEqual(['round 1', 'probe', 'arguments', 'result', 'round 2', 'Reply'])
     checkOrder()
     expect(screen.queryByText(/↑/)).toBeNull()
     await sync(first === 'outline' ? completed : streaming, first === 'members' ? completed : streaming)
@@ -450,15 +515,16 @@ describe('process display preferences', () => {
       { id: 'second', sequence: 2, round: 2, status: 'completed', reasoning: '', text: 'Progress', toolCallIds: ['tool-2'] }
     ]
     fixture.tools.push({ ...fixture.tools[0], sequence: 3, call: { id: 'tool-2', name: 'next', args: {} } })
-    const view = render(<AgentMessageList title="Thread" messages={messages} activities={[fixture]}
+    const view = render(<AgentMessageList showModelRounds title="Thread" messages={messages} activities={[fixture]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expand(screen.getByText('probe').closest('details')!)
     expect(screen.getAllByText(/^(round \d+|result|Progress)$/).map(row => row.textContent))
       .toEqual(['round 1', 'result', 'round 2', 'Progress'])
   })
   it.each([
     ['members', false], ['outline', false], ['members', true]
-  ] as const)('honors a single tool click across reply completion (%s first, close=%s)', async (first, close) => {
+  ] as const)('keeps group and tool choices separate across reply completion (%s first, close=%s)', async (first, close) => {
     const fixture = activity('completed')
     fixture.models = [
       { id: 'call', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] },
@@ -475,18 +541,12 @@ describe('process display preferences', () => {
     expect(detail).not.toHaveBeenCalled()
     if (close) expand(group)
     await sync()
-    if (close) {
-      expect(screen.getByText('agent.process_tools').closest('details')).not.toHaveAttribute('open')
-      expect(detail).not.toHaveBeenCalled()
-    } else {
-      expect(screen.getByText('result')).toBeVisible()
-      expect(detail).toHaveBeenCalledOnce()
-    }
+    expect(group.open).toBe(!close)
+    expect(detail).not.toHaveBeenCalled()
+    if (close) expect(screen.queryByText('probe')).toBeNull()
+    else expect(screen.getByText('probe').closest('details')).not.toHaveAttribute('open')
   })
-  it.each([
-    ['waiting', true], ['thought', true], ['tool', true],
-    ['already grouped', false], ['closed', false], ['reply', false]
-  ] as const)('keeps the clicked tool as the target when the process grows (%s)', async (step, opens) => {
+  it.each(['waiting', 'thought', 'tool', 'already grouped', 'closed', 'reply'])('keeps details closed as a process grows (%s)', async step => {
     const fixture = activity('running')
     const tool = fixture.tools[0]
     tool.detail = { kind: 'tool', threadId: 'thread', runId: fixture.runId, id: tool.call.id }
@@ -507,14 +567,9 @@ describe('process display preferences', () => {
     expect(detail).not.toHaveBeenCalled()
     if (step === 'closed') expand(group)
     await sync()
-    if (opens) {
-      expect(screen.getByText('result')).toBeVisible()
-      expect(detail).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'tool-1' }))
-    } else {
-      expect(detail).not.toHaveBeenCalled()
-    }
-    expect(container.querySelector('.agent-activity-reasoning[open]')).toBeNull()
-    expect(container.querySelectorAll('.agent-activity-tool[open]')).toHaveLength(opens ? 1 : 0)
+    expect(group.open).toBe(step !== 'closed' && step !== 'reply')
+    expect(detail).not.toHaveBeenCalled()
+    expect(container.querySelector('.agent-activity-reasoning[open], .agent-activity-tool[open]')).toBeNull()
   })
   it('does not open the preceding tool when the clicked waiting step starts another call', async () => {
     const fixture = activity('completed')
@@ -679,6 +734,7 @@ it('displays the model summary for document conversion and keeps its format mark
   const content = () => <AgentMessageList title="Thread" messages={messages} activities={[{ ...run, tools: [...run.tools] }]}
     panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
   const view = render(content())
+  revealTool(view.container)
   const runningLabel = () => view.container.querySelector('.agent-activity-running > summary .agent-activity-summary-label')
   expect(runningLabel()).toHaveTextContent(/^document_to_markdown\s*读取季度报告中的收入明细$/)
   run.tools[0] = { ...run.tools[0], call: { ...run.tools[0].call, args: paths } }
@@ -710,11 +766,49 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
   }
   afterEach(() => vi.useRealTimers())
 
+  it('moves one countdown between the running tool and the collapsed process when rounds are shown', () => {
+    const run = waiting()
+    run.models = [{ id: 'model', sequence: 0, round: 1, status: 'completed', text: '', reasoning: '', toolCallIds: ['wait-call'] }]
+    const view = render(<MessageList {...props} activities={[run]} />)
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    const tool = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    expect(group.open).toBe(true)
+    expect(tool.open).toBe(false)
+    expect(screen.getByText('round 1')).toBeVisible()
+    expand(tool)
+    const summary = tool.querySelector('summary')!
+    expect(summary).toHaveTextContent(toolName)
+    expect(summary).toHaveTextContent('Wait for a reply')
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 10`)
+    expect(summary).toContainElement(screen.getByRole('timer'))
+    expect(tool).toHaveClass('agent-activity-running')
+    expect(within(tool).getByText('arguments')).toBeVisible()
+    expand(group)
+    act(() => vi.advanceTimersByTime(1500))
+    expect(group.querySelector('summary')).toContainElement(screen.getByRole('timer'))
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 9`)
+    expand(group)
+    expect(screen.getByRole('timer').closest('details')).toHaveClass('agent-activity-tool')
+    expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 9`)
+  })
+
+  it('does not count down while waiting for approval, even with the process collapsed', () => {
+    const run = waiting()
+    run.tools[0].approval = { status: 'pending_approval', interruptId: 'approval', actionIndex: 0 }
+    const view = render(<MessageList {...props} activities={[run]} />)
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expect(group.open).toBe(true)
+    expect(screen.queryByRole('timer')).toBeNull()
+    expand(group)
+    expect(group.open).toBe(false)
+    expect(screen.queryByRole('timer')).toBeNull()
+  })
+
   it('counts from the recorded start and resumes correctly after leaving the conversation', () => {
     const run = waiting()
     const view = render(<AgentMessageList {...props} activities={[run]} />)
     expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 10`)
-    if (toolName === 'sleep') expect(view.container.querySelector('.agent-activity-tool > summary .lucide-clock')).not.toBeNull()
+    if (toolName === 'sleep') expect(view.container.querySelector('.agent-activity-process > summary .lucide-clock')).not.toBeNull()
     expect(screen.getByRole('timer').closest('summary')).toHaveTextContent('Wait for a reply')
     act(() => vi.advanceTimersByTime(1000))
     expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: 9`)
@@ -740,8 +834,8 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
       completedAt: '2026-10-11T12:00:15Z', output: { status: 'completed', elapsed_seconds: 15 } }] }
     view.rerender(<AgentMessageList {...props} activities={[completed]} />)
     expect(screen.queryByRole('timer')).toBeNull()
-    expect(view.container.querySelector('.agent-activity-tool > summary')).toHaveTextContent('15 s')
-    expect(view.container.querySelector('.agent-activity-tool > summary .lucide-activity')).toBeVisible()
+    expect(view.container.querySelector('.agent-activity-process > summary .lucide-activity')).toBeVisible()
+    expect(revealTool(view.container).querySelector('summary')).toHaveTextContent('15 s')
   })
 
   it.each(['cancelled', 'failed', 'completed'] as const)('stops on a %s run even if tool activity has not settled', (status) => {
@@ -785,7 +879,7 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
       completedAt: '2026-10-11T12:00:06Z', output: { status: 'running' } }] }
     view.rerender(<AgentMessageList {...props} activities={[completed]} />)
     expect(screen.queryByRole('timer')).toBeNull()
-    expect(view.container.querySelector('.agent-activity-tool > summary')).toHaveTextContent('6.0 s')
+    expect(revealTool(view.container).querySelector('summary')).toHaveTextContent('6.0 s')
   })
 
   if (toolName === 'wait_call') {
@@ -804,7 +898,10 @@ describe.each(['sleep', 'wait_call'] as const)('%s countdown', (toolName) => {
       expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
       expect(detail).not.toHaveBeenCalled()
       expand(group)
-      expect(view.container.querySelector('.agent-activity-tool[open]')).toBeVisible()
+      const tool = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+      expect(tool.open).toBe(false)
+      expect(detail).not.toHaveBeenCalled()
+      expand(tool)
       expect(detail).toHaveBeenCalledOnce()
       expect(screen.getByRole('timer')).toHaveTextContent(`${remainingKey}: ${remaining - 1}`)
     })
@@ -831,8 +928,8 @@ describe('expert loading activity labels', () => {
       source.subagents = [{ id: 'child', name: 'Child', sequence: 0, status }]
     }
     const run = status === 'completed' ? displayActivityPage('thread', source) : source
-    const view = render(child ? <AgentSubagentPanel run={run} subagentId="child" />
-      : <AgentMessageList title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
+    const view = render(child ? <AgentSubagentPanel showModelRounds run={run} subagentId="child" />
+      : <AgentMessageList showModelRounds title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
         followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     if (status === 'running') {
@@ -841,11 +938,11 @@ describe('expert loading activity labels', () => {
       expect(group.querySelector('summary .lucide-expert')).toBeVisible()
     }
     expand(group)
-    const summary = view.container.querySelector('.agent-activity-tool > summary')!
-    expect(summary.querySelector('code')).toHaveTextContent('load_expert')
-    expect(summary).toHaveTextContent('资料检索, 文档阅读')
-    expect(summary.querySelector('.lucide-expert')).toBeVisible()
-    if (status === 'completed') expect(summary).toHaveTextContent('30 ms')
+    const row = view.container.querySelector('.agent-activity-tool > summary')!
+    expect(row.querySelector('code')).toHaveTextContent('load_expert')
+    expect(row).toHaveTextContent('资料检索, 文档阅读')
+    expect(row.querySelector('.lucide-expert')).toBeVisible()
+    if (status === 'completed') expect(row).toHaveTextContent('30 ms')
   })
 })
 
@@ -871,18 +968,19 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     const preview = () => view.container.querySelector('.agent-reasoning-preview')
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     const details = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
-    expect(group).toBe(details)
+    expect(group.open).toBe(true)
     expect(details.open).toBe(false)
-    expect(view.container.querySelectorAll('summary')).toHaveLength(1)
+    expect(view.container.querySelectorAll('summary')).toHaveLength(2)
     expect(details.querySelector('pre,button')).toBeNull()
     expect(view.container.querySelectorAll('.agent-reasoning-preview')).toHaveLength(1)
     expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
     expand(details)
     expect(preview()).toBeNull()
     expect(details.querySelector('pre')?.textContent).toBe(model.reasoning)
-    expect(details.querySelector('header')).toHaveTextContent('round 4')
+    expect(screen.getByText('round 4')).toBeVisible()
     expand(group)
-    expect(details.querySelector('header,pre,button')).toBeNull()
+    expect(details).not.toBeInTheDocument()
+    expect(screen.queryByText('round 4')).toBeNull()
     expect(preview()?.textContent).toBe('Earlier\nPrevious\nLatest')
     model.reasoning += 'Still thinking'
     view.rerender(content({ ...run }))
@@ -905,7 +1003,7 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     run.models.push({ ...run.models[0], id: 'retry', sequence: 1, reasoning: 'Fresh thought' })
     view.rerender(content({ ...run }))
     expect(preview()?.textContent).toBe('Fresh thought')
-    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
     expect(preview()).toBeNull()
     expect(view.container.querySelector('pre')).toHaveTextContent('Fresh thought')
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
@@ -919,7 +1017,9 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
     const view = render(content(run))
     const preview = () => view.container.querySelector('.agent-reasoning-preview')
     expect(preview()?.textContent).toBe(child ? 'Latest thought' : undefined)
-    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
+    const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    if (!group.open) expand(group)
+    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
     expect(preview()).toBeNull()
     expect(view.container.querySelector('pre')).toHaveTextContent('Latest thought')
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
@@ -947,9 +1047,8 @@ describe.each([false, true])('model waiting status (subagent=%s)', child => {
       const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
       if (!group.open) expand(group)
       if (field === 'toolCallProgress') {
-        expect(group.querySelector('summary')).toHaveAttribute('aria-disabled', 'true')
-        expect(view.container.querySelector('.agent-activity-model > header')).toBeNull()
-        return
+        expect(group.querySelector('summary')).not.toHaveAttribute('aria-disabled')
+        expect(view.container.querySelector('.agent-activity-tool > summary')).toHaveAttribute('aria-disabled', 'true')
       }
       expect(view.container.querySelector('.agent-activity-model > header')).toHaveTextContent(/^round 4$/)
       expect(view.container.querySelector('.agent-activity-model')).not.toHaveClass('agent-activity-running')
@@ -979,6 +1078,7 @@ describe('running tool shimmer', () => {
       const run = activity('running')
       run.tools[0].call = { id: 'tool-1', name, args: { summary: 'Working on the request' } }
       const view = render(<AgentMessageList {...props} activities={[run]} />)
+      revealTool(view.container)
       expect(view.container.querySelectorAll(runningContent)).toHaveLength(1)
       expect(view.container.querySelector(runningContent)).toHaveTextContent(name)
       expect(view.container.querySelector(runningContent)).toHaveTextContent('Working on the request')
@@ -994,6 +1094,7 @@ describe('running tool shimmer', () => {
     'stops the shimmer when execution changes to %s', (state) => {
       const run = activity('running')
       const view = render(<AgentMessageList {...props} activities={[run]} />)
+      revealTool(view.container)
       expect(view.container.querySelector(runningContent)).not.toBeNull()
       if (state === 'approval') run.tools[0].approval = { status: 'pending_approval', interruptId: 'approval', actionIndex: 0 }
       else if (state === 'user-input') run.tools[0].call.name = 'request_user_input'
@@ -1014,7 +1115,8 @@ describe('running tool shimmer', () => {
     expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
     expect(view.container.querySelector(runningContent)).toHaveTextContent('read_file')
     expect(view.container.querySelector(runningContent)).toHaveAttribute('aria-disabled', 'true')
-    expect(view.container.querySelectorAll('.agent-spin')).toHaveLength(0)
+    expect(view.container.querySelectorAll('.agent-spin')).toHaveLength(1)
+    expect(view.container.querySelector('.agent-activity-process > summary .agent-spin')).toBeVisible()
   })
 })
 
@@ -1027,8 +1129,8 @@ describe('AgentMessageList tool disclosure', () => {
       querySelectorAll: <T extends Element = Element>(selector: string): T[] => rows().flatMap(row => [...row.querySelectorAll<T>(selector)])
     }
   }
-  function retainedList(run: AgentRunActivity) {
-    return <PanelViewState><AgentMessageList title="Thread" messages={messages} activities={[run]}
+  function retainedList(run: AgentRunActivity, showModelRounds = false) {
+    return <PanelViewState><AgentMessageList showModelRounds={showModelRounds} title="Thread" messages={messages} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></PanelViewState>
   }
 
@@ -1061,24 +1163,32 @@ describe('AgentMessageList tool disclosure', () => {
     }
   })
 
-  it.each([false, true])('preserves the inspected tool when a second tool arrives (inspecting=%s)', (inspecting) => {
+  it.each([
+    [false, false, false], [true, false, false], [true, true, false],
+    [false, true, true], [true, false, true], [true, true, true]
+  ])('preserves tool state as a second arrives (inspecting=%s, model=%s, rounds=%s)', (inspecting, model, rounds) => {
     const run = activity('running')
-    const view = render(retainedList(run))
-    const first = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    if (model) run.models = [{ id: 'call', sequence: 0, round: 1, status: 'completed', reasoning: '', text: '', toolCallIds: ['tool-1'] }]
+    const view = render(retainedList(run, rounds))
+    const initial = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
     if (inspecting) {
-      expand(first)
-      expand(first.querySelector<HTMLDetailsElement>('.agent-activity-arguments')!)
+      const tool = revealTool(view.container)
+      expect(tool.open).toBe(false)
+      expand(tool)
+      expand(screen.getByText('arguments').closest('details')!)
     }
-    const body = first.querySelector('pre')
+    const body = view.container.querySelector('.agent-activity-arguments pre')
     view.rerender(retainedList({ ...run, tools: [...run.tools, { ...run.tools[0], sequence: 2,
-      call: { id: 'tool-2', name: 'second', args: {} } }] }))
+      call: { id: 'tool-2', name: 'second', args: {} } }] }, rounds))
     const group = view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!
+    expect(group).toBe(initial)
     expect(group.open).toBe(inspecting)
     if (!inspecting) expand(group)
     const cards = members(group).querySelectorAll<HTMLDetailsElement>('.agent-activity-tool')
     expect(cards[0].open).toBe(inspecting)
     expect(cards[1].open).toBe(false)
     if (inspecting) {
+      expect(cards[0].querySelector('summary')).toHaveTextContent('probe')
       expect(cards[0].querySelector('pre')).toBe(body)
       expect(body).toHaveTextContent('test')
     }
@@ -1216,7 +1326,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].output = { toJSON: serialize }
     const view = render(<PanelViewState><AgentMessageList title="Thread" messages={messages} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></PanelViewState>)
-    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    const card = revealTool(view.container)
     expand(card)
     expect(serialize).not.toHaveBeenCalled()
     expand(card.querySelector<HTMLDetailsElement>('.agent-activity-result')!)
@@ -1243,8 +1353,9 @@ describe('AgentMessageList tool disclosure', () => {
     }
     verifyLabel()
     view.unmount()
-    render(<AgentMessageList {...props} activities={[{ ...run, status: 'completed',
+    const history = render(<AgentMessageList {...props} activities={[{ ...run, status: 'completed',
       tools: [{ ...run.tools[0], status: 'completed', output: 'patched' }] }]} />)
+    revealTool(history.container)
     verifyLabel()
   })
 
@@ -1256,8 +1367,9 @@ describe('AgentMessageList tool disclosure', () => {
   ])('does not label ordinary JSON calls as freeform: $name $args', (call) => {
     const run = activity('completed')
     run.tools[0].call = { id: 'tool-1', ...call }
-    render(<AgentMessageList title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
+    const view = render(<AgentMessageList title="Thread" messages={messages} activities={[run]} panelRef={{ current: null }}
       followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    expect(revealTool(view.container).querySelector('summary')).toHaveTextContent(call.name)
     expect(screen.queryByText('agent.tool_call_freeform')).toBeNull()
   })
 
@@ -1322,7 +1434,7 @@ describe('AgentMessageList tool disclosure', () => {
       speech: { status: 'idle' as const }, onSpeak: vi.fn() }
     const view = render(<AgentMessageList {...props} run={{ ...run, status: 'running', interrupts: [] }} activities={[]} />)
     expect(detail).not.toHaveBeenCalled()
-    expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+    expand(revealTool(view.container))
     await screen.findAllByRole('button', { name: /^agent.view_tool_image/ })
     const result = view.container.querySelector<HTMLDetailsElement>('.agent-activity-result')!
     const images = () => screen.getAllByRole('button', { name: /^agent.view_tool_image/ })
@@ -1360,8 +1472,8 @@ describe('AgentMessageList tool disclosure', () => {
       expect(detail).toHaveBeenCalledTimes(3)
     }
     view.unmount()
-    render(<AgentMessageList {...props} activities={[run]} />)
-    expand(document.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+    const history = render(<AgentMessageList {...props} activities={[run]} />)
+    expand(revealTool(history.container))
     await screen.findAllByRole('button', { name: /^agent.view_tool_image/ })
     expect(images()).toHaveLength(2)
     if (deferred) expect(detail).toHaveBeenCalledTimes(4)
@@ -1456,10 +1568,10 @@ describe('AgentMessageList tool disclosure', () => {
       text: 'Current model', reasoning: '', toolCallIds: [] }]
     const props = { title: 'Thread', messages, panelRef: { current: null }, followOutputRef: { current: true },
       speech: { status: 'idle' as const }, onSpeak: vi.fn() }
-    const { rerender, container } = render(<AgentMessageList {...props} activities={[run]} />)
+    const { rerender, container } = render(<AgentMessageList showModelRounds {...props} activities={[run]} />)
     expand(container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
     expect(screen.getByText('round 101')).toBeVisible()
-    rerender(<AgentMessageList {...props} activities={[{ ...run, models: [
+    rerender(<AgentMessageList showModelRounds {...props} activities={[{ ...run, models: [
       { ...run.models[0], id: 'model-100', round: 100, sequence: 198, status: 'completed' },
       ...run.models,
       { ...run.models[0], id: 'draft', round: undefined, sequence: 202 }
@@ -1479,7 +1591,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.models = [model, { ...model, id: 'm2', round: 2, sequence: 2, text: '', toolCallIds: ['sleep'] },
       { ...model, id: 'm3', round: 3, sequence: 4, reasoning: 'Reasoning detail', text: 'Next reply', toolCallIds: [] }]
     run.tools.push({ ...run.tools[0], sequence: 3, call: { id: 'sleep', name: 'sleep', args: { seconds: 1 } } })
-    const view = render(<AgentMessageList title="Thread" messages={messages} activities={[run]}
+    const view = render(<AgentMessageList showModelRounds title="Thread" messages={messages} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     const timeline = view.container.querySelector('.virtual-timeline')!
     expect([...timeline.querySelectorAll('[data-activity-item]')].map(row => row.textContent)).toEqual(['agent.process_model', 'First reply', 'agent.process_thought_tools', 'Next reply'])
@@ -1501,7 +1613,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools.push({ ...run.tools[0], sequence: 2, call: { ...run.tools[0].call, id: 't2' } },
       { ...run.tools[0], sequence: 4, call: { ...run.tools[0].call, id: 't3' } })
     const direction = { ...messages[0], id: 'direction', directionAfterToolCallIds: ['t2'], content: [{ type: 'text' as const, text: 'Please stop editing' }] }
-    const view = render(<AgentMessageList title="Thread" messages={[...messages, direction]} activities={[run]}
+    const view = render(<AgentMessageList showModelRounds title="Thread" messages={[...messages, direction]} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
     const rows = view.container.querySelectorAll('[data-activity-item]')
     expect([...rows].map(row => row.textContent)).toEqual(['agent.process_thought', 'Progress update',
@@ -1509,13 +1621,14 @@ describe('AgentMessageList tool disclosure', () => {
     const firstProcess = rows[0].querySelector<HTMLDetailsElement>('details')!
     expand(firstProcess)
     const header = screen.getByText('round 1').closest('header')!
-    expect(firstProcess).toContainElement(header)
+    expect(members(firstProcess).querySelector('header')).toBe(header)
     expect(header).toHaveTextContent('1.9 s')
     expect(firstProcess.querySelector('summary')).toHaveTextContent('agent.process_thought')
-    expect(firstProcess.querySelector('details')).toBeNull()
-    expect(firstProcess.querySelector('pre')).toHaveTextContent('Hidden reasoning')
+    expect(members(firstProcess).querySelector('pre')).toBeNull()
+    expand(members(firstProcess).querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!)
+    expect(members(firstProcess).querySelector('pre')).toHaveTextContent('Hidden reasoning')
     expand(firstProcess)
-    expect(firstProcess.querySelector('pre,header')).toBeNull()
+    expect(members(firstProcess).querySelector('pre,header')).toBeNull()
     expect(view.container.querySelector('.agent-activity-tool')).toBeNull()
   })
 
@@ -1618,7 +1731,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].call.args = { toJSON: serialize }
     const props = { title: 'Thread', messages, panelRef: { current: null }, followOutputRef: { current: true }, speech: { status: 'idle' as const }, onSpeak: vi.fn() }
     const view = render(<AgentMessageList {...props} activities={[run]} />)
-    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    const card = revealTool(view.container)
     expect(serialize).not.toHaveBeenCalled()
     expand(card)
     const args = card.querySelector<HTMLDetailsElement>('.agent-activity-arguments')!
@@ -1636,7 +1749,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].call.args = {}
     const view = render(<AgentMessageList title="Thread" messages={[]} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    const card = revealTool(view.container)
     expect(card.querySelector('pre')).toBeNull()
     expand(card)
     const args = card.querySelector<HTMLDetailsElement>('.agent-activity-arguments')!
@@ -1655,7 +1768,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].output = source
     const view = render(<AgentMessageList title="Thread" messages={[]} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    const card = revealTool(view.container)
     expand(card)
     for (const selector of ['.agent-activity-arguments', '.agent-activity-result']) {
       const section = card.querySelector<HTMLDetailsElement>(selector)!
@@ -1675,7 +1788,7 @@ describe('AgentMessageList tool disclosure', () => {
     run.tools[0].output = output
     const view = render(<AgentMessageList title="Thread" messages={[]} activities={[run]}
       panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-    const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+    const card = revealTool(view.container)
     expand(card)
     const result = card.querySelector<HTMLDetailsElement>('.agent-activity-result')!
     expand(result)
@@ -1700,7 +1813,7 @@ describe('AgentMessageList tool disclosure', () => {
       run.tools[0].output = output
       const view = render(<AgentMessageList title="Thread" messages={[]} activities={[run]}
         panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
-      const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+      const card = revealTool(view.container)
       expand(card)
       return card
     }
@@ -1711,6 +1824,7 @@ describe('AgentMessageList tool disclosure', () => {
       const content = () => <AgentMessageList title="Thread" messages={messages} activities={[{ ...run }]}
         panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} />
       const view = render(content())
+      expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-process')!)
       const section = view.container.querySelector<HTMLDetailsElement>('.agent-activity-reasoning')!
       const copy = () => within(section).getByRole('button', { name: 'common.copy' })
       expand(section)
@@ -1768,7 +1882,7 @@ describe('AgentMessageList tool disclosure', () => {
       try {
         const view = render(<MarkdownWorkspaceProjectProvider projectId="project"><AgentMessageList title="Thread" messages={[]} activities={[run]}
           panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></MarkdownWorkspaceProjectProvider>)
-        expand(view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!)
+        expand(revealTool(view.container))
         await waitFor(() => expect(view.container.querySelector('.agent-activity-result')).not.toBeNull())
         const section = view.container.querySelector<HTMLDetailsElement>('.agent-activity-result')!
         expand(section)
@@ -1836,7 +1950,7 @@ describe('AgentMessageList tool disclosure', () => {
       try {
         const view = render(<MarkdownWorkspaceProjectProvider projectId="project"><AgentMessageList title="Thread" messages={[]} activities={[run]}
           panelRef={{ current: null }} followOutputRef={{ current: true }} speech={{ status: 'idle' }} onSpeak={vi.fn()} /></MarkdownWorkspaceProjectProvider>)
-        const card = view.container.querySelector<HTMLDetailsElement>('.agent-activity-tool')!
+        const card = revealTool(view.container)
         expect(detail).not.toHaveBeenCalled()
         expand(card)
         const image = await screen.findByRole('button', { name: 'agent.view_tool_image 1' })

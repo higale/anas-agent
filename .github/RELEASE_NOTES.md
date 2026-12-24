@@ -1,19 +1,17 @@
-## Anas v6.1.3
+## Anas v6.1.4
 
 ### 中文
 
-- 新增 8 个内置搜索引擎。Firecrawl 和 AnySearch 默认开启，支持免 API Key 限额搜索。百度、Exa、Tavily、Brave、Perplexity 和 SearXNG 可按需开启。
-- 在项目、子 Agent 或专家的“网络访问”中，可分别选择 HTTP 请求和多个搜索工具。已选择全部工具的项目也会获得默认开启的搜索工具。调用时，搜索词会发送给对应服务。
-- 点击搜索工具旁的齿轮即可配置和测试，设置全局共享。API Key 可直接填写或从环境变量下拉列表选择。停用或缺少必填配置的工具以警告色显示，悬停可查看原因。
-- 随包的百度搜索示例已移除。已导入的副本会保留。若自定义工具名为 `baidu_search`，请手动改名以避开与内置工具的名称冲突。
+- 主对话和子 Agent 统一按过程分组展示思考和工具调用。即使只有一条，也先展开过程组，再点击条目查看详情。开启轮次信息后，过程末尾会显示最后一轮回复的用时，以及模型返回的 Token 用量（如有）。
+- 在长对话中切换“显示轮次信息”时，保留已展开的详情和阅读位置。工具参数过长时优先保留耗时，等待倒计时只在一处显示。
+- 随包的 `weather` 技能示例整合了 wttr.in 和 Open-Meteo，可按网络出口 IP 估算当地天气，或查询指定地点的逐小时预报和最长 16 天的逐日预报。按需导入即可使用，已导入的副本不会自动更新。需要 Python 3.9+ 和网络，无需 API Key。Open-Meteo 免费接口仅限非商业用途，使用数据时须署名。
 
 当前格式的数据可继续使用。6.0.0 之前的数据不支持升级。
 
 ### English
 
-- Added eight built-in search engines. Firecrawl and AnySearch are enabled by default and offer limited searches without an API key. You can also enable Baidu, Exa, Tavily, Brave, Perplexity and SearXNG.
-- Under **Network access**, select HTTP requests and search tools independently for each project, subagent or expert. Existing projects that allow all tools also get the default search engines. Each search sends the query to the selected service.
-- Use the gear beside a search tool to configure and test it. Settings apply globally. Enter an API key or select an environment variable from the dropdown. Disabled or incomplete tools appear in a warning color. Hover for details.
-- Removed the bundled Baidu search example. Imported copies are preserved. If you have a custom tool named `baidu_search`, rename it to avoid a conflict with the built-in tool.
+- Main chats and subagents now group reasoning and tool calls consistently. Even for a single step, expand the group and select the step to see its details. With round information enabled, the group ends with the timing and token usage for the final reply when available.
+- Toggling round information in long conversations keeps details open and preserves your reading position. Long tool arguments leave room for elapsed time, and each wait countdown appears in one place.
+- The bundled `weather` example combines wttr.in and Open-Meteo. Estimate local weather from your network's public IP or request hourly forecasts and up to 16 days of daily forecasts for a specific location. Import the example when needed. Existing copies stay unchanged. Requires Python 3.9+ and internet access. No API key is needed. Open-Meteo's free API is for non-commercial use only and requires attribution.
 
 Current-format data remains usable. Data from versions before 6.0.0 has no upgrade path.
