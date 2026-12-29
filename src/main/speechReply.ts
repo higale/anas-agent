@@ -1,7 +1,8 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { getDataDir } from './config/dataDir'
-import { synthesizeEdgeSpeech } from './speech/edgeSpeech'
+import { SpeechConnectionClosedError, synthesizeEdgeSpeech } from './speech/edgeSpeech'
 import { runtimeLog } from './runtimeLogger'
 import { clampSpeechReplySpeed, defaultSpeechReplyVoice } from '@shared/speechText'
 import type { SpeechGenerateRequest, SpeechVoiceInfo } from '@shared/types'
@@ -59,7 +60,20 @@ export async function generateSpeech(request: SpeechGenerateRequest, signal: Abo
   const voice = defaultSpeechReplyVoice(request.voice)
   const speed = clampSpeechReplySpeed(request.speed)
   try {
-    const audio = await synthesizeEdgeSpeech({ text, voice, speed }, signal)
+    let audio: Uint8Array
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted()
+      try {
+        audio = await synthesizeEdgeSpeech({ text, voice, speed }, signal)
+        break
+      } catch (error) {
+        if (signal.aborted || !(error instanceof SpeechConnectionClosedError) || attempt >= 2) throw error
+        runtimeLog('warn', 'speech', 'Retrying interrupted speech request.', {
+          requestId: request.requestId, retry: attempt + 1, error: error.message
+        })
+        await delay(250 * 2 ** attempt, undefined, { signal })
+      }
+    }
     runtimeLog('debug', 'speech', 'Speech audio generated.', {
       requestId: request.requestId, bytes: audio.byteLength, textLength: text.length, voice, speed
     })

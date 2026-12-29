@@ -17,6 +17,7 @@ import {
   observeFollowOutputGrowth,
   scrollToFollowOutput,
   updateFollowOutputAfterScroll,
+  type FollowOutputPosition,
   type FollowOutputState
 } from './followOutput'
 
@@ -27,6 +28,10 @@ type ScrollBoundaryState = {
 }
 
 const boundaryEpsilon = 1
+
+function isInnerScrollTarget(target?: EventTarget | null) {
+  return target instanceof Element && Boolean(target.closest('[data-scroll-follow-inner]'))
+}
 
 export const scrollLayoutEvent = 'timeline-layout'
 
@@ -90,7 +95,7 @@ export function useScrollBoundaryNavigation({
     hasOverflow: false
   })
   const [userInteracted, setUserInteracted] = useState(false)
-  const previousPositionRef = useRef({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 })
+  const previousPositionRef = useRef<FollowOutputPosition & { innerInput?: boolean }>({ scrollTop: 0, scrollHeight: 0, clientHeight: 0 })
   const scrollbarDragRef = useRef(false)
   const scrollbarReleaseFrameRef = useRef<number | undefined>(undefined)
   const touchYRef = useRef<number | undefined>(undefined)
@@ -105,11 +110,17 @@ export function useScrollBoundaryNavigation({
   const onScroll = useCallback(() => {
     const panel = panelRef.current
     if (!panel) return
+    // The next panel scroll or timeline layout consumes the input. A change in
+    // content or viewport height can move the panel without a chained scroll.
+    const previous = previousPositionRef.current
+    const chained = previous.innerInput === true && panel.scrollHeight === previous.scrollHeight
+      && panel.clientHeight === previous.clientHeight && panel.scrollTop !== previous.scrollTop
+    if (chained) setUserInteracted(true)
     previousPositionRef.current = updateFollowOutputAfterScroll(
       panel,
       followOutputRef,
-      previousPositionRef.current,
-      scrollbarDragRef.current,
+      previous,
+      scrollbarDragRef.current || chained,
       followThreshold
     )
     updateBoundaries()
@@ -117,6 +128,7 @@ export function useScrollBoundaryNavigation({
 
   useEffect(() => {
     scrollbarDragRef.current = false
+    previousPositionRef.current.innerInput = false
     if (scrollbarReleaseFrameRef.current !== undefined) window.cancelAnimationFrame(scrollbarReleaseFrameRef.current)
     scrollbarReleaseFrameRef.current = undefined
     touchYRef.current = undefined
@@ -174,7 +186,13 @@ export function useScrollBoundaryNavigation({
     if (scrollToFollowOutput(panel, followOutputRef)) updateBoundaries()
   }, [contentVersion, enabled, followOutputRef, panelRef, updateBoundaries, virtualized])
 
-  const markUserInteraction = useCallback((upward: boolean) => {
+  const markUserInteraction = useCallback((upward: boolean, target?: EventTarget | null) => {
+    // A continuous gesture can remain latched to a detail after it reaches
+    // its edge. Keep the pre-gesture panel position until the panel moves.
+    if (isInnerScrollTarget(target)) {
+      previousPositionRef.current.innerInput = true
+      return
+    }
     // Pause on input, before the browser scrolls or output changes the geometry.
     const panel = panelRef.current
     if (panel) previousPositionRef.current = followOutputPosition(panel)
@@ -199,24 +217,26 @@ export function useScrollBoundaryNavigation({
   }, [markUserInteraction])
   const onTouchStart = useCallback<TouchEventHandler<HTMLElement>>((event) => {
     touchYRef.current = event.touches[0]?.clientY
+    // Chromium may deliver the first scroll before the first touchmove.
+    previousPositionRef.current.innerInput = isInnerScrollTarget(event.target)
   }, [])
   const onTouchMove = useCallback<TouchEventHandler<HTMLElement>>(
     (event) => {
       const y = event.touches[0]?.clientY
-      if (y !== undefined && touchYRef.current !== undefined) markUserInteraction(y > touchYRef.current)
+      if (!event.defaultPrevented && y !== undefined && touchYRef.current !== undefined) markUserInteraction(y > touchYRef.current, event.target)
       touchYRef.current = y
     },
     [markUserInteraction]
   )
   const onWheel = useCallback<WheelEventHandler<HTMLElement>>(
-    (event) => { if (event.deltaY && !event.ctrlKey) markUserInteraction(event.deltaY < 0) },
+    (event) => { if (!event.defaultPrevented && event.deltaY && !event.ctrlKey) markUserInteraction(event.deltaY < 0, event.target) },
     [markUserInteraction]
   )
   const onKeyDown = useCallback((event: KeyboardEvent) => {
     if (event.defaultPrevented || event.altKey) return
     if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) return
     const upward = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)
-    if (upward || ['ArrowDown', 'PageDown', 'End'].includes(event.key) || event.key === ' ') markUserInteraction(upward)
+    if (upward || ['ArrowDown', 'PageDown', 'End'].includes(event.key) || event.key === ' ') markUserInteraction(upward, event.target)
   }, [markUserInteraction])
   useEffect(() => {
     const panel = panelRef.current

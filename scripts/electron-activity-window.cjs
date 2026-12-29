@@ -138,6 +138,7 @@ async function verifyActivityWindow(launchApplication, { positionOnly = false } 
       await expect(first.locator('.agent-activity-tool')).toHaveAttribute('open', '')
       await expect(first.locator('.agent-activity-result')).toHaveAttribute('open', '')
       await expect(first.locator('.monaco-editor')).toBeVisible()
+      await expect(first.locator('.view-lines')).toContainText('BODY_END_0')
       await first.locator('.agent-activity-tool > summary').evaluate(element => element.click())
       await expect.poll(async () => (await monacoState(app, page)).models.length).toBe(0)
       const imageTool = page.locator('[data-activity-item="tool:1"]')

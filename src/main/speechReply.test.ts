@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { generateSpeech } from './speechReply'
-import { synthesizeEdgeSpeech } from './speech/edgeSpeech'
+import { SpeechConnectionClosedError, synthesizeEdgeSpeech } from './speech/edgeSpeech'
 
 vi.mock('./config/dataDir', () => ({ getDataDir: vi.fn() }))
 vi.mock('./runtimeLogger', () => ({ runtimeLog: vi.fn() }))
-vi.mock('./speech/edgeSpeech', () => ({ synthesizeEdgeSpeech: vi.fn(async () => new Uint8Array([1, 2, 3])) }))
+vi.mock('./speech/edgeSpeech', async (importOriginal) => ({ ...await importOriginal<typeof import('./speech/edgeSpeech')>(), synthesizeEdgeSpeech: vi.fn(async () => new Uint8Array([1, 2, 3])) }))
 const request = { requestId: 'request-1', voice: 'zh-CN-XiaoxiaoNeural', speed: 1 }
 
 describe('speech synthesis plain text boundary', () => {
@@ -17,6 +17,21 @@ describe('speech synthesis plain text boundary', () => {
   it.each(['', ' \n\t', '文'.repeat(8193)])('rejects empty or oversized chunks before synthesis', async (text) => {
     await expect(generateSpeech({ ...request, text }, new AbortController().signal)).rejects.toThrow()
     expect(synthesizeEdgeSpeech).not.toHaveBeenCalled()
+  })
+
+  it('retries a disconnected chunk once before advancing', async () => {
+    vi.mocked(synthesizeEdgeSpeech).mockRejectedValueOnce(new SpeechConnectionClosedError('Disconnected'))
+    const signal = new AbortController().signal
+    await expect(generateSpeech({ ...request, text: '继续。' }, signal)).resolves.toEqual(new Uint8Array([1, 2, 3]))
+    expect(synthesizeEdgeSpeech).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(synthesizeEdgeSpeech).mock.calls[1]).toEqual(vi.mocked(synthesizeEdgeSpeech).mock.calls[0])
+  })
+
+  it('stops retrying after three interrupted connections', async () => {
+    const error = new SpeechConnectionClosedError('Disconnected')
+    vi.mocked(synthesizeEdgeSpeech).mockRejectedValueOnce(error).mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+    await expect(generateSpeech({ ...request, text: '继续。' }, new AbortController().signal)).rejects.toBe(error)
+    expect(synthesizeEdgeSpeech).toHaveBeenCalledTimes(3)
   })
 
   it('still rejects cancelled requests before synthesis', async () => {

@@ -8,6 +8,8 @@ const browserVersion = '143.0.3650.75'
 const endpoint = 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1'
 const maxAudioBytes = 8 * 1024 * 1024
 
+export class SpeechConnectionClosedError extends Error {}
+
 export interface EdgeSpeechRequest {
   text: string
   voice: string
@@ -80,8 +82,8 @@ export async function synthesizeEdgeSpeech(request: EdgeSpeechRequest, signal: A
     const timeout = setTimeout(() => finish(new Error('Edge speech synthesis timed out.')), 120000)
     signal.addEventListener('abort', abort, { once: true })
     socket.on('error', (error) => finish(error))
-    socket.on('close', () => {
-      finish(new Error('Edge speech connection closed before audio completed.'))
+    socket.on('close', (code) => {
+      finish(new SpeechConnectionClosedError(`Edge speech connection closed before audio completed (code ${code}, ${bytes} bytes).`))
       socket.removeAllListeners()
     })
     socket.on('open', () => {

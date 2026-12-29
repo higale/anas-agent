@@ -171,7 +171,6 @@ export function useAgentSpeech(
     audio.volume = 1
     audioRef.current = audio
     playingRef.current = true
-    speechErrorRef.current = undefined
     setState({
       messageId: activeMessageIdRef.current,
       status: 'playing'
@@ -364,8 +363,14 @@ export function useAgentSpeech(
     const streamedText = candidateTextRef.current
     if (completeText.startsWith(streamedText)) {
       appendCandidateText(completeText.slice(streamedText.length))
-    } else if (!streamedText) {
-      appendCandidateText(completeText)
+      return
+    }
+    // Only replace text that has not yet been sent for synthesis.
+    const queued = streamedText.slice(0, streamedText.length - candidateBufferRef.current.length)
+    if (!candidateSuppressedRef.current && completeText.startsWith(queued)) {
+      candidateTextRef.current = queued
+      candidateBufferRef.current = ''
+      appendCandidateText(completeText.slice(queued.length))
     }
   }, [appendCandidateText])
 

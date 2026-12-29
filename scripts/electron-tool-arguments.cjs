@@ -463,6 +463,23 @@ async function verifyToolArguments(launchApplication) {
       } })
     })
     const copiedText = () => page.evaluate(() => globalThis.__toolTraceCopied)
+    const scrollToolText = async (section, distance) => {
+      const text = section.locator('pre')
+      const body = await section.locator('.agent-activity-trace-body').boundingBox()
+      const box = await text.boundingBox()
+      const copy = await section.getByRole('button', { name: /^(复制|Copy)$/ }).boundingBox()
+      assert.ok(body && box && copy && Math.abs(body.width - box.width) < 1, 'The floating copy button must not claim a column.')
+      const scrollbar = await text.evaluate(element => element.offsetWidth - element.clientWidth)
+      assert.ok(copy.x + copy.width <= box.x + box.width - scrollbar, 'Copy must leave the scrollbar accessible.')
+      const visibleLines = await text.evaluate(element => {
+        const style = globalThis.getComputedStyle(element)
+        return (element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight)
+      })
+      assert.ok(Math.abs(visibleLines - 20) < 0.1, `Expected 20 visible lines, got ${visibleLines}`)
+      await text.hover()
+      await page.mouse.wheel(0, distance)
+      await expect.poll(() => text.evaluate(element => element.scrollTop)).toBeGreaterThan(0)
+    }
     const copyTrace = async (section, expectedText) => {
       const copy = section.getByRole('button', { name: /^(复制|Copy)$/ })
       await section.locator('pre').hover({ position: { x: 5, y: 5 } })
@@ -496,9 +513,13 @@ async function verifyToolArguments(launchApplication) {
     await expect(args.getByRole('button', { name: /^(复制|Copy)$/ })).toHaveCount(0)
     await args.locator('summary').click()
     await expect(args.locator('pre')).toHaveText(JSON.stringify(call.args, null, 2))
+    await scrollToolText(args, 250)
     await copyTrace(args, JSON.stringify(call.args, null, 2))
+    const textOffset = section => section.locator('pre').evaluate(element => element.scrollTop)
+    const argsOffset = await textOffset(args)
     assert.equal(await toolBodyReads(), 1, 'Opening the tool must not reread its arguments for historical events.')
-    const shellResult = { ok: true, command: 'bl --version', exitCode: 0, stdout: 'bl 2.3.0\n', stderr: 'Warning: fixture\n' }
+    // A single long JSON field wraps across more than 20 visual lines.
+    const shellResult = { ok: true, command: 'bl --version', exitCode: 0, stdout: 'bl 2.3.0\n'.repeat(400), stderr: 'Warning: fixture\n' }
     await send({ ...common, type: 'tool_completed', call, sequence: 1, startedAt: now, completedAt: now, output: JSON.stringify(shellResult) })
     await expect(card.locator('.agent-activity-result')).toBeVisible()
     await expect(args.locator('pre')).toHaveText(JSON.stringify(call.args, null, 2))
@@ -508,7 +529,10 @@ async function verifyToolArguments(launchApplication) {
     await expect(result.getByRole('button', { name: /^(复制|Copy)$/ })).toHaveCount(0)
     await result.locator('summary').click()
     await expect.poll(() => result.locator('pre').textContent()).toBe(JSON.stringify(shellResult, null, 2))
+    await scrollToolText(result, 80)
     await copyTrace(result, JSON.stringify(shellResult, null, 2))
+    const resultOffset = await textOffset(result)
+    assert.notEqual(argsOffset, resultOffset)
     await expect(card).toHaveAttribute('open')
     await result.locator('summary').click()
     await expect(result.getByRole('button', { name: /^(复制|Copy)$/ })).toHaveCount(0)
@@ -519,6 +543,10 @@ async function verifyToolArguments(launchApplication) {
     // The argument body can be reconstructed after its parent releases it.
     if (!await args.evaluate(element => element.open)) await args.locator('summary').click()
     await expect(args.locator('pre')).toHaveText(JSON.stringify(call.args, null, 2))
+    await expect.poll(() => textOffset(args)).toBe(argsOffset)
+    await result.locator('summary').click()
+    await expect.poll(() => textOffset(result)).toBe(resultOffset)
+    await result.locator('summary').click()
     await page.evaluate(() => globalThis.gale.config.updateSettings({ language: 'zh-CN', theme: 'dark' }))
     const sleepStarted = new Date(Date.now() - 5000).toISOString()
     const sleepCall = { id: 'sleep', name: 'sleep', args: { seconds: 15, summary: '等待新回复' } }
@@ -680,7 +708,7 @@ async function verifyToolArguments(launchApplication) {
     if (process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT) await processSummary.screenshot({ path: process.env.ANAS_E2E_ACTIVITY_TITLE_SCREENSHOT.replace(/\.png$/, '-reasoning.png') })
     await app.evaluate((_electron, common) => {
       for (let index = 0; index < 100; index++) globalThis.__sendToolArgumentEvent({ ...common, type: 'tool_completed', sequence: 10 + index,
-        call: { id: `tail-${index}`, name: 'probe', args: {} }, output: 'done' })
+        call: { id: `tail-${index}`, name: 'probe', args: {} }, output: index === 99 ? 'Detail line\n'.repeat(80) : 'done' })
     }, common)
     await processSummary.click()
     const thoughtRow = page.locator('[data-activity-item="model:root:final-thought"]')
@@ -711,6 +739,32 @@ async function verifyToolArguments(launchApplication) {
     await send({ ...common, type: 'model_completed', model: { ...finalThought, status: 'completed' } })
     await expect(thoughtRow.locator('.agent-activity-reasoning')).not.toHaveAttribute('open')
     await expect.poll(async () => Math.abs(await thoughtOffset())).toBeLessThan(3)
+    // Unlike separate wheel ticks, one continuous gesture stays on the inner
+    // scroller even when the remaining input exceeds its distance to the top.
+    const bottom = page.getByRole('button', { name: /^(滚动到底部|Scroll to bottom)$/ })
+    await bottom.click()
+    const lastTool = page.locator('[data-activity-item="tool:tail-99"]')
+    await lastTool.locator('.agent-activity-tool > summary').click()
+    await lastTool.locator('.agent-activity-result > summary').click()
+    const detail = lastTool.locator('.agent-activity-result pre')
+    await expect(detail).toBeVisible()
+    await bottom.click()
+    await expect.poll(async () => (await position()).gap).toBeLessThan(3)
+    await settleScroll()
+    const beforeGesture = await position()
+    await detail.evaluate(element => { element.scrollTop = 100 })
+    await settleScroll()
+    const box = await detail.boundingBox()
+    const cdp = await page.context().newCDPSession(page)
+    try {
+      await cdp.send('Input.synthesizeScrollGesture', { x: box.x + 40, y: box.y + box.height / 2,
+        yDistance: 220, speed: 350, gestureSourceType: 'mouse', preventFling: true })
+    } finally { await cdp.detach() }
+    await expect.poll(() => detail.evaluate(element => element.scrollTop)).toBe(0)
+    assert.ok(Math.abs((await position()).top - beforeGesture.top) < 3)
+    await send({ ...common, type: 'tool_completed', sequence: 110, call: { id: 'after-gesture', name: 'probe', args: {} }, output: 'done' })
+    await expect.poll(async () => (await position()).top).toBeGreaterThan(beforeGesture.top + 10)
+    await expect.poll(async () => (await position()).gap).toBeLessThan(3)
     const reply = { id: 'live-reply', round: 4, sequence: 1000, status: 'running', text: 'Reply begins before the run ends.', reasoning: '', toolCallIds: [] }
     await send({ ...common, type: 'model_started', model: reply })
     await expect(page.getByText(reply.text, { exact: true })).toBeVisible()

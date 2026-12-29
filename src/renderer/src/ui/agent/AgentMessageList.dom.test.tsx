@@ -1121,6 +1121,63 @@ describe('running tool shimmer', () => {
 })
 
 describe('AgentMessageList tool disclosure', () => {
+  it.each(['arguments', 'result'])('pauses following only when a gesture over %s moves the conversation', field => {
+    const run = activity('running')
+    run.tools[0] = { ...activity('completed').tools[0], output: 'line\n'.repeat(80),
+      call: { id: 'tool-1', name: 'probe', args: { lines: Array(80).fill('line') } } }
+    const following = { current: true }
+    const view = render(<AgentMessageList title="Thread" messages={messages} activities={[run]}
+      panelRef={{ current: null }} followOutputRef={following} speech={{ status: 'idle' }} onSpeak={vi.fn()} />)
+    const tool = revealTool(view.container)
+    expand(tool)
+    expand(tool.querySelector<HTMLDetailsElement>(`.agent-activity-${field}`)!)
+    const text = tool.querySelector('pre')!
+    const panel = view.container.querySelector<HTMLElement>('.agent-message-panel')!
+    Object.defineProperties(panel, {
+      clientHeight: { value: 300 },
+      scrollHeight: { configurable: true, value: 1200 }
+    })
+    panel.scrollTop = 900
+    fireEvent.scroll(panel)
+    following.current = true
+    text.scrollTop = 200
+    fireEvent.scroll(text)
+    fireEvent.keyDown(text, { key: 'PageUp' })
+    fireEvent.touchStart(text, { touches: [{ clientY: 100 }] })
+    fireEvent.touchMove(text, { touches: [{ clientY: 130 }] })
+    fireEvent.wheel(text, { deltaY: -40 })
+    // The passive wheel event can see the new position before the scroll event.
+    text.scrollTop = 0
+    fireEvent.wheel(text, { deltaY: -200 })
+    fireEvent.scroll(text)
+    // The same gesture keeps delivering input to the detail at its boundary.
+    fireEvent.wheel(text, { deltaY: -40 })
+    fireEvent.touchMove(text, { touches: [{ clientY: 160 }] })
+    expect(following.current).toBe(true)
+
+    // An unrelated collapse moves the panel up while it remains at the bottom.
+    Object.defineProperty(panel, 'scrollHeight', { value: 1000 })
+    panel.scrollTop = 700
+    fireEvent.scroll(panel)
+    expect(following.current).toBe(true)
+
+    // A new wheel gesture can move the panel before its passive event fires.
+    panel.scrollTop = 660
+    fireEvent.wheel(text, { deltaY: -40 })
+    fireEvent.scroll(panel)
+    expect(following.current).toBe(false)
+    panel.scrollTop = 700
+    fireEvent.wheel(text, { deltaY: 40 })
+    fireEvent.scroll(panel)
+    expect(following.current).toBe(true)
+
+    // A touch scroll may precede the first touchmove.
+    fireEvent.touchStart(text, { touches: [{ clientY: 100 }] })
+    panel.scrollTop = 680
+    fireEvent.scroll(panel)
+    expect(following.current).toBe(false)
+  })
+
   function members(group: Element) {
     const key = group.closest<HTMLElement>('[data-timeline-row]')!.dataset.timelineRow
     const rows = () => [...group.ownerDocument.querySelectorAll<HTMLElement>('[data-timeline-parent]')].filter(row => row.dataset.timelineParent === key)

@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { editor } from 'monaco-editor'
 import { useTranslation } from 'react-i18next'
 
 export const largeTextThreshold = 128 * 1024
 
-export function CodeFileEditor({ path, content, onChange, wordWrap = true }: {
-  path: string; content: string; onChange?(content: string): void; wordWrap?: boolean
+export function CodeFileEditor({ path, content, onChange, wordWrap = true, scrollTopRef }: {
+  path: string; content: string; onChange?(content: string): void; wordWrap?: boolean; scrollTopRef?: RefObject<number>
 }) {
   const { t } = useTranslation()
   const host = useRef<HTMLDivElement>(null)
@@ -73,6 +73,24 @@ export function CodeFileEditor({ path, content, onChange, wordWrap = true }: {
     }).catch((reason: unknown) => { release(); if (!disposed) setError(String(reason)) })
     return () => { disposed = true; release() }
   }, [path, editable])
+  useLayoutEffect(() => {
+    const editor = instance.current, surface = host.current
+    if (!ready || !editor || !surface || !scrollTopRef) return
+    // The editor is created hidden. Wrapped lines need the visible width first.
+    let restored = false
+    const restore = () => {
+      if (restored || !surface.clientWidth || !surface.clientHeight) return
+      editor.layout()
+      editor.setScrollTop(scrollTopRef.current)
+      restored = true
+    }
+    restore()
+    const layout = editor.onDidLayoutChange(restore)
+    const scroll = editor.onDidScrollChange(event => {
+      if (restored && event.scrollTopChanged && surface.clientHeight) scrollTopRef.current = event.scrollTop
+    })
+    return () => { layout.dispose(); scroll.dispose() }
+  }, [ready, scrollTopRef])
   useEffect(() => {
     const editor = instance.current, model = editor?.getModel()
     if (!editor || !model || model.getValue(undefined, true) === content) return

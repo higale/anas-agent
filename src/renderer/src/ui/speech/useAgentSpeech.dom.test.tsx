@@ -416,6 +416,8 @@ describe('speech generation and playback', () => {
     expect(pending).toHaveLength(2)
     await complete(1)
     expect(result.current.state.status).toBe('playing')
+    await act(async () => audioPlayers[0].dispatchEvent(new Event('ended')))
+    expect(result.current.state.status).toBe('error')
   })
 
   it('retains cleaning and waits for short streaming text to complete', async () => {
@@ -508,6 +510,27 @@ describe('speech generation and playback', () => {
       expect(pending.map(({ request }) => request.text)).toEqual([prefix, suffix])
       expect(result.current.state.status).toBe('idle')
     })
+  })
+
+  it('reads a multi-section bulletin in order including a corrected final paragraph', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const { result } = renderHook(() => useAgentSpeech(config, 'thread-1'))
+    const intro = '娱乐新闻速览（截至 2026年12月28日）\n🌍 海外重磅\n北美单日粗报1.8亿美元，刷新首日纪录。'
+    const sections = ['📺 综艺', '🎬 影视', '🎵 音乐与演出', '🔥 热搜八卦'].map((title, i) =>
+      title + '\n' + ('第' + i + '条节目消息，更多细节将于本周公布。').repeat(5))
+    const body = [intro, ...sections].join('\n')
+    const tail = '补充段落。最后一条。'
+    await act(async () => {
+      const reply = startCandidate(result.current.handleEvent, 0)
+      for (const char of body) reply.delta(char)
+      reply.delta('最后一条')
+      reply.complete(body + tail)
+    })
+    await drainPlayback()
+    const chunks = pending.map(item => item.request.text)
+    expect(chunks.join('').replace(/\s/g, '')).toBe((body + tail).replace(/[🌍📺🎬🎵🔥]/gu, '').replace(/([^。])\n/g, '$1。').replace(/\s/g, ''))
+    expect(chunks.some(chunk => chunk.includes('1.8亿美元'))).toBe(true)
+    expect(chunks.length).toBeLessThan(10)
   })
 
   it('recognizes genuine line markers after a streaming cut and resets context for the next candidate', async () => {

@@ -475,6 +475,28 @@
   background: transparent;
 }
 
+.agent-activity-tool-body .agent-activity-trace-body {
+  padding-right: 0;
+}
+
+.agent-activity-tool-body .agent-activity-trace-copy {
+  right: 14px;
+  z-index: 1;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-section);
+  box-shadow: 0 1px 5px var(--shadow-soft);
+}
+
+.agent-activity-tool-body .agent-activity-trace-body:has(> pre) {
+  padding-block: 7px;
+}
+
+.agent-activity-tool-body .agent-activity-trace-body > pre {
+  padding-block: 0;
+  max-height: 20lh;
+  overflow: auto;
+}
+
 .agent-activity-result > summary > .ui-toolbar:empty,
 .agent-model-input-panel .ui-document-toolbar:empty { display: none; }
 

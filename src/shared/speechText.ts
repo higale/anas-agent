@@ -5,6 +5,7 @@ export const MAX_SPEECH_REPLY_SPEED = 4
 
 const speechStreamMinFirstDelayMs = 500
 const speechStreamStrongMinLen = 20
+const speechStreamContinuationMinLen = 80
 const speechStreamWeakMinLen = 120
 const speechStreamForceMinLen = 220
 
@@ -184,6 +185,14 @@ export function hasUnclosedCodeFence(text: string): boolean {
   return count % 2 === 1
 }
 
+function isSentenceEnd(text: string, index: number): boolean {
+  // A trailing dot in a streamed number may still be followed by a decimal digit.
+  if (text[index] === '.' && /[0-9]/.test(text[index - 1])) {
+    return index + 1 < text.length && !/[0-9]/.test(text[index + 1])
+  }
+  return '.!?;。！？；'.includes(text[index])
+}
+
 export function findSpeechCutPosition(text: string, options: SpeechCutOptions): number {
   if (!text.trim()) return 0
   if (options.final) return text.length
@@ -213,21 +222,21 @@ export function findSpeechCutPosition(text: string, options: SpeechCutOptions): 
     const position = index + 1
     if (current === '\n' && next === '\n') {
       strongPos = position + 1
-    } else if ('.!?;。！？；'.includes(current)) {
+    } else if (isSentenceEnd(text, index)) {
       strongPos = position
     } else if (',:，、：'.includes(current)) {
       weakPos = position
     }
   }
 
-  if (strongPos >= speechStreamStrongMinLen) return strongPos
+  if (strongPos >= (options.streamSequence === 0 ? speechStreamStrongMinLen : speechStreamContinuationMinLen)) return strongPos
   if (weakPos >= speechStreamWeakMinLen) return weakPos
   if (text.length >= speechStreamForceMinLen) {
     const forceIndex = speechStreamForceMinLen - 1
     const containingSpan = protectedSpans.find((span) =>
       span.start <= forceIndex && forceIndex < span.end
     )
-    if (!containingSpan) return speechStreamForceMinLen
+    if (!containingSpan) return safeCutPosition(text, speechStreamForceMinLen)
     return text.slice(0, containingSpan.start).trim().length > 0
       ? containingSpan.start
       : 0
@@ -235,16 +244,17 @@ export function findSpeechCutPosition(text: string, options: SpeechCutOptions): 
   return 0
 }
 
+function safeCutPosition(text: string, position: number): number {
+  const previous = text.charCodeAt(position - 1)
+  return previous >= 0xd800 && previous <= 0xdbff && position > 1 ? position - 1 : position
+}
+
 export function splitSpeechText(text: string, context: SpeechTextContext = {}): string[] {
   let remaining = cleanSpeechText(text, context)
   const chunks: string[] = []
 
   while (remaining) {
-    let cutPosition = findCompleteSpeechCutPosition(remaining)
-    // Keep supplementary characters intact when the length limit cuts a word.
-    const previous = remaining.charCodeAt(cutPosition - 1)
-    const next = remaining.charCodeAt(cutPosition)
-    if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) cutPosition -= 1
+    const cutPosition = safeCutPosition(remaining, findCompleteSpeechCutPosition(remaining))
     const chunk = remaining.slice(0, cutPosition).trim()
     remaining = remaining.slice(cutPosition).trimStart()
     if (chunk) chunks.push(chunk)
@@ -256,15 +266,14 @@ export function splitSpeechText(text: string, context: SpeechTextContext = {}): 
 function findCompleteSpeechCutPosition(text: string): number {
   if (text.length <= speechStreamForceMinLen) return text.length
 
+  let strongPos = 0
   let weakPos = 0
   for (let index = 0; index < Math.min(text.length, speechStreamForceMinLen); index += 1) {
     const current = text[index]
-    const next = text[index + 1]
     const position = index + 1
-    if (current === '\n' && next === '\n' && position + 1 >= speechStreamStrongMinLen) return position + 1
-    if ('.!?;。！？；'.includes(current) && position >= speechStreamStrongMinLen) return position
-    if (!weakPos && ',:，、：'.includes(current) && position >= speechStreamWeakMinLen) weakPos = position
+    if (isSentenceEnd(text, index) && position >= speechStreamStrongMinLen) strongPos = position
+    if (',:，、：'.includes(current) && position >= speechStreamWeakMinLen) weakPos = position
   }
 
-  return weakPos || speechStreamForceMinLen
+  return strongPos || weakPos || speechStreamForceMinLen
 }

@@ -562,6 +562,8 @@ A single row below the composer is reserved for task stats. When you send or res
 
 Expand a group, then click a reasoning step to read the full text or a tool name to access its arguments and result. Showing or hiding round information leaves groups and details in their current expanded or collapsed state.
 
+Tool arguments and results scroll independently. Each shows up to 20 lines of plain text, including wrapped lines. Very large entries open in a read-only editor. When you scroll back to the tool or expand it again in the same panel, each entry returns to its previous scroll position. Use the floating copy button in the upper right to copy the entire entry.
+
 Reasoning starts collapsed. While the model is thinking, the last three lines appear live below the reasoning heading. If the entire process is collapsed, the preview appears below the process heading. The preview has no separate scrolling. Expand the reasoning entry to read the full text.
 
 The Agent page has projects and conversations on the left, chat in the center, and a right workspace for Help, subagents, and File changes. Drag the divider to resize or maximize the right pane; narrow windows use a resizable drawer. Collapsing the pane or switching conversations preserves tabs and view positions. Closing a subagent tab does not stop its task.

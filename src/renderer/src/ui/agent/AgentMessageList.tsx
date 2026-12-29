@@ -557,11 +557,25 @@ function toolActivityIcon(name: string, expertKey?: string) {
   }
 }
 
-const ActivityTraceBody = memo(function ActivityTraceBody({ value, copyable = false, plainText = false }: {
-  value: unknown; copyable?: boolean; plainText?: boolean
+function ToolTraceText({ text, scrollKey }: { text: string; scrollKey: string }) {
+  const ref = useRef<HTMLPreElement>(null)
+  const onScroll = usePanelScroll(ref, true, true, scrollKey)
+  return <pre ref={ref} data-scroll-follow-inner onScroll={onScroll}>{text}</pre>
+}
+
+function ToolTraceEditor({ text, scrollKey }: { text: string; scrollKey: string }) {
+  const { t } = useTranslation()
+  const scrollTopRef = usePanelRef(`editor:${scrollKey}`, 0)
+  return <CodeFileEditor path={t('agent.activity_content')} content={text} scrollTopRef={scrollTopRef} />
+}
+
+const ActivityTraceBody = memo(function ActivityTraceBody({ value, copyable = false, plainText = false, scrollKey }: {
+  value: unknown; copyable?: boolean; plainText?: boolean; scrollKey?: string
 }) {
   const { t } = useTranslation()
   const text = useMemo(() => plainText ? String(value ?? '') : formatTraceValue(value), [value, plainText])
+  const large = text.length >= largeTextThreshold
+  const ToolContent = large ? ToolTraceEditor : ToolTraceText
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text)
@@ -569,8 +583,8 @@ const ActivityTraceBody = memo(function ActivityTraceBody({ value, copyable = fa
     } catch { notice.error(t('chat.failed_copy_message')) }
   }
   return <div className={copyable ? 'agent-activity-trace-body' : 'native-context-menu-text'} data-native-context-menu="text">
-    {text.length >= largeTextThreshold
-      ? <CodeFileEditor path={t('agent.activity_content')} content={text} /> : <pre>{text}</pre>}
+    {scrollKey ? <ToolContent key={scrollKey} scrollKey={scrollKey} text={text} />
+      : large ? <CodeFileEditor path={t('agent.activity_content')} content={text} /> : <pre>{text}</pre>}
     {copyable && <NoFocusButton type="button" className="agent-activity-trace-copy ui-icon-button ui-icon-button-xs"
       aria-label={t('common.copy')} data-tooltip={t('common.copy')} disabled={value === undefined}
       onClick={event => { event.stopPropagation(); void copy() }}>
@@ -634,6 +648,10 @@ function ModelInputButton({ reference, detail }: { reference: AgentActivityDetai
     }}><Bot size={13} /></NoFocusButton>
 }
 
+function toolScrollKey(tool: AgentRunActivity['tools'][number], field: 'arguments' | 'result') {
+  return `tool-scroll:${JSON.stringify([tool.detail?.runId, tool.subagentId, tool.call.id, field])}`
+}
+
 function ToolResultDisclosure({ tool, detail }: { tool: AgentRunActivity['tools'][number]; detail: AgentActivityDetail }) {
   const { t } = useTranslation()
   const state = detail.toolInputState
@@ -644,7 +662,7 @@ function ToolResultDisclosure({ tool, detail }: { tool: AgentRunActivity['tools'
       {open && tool.detail && (!state || state === 'dispatched') && <ModelInputButton reference={tool.detail} detail={detail} />}
       <ToolImages output={detail.output} />
     </span>}>
-    {() => <ActivityTraceBody value={detail.output} copyable />}
+    {() => <ActivityTraceBody value={detail.output} copyable scrollKey={toolScrollKey(tool, 'result')} />}
   </ActivityDisclosure>
 }
 
@@ -748,7 +766,7 @@ function ToolActivityBody({ tool, detail }: { tool: AgentRunActivity['tools'][nu
         icon={<Braces size={13} />}
         label="arguments"
       >
-        {() => <ActivityTraceBody value={detail.args} copyable />}
+        {() => <ActivityTraceBody value={detail.args} copyable scrollKey={toolScrollKey(tool, 'arguments')} />}
       </ActivityDisclosure>
     )}
     {tool.status === 'completed' && <ToolResultDisclosure tool={tool} detail={detail} />}

@@ -57,3 +57,16 @@ describe('speech text media filtering', () => {
     expect(splitSpeechText(`${operator} 5。`)).toEqual(['5。'])
   })
 })
+
+describe('speech streaming boundaries', () => {
+  it('groups short sentences after the first streamed phrase', () => {
+    const sentence = '甲'.repeat(21) + '。'
+    expect(findSpeechCutPosition(sentence, cutOptions)).toBe(sentence.length)
+    expect(findSpeechCutPosition(sentence, { ...cutOptions, streamSequence: 1 })).toBe(0)
+    expect(splitSpeechText(sentence.repeat(20))).toEqual([sentence.repeat(10), sentence.repeat(10)])
+  })
+
+  it('keeps supplementary characters whole during streaming', () => {
+    expect(findSpeechCutPosition('甲'.repeat(219) + '𠀀乙', cutOptions)).toBe(219)
+  })
+})
