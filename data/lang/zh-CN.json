@@ -452,6 +452,9 @@
     "threads": "会话"
   },
   "search": {
+    "manage": "搜索引擎设置",
+    "show_all": "显示全部 (+{{count}})",
+    "collapse": "收起",
     "settings": "{{name}} 搜索设置",
     "baidu": "百度",
     "scope": "设置对所有项目、子 Agent 和专家生效。每个项目或 Agent 仍可单独选择是否使用。",
@@ -474,7 +477,7 @@
     "quota": "搜索额度已用完或请求过于频繁。",
     "response": "搜索服务返回了无法识别的结果。",
     "timeout": "搜索请求超时。",
-    "load_failed": "读取搜索配置失败，点击齿轮重试。"
+    "load_failed": "读取搜索配置失败，请在内置工具中点击齿轮重试。"
   },
   "settings": {
     "title": "设置",

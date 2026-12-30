@@ -2,7 +2,7 @@ import type { ExpertResourceDiscovery } from '@shared/expertDiscoveries'
 import { loadExpertSpec } from '../../runtime/expert'
 import type { ExpertSnapshot } from '@shared/expert'
 import type { ExpertMcpDiscovery } from '@shared/expertMcp'
-import { requireObjectToolCall } from '../../runtime/toolInput'
+import { requireObjectToolCall, toolInputDiagnostic } from '../../runtime/toolInput'
 import { originalToolResult } from '../../runtime/toolResultMessage'
 import { randomUUID } from 'node:crypto'
 import type { ConversationMessage } from '../../runtime/conversationMessage'
@@ -12,7 +12,6 @@ import type { ToolDefinition } from '../../runtime/toolDefinition'
 import type { ToolRunScope } from '../../runtime/toolEvents'
 import { invokeCapability } from '../../runtime/toolInvocation'
 import { ToolInputError } from '../../runtime/errors'
-import { toolInputDiagnostic } from '../../runtime/toolInput'
 import { planningToolSpec, planningUpdate, type todoListSchema } from '../../runtime/planning'
 import { isFileEditTool } from '../../runtime/authorizationReceipts'
 import { executeJournaledTool, toolEffectRecoveryDecision, toolEffectRejectionText, type ToolEffectRecoveryRequest } from '../../runtime/toolEffects'
@@ -185,7 +184,9 @@ export function createConversationToolExecutor(options: ConversationToolExecutio
       if (error instanceof EffectRecoveryRequired) return { kind: 'wait' as const, approval: error.approval }
       if (error instanceof ConversationSubagentApprovalRequired) return { kind: 'wait' as const, approval: error.approval }
       request.signal.throwIfAborted()
-      if (error instanceof ToolInputError) return { kind: 'result' as const, message: errorResult(toolInputDiagnostic(call.name, error.message)) }
+      if (error instanceof ToolInputError) {
+        return { kind: 'result' as const, message: errorResult(toolInputDiagnostic(call.name, error, options.preparation.accessMode())) }
+      }
       throw error
     }
   })))

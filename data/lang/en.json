@@ -458,6 +458,9 @@
     "threads": "Sessions"
   },
   "search": {
+    "manage": "Search engine settings",
+    "show_all": "Show all (+{{count}})",
+    "collapse": "Collapse",
     "settings": "{{name}} search settings",
     "baidu": "Baidu",
     "scope": "These settings apply to all projects, subagents and experts. Each can still choose whether to use this tool.",
@@ -480,7 +483,7 @@
     "quota": "Search quota or rate limit reached.",
     "response": "The search service returned an unrecognized response.",
     "timeout": "Search timed out.",
-    "load_failed": "Could not load search settings. Click the gear to retry."
+    "load_failed": "Could not load search settings. Click the gear in Built-in tools to retry."
   },
   "settings": {
     "title": "Settings",

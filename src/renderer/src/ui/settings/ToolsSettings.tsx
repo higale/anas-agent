@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   toolGroupOrder,
@@ -14,7 +14,7 @@ import type { ToolPackage } from '@shared/toolPackages'
 import { pluginDisplayText, type PluginSummary } from '@shared/plugins'
 import { pluginToolName, type PluginToolDefinition } from '@shared/pluginTools'
 import { pluginCapabilityEnabled } from '@shared/pluginCapabilities'
-import { useSearchToolSettings } from '../SearchToolSettings'
+import { SearchSettingsNavigation, useSearchToolSettings } from '../SearchToolSettings'
 import { SegmentedControl } from '../SegmentedControl'
 import type { AgentAccessMode } from '@shared/agentTypes'
 
@@ -83,7 +83,20 @@ export function mcpToolDisplayGroups(
 
 export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools, onConfigChange, mcpServers, mcpStatus, runtimeToolStatus }: ToolsSettingsProps) {
   const reasonId = useId()
-  const search = useSearchToolSettings()
+  const [showAllSearch, setShowAllSearch] = useState(false)
+  const search = useSearchToolSettings(showAllSearch)
+  const navigation = useContext(SearchSettingsNavigation)
+  const networkSection = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    if (!navigation?.revealNetwork.current || !networkSection.current) return
+    if (!showAllSearch) {
+      setShowAllSearch(true)
+      return
+    }
+    navigation.revealNetwork.current = false
+    networkSection.current.focus({ preventScroll: true })
+    networkSection.current.scrollIntoView({ block: 'center' })
+  }, [navigation, showAllSearch])
   const { t, i18n } = useTranslation()
   const [selectedGroup, setSelectedGroup] = useState<'builtin' | 'mcp' | 'plugins' | 'customTools'>('builtin')
   const [selectedToolKey, setSelectedToolKey] = useState<string>()
@@ -152,7 +165,7 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
         type="button"
         onClick={() => { setSelectedFormat('json'); setSelectedToolKey(key) }}
       >
-        <code className={`settings-tool-catalog-name ui-tool-name ${inactiveReason ? 'ui-resource-unavailable' : ''}`}>{name}</code>
+        <code className={`settings-tool-catalog-name ui-tool-name ${engine?.disabled ? 'ui-resource-disabled' : inactiveReason ? 'ui-resource-unavailable' : ''}`}>{name}</code>
         {inactiveReason && <span id={`${reasonId}-${key}`} hidden>{inactiveReason}</span>}
       </button>
     )
@@ -193,9 +206,17 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
           {renderGroupTitle(t('custom_tools.builtin'))}
           <small className="ui-field-hint">{t('settings.tools_page_hint')}</small>
           {toolGroupOrder.filter(group => orderedToolCatalog.some(tool => (tool.feature ?? tool.id) === group)).map(group =>
-            <section className="settings-tool-catalog" key={group} aria-label={t(`settings.capability_${group}`)}>
+            <section className="settings-tool-catalog" key={group} aria-label={t(`settings.capability_${group}`)}
+              ref={group === 'networkAccess' ? networkSection : undefined} tabIndex={group === 'networkAccess' ? -1 : undefined}>
               {renderGroupTitle(`${t(`settings.capability_${group}`)}：`)}
-              {orderedToolCatalog.filter(tool => (tool.feature ?? tool.id) === group).map(tool => renderToolRow(`runtime:${tool.id}`, tool.id))}
+              {(group === 'networkAccess' ? search.tools : orderedToolCatalog.filter(tool => (tool.feature ?? tool.id) === group))
+                .map(tool => renderToolRow(`runtime:${tool.id}`, tool.id))}
+              {group === 'networkAccess' && search.disabledCount > 0 && (
+                <button type="button" className="ui-link-button ui-text-link" aria-expanded={showAllSearch}
+                  onClick={() => setShowAllSearch(value => !value)}>
+                  {showAllSearch ? t('search.collapse') : t('search.show_all', { count: search.disabledCount })}
+                </button>
+              )}
             </section>)}
         </div>}
       />

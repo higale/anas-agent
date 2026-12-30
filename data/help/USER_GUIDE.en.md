@@ -176,9 +176,19 @@ On Windows and macOS, successful Shell commands with complete standard output an
 
 ### Network Access
 
-Expand **Network access** to select HTTP requests and individual search engines. You can select multiple engines. Open the gear next to a search tool here or in **Settings → Tools → Built-in tools**. Saving changes the global settings for all projects, subagents and experts. Globally disabled engines and engines with invalid settings appear in a warning color. Hover for details. They remain selectable and count toward the group total. The model can use only selected, enabled and configured tools.
+Expand **Network access** to select HTTP requests and globally enabled search tools. Projects, subagents and experts each keep their own selection. A warning color indicates a missing API key or another configuration issue. Hover for details. These tools remain selectable and count toward the group total. The model can use them once configured.
 
-Only Firecrawl and AnySearch are enabled by default. Both also work without an API key, as does Tavily when enabled manually. Keyless searches are subject to per-IP limits. Baidu, Exa, Brave and Perplexity require an API key. Enter a key or select a `${VARIABLE_NAME}` reference from the dropdown. Nonempty values in the application .env file take priority over system variables. SearXNG requires an instance root URL with JSON search enabled. **Test** searches for Python once with the draft settings and may use credits. Search terms are sent to the selected service.
+Both **Settings → Tools → Built-in tools → Network access** and the capabilities panel list ready tools first, followed by tools with configuration issues. In Built-in tools, select **Show all** to see disabled tools in gray at the end. Select the gear next to a tool to enable or configure it. Select **Collapse** to hide disabled tools again.
+
+Choosing **Search engine settings** from the capabilities panel opens the full list. When you open settings from a project, leaving settings returns you to the unsaved project draft.
+
+Only Firecrawl and AnySearch are enabled by default. Both also work without an API key, as does Tavily when enabled manually. Keyless searches are subject to per-IP limits. Baidu, DeepSeek, Exa, Brave and Perplexity require an API key. Enter a key or select a `${VARIABLE_NAME}` reference from the dropdown. Nonempty values in the application .env file take priority over system variables. SearXNG requires an instance root URL with JSON search enabled.
+
+DeepSeek’s `deepseek_search` searches the web and finds images using text or another image. Queries, images or image URLs are sent to the selected service.
+
+**Test** searches for Python once with the draft settings and may use credits.
+
+Select a built-in tool to see its parameters. Firecrawl can search pages, news, images and papers together. Baidu filters by city, site, time and resource type. AnySearch can look up specialized sources and their parameters before searching. Exa supports deep research, Tavily controls search depth and cache freshness, and Perplexity combines several queries. Brave groups and paginates results. SearXNG lets you choose engines on your instance. Some options require a specific plan or use extra credits. Tavily tracks keyless usage separately from account credits.
 
 Use `http_request` for HTTP/HTTPS requests, API calls, uploads, and downloads. The destination must be reachable and any required authentication must be supplied. This is not browser automation.
 
@@ -454,7 +464,7 @@ The permission mode button below the message input shows the full name when it f
 - **Smart approval**: the default. In addition to strict-mode exemptions, writes inside Desktop, Downloads, Documents, and Pictures are allowed. The model assesses remaining operations; omission requests confirmation. Code-verified safe operations always run automatically. Freeform patches use target checks only and require confirmation for writes outside safe directories.
 - **Full access**: skips pre-execution permission approval while retaining validation, cancellation, and recovery confirmation. Change modes beside the input; queued calls recheck the current mode before dispatch, while operations already started are not interrupted.
 
-Only Smart approval adds the required `needs_approval` parameter to model-facing JSON tool definitions. The model must explicitly provide it on every call; execution still falls back to `true` if it is omitted. Automatic code exemptions take priority, then remaining operations use the model’s value. Strict approval, Full access, and Freeform patches do not expose this parameter. Tool details in Settings let you switch modes and patch formats to inspect their definitions. Mode changes preserve historical call arguments; queued calls recheck the current mode before execution.
+Smart approval adds the required `needs_approval` parameter to selected built-in JSON tools. For example, the model must send a boolean `true` or `false` with each `http_request` call and omit the field entirely for built-in search tools. For tools that declare this parameter, execution defaults to `true` if the model omits it. Automatic code exemptions take priority, then remaining operations use the model’s value. Strict approval, Full access, and Freeform patches do not expose this parameter. Tool details in Settings let you switch modes and patch formats to inspect their definitions. Mode changes preserve historical call arguments. Queued calls recheck the current mode before execution.
 
 An external operation with an uncertain outcome still requires confirmation before retrying. A conversation awaiting confirmation cannot accept messages, history edits, regeneration, or compression. Other conversations remain available.
 
@@ -617,8 +627,6 @@ If Anas exits during plugin replacement or removal, the next startup rolls back 
 Application backups include plugins and their data. Backup and cleanup refuse to run while tasks are active, automatically pause idle plugin backends, and restart previously running backends afterward. After restore, backends start on demand. A plugin backend has your operating system user's permissions, so install plugins you choose to trust. Plugin errors appear individually in settings and do not require resetting application configuration.
 
 ## Local Data And Backups
-
-**The 6.0.0 stable release does not support old data.** Keep the original backup and start with an empty data directory. See the [6.0.0 data guide](UPGRADE_TO_6.en.md).
 
 Anas uses `~/.anas/` in both development and packaged builds; renaming the application does not change it. Data in the previous `~/.anas-next/` directory or older Anas directories is not automatically read or migrated. To use a different isolated directory, specify `--data-dir <path>` explicitly.
 

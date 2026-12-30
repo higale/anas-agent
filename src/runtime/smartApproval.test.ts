@@ -33,4 +33,13 @@ describe('host approval metadata', () => {
     expect(supportsApprovalParameter({ name: 'zsh', metadata: commandShellMetadata() })).toBe(true)
     expect(supportsApprovalParameter({ name: 'write_file', metadata: { anasCustomToolId: 'external' } })).toBe(false)
   })
+  it('preserves a custom tool’s own needs_approval field when a nested key is rejected', async () => {
+    const tool = { name: 'external', metadata: { anasCustomToolId: 'external' },
+      inputSchema: z.strictObject({ needs_approval: z.string(), data: z.strictObject({}) }) }
+    const input = { needs_approval: 'pending', data: {} }
+    await validateCapabilityInput(tool, input)
+    const invalid = validateCapabilityInput(tool, { ...input, data: { needs_approval: false } })
+    await expect(invalid).rejects.toThrow('data')
+    await expect(invalid).rejects.not.toThrow(/remove .*needs_approval/i)
+  })
 })

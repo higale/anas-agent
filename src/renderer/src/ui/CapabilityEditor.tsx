@@ -4,7 +4,7 @@ import { PluginCapabilitySelection } from './plugins/PluginCapabilitySelection'
 import { setAllCustomTools, type ToolRoot } from '@shared/toolPackages'
 import { SubagentSelectionEditor, type SubagentSelectionProps } from './SubagentSelectionEditor'
 import { PackageCapabilityPanel } from './PackageCapabilityPanel'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Trash2 } from 'lucide-react'
 import { builtinToolCatalog, runtimeToolSelectionId } from '@shared/toolRegistry'
@@ -21,7 +21,9 @@ import { ProjectSkillGroup } from './projects/ProjectSkillGroup'
 import { CapabilityResourceGroup } from './CapabilityResourceGroup'
 import { MissingResourceGroups } from './MissingResourceGroups'
 import { CustomToolSelectionEditor } from './CustomToolSelectionEditor'
-import { useSearchToolSettings } from './SearchToolSettings'
+import { isSearchTool } from '@shared/searchTools'
+import { SearchSettingsNavigation } from './SearchToolSettings'
+import { networkToolList, useSearchToolSnapshot } from './searchToolSnapshot'
 import { useResourceCatalog } from './useResourceCatalog'
 import { resourceInSources, resourceSourceMode, resourceSourcesMode, setResourceSourceMode, type ResourceSelectionMode } from '@shared/resourceSelection'
 
@@ -51,6 +53,7 @@ interface Props {
   disabled?: boolean
   pending?: boolean
   additionalSections?: ReactNode
+  searchSettingsRef?: RefObject<HTMLButtonElement | null>
   projectSkills?: ProjectDirectoryControls
   expertSkills?: ProjectDirectoryControls
   projectTools?: ProjectDirectoryControls
@@ -59,9 +62,11 @@ interface Props {
   onSetAll?(capabilities: AgentCapabilities, checked: boolean): void
 }
 
-export function CapabilityEditor({ builtinOnly = false, customTools: incomingTools = [], customToolRoots: incomingToolRoots, value: incomingValue, skills: incomingSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, packageSkillSourceId, packageToolSourceId, disabled = false, pending = false, additionalSections, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
+export function CapabilityEditor({ builtinOnly = false, customTools: incomingTools = [], customToolRoots: incomingToolRoots, value: incomingValue, skills: incomingSkills, mcpStatus, mcpServers = [], runtimeToolStatus, subagents = [], subagent = false, subagentId, expertId, packageDirectory, packageRevision, packageSkillSourceId, packageToolSourceId, disabled = false, pending = false, additionalSections, searchSettingsRef, projectSkills, expertSkills, projectTools, expertTools, onChange: onValueChange, onSetAll }: Props) {
   const { t } = useTranslation()
-  const search = useSearchToolSettings()
+  const navigation = useContext(SearchSettingsNavigation)
+  const searchState = useSearchToolSnapshot()
+  const search = searchState === 'failed' ? undefined : searchState
   const packageIds = expertId ? `expert:${expertId}` : subagent && subagentId ? `agent:${subagentId}` : ''
   const packageScope = packageIds ? JSON.stringify([packageIds, packageDirectory]) : ''
   const packageCatalog = useResourceCatalog(packageScope, packageRevision ?? '',
@@ -80,7 +85,7 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
   const skillDirectorySource = expertSkills ? 'expert' : 'project'
   const skillSelectionPending = Boolean(skillDirectories && !skills)
   const { plugins, error: pluginsError } = usePlugins()
-  const ordinaryTools = builtinToolCatalog.filter((tool) => tool.feature !== 'backgroundTools')
+  const ordinaryTools = builtinToolCatalog.filter(tool => tool.feature !== 'backgroundTools')
   const servers = new Map(mcpServers.map((server) => [server.key!, { ...server, callId: server.id, id: server.key! }]))
   const runtimeServers = new Map(mcpStatus?.servers.map((server) => [server.id, server]))
   const configuredIds = new Set(servers.keys())
@@ -119,7 +124,7 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
     ...(['commandExecution', 'networkAccess', 'fileRead', 'fileWrite', 'configuration', 'memory'] as const).map((feature) => ({
       id: feature, name: t(`settings.capability_${feature}`),
       ...(feature === 'memory' ? { flag: 'memory' as const } : {}),
-      tools: ordinaryTools.filter((tool) => tool.feature === feature).map((tool) => ({
+      tools: (feature === 'networkAccess' ? networkToolList(search).tools : ordinaryTools.filter(tool => tool.feature === feature)).map(tool => ({
         id: tool.id,
         name: runtimeToolStatus?.tools.find((entry) => runtimeToolSelectionId(entry) === tool.id)?.name ?? tool.id
       }))
@@ -131,14 +136,13 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
     ...(missingTools.length ? [{ id: 'missing-tools', name: t('capabilities.other_tools'), tools: missingTools.map((id) => ({ id, name: id, unavailable: true })) }] : [])
   ]
   function renderCapabilityTool(tool: typeof groups[number]['tools'][number]) {
-    const engine = search.entry(tool.id)
-    const checkbox = <CheckboxField key={tool.id} checked={toolSelected(value, tool.id)} aria-label={tool.name}
-      inactiveReason={tool.unavailable ? t('capabilities.deleted') : engine?.reason}
+    const issue = isSearchTool(tool.id) ? search?.issues[tool.id] : undefined
+    return <CheckboxField key={tool.id} checked={toolSelected(value, tool.id)} aria-label={tool.name}
+      inactiveReason={tool.unavailable ? t('capabilities.deleted') : issue ? t(`search.${issue}`) : undefined}
       label={<code className="ui-tool-name">{tool.name}</code>}
       onChange={checked => setTools([tool.id], checked)} />
-    return engine ? <div key={tool.id} className="search-tool-row">{checkbox}{engine.button}</div> : checkbox
   }
-  const isDirectToggle = (group: typeof groups[number]) => (group.tools.length === 1 && group.id !== 'missing-tools') || (!group.tools.length && Boolean(group.flag))
+  const isDirectToggle = (group: typeof groups[number]) => (group.tools.length === 1 && group.id !== 'missing-tools' && group.id !== 'networkAccess') || (!group.tools.length && Boolean(group.flag))
   const groupOrder = new Map<string, number>(capabilityGroupOrder.map((id, index) => [id, index]))
   const orderedGroups = [...groups].sort((a, b) => (groupOrder.get(a.id) ?? groupOrder.size) - (groupOrder.get(b.id) ?? groupOrder.size))
   function setTools(ids: string[], checked: boolean) {
@@ -213,7 +217,6 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
     else onChange(next)
   }
   return <>
-    {search.dialog}
     {packageCatalog.failed && <div role="alert" className="ui-row">
       <span className="ui-status-danger">{String(packageCatalog.error)}</span>
       <button type="button" className="ui-button" onClick={packageCatalog.retry}>{t('common.retry')}</button>
@@ -247,6 +250,12 @@ export function CapabilityEditor({ builtinOnly = false, customTools: incomingToo
                   {group.flag && <CheckboxField checked={value[group.flag]}
                     label={t('settings.capability_memory_recall')} onChange={(checked) => onChange({ ...value, [group.flag!]: checked })} />}
                   {group.tools.map(renderCapabilityTool)}
+                  {group.id === 'networkAccess' && <>
+                    <button ref={searchSettingsRef} type="button" className="ui-link-button ui-text-link" onClick={navigation?.open}>
+                      {t('search.manage')}
+                    </button>
+                    {searchState === 'failed' && <small className="ui-status-warning" role="alert">{t('search.load_failed')}</small>}
+                  </>}
                 </fieldset>
               </details>
             </div>

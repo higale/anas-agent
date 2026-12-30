@@ -1173,11 +1173,16 @@ it('projects approval parameters and shared instructions only in smart mode acro
     for (const accessMode of ['smart_approval', 'strict_approval', 'full_access', 'smart_approval'] as const) {
       database.setAccessMode(owner.id, accessMode)
       const preview = JSON.parse(await captureAgentModelRequest(database.getThread(owner.id)!, database.resources, snapshot, managed))
-      const body = preview.request.body, tools = body.tools as Array<{ function: { name: string; parameters: { properties: Record<string, unknown> } } }>
-      const writer = tools.find(tool => tool.function.name === 'write_file')!
-      expect(writer).toBeDefined()
-      expect(Boolean(writer.function.parameters.properties.needs_approval)).toBe(accessMode === 'smart_approval')
-      expect(tools.find(tool => tool.function.name === 'read_file')!.function.parameters.properties).not.toHaveProperty('needs_approval')
+      const body = preview.request.body
+      const tools = body.tools as Array<{ function: { name: string; parameters: { properties: Record<string, unknown>; required?: string[] } } }>
+      for (const name of ['write_file', 'http_request', 'firecrawl_search', 'read_file']) {
+        const tool = tools.find(tool => tool.function.name === name)
+        expect(tool).toBeDefined()
+        const required = accessMode === 'smart_approval' && (name === 'write_file' || name === 'http_request')
+        const parameters = tool!.function.parameters
+        expect(Object.hasOwn(parameters.properties, 'needs_approval')).toBe(required)
+        expect(parameters.required?.includes('needs_approval') ?? false).toBe(required)
+      }
       const prompt = String(body.messages[0].content)
       expect(prompt.match(/<smart_approval>/g) ?? []).toHaveLength(accessMode === 'smart_approval' ? 1 : 0)
       if (accessMode !== 'smart_approval') expect(prompt).not.toContain('needs_approval')

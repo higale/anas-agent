@@ -1,4 +1,7 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { publishSearchTools, refreshSearchTools } from '../searchToolSnapshot'
+import { SearchSettingsNavigation } from '../SearchToolSettings'
+import { searchToolIds } from '@shared/searchTools'
 import userEvent from '@testing-library/user-event'
 import { useState, type ComponentProps } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,8 +16,10 @@ function ToolsSettings(props: ComponentProps<typeof ToolsSettingsContent>) {
 }
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string, values?: { effect: string; code: string; count: number }) =>
-    key === 'plugins.tool_execution_summary' && values ? `${key}: ${values.effect} (${values.code}); ${values.count}` : key,
+  useTranslation: () => ({ t: (key: string, values?: { effect: string; code: string; count: number }) => {
+    if (key === 'search.show_all') return `${key} (+${values?.count})`
+    return key === 'plugins.tool_execution_summary' && values ? `${key}: ${values.effect} (${values.code}); ${values.count}` : key
+  },
   i18n: { language: 'en' } })
 }))
 
@@ -42,6 +47,125 @@ function plugin(id: string, enabled = true): PluginSummary {
 beforeEach(() => { vi.stubGlobal('gale', { config: { getSearchTools: async () => ({ tools: {}, issues: {} }) }, tools: { get: vi.fn(async () => ({ roots: [], tools: [] })) } }) })
 
 describe('tool catalog', () => {
+  it('hides disabled engines until expanded and updates the count after enabling an engine', async () => {
+    const user = userEvent.setup()
+    const saveSearchTool = vi.fn(async () => ({ tools: { exa_search: { enabled: true } }, issues: { exa_search: 'missing_key' } }))
+    vi.stubGlobal('gale', { ...window.gale, config: { ...window.gale.config, saveSearchTool },
+      app: { listApiKeyEnvironmentVariables: async () => [] } })
+    render(<ToolsSettings {...props} />)
+    const more = await screen.findByRole('button', { name: 'search.show_all (+7)', expanded: false })
+    expect(screen.getByText('http_request')).toBeVisible()
+    expect(screen.getByText('firecrawl_search')).toBeVisible()
+    expect(screen.getByText('anysearch_search')).toBeVisible()
+    expect(screen.queryByText('exa_search')).toBeNull()
+    await user.click(more)
+    const exa = screen.getByText('exa_search').closest<HTMLElement>('.search-tool-row')!
+    expect(within(exa).getByRole('button', { name: /exa_search:/ })).toHaveAccessibleDescription('capabilities.globally_disabled')
+    await user.click(within(exa).getByRole('button', { name: 'search.settings' }))
+    await user.click(screen.getByRole('checkbox', { name: 'settings.enabled' }))
+    await user.click(screen.getByRole('button', { name: 'common.save' }))
+    await user.click(await screen.findByRole('button', { name: 'search.collapse', expanded: true }))
+    expect(screen.getByRole('button', { name: 'search.show_all (+6)' })).toBeVisible()
+    expect(screen.getByText('exa_search').closest('button')).toHaveAccessibleDescription('search.missing_key')
+    expect(screen.queryByText('baidu_search')).toBeNull()
+    expect(saveSearchTool).toHaveBeenCalledOnce()
+  })
+
+  it('sorts configured tools before incomplete and disabled tools and tests DeepSeek search with its own key', async () => {
+    const testSearchTool = vi.fn(async () => ({ count: 1 }))
+    const getSearchTools = async () => ({
+      tools: { baidu_search: { enabled: true }, deepseek_search: { enabled: true, apiKey: 'search-key' } },
+      issues: { baidu_search: 'missing_key' }
+    })
+    vi.stubGlobal('gale', { ...window.gale, config: { getSearchTools, testSearchTool },
+      app: { listApiKeyEnvironmentVariables: async () => [] } })
+    render(<ToolsSettings {...props} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'search.show_all (+5)' }))
+    const panel = within(screen.getByRole('region', { name: 'settings.capability_networkAccess' }))
+    const tools = panel.getAllByRole('button', { name: /settings.tools_view_details/ }).map(button => button.querySelector('code')?.textContent)
+    expect(tools.slice(0, 6)).toEqual(['http_request', 'firecrawl_search', 'deepseek_search', 'anysearch_search',
+      'baidu_search', 'exa_search'])
+    const entry = panel.getByText('deepseek_search').closest<HTMLElement>('.search-tool-row')!
+    await userEvent.click(within(entry).getByRole('button', { name: 'search.settings' }))
+    expect(screen.getByRole('combobox')).toHaveValue('search-key')
+    await userEvent.click(screen.getByRole('button', { name: 'search.test' }))
+    expect(testSearchTool).toHaveBeenCalledWith('deepseek_search', { enabled: true, apiKey: 'search-key' })
+    expect(await screen.findByText('search.success')).toBeVisible()
+  })
+
+  it('shows all engines on capability navigation and resets when the catalog is reopened', async () => {
+    const navigation = { open: vi.fn(), revealNetwork: { current: true } }
+    const catalog = <SearchSettingsNavigation.Provider value={navigation}><ToolsSettings {...props} /></SearchSettingsNavigation.Provider>
+    const view = render(catalog)
+    expect(await screen.findByRole('button', { name: 'search.collapse' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'settings.capability_networkAccess' })).toHaveFocus()
+    expect(screen.getByText('baidu_search')).toBeVisible()
+    view.unmount()
+    render(catalog)
+    expect(await screen.findByRole('button', { name: 'search.show_all (+7)' })).toBeVisible()
+    expect(screen.queryByText('baidu_search')).toBeNull()
+  })
+
+  it('keeps an entry point with every engine disabled and hides the toggle when all are enabled', async () => {
+    render(<ToolsSettings {...props} />)
+    await screen.findByText('firecrawl_search')
+    const update = (enabled: boolean) => act(() => publishSearchTools({
+      tools: Object.fromEntries(searchToolIds.map(id => [id, { enabled }])), issues: {}
+    }))
+    update(false)
+    expect(screen.getByText('http_request')).toBeVisible()
+    expect(screen.queryByText('firecrawl_search')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'search.show_all (+9)' }))
+    expect(screen.getByText('firecrawl_search')).toBeVisible()
+    update(true)
+    expect(screen.queryByRole('button', { name: /search\.(collapse|show_all)/ })).toBeNull()
+    expect(screen.getAllByRole('button', { name: 'search.settings' })).toHaveLength(searchToolIds.length)
+  })
+
+  it('lets users retry a failed settings load from a disabled engine’s gear', async () => {
+    const getSearchTools = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ tools: {}, issues: {} })
+    vi.stubGlobal('gale', { ...window.gale, config: { getSearchTools } })
+    render(<ToolsSettings {...props} />)
+    const row = (await screen.findByText('searxng_search')).closest<HTMLElement>('.search-tool-row')!
+    expect(within(row).getByRole('button', { name: /searxng_search:/ })).toHaveAccessibleDescription('search.load_failed')
+    await userEvent.click(within(row).getByRole('button', { name: 'search.settings' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('checkbox', { name: 'settings.enabled' })).not.toBeChecked()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'common.cancel' }))
+    expect(screen.queryByText('searxng_search')).toBeNull()
+    expect(screen.getByRole('button', { name: 'search.show_all (+7)' })).toBeVisible()
+  })
+
+  it('keeps the saved search key when an earlier environment refresh finishes late', async () => {
+    const original = { tools: { baidu_search: { enabled: true, apiKey: '${OLD_KEY}' } }, issues: { baidu_search: 'missing_variable' } }
+    let finish!: (value: typeof original) => void
+    const pending = new Promise<typeof original>(resolve => { finish = resolve })
+    const getSearchTools = vi.fn().mockResolvedValueOnce(original).mockReturnValue(pending)
+    const saveSearchTool = vi.fn(async () => ({ tools: { baidu_search: { enabled: true, apiKey: '${NEW_KEY}' } }, issues: {} }))
+    const testSearchTool = vi.fn(async () => ({ count: 1 }))
+    vi.stubGlobal('gale', { tools: window.gale.tools, config: { getSearchTools, saveSearchTool, testSearchTool },
+      app: { listApiKeyEnvironmentVariables: async () => [{ name: 'NEW_KEY', source: 'envFile', hasValue: true }] } })
+    render(<ToolsSettings {...props} />)
+    const entry = (await screen.findByText('baidu_search')).closest<HTMLElement>('.search-tool-row')!
+    const gear = within(entry).getByRole('button', { name: 'search.settings' })
+    await waitFor(() => expect(gear).toBeEnabled())
+    expect(within(entry).getByRole('button', { name: /baidu_search:/ })).toHaveAccessibleDescription('search.missing_variable')
+    expect(screen.queryByText('exa_search')).toBeNull()
+    void refreshSearchTools()
+    await userEvent.click(gear)
+    await userEvent.click(screen.getByRole('button', { name: 'settings.api_key' }))
+    await userEvent.click(await screen.findByRole('option', { name: 'NEW_KEY' }))
+    await userEvent.click(screen.getByRole('button', { name: 'search.test' }))
+    expect(testSearchTool).toHaveBeenCalledWith('baidu_search', { enabled: true, apiKey: '${NEW_KEY}' })
+    expect(saveSearchTool).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
+    expect(saveSearchTool).toHaveBeenCalledWith('baidu_search', { enabled: true, apiKey: '${NEW_KEY}' })
+    await act(async () => finish(original))
+    expect(screen.getByText('baidu_search').closest('button')).not.toHaveAttribute('data-tooltip')
+    await userEvent.click(gear)
+    expect(screen.getByRole('combobox')).toHaveValue('${NEW_KEY}')
+  })
+
   it('resets detail scrolling between catalog groups but keeps runtime updates in place', async () => {
     const view = render(<ToolsSettings {...props} />)
     const editor = view.container.querySelector<HTMLElement>('.ui-editor')!
@@ -99,8 +223,9 @@ describe('tool catalog', () => {
     await user.click(within(dialog).getByRole('radio', { name: 'apply_patch (Freeform)' })); expect(displayed()).toEqual(codexPatchSpec)
   })
 
-  it('groups every built-in and framework tool under its matching capability', () => {
+  it('groups every built-in and framework tool under its matching capability', async () => {
     render(<ToolsSettings {...props} />)
+    await userEvent.click(await screen.findByRole('button', { name: /search\.show_all/ }))
     const expected = {
       planning: ['write_todos'],
       request_user_input: ['request_user_input'],
@@ -109,7 +234,7 @@ describe('tool catalog', () => {
       fileRead: ['list_directory', 'directory_tree', 'get_file_info', 'read_file', 'read_multiple_files', 'view_image', 'view_multiple_images'],
       fileWrite: ['create_directory', 'document_to_markdown', 'write_file', 'apply_patch', 'get_file_edit_diff', 'restore_file_edit', 'move_file', 'delete_file'],
       commandExecution: ['run_shell'],
-      networkAccess: ['http_request', 'firecrawl_search', 'baidu_search', 'exa_search', 'tavily_search', 'brave_search', 'perplexity_search', 'anysearch_search', 'searxng_search'],
+      networkAccess: ['http_request', 'firecrawl_search', 'anysearch_search', 'baidu_search', 'deepseek_search', 'exa_search', 'tavily_search', 'brave_search', 'perplexity_search', 'searxng_search'],
       configuration: ['update_config']
     }
     for (const [group, names] of Object.entries(expected)) {

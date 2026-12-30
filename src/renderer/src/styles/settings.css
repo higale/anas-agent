@@ -776,11 +776,16 @@
   overflow-wrap: anywhere;
 }
 
-.settings-tool-catalog-name:not(.ui-resource-unavailable) {
+.settings-tool-catalog-name.ui-resource-disabled {
+  color: var(--text-muted);
+  opacity: 0.7;
+}
+
+.settings-tool-catalog-name:not(.ui-resource-unavailable, .ui-resource-disabled) {
   color: var(--text-subtle);
 }
 
-.settings-tool-catalog-row:is(:hover, [aria-pressed='true'], :focus-visible) .settings-tool-catalog-name:not(.ui-resource-unavailable) {
+.settings-tool-catalog-row:is(:hover, [aria-pressed='true'], :focus-visible) .settings-tool-catalog-name:not(.ui-resource-unavailable, .ui-resource-disabled) {
   color: var(--text);
 }
 

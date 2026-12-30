@@ -46,7 +46,7 @@ export async function prepareConversationToolBatch(state: ExecutionState, option
     } catch (error) {
       options.signal?.throwIfAborted()
       if (!(error instanceof ToolInputError)) throw error
-      reject(call, toolInputDiagnostic(call.name, error.message))
+      reject(call, toolInputDiagnostic(call.name, error, options.accessMode()))
     }
   }
   const answered = new Set([...state.calls.filter(call => call.result).map(call => call.id),
@@ -97,7 +97,7 @@ export async function prepareConversationToolBatch(state: ExecutionState, option
         requiresApproval = options.accessMode() !== 'full_access' && shell.requiresApproval
       } catch (error) {
         if (!(error instanceof ToolInputError)) throw error
-        reject(call, toolInputDiagnostic(call.name, error.message))
+        reject(call, toolInputDiagnostic(call.name, error, options.accessMode()))
         continue
       }
     } else if (approvalNames.has(call.name)) {

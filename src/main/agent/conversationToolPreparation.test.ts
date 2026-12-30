@@ -11,6 +11,7 @@ import type { ExecutionState, ExecutionToolCall } from '../../runtime/executionS
 import { defineContentTool } from '../../runtime/toolDefinition'
 import { invokeCapability } from '../../runtime/toolInvocation'
 import { fileToolDefinitions } from '../llm/fileTools'
+import { searchToolDefinitions } from '../llm/searchTools'
 import { NativeExecutionStore, nativeExecutionSchema } from './nativeExecutionStore'
 import { prepareConversationToolBatch, resolveConversationToolApprovals, type ConversationToolPreparationOptions } from './conversationToolPreparation'
 import { prepareConversationRules } from './conversationRules'
@@ -50,6 +51,50 @@ async function fixture() {
 }
 
 describe('native complete tool batch preparation', () => {
+  it('tells the model to remove approval from searches and use a boolean for writes', async () => {
+    const h = await fixture()
+    h.options.definitions = [...h.options.definitions, ...searchToolDefinitions({}, id => id === 'firecrawl_search')]
+    const news = { query: '科技 最新新闻', limit: 5, sources: ['news'], tbs: 'qdr:w', summary: '搜索科技新闻' }
+    h.begin([
+      call('string', 'firecrawl_search', { ...news, needs_approval: 'false' }),
+      call('boolean', 'firecrawl_search', { ...news, needs_approval: false }),
+      call('write', 'write_file', { path: 'file.txt', content: 'text', needs_approval: 'false' }),
+      call('correct', 'firecrawl_search', news)
+    ])
+    const { calls, approvals } = await h.prepare()
+    expect(approvals).toEqual([])
+    for (const search of calls.slice(0, 2)) {
+      expect(search.result?.value).toMatchObject({ resultStatus: 'error', content: expect.stringMatching(/remove .*needs_approval/i) })
+    }
+    expect(calls[2].result?.value).toMatchObject({ resultStatus: 'error', content: expect.stringMatching(/boolean.*without quotes/i) })
+    expect(calls[3].result).toBeUndefined()
+    expect(calls[3].args).toEqual(news)
+  })
+
+  it('gives a single correction for an invalid approval flag after a permission change', async () => {
+    const h = await fixture()
+    const args = { path: 'file.txt', content: 'text', needs_approval: 'false' }
+    h.begin([call('write', 'write_file', args)])
+    const state = h.store.load('thread')!
+    for (const mode of ['smart_approval', 'strict_approval', 'full_access', 'smart_approval'] as const) {
+      h.options.accessMode = () => mode
+      const result = await prepareConversationToolBatch(state, h.options)
+      if ('kind' in result) throw new Error('Unexpected rule wait')
+      expect(result.approvals).toEqual([])
+      const [write] = result.calls
+      expect(write.args).toEqual(args)
+      expect(write.result?.value.resultStatus).toBe('error')
+      const feedback = write.result?.value.content
+      if (mode === 'smart_approval') {
+        expect(feedback).toMatch(/boolean.*without quotes/i)
+        expect(feedback).not.toMatch(/remove/i)
+      } else {
+        expect(feedback).toMatch(/remove .*needs_approval/i)
+        expect(feedback).not.toMatch(/true or false|without quotes/i)
+      }
+    }
+  })
+
   it.each([
     { format: 'Zod 3', schema: z3.object({ command: z3.string() }) },
     { format: 'Zod 4', schema: z.object({ command: z.string() }) },

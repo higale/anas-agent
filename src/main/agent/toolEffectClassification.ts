@@ -18,6 +18,7 @@ export const builtinToolEffectPolicies = {
   http_request: 'conditional',
   firecrawl_search: 'read',
   baidu_search: 'read',
+  deepseek_search: 'read',
   exa_search: 'read',
   tavily_search: 'read',
   brave_search: 'read',

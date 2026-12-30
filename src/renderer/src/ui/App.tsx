@@ -72,6 +72,7 @@ import { useAppLifecycle } from './useAppLifecycle'
 import { mergeModelConfig, mergeSavedSettings } from './appConfigState'
 import { GlobalTooltip } from './GlobalTooltip'
 import { ProjectDialog } from './projects/ProjectDialog'
+import { SearchSettingsNavigation } from './SearchToolSettings'
 import { useAgentSpeech } from './speech/useAgentSpeech'
 import { parseSlashSkillInput } from '@shared/skillShortcuts'
 import { invokeSkillShortcut } from './chat/invokeSkillShortcut'
@@ -116,6 +117,15 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
     settingsTab,
     switchSettingsTab
   } = useSettingsController({ config: savedConfig, setConfig, t })
+  const revealNetwork = useRef(false)
+  const searchNavigation = useMemo(() => ({
+    revealNetwork,
+    open() {
+      revealNetwork.current = true
+      setSettingsTab('tools')
+      setSettingsOpen(true)
+    }
+  }), [setSettingsTab, setSettingsOpen])
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
   const [appMenuOpen, setAppMenuOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
@@ -1098,7 +1108,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
   const initialAppReady = initialAppCriticalPhase(initialLoad) === 'ready'
 
   return (
-    <>
+    <SearchSettingsNavigation.Provider value={searchNavigation}>
       <NoticeHost theme={resolvedTheme} />
       <GlobalTooltip />
       <div
@@ -1420,6 +1430,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         projects={projects}
         currentModelSelection={currentModelSelection}
         open={projectDialogOpen}
+        suspended={settingsOpen}
         project={editingProject}
         onClose={() => setProjectDialogOpen(false)}
         onSave={saveProject}
@@ -1443,6 +1454,6 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         onRun={() => void runDataCleanup()}
       />
       </div>
-    </>
+    </SearchSettingsNavigation.Provider>
   )
 }

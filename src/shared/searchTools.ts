@@ -1,6 +1,7 @@
 export const searchEngines = {
   firecrawl_search: { name: 'Firecrawl', website: 'https://www.firecrawl.dev/search', auth: 'optional' },
   baidu_search: { name: 'Baidu', website: 'https://cloud.baidu.com/doc/qianfan-api/s/Wmbq4z7e5', auth: 'required' },
+  deepseek_search: { name: 'DeepSeek', website: 'https://api-docs.deepseek.com/zh-cn/guides/search/', auth: 'required' },
   exa_search: { name: 'Exa', website: 'https://exa.ai/', auth: 'required' },
   tavily_search: { name: 'Tavily', website: 'https://www.tavily.com/', auth: 'optional' },
   brave_search: { name: 'Brave', website: 'https://brave.com/search/api/', auth: 'required' },

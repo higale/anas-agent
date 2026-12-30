@@ -3,13 +3,16 @@ import type { ZodType } from 'zod/v3'
 import { type $ZodType, prettifyError, safeParseAsync } from 'zod/v4/core'
 import { ToolInputError } from './errors'
 import type { ToolDefinition } from './toolDefinition'
+import type { AgentAccessMode } from '../shared/agentTypes'
 import { isCustomToolMetadata, maxCustomToolInputBytes } from '../shared/customTools'
-import { withoutApprovalParameter } from './smartApproval'
+import { ApprovalParameterTypeError, withoutApprovalParameter } from './smartApproval'
 
 export type ToolInputDefinition = Pick<ToolDefinition, 'name' | 'inputSchema' | 'metadata'>
 
-export function toolInputDiagnostic(toolName: string, detail: string): string {
-  detail = detail.trim()
+export function toolInputDiagnostic(toolName: string, error: ToolInputError, mode: AgentAccessMode): string {
+  const detail = error instanceof ApprovalParameterTypeError && mode !== 'smart_approval'
+    ? 'Remove the entire needs_approval field. The current permission mode does not use it.'
+    : error.message.trim()
   return [`Tool '${toolName}' received invalid input${detail ? ':' : '.'}`, detail, 'Correct the arguments and try again.'].filter(Boolean).join('\n')
 }
 
@@ -69,7 +72,14 @@ export async function parseToolInput(args: unknown, schema?: unknown, options: {
     const result = 'safeParseAsync' in schema
       ? await schema.safeParseAsync(args)
       : await safeParseAsync(schema, args)
-    if (!result.success) throw new ToolInputError(prettifyError(result.error))
+    if (!result.success) {
+      const detail = prettifyError(result.error)
+      const extraApproval = result.error.issues.some(issue =>
+        issue.code === 'unrecognized_keys' && issue.path.length === 0 && issue.keys.includes('needs_approval'))
+      throw new ToolInputError(extraApproval
+        ? `${detail}\nRemove the entire needs_approval field. This tool does not accept it, even as a boolean.`
+        : detail)
+    }
     return result.data as Record<string, unknown>
   }
   const result = validate(args, schema as Schema)

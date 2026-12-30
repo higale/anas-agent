@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useState, type RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -6,10 +6,12 @@ import { isSearchTool, searchEngines, searchToolConfig, type SearchToolConfig, t
   type SearchToolSnapshot, type SearchTestResult } from '@shared/searchTools'
 import { ProviderWebsite } from './model/ProviderWebsite'
 import { ApiKeyInput } from './ApiKeyInput'
-import { publishSearchTools, refreshSearchTools, useSearchToolSnapshot } from './searchToolSnapshot'
+import { networkToolList, publishSearchTools, refreshSearchTools, useSearchToolSnapshot } from './searchToolSnapshot'
 import { CheckboxField } from './CheckboxField'
 
-export function useSearchToolSettings() {
+export const SearchSettingsNavigation = createContext<{ open(): void; revealNetwork: RefObject<boolean> } | null>(null)
+
+export function useSearchToolSettings(showAll: boolean) {
   const { t } = useTranslation()
   const state = useSearchToolSnapshot()
   const failed = state === 'failed'
@@ -27,7 +29,7 @@ export function useSearchToolSettings() {
     const reason = failed ? t('search.load_failed') : disabled ? t('capabilities.globally_disabled') : issue ? t(`search.${issue}`) : undefined
     const label = title(id)
     return {
-      reason,
+      reason, disabled,
       button: <button type="button" className="ui-tool-button" aria-label={label} data-tooltip={failed ? t('common.retry') : label}
         disabled={!snapshot && !failed} onClick={async () => {
           if (snapshot || await refreshSearchTools()) setEditing(id)
@@ -36,6 +38,7 @@ export function useSearchToolSettings() {
   }
   return {
     entry,
+    ...networkToolList(snapshot, showAll || failed),
     dialog: editing && <SearchSettingsDialog id={editing} title={title(editing)} config={searchToolConfig(snapshot?.tools, editing)}
       onClose={() => setEditing(undefined)} onSave={data => { publishSearchTools(data); setEditing(undefined) }} />
   }

@@ -2,12 +2,15 @@ vi.mock('./plugins/usePlugins', () => ({ usePlugins: () => ({ plugins: [], error
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defaultCapabilities, mcpToolAllowed, toolAllowed, resolveSkillSelection, type AgentCapabilities } from '@shared/agentCapabilities'
 import type { SkillSnapshot, McpToolStatus } from '@shared/types'
 import { CapabilityEditor } from './CapabilityEditor'
+import { SearchSettingsNavigation } from './SearchToolSettings'
+import { publishSearchTools } from './searchToolSnapshot'
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+beforeEach(() => vi.stubGlobal('gale', { config: { getSearchTools: async () => ({ tools: {}, issues: {} }) } }))
 afterEach(() => vi.unstubAllGlobals())
 const skills: SkillSnapshot = { roots: [{ id: 'user', kind: 'user', name: 'User', path: '/skills',  removable: false, available: true }], skills: [{ id: 'user:private', rootId: 'user', name: 'private', description: 'Private skill', enabled: true, linked: false, dirPath: '/skills/private', relativePath: 'private', source: 'user', rootName: 'User',  }] }
 function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: { subagent?: boolean; onChange?: (value: AgentCapabilities) => void; mcpStatus?: McpToolStatus; initial?: AgentCapabilities }) {
@@ -17,67 +20,63 @@ function Harness({ subagent = false, onChange = vi.fn(), mcpStatus, initial }: {
     onChange={(next) => { setValue(next); onChange(next) }} />
 }
 describe('shared capability editor', () => {
-  it('keeps the saved search key when an earlier environment refresh finishes late', async () => {
-    const original = { tools: { baidu_search: { enabled: true, apiKey: '${OLD_KEY}' } }, issues: { baidu_search: 'missing_variable' } }
-    let finish!: (value: typeof original) => void
-    const pending = new Promise<typeof original>(resolve => { finish = resolve })
-    const getSearchTools = vi.fn().mockResolvedValueOnce(original).mockReturnValue(pending)
-    const saveSearchTool = vi.fn(async () => ({ tools: { baidu_search: { enabled: true, apiKey: '${NEW_KEY}' } }, issues: {} }))
-    vi.stubGlobal('gale', { config: { getSearchTools, saveSearchTool },
-      app: { listApiKeyEnvironmentVariables: async () => [{ name: 'NEW_KEY', source: 'envFile', hasValue: true }] } })
-    render(<Harness />)
-    await userEvent.click(screen.getByText('settings.capability_networkAccess'))
-    const checkbox = screen.getByRole('checkbox', { name: 'baidu_search' })
-    const gear = within(checkbox.closest('.search-tool-row')!).getByRole('button')
-    await userEvent.click(gear)
-    await userEvent.click(screen.getByRole('button', { name: 'settings.api_key' }))
-    await userEvent.click(await screen.findByRole('option', { name: 'NEW_KEY' }))
-    await userEvent.click(screen.getByRole('button', { name: 'common.save' }))
-    expect(saveSearchTool).toHaveBeenCalledWith('baidu_search', { enabled: true, apiKey: '${NEW_KEY}' })
-    await act(async () => finish(original))
-    expect(checkbox.closest('label')).not.toHaveAttribute('data-tooltip')
-    await userEvent.click(gear)
-    expect(screen.getByRole('combobox')).toHaveValue('${NEW_KEY}')
-  })
-
-  it('keeps disabled and incomplete searches selectable and edits credentials separately from the project', async () => {
-    const apiKey = '${NEW_API_KEY}'
-    const draft = { enabled: true, apiKey }
+  it.each([false, true])('counts only enabled engines and keeps incomplete searches selectable (subagent %s)', async subagent => {
     const tools = { baidu_search: { enabled: false }, exa_search: { enabled: true } }
-    const getSearchTools = vi.fn(async () => ({ tools, issues: { exa_search: 'missing_key' } }))
-    const saveSearchTool = vi.fn(async () => ({ tools: { ...tools, baidu_search: draft }, issues: { exa_search: 'missing_key' } }))
-    const testSearchTool = vi.fn(async () => ({ count: 1 }))
-    vi.stubGlobal('gale', { config: { getSearchTools, saveSearchTool, testSearchTool },
-      app: { listApiKeyEnvironmentVariables: async () => [{ name: 'NEW_API_KEY', source: 'envFile', hasValue: true }] } })
+    vi.stubGlobal('gale', { config: { getSearchTools: async () => ({ tools, issues: { exa_search: 'missing_key' } }) } })
     const changed = vi.fn()
-    render(<Harness onChange={changed} initial={{ ...defaultCapabilities, toolMode: 'selected', tools: [] }} />)
+    const open = vi.fn()
+    render(<SearchSettingsNavigation.Provider value={{ open, revealNetwork: { current: false } }}>
+      <Harness subagent={subagent} onChange={changed} initial={{ ...defaultCapabilities, toolMode: 'selected', tools: ['baidu_search'] }} />
+    </SearchSettingsNavigation.Provider>)
     const group = screen.getByText('settings.capability_networkAccess')
     await userEvent.click(group)
-    const baidu = screen.getByRole('checkbox', { name: 'baidu_search' })
-    const exa = screen.getByRole('checkbox', { name: 'exa_search' })
-    expect(baidu.closest('label')).toHaveAttribute('data-tooltip', 'capabilities.globally_disabled')
-    expect(exa.closest('label')).toHaveAttribute('data-tooltip', 'search.missing_key')
-    await userEvent.click(baidu)
+    expect(screen.queryByRole('checkbox', { name: 'baidu_search' })).toBeNull()
+    const exa = await screen.findByRole('checkbox', { name: 'exa_search' })
+    expect(exa).toHaveAccessibleDescription('search.missing_key')
     await userEvent.click(exa)
-    expect(group.closest('summary')).toHaveTextContent('2/9')
-    expect(changed.mock.lastCall![0].tools).toEqual(['baidu_search', 'exa_search'])
-    await userEvent.click(within(baidu.closest('.search-tool-row')!).getByRole('button'))
-    const dialog = within(screen.getByRole('dialog'))
-    await userEvent.click(dialog.getByRole('checkbox'))
-    await userEvent.click(dialog.getByRole('button', { name: 'settings.api_key' }))
-    await userEvent.click(await screen.findByRole('option', { name: 'NEW_API_KEY' }))
-    await userEvent.click(dialog.getByRole('button', { name: 'search.test' }))
-    expect(testSearchTool).toHaveBeenCalledWith('baidu_search', draft)
-    expect(saveSearchTool).not.toHaveBeenCalled()
-    await userEvent.click(dialog.getByRole('button', { name: 'common.save' }))
-    expect(saveSearchTool).toHaveBeenCalledWith('baidu_search', draft)
-    expect(baidu.closest('label')).not.toHaveAttribute('data-tooltip')
-    expect(baidu).toBeChecked()
-    expect(changed).toHaveBeenCalledTimes(2)
-    await userEvent.click(screen.getByRole('checkbox', { name: 'settings.capability_networkAccess' }))
-    expect(group.closest('summary')).toHaveTextContent('9/9')
-    await userEvent.click(screen.getByRole('checkbox', { name: 'settings.capability_networkAccess' }))
-    expect(changed.mock.lastCall![0].tools).toEqual([])
+    expect(group.closest('summary')).toHaveTextContent('1/4')
+    const panel = within(group.closest('details')!)
+    const choices = panel.getAllByRole('checkbox')
+    expect(choices.at(-2)).toHaveAccessibleName('anysearch_search')
+    expect(choices.at(-1)).toBe(exa)
+    expect(panel.getAllByRole('button')).toHaveLength(1)
+    await userEvent.click(panel.getByRole('button', { name: 'search.manage' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(changed).toHaveBeenCalledOnce()
+    const all = screen.getByRole('checkbox', { name: 'settings.capability_networkAccess' })
+    await userEvent.click(all)
+    expect(group.closest('summary')).toHaveTextContent('4/4')
+    await userEvent.click(all)
+    expect(group.closest('summary')).toHaveTextContent('0/4')
+    expect(changed.mock.lastCall![0].tools).toEqual(['baidu_search'])
+    act(() => publishSearchTools({ tools: { ...tools, baidu_search: { enabled: true } }, issues: { exa_search: 'missing_key' } }))
+    expect(screen.getByRole('checkbox', { name: 'baidu_search' })).toBeChecked()
+    expect(group.closest('summary')).toHaveTextContent('1/5')
+    expect(changed).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps network access expandable with just HTTP and the settings link', async () => {
+    const tools = { firecrawl_search: { enabled: false }, anysearch_search: { enabled: false } }
+    vi.stubGlobal('gale', { config: { getSearchTools: async () => ({ tools, issues: {} }) } })
+    render(<Harness />)
+    const summary = screen.getByText('settings.capability_networkAccess')
+    await userEvent.click(summary)
+    expect(summary.closest('summary')).toHaveTextContent('1/1')
+    const panel = within(summary.closest('details')!)
+    expect(panel.getAllByRole('checkbox')).toHaveLength(1)
+    expect(panel.getByRole('checkbox', { name: 'http_request' })).toBeChecked()
+    expect(panel.getByRole('button', { name: 'search.manage' })).toBeEnabled()
+  })
+
+  it('does not display guessed search engines if global settings cannot load', async () => {
+    vi.stubGlobal('gale', { config: { getSearchTools: vi.fn().mockRejectedValue(new Error('offline')) } })
+    render(<Harness />)
+    const group = screen.getByText('settings.capability_networkAccess')
+    await userEvent.click(group)
+    const panel = within(group.closest('details')!)
+    expect(await panel.findByRole('alert')).toHaveTextContent('search.load_failed')
+    expect(panel.getByRole('button', { name: 'search.manage' })).toBeEnabled()
+    expect(panel.getAllByRole('checkbox')).toHaveLength(1)
   })
   it('keeps independent package skill choices when editing the external group before the package catalog loads', async () => {
     const changed = vi.fn(), source = 'expert:owner:skill:local'

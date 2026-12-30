@@ -42,6 +42,7 @@ import { removeResourceSources } from '@shared/resourceSelection'
 
 interface ProjectDialogProps {
   open: boolean
+  suspended?: boolean
   project?: Project
   projects?: Project[]
   config?: AppConfigSnapshot
@@ -50,7 +51,7 @@ interface ProjectDialogProps {
   onSave: (request: ProjectCreateRequest) => Promise<Project>
 }
 
-export function ProjectDialog({ open, project, projects = [], config, currentModelSelection, onClose, onSave }: ProjectDialogProps) {
+export function ProjectDialog({ open, suspended = false, project, projects = [], config, currentModelSelection, onClose, onSave }: ProjectDialogProps) {
   const { t } = useTranslation()
   const nameInputId = useId()
   const [name, setName] = useState('')
@@ -82,8 +83,14 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   const [busy, setBusy] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const nameInputRef = useRef<HTMLInputElement | null>(null)
+  const searchSettingsRef = useRef<HTMLButtonElement>(null)
+  const resumeNetwork = useRef(false)
   const dragDepthRef = useRef(0)
   const sessionRef = useRef(0)
+  // Hide only the modal while the full tools page is active. The project draft stays in this session.
+  useLayoutEffect(() => {
+    if (!open || suspended) resumeNetwork.current = open && suspended
+  }, [open, suspended])
   const editing = Boolean(project)
   const defaultWorkspace = project ? isDefaultWorkspaceProject(project) : false
   const selection = projectDraftModelSelection(config?.providers, { modelConfigId, modelParameterPresetId })
@@ -299,7 +306,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
   }
 
   return (
-    <Dialog.Root open={open} onOpenChange={(nextOpen) => { if (!nextOpen && !busy) closeSession() }}>
+    <Dialog.Root open={open && !suspended} onOpenChange={(nextOpen) => { if (!nextOpen && !busy) closeSession() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="ui-backdrop" />
         <Dialog.Content
@@ -311,7 +318,13 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
             if (event.target instanceof Element && event.target.closest('.ui-resource-name-editor')) event.preventDefault()
           }}
           onOpenAutoFocus={(event) => {
-            if (!defaultWorkspace) {
+            if (resumeNetwork.current && searchSettingsRef.current) {
+              resumeNetwork.current = false
+              event.preventDefault()
+              const details = searchSettingsRef.current.closest('details')
+              if (details) details.open = true
+              searchSettingsRef.current.focus()
+            } else if (!defaultWorkspace) {
               event.preventDefault()
               nameInputRef.current?.focus({ preventScroll: true })
             }
@@ -489,6 +502,7 @@ export function ProjectDialog({ open, project, projects = [], config, currentMod
                   }}>{t('common.retry')}</button>
                 </div>}
                 <CapabilityEditor customTools={projectTools?.tools} customToolRoots={projectTools?.roots} value={capabilities} skills={skills} mcpStatus={mcpStatus} mcpServers={config?.mcpServers} runtimeToolStatus={runtimeToolStatus} disabled={busy} pending={catalogPending}
+                  searchSettingsRef={searchSettingsRef}
                   subagents={config?.subagents ?? []}
                   onChange={setCapabilities}
                   additionalSections={<div className="ui-form-section ui-form-section-divided"><ExpertSelectionEditor entries={config?.experts ?? []} value={expert} disabled={busy} onChange={setExpert} /></div>}

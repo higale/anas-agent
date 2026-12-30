@@ -57,9 +57,29 @@ MCP 工具目录和 `disabled_tools` 在所有平台共用。全局目录以保�
 
 项目技能和工具通过项目设置手动引用总目录，仅对当前项目生效；不自动发现源文件夹中的 `.agents/skills/`、`.agents/tools/`。可选 `skill_sources`、`tool_sources` 缺失默认空列表，不自动补入旧来源；移除引用不删除文件，取消编辑不保存。子 Agent 包内技能和工具的发现及设置保持独立。
 
-“网络访问”位于“文件读”前，按工具展开。项目、子 Agent、专家可单独选择 `http_request` 和各搜索工具。分组计数与批量操作包含所有搜索工具，全局停用或配置无效的工具名统一使用警告色，悬停可查看原因。能力页和内置工具目录的齿轮打开同一个全局设置弹窗，独立保存，不修改能力选择。
+“网络访问”位于“文件读”前。项目、子 Agent 和专家的能力页只列出 `http_request` 与全局启用的搜索工具。组内计数和批量勾选仅覆盖可见工具，隐藏项保留原选择。已启用但缺密钥等配置无效的工具仍可勾选，以警告色显示，悬停可查看原因。即使只剩 HTTP 请求，分组仍可展开。
 
-`config/settings.json` v0 的可选 `search_tools` 按工具名保存 `enabled` 与 `api_key` 或 SearXNG 的 `base_url`。仅 Firecrawl 和 AnySearch 默认启用。Tavily 也可手动开启免 Key 搜索。缺少必填密钥或实例地址时不提供给模型。密钥复用模型的环境变量引用和解析规则，变量失效时不转为匿名请求。保存搜索设置或重新加载应用 `.env` 后，所有已打开的能力页和工具目录同步更新可用状态。测试使用弹窗草稿发起一次查询。任务解析时从已选内置工具中排除未启用或配置无效的搜索，沿用现有能力快照，凭据不写入快照。搜索与 HTTP 请求独立，按只读工具执行。
+能力页的“搜索引擎设置”跳转至“设置 → 工具 → 内置工具”的网络访问区并展开全部网络工具，不计入工具数量。从项目弹窗跳转时保留草稿，退出设置后回到原项目。全局配置只从内置工具目录的齿轮编辑，独立保存。
+
+能力页和内置工具目录都将可用工具排在前面，已启用但配置无效的工具排在其后，使用警告色。同一状态内按登记顺序排列，百度与 DeepSeek 搜索相邻。内置工具目录默认隐藏停用项，末尾的“显示全部”标出隐藏数量，展开后停用项排在最后并显示为灰色。点击“收起”恢复筛选。展开状态只在当前工具页保留，不影响能力选择和工具总数。
+
+`config/settings.json` v0 的可选 `search_tools` 按工具名保存 `enabled` 与 `api_key` 或 SearXNG 的 `base_url`。仅 Firecrawl 和 AnySearch 默认启用。Tavily 也可手动开启免 Key 搜索。缺少必填密钥或实例地址时不提供给模型。密钥复用模型的环境变量引用和解析规则，变量失效时不转为匿名请求。保存搜索引擎设置或重新加载应用 `.env` 后，所有已打开的能力页和工具目录同步更新可用状态。测试使用弹窗草稿发起一次搜索，可能消耗额度。任务解析时从已选内置工具中排除未启用或配置无效的网络工具，沿用现有能力快照，凭据不写入快照。搜索独立于 HTTP 请求，按只读工具执行。
+
+网络工具各自定义模型参数、校验、请求、结果和测试用例。工具目录和三种模型协议读取同一份工具定义。顶层 `summary` 仅供界面使用，不传给供应商。每次调用只发一个请求，不自动改用其他引擎。
+
+搜索结果序列化为 JSON 后最多占用 64,000 个 UTF-16 代码单元。超出总量时，优先保留完整来源链接，多条长正文分配剩余空间。文字按 Unicode 码点边界截取，图文分段按原顺序保留前缀。正文或结果列表被截短时返回 `truncated: true`。
+
+| 工具与接口 | 主要参数和结果 |
+| --- | --- |
+| [firecrawl_search](https://docs.firecrawl.dev/api-reference/endpoint/search) | `sources` 可组合，`limit` 按来源计算。按来源分别返回网页、新闻、图片、论文或工具目录，支持 `scrapeOptions`。 |
+| [baidu_search](https://cloud.baidu.com/doc/qianfan-api/s/Jmwbl4qxs) | 单轮 `query` 转为用户消息，`resource_type_filter` 分类型给出条数。按版本校验 `search_filter.match.vertical`、查询拆解和排序，保留 `references` 中的媒体、卡片和评分。 |
+| [deepseek_search](https://api-docs.deepseek.com/zh-cn/api/search/) | 网页搜索、文搜图和以图搜图，支持图片裁剪、原始问题、地域 IP 和正文。保留来源、评分及图文顺序。 |
+| [exa_search](https://exa.ai/docs/reference/search) | `objective`、深度模式的 `additionalQueries`、网页内容选项和带出处的综合结果。 |
+| [tavily_search](https://docs.tavily.com/documentation/api-reference/endpoint/search) | `topic`、`search_depth`、分段、缓存新鲜度、语言和日期过滤，可附加回答、图片及网页正文。 |
+| [brave_search](https://api-dashboard.search.brave.com/api-reference/web/search/get) | `q`、`count` 和从 0 开始的 `offset` 控制网页分页，`result_filter` 选择新闻、地点等结果分组。 |
+| [perplexity_search](https://docs.perplexity.ai/api-reference/search-post) | `query` 可含 1 至 5 个查询，共用 `max_results`。分别筛选发布时间、更新时间，或查询历史快照。 |
+| [anysearch_search](https://www.anysearch.com/docs/api-endpoints/v1-search) | 直接查询或通过 `discover` 查[分类](https://www.anysearch.com/docs/api-endpoints/v1-domains)和[垂类参数](https://www.anysearch.com/docs/api-endpoints/v1-sub-domains)，再按 `tag` 和 `params` 检索。 |
+| [searxng_search](https://docs.searxng.org/dev/search_api.html) | `q`、实例分类、引擎和从 1 开始的 `pageno`，保留引擎归属、建议和直接答案。 |
 
 项目不设“定制能力”总开关，新项目默认能力全开。项目和子 Agent 的最外层资源分组使用“全部／定制／关闭”；MCP 按服务控制工具可用性，插件按整个插件选择贡献，不再细选贡献，项目选择不控制 MCP 连接。经批准保留的旧能力细选读取为整项选择，不要求精确保留，读取不自动写回，已冻结运行配置不改写。技能统一使用单一“启用”开关：启用时普通与项目技能同时支持 `/` 快捷调用与模型发现，子 Agent 与专家仅使用模型用途；停用或项目未勾选的有效技能（不含损坏项及已停用插件的技能）不暴露给模型，但仍可在主对话输入框通过 `/!` 手动调用。
 
