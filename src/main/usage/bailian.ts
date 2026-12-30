@@ -57,46 +57,16 @@ function overviewParams(key: { id: string; workspace: string }) {
 }
 
 const count = z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(z.int().nonnegative())
-const metrics = z.array(z.object({ metricCode: z.string().min(1), value: z.unknown().optional(), groups: z.unknown().optional() }))
-const tokenGroups = z.array(z.object({ key: z.string(), value: count })).nonempty()
-
-function tokenBreakdown(groups: unknown, total: number) {
-  const parsed = tokenGroups.safeParse(groups)
-  if (!parsed.success) return
-  // Context-length tiers and untiered amounts can coexist for the same key.
-  const seen = new Set<string>()
-  let cached: number | undefined, uncached: number | undefined, output: number | undefined
-  for (const { key, value } of parsed.data) {
-    if (seen.has(key)) return
-    seen.add(key)
-    const kind = key.replace(/^context_[\da-z.-]+_/, '')
-    if (kind === 'input_token_cache') cached = (cached ?? 0) + value
-    else if (kind === 'input_token') uncached = (uncached ?? 0) + value
-    else if (kind === 'output_token') output = (output ?? 0) + value
-    else return
-  }
-  if ((cached ?? 0) + (uncached ?? 0) + (output ?? 0) !== total) return
-  return { cached, uncached, output }
-}
-
+const metrics = z.array(z.object({ metricCode: z.string().min(1), value: z.unknown().optional() }))
 function parseOverview(value: unknown) {
   const parsed = metrics.safeParse(value)
   if (!parsed.success) throw new Error('response')
-  const metric = (code: string) => {
-    const rows = parsed.data.filter(item => item.metricCode === code)
-    if (!rows.length) return
-    const amount = count.safeParse(rows[0].value)
-    if (rows.length !== 1 || !amount.success) throw new Error('response')
-    return { amount: amount.data, groups: rows[0].groups }
-  }
-  const tokens = metric('TOKEN')
-  return {
-    calls: metric('MODEL_USAGE_CALL_COUNT')?.amount, images: metric('IMAGE_COUNT')?.amount,
-    tokens: tokens?.amount, breakdown: tokens && tokenBreakdown(tokens.groups, tokens.amount)
-  }
+  const tokens = parsed.data.filter(row => row.metricCode === 'TOKEN')
+  if (!tokens.length) return {}
+  const amount = count.safeParse(tokens[0].value)
+  if (tokens.length !== 1 || !amount.success) throw new Error('response')
+  return { tokens: amount.data }
 }
-
-export type BailianOverview = ReturnType<typeof parseOverview>
 
 function freeQuotas(data: unknown, model: string) {
   const parsed = z.object({ freeTierQuotas: z.array(z.object({
@@ -204,7 +174,7 @@ export function createBailianClient(settings: UsageSettings) {
     const info = await call(bailianApi.identity, {}, signal)
     if (info.loginStatus !== 'ALIYUN_LOGINED') throw new Error('bailian_expired')
     if (!info.aliyun || typeof info.aliyun.uid !== 'string' || !info.aliyun.uid) throw new Error('response')
-    return { uid: info.aliyun.uid, parentUid: info.aliyun.parentUid, name: info.aliyun.nickName || info.aliyun.userName || info.aliyun.uid }
+    return { uid: info.aliyun.uid, parentUid: info.aliyun.parentUid }
   }
   async function read(model: { baseUrl: string; apiKey: string; model: string }, signal: AbortSignal, deadline: number) {
     if (!model.apiKey || model.apiKey.includes('*')) throw new Error('auth')
@@ -221,7 +191,7 @@ export function createBailianClient(settings: UsageSettings) {
       if (Array.isArray(usage) || Array.isArray(subscription)) throw new Error('response')
       result = { plan, usage, subscription }
     } else {
-      let keyInfo: { id: string; workspace: string; workspaceName?: string } | undefined
+      let keyInfo: { id: string; workspace: string } | undefined
       for (let pageNo = 1; pageNo <= 50; pageNo++) {
         const page = await call(bailianApi.keys, { pageNo, pageSize: 50 }, signal)
         if (!Array.isArray(page.items) || !Number.isSafeInteger(page.total) || page.total < 0) throw new Error('response')
@@ -232,7 +202,7 @@ export function createBailianClient(settings: UsageSettings) {
           const detail = await call(bailianApi.key, { reqDTO: { id: item.id }, _params: { apiKeyId: item.id } }, signal)
           if (typeof detail.key !== 'string' || detail.key.includes('*') || detail.key !== model.apiKey) continue
           if (detail.blocked || item.deleted) throw new Error('bailian_disabled')
-          keyInfo = { id: scopeId(detail.id), workspace: scopeId(detail.workspace_id), workspaceName: detail.workspace_name }
+          keyInfo = { id: scopeId(detail.id), workspace: scopeId(detail.workspace_id) }
           break
         }
         if (keyInfo || pageNo * 50 >= page.total) break
@@ -250,12 +220,12 @@ export function createBailianClient(settings: UsageSettings) {
         }, partSignal), model.model)),
         readPart(signal, timeoutMs, partSignal => readOverview(keyInfo, partSignal))
       ])
-      result = { plan, keyInfo, free: free.value, stats: stats.value, freeError: free.error, statsError: stats.error }
+      result = { plan, free: free.value, stats: stats.value, freeError: free.error, statsError: stats.error }
     }
     signal.throwIfAborted()
     const after = await identity(signal)
     if (after.uid !== user.uid || after.parentUid !== user.parentUid) throw new Error('bailian_mismatch')
-    return { ...result, user }
+    return result
   }
   return { read, call }
 }

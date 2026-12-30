@@ -143,6 +143,6 @@ it('distinguishes provider paths and regions without guessing proxy URLs', () =>
   for (const url of ['https://api.deepseek.com.evil.test/v1', 'https://proxy.test/deepseek/v1', 'file:///v1', 'https://api.deepseek.com/unknown']) expect(usageEndpoint(url)).toBeUndefined()
 })
 it('rejects invalid settings while preserving false, empty fields and display preferences', () => {
-  expect(normalizeUsageSettings({ enabled: false, displayMode: 'detailed', bailianAccessKeySecret: '' }, supported)).toMatchObject({ enabled: false, displayMode: 'detailed', bailianAccessKeySecret: '' })
-  for (const value of [null, [], { enabled: 0 }, { tencentSecretKey: 123 }, { displayMode: 'other' }, { glmQuery: 'auto' }, { glmQuery: null }, { bailianShowBalance: 'true' }, { tencentShowBalance: 0 }]) expect(() => normalizeUsageSettings(value, supported)).toThrow()
+  expect(normalizeUsageSettings({ enabled: false, bailianAccessKeySecret: '' }, supported)).toMatchObject({ enabled: false, bailianAccessKeySecret: '' })
+  for (const value of [null, [], { enabled: 0 }, { tencentSecretKey: 123 }, { glmQuery: 'auto' }, { glmQuery: null }, { bailianShowBalance: 'true' }, { tencentShowBalance: 0 }]) expect(() => normalizeUsageSettings(value, supported)).toThrow()
 })

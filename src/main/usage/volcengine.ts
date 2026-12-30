@@ -14,7 +14,7 @@ export function title(kind: string, language: string) {
 
 type Reading =
   | { kind: 'balance' | 'plan' | 'coding'; value: unknown }
-  | { kind: 'usage'; value: unknown; start: string; end: string }
+  | { kind: 'usage'; value: unknown }
 
 export async function query(endpoint: { kind: string; day?: string }, settings: UsageSettings, signal: AbortSignal): Promise<Reading> {
   const { kind } = endpoint
@@ -27,7 +27,7 @@ export async function query(endpoint: { kind: string; day?: string }, settings: 
       if (!EndTime) throw new Error('response')
       const StartTime = new Date(Date.parse(EndTime) - 6 * dayMs).toISOString().slice(0, 10)
       const usage = await request('GetInferenceUsage', JSON.stringify({ StartTime, EndTime, QueryInterval: 'Day' }), settings, signal)
-      return { kind, value: usage, start: StartTime, end: EndTime }
+      return { kind, value: usage }
     }
     default: throw new Error('response')
   }
@@ -35,22 +35,16 @@ export async function query(endpoint: { kind: string; day?: string }, settings: 
 
 const amount = z.string().regex(/^-?\d+(\.\d+)?$/).refine(value => Number.isFinite(Number(value)))
 const balanceSchema = z.object({
-  Currency: z.string().regex(/^[A-Z]{3}$/).optional(), AvailableBalance: amount, CashBalance: amount.optional(), FreezeAmount: amount.optional(),
-  CreditLimit: amount.optional(), ArrearsBalance: amount.optional()
+  Currency: z.string().regex(/^[A-Z]{3}$/).optional(), AvailableBalance: amount
 })
 
 function balanceLine(raw: unknown, zh: boolean): UsageLine {
   const result = balanceSchema.safeParse(raw)
   if (!result.success) throw new Error('response')
-  const { Currency = 'CNY', AvailableBalance, CashBalance, FreezeAmount, CreditLimit, ArrearsBalance } = result.data
-  const rows = [
-    [zh ? '现金余额' : 'Cash balance', CashBalance], [zh ? '冻结金额' : 'Frozen funds', FreezeAmount],
-    [zh ? '信控额度' : 'Credit limit', CreditLimit], [zh ? '欠费金额' : 'Arrears', ArrearsBalance]
-  ] as const
+  const { Currency = 'CNY', AvailableBalance } = result.data
   return {
-    label: zh ? '火山引擎可用余额' : 'Volcengine available balance', compactRole: 'balance', compactLabel: Currency, value: AvailableBalance,
-    detail: zh ? '访问密钥对应的火山引擎账户' : 'Volcengine account associated with the access key',
-    breakdown: rows.flatMap(([label, value]) => value === undefined ? [] : [{ label, value: Currency + ' ' + value }])
+    label: (zh ? '可用余额' : 'Available balance') + ' (' + Currency + ')',
+    compactRole: 'balance', compactLabel: Currency, value: AvailableBalance
   }
 }
 
@@ -59,44 +53,27 @@ const usageSchema = z.object({
   Data: z.array(z.array(z.unknown())).nullish()
 })
 
-function usageLine(raw: unknown, start: string, end: string, language: string): UsageLine {
+function usageLine(raw: unknown, language: string): UsageLine {
   const result = usageSchema.safeParse(raw)
   if (!result.success) throw new Error('response')
   const { Fields, Data, DataCount } = result.data
   // Ark omits Data entirely for an empty period. DataCount must still confirm the row count.
   const rows = Data ?? [], names = Fields.map(field => field.Name)
   if (rows.length !== DataCount || new Set(names).size !== names.length || rows.some(row => row.length !== names.length)) throw new Error('response')
-  function sum(field: string) {
-    const index = names.indexOf(field)
-    if (index < 0) return
-    let total = 0
-    for (const row of rows) {
-      const raw = row[index]
-      const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('response')
-      total += value
-      if (!Number.isSafeInteger(total)) throw new Error('response')
-    }
-    return total
+  const index = names.indexOf('TotalTokens')
+  if (index < 0) throw new Error('response')
+  let tokens = 0
+  for (const row of rows) {
+    const raw = row[index]
+    const value = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : raw
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('response')
+    tokens += value
+    if (!Number.isSafeInteger(tokens)) throw new Error('response')
   }
-  const tokens = sum('TotalTokens')
-  if (tokens === undefined) throw new Error('response')
   const zh = language.startsWith('zh')
-  const format = (n: number) => n.toLocaleString(language)
-  const fields = [
-    ['InputTokens', zh ? '输入 Token' : 'Input tokens'], ['CacheTokensHit', zh ? '缓存读取' : 'Cache reads'],
-    ['OutputTokens', zh ? '输出 Token' : 'Output tokens'], ['ReqCnt', zh ? '请求次数' : 'Requests'],
-    ['ImageCount', zh ? '图片数量' : 'Images']
-  ]
   return {
     label: zh ? '账户近 7 天推理 Token' : 'Account inference tokens over 7 days',
-    ...compactTokenReading(tokens), value: format(tokens),
-    breakdown: !rows.length ? [] : fields.flatMap(([key, label]) => {
-      const count = sum(key)
-      return count === undefined ? [] : [{ label, value: format(count) }]
-    }),
-    detail: start + ' – ' + end + ' (UTC+8)',
-    explanation: zh ? '访问密钥对应的账户总量，包含其他模型和 API Key。' : 'Account totals include other models and API keys.'
+    ...compactTokenReading(tokens), value: tokens.toLocaleString(language)
   }
 }
 
@@ -112,7 +89,7 @@ const codingPlan = z.object({ Status: z.enum(['Running', 'Expired']), PlanType: 
 export function parse(data: Reading, language: string): UsageContent {
   const zh = language.startsWith('zh'), heading = title(data.kind, language)
   if (data.kind === 'balance') return { title: heading, lines: [balanceLine(data.value, zh)] }
-  if (data.kind === 'usage') return { title: heading, lines: [usageLine(data.value, data.start, data.end, language)] }
+  if (data.kind === 'usage') return { title: heading, lines: [usageLine(data.value, language)] }
 
   const label = data.kind === 'coding' ? 'Coding Plan' : 'Agent Plan'
   const inactive = { title: heading, lines: [{ label, compactLabel: label, value: zh ? '暂无有效套餐' : 'No active plan' }] }
@@ -121,33 +98,31 @@ export function parse(data: Reading, language: string): UsageContent {
     const result = codingPlan.safeParse(data.value)
     if (!result.success) throw new Error('response')
     const { Status, PlanType, EndTime } = result.data
-    const status = Status === 'Running' ? (zh ? '生效中' : 'Active') : (zh ? '已到期' : 'Expired')
-    return { title: heading, lines: [{ label, compactLabel: label, value: PlanType + ' · ' + status,
-      description: (zh ? '到期时间: ' : 'Expires: ') + new Date(EndTime).toLocaleString(language),
-      detail: zh ? '个人版套餐信息，接口未提供剩余额度。' : 'Personal subscription. This API does not report remaining quota.' }] }
+    const value = Status === 'Running' ? PlanType : PlanType + (zh ? ' · 已到期' : ' · Expired')
+    return { title: heading, lines: [{ label, compactLabel: label, value, planUnavailable: Status === 'Expired',
+      description: (zh ? '到期时间: ' : 'Expires: ') + new Date(EndTime).toLocaleString(language) }] }
   }
   const result = agentPlan.safeParse(data.value)
   if (!result.success) throw new Error('response')
   // Agent Plan text generation uses the five-hour, weekly and monthly quotas.
-  const { PlanType, AFPFiveHour, AFPWeekly, AFPMonthly } = result.data
+  const { AFPFiveHour, AFPWeekly, AFPMonthly } = result.data
   const windows = [
     [zh ? '5 小时' : '5h', AFPFiveHour],
     [zh ? '周额度' : '1w', AFPWeekly],
-    [zh ? '月额度' : '1mo', AFPMonthly, 'optionalQuota']
+    [zh ? '月额度' : '1mo', AFPMonthly]
   ] as const
   // GetAFPUsage can return empty windows and an empty tier without a subscription.
-  if (PlanType === '' && windows.every(([, w]) => w?.Quota === 0 && w.Used === 0)) return inactive
+  if (result.data.PlanType === '' && windows.every(([, w]) => w?.Quota === 0 && w.Used === 0)) return inactive
   const lines: UsageLine[] = []
-  for (const [period, window, compactRole] of windows) {
+  for (const [period, window] of windows) {
     if (!window || !window.Quota) continue
     const { Quota, Used, ResetTime } = window
     const progress = Math.max(0, 1 - Used / Quota)
     lines.push({
-      label: period + (zh ? '剩余' : ' remaining'), compactLabel: period, compactRole, value: Number((progress * 100).toFixed(2)) + '%', progress,
-      description: ResetTime ? (zh ? '重置时间: ' : 'Resets: ') + new Date(ResetTime).toLocaleString(language) : undefined,
-      breakdown: [{ label: zh ? '已用' : 'Used', value: Used + ' AFP' }, { label: zh ? '总额度' : 'Quota', value: Quota + ' AFP' }]
+      label: period + (zh ? '剩余' : ' remaining'), compactLabel: period, value: Number((progress * 100).toFixed(2)) + '%', progress,
+      description: ResetTime ? (zh ? '重置时间: ' : 'Resets: ') + new Date(ResetTime).toLocaleString(language) : undefined
     })
   }
   if (!lines.length) throw new Error('response')
-  return { title: heading, lines, detailGroups: PlanType ? [{ text: (zh ? '个人版套餐: ' : 'Personal plan: ') + PlanType }] : [] }
+  return { title: heading, lines }
 }

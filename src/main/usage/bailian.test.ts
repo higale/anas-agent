@@ -15,7 +15,7 @@ const responses = () => ({
   [bailianApi.keys]: { total: 1, items: [{ id: 'ordinary-id', key: 'sk-ord***ending' }] },
   [bailianApi.key]: { id: 'ordinary-id', key: 'sk-ordinary-fixture-ending', workspace_id: 'workspace-fixture', blocked: false },
   [bailianApi.free]: { freeTierQuotas: [{ model: 'qwen4-max', quotaStatus: 'VALID', quotaTotal: 0, quotaInitTotal: 100 }] },
-  overview: { success: true, data: { metrics: [{ metricCode: 'MODEL_USAGE_CALL_COUNT', value: '0', groups: [] }] } }
+  overview: { success: true, data: { metrics: [{ metricCode: 'TOKEN', value: '0', groups: [] }] } }
 })
 const fetcher = vi.fn()
 const balanceResponse = { Code: '200', Success: true, Data: { Currency: 'CNY', AvailableCashAmount: '692.06', AvailableAmount: '700.00', CreditAmount: '7.94' } }
@@ -70,15 +70,15 @@ it('uses the ACS3 empty-body signature with an independently calculated fixture'
   expect(request.body).toBe('')
   expect(JSON.stringify(request)).not.toContain('fixture-secret')
 })
-it('matches plan keys, preserves zero/false and supports actual quota windows', async () => {
+it('sorts real quota windows by duration and keeps exhausted windows and plan expiry', async () => {
   data[bailianApi.usage].per2DayPercentage = 1.2
   const result = await readFixture(model)
   const content = parseBailian(result, 'zh-CN', model)
-  expect(content.lines.map(line => line.value)).toEqual(['96.39%', '0.00%'])
-  expect(content.lines[0]).toMatchObject({ label: '月额度剩余', compactLabel: '月' })
-  expect(content.lines[1]).toMatchObject({ label: '2 天 剩余', compactLabel: '2 天' })
-  expect(parseBailian(result, 'en', model).lines[0]).toMatchObject({ label: 'Monthly quota remaining', compactLabel: 'Month' })
-  expect(content.detailGroups?.some(group => group.text.includes('自动续费: 关闭'))).toBe(true)
+  expect(content.lines.map(line => line.value)).toEqual(['0.00%', '96.39%'])
+  expect(content.lines[1]).toMatchObject({ label: '月额度剩余', compactLabel: '月' })
+  expect(content.lines[0]).toMatchObject({ label: '2 天 剩余', compactLabel: '2 天' })
+  expect(parseBailian(result, 'en', model).lines[1].label).toBe('Monthly quota remaining')
+  expect(content.notes).toEqual([expect.stringContaining('套餐到期')])
   expect(JSON.stringify(content)).not.toContain(model.apiKey)
   const calls = fetcher.mock.calls
   const gateway = calls.find(([request]) => request.includes('api.json'))!
@@ -138,7 +138,7 @@ it('scopes the signed overview to the verified online key and the last 168 Beiji
   const result = await readFixture(ordinary)
   const content = parseBailian(result, 'zh-CN', ordinary)
   expect(content.lines.map(line => line.value)).toEqual(['0', '0'])
-  expect(content.notes).toContain('接口未返回此 Key 的完整 Token 明细。')
+  expect(content.notes).toEqual([])
   expect(overviewRequests()).toHaveLength(1)
   const [[address, request]] = overviewRequests()
   expect(request.method).toBe('GET')
@@ -179,14 +179,10 @@ it('combines context tiers once, computes cache hits on input only and relocaliz
   const service = createUsageService()
   const key = { ...ordinary, baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1' }
   const content = await service.read(key, 'zh-CN')
-  expect(content?.lines.map(line => line.value)).toEqual(['0', '22', '1,250'])
-  expect(content?.lines[1].breakdown).toEqual([{ label: '图片数量', value: '7' }])
-  expect(content?.lines[2].breakdown).toEqual([
-    { label: '输入 Token', value: '1,000' }, { label: '缓存读取', value: '800' }, { label: '未缓存输入', value: '200' },
-    { label: '缓存命中率', value: '80%' }, { label: '输出 Token', value: '250' }
-  ])
+  expect(content?.lines.map(line => line.value)).toEqual(['0', '1,250'])
+  expect(content?.lines[1].breakdown).toBeUndefined()
   const english = await service.read(key, 'en', false, true)
-  expect(english?.lines[2].breakdown).toContainEqual({ label: 'Cache hit rate', value: '80%' })
+  expect(english?.lines[1].value).toBe('1,250')
   expect(overviewRequests()).toHaveLength(1)
   service.clear()
 })
@@ -196,16 +192,6 @@ it('keeps unknown free quotas and missing statistics distinct from zero', async 
   const result = await readFixture(ordinary)
   expect(parseBailian(result, 'en', ordinary).lines).toEqual([])
 })
-it('never infers cache reads from an omitted group or divides by zero', async () => {
-  for (const groups of [
-    [{ key: 'input_token', value: '100' }], [{ key: 'input_token_cache', value: '0' }, { key: 'output_token', value: '100' }]
-  ]) {
-    data.overview.data.metrics = [{ metricCode: 'TOKEN', value: '100', groups }]
-    const result = await readFixture(ordinary)
-    const rows = parseBailian(result, 'en', ordinary).lines.at(-1)?.breakdown
-    expect(rows?.map(item => item.label)).toEqual(groups.length === 1 ? ['Input tokens'] : ['Input tokens', 'Cache reads', 'Output tokens'])
-  }
-})
 it.each([
   { groups: [] }, { groups: [{ key: 'input_token_cache', value: 80 }] },
   { groups: [{ key: 'unknown', value: 20 }, { key: 'input_token_cache', value: 80 }] },
@@ -213,10 +199,10 @@ it.each([
 ])('keeps the token total without misleading subtotals for incomplete groups %j', async ({ groups }) => {
   data.overview.data.metrics = [{ metricCode: 'TOKEN', value: '100', groups }]
   const result = await readFixture(ordinary)
-  expect(parseBailian(result, 'en', ordinary).lines.at(-1)).toMatchObject({ value: '100', breakdown: [], detail: expect.stringContaining('No complete') })
+  expect(parseBailian(result, 'en', ordinary).lines.at(-1)?.value).toBe('100')
 })
 it.each([null, '', -1, '1.5', '9007199254740992'])('rejects malformed key counts %j', async value => {
-  data.overview.data.metrics[0].value = value
+  data.overview.data.metrics = [{ metricCode: 'TOKEN', value }]
   const service = createUsageService()
   const result = await service.read(ordinary, 'en')
   expect(result?.lines).toMatchObject([{ compactLabel: 'Free', value: '0' }])
@@ -233,14 +219,16 @@ it.each([200, 403])('explains RAM overview permission failures (HTTP %i) without
   const service = createUsageService()
   const result = await service.read({ ...ordinary, usage: { ...settings, bailianShowBalance: true } }, 'zh-CN')
   expect(result).toMatchObject({ configurationRequired: true, lines: [{ value: '692.06' }, { compactLabel: '免费', value: '0' }] })
-  expect(result?.error).toContain('modelstudio:GetModelUsageOverview')
+  expect(result?.error).toBeUndefined()
+  expect(result?.notice).toBeUndefined()
+  expect(result?.notes?.join(' ')).toContain('modelstudio:GetModelUsageOverview')
   expect(JSON.stringify(result)).not.toContain('private payload')
   service.clear()
 })
 it.each(['denied', 'http denied', 'malformed', 'invalid date', 'timeout'])('preserves online usage when free quota is %s', async reason => {
   const original = fetcher.getMockImplementation()!
   if (reason === 'timeout') vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(AbortSignal.abort())
-  data.overview.data.metrics.push({ metricCode: 'TOKEN', value: 123 }, { metricCode: 'OTHER' })
+  data.overview.data.metrics = [{ metricCode: 'TOKEN', value: 123 }, { metricCode: 'OTHER' }]
   fetcher.mockImplementation(async (url, options) => {
     if (url.includes(bailianApi.free)) {
       options.signal.throwIfAborted()
@@ -253,7 +241,7 @@ it.each(['denied', 'http denied', 'malformed', 'invalid date', 'timeout'])('pres
   })
   const service = createUsageService()
   const result = await service.read(ordinary, 'zh-CN')
-  expect(result?.lines.map(line => line.value)).toEqual(['0', '123'])
+  expect(result?.lines.map(line => line.value)).toEqual(['123'])
   expect(result?.error).toContain('免费额度')
   if (reason.endsWith('denied')) expect(result?.configurationRequired).toBe(true)
   if (reason === 'timeout') expect(result?.error).toContain('超时')
@@ -314,10 +302,12 @@ it.each([
   const result = await pending
   expect(checks).toBe(2)
   expect(result?.lines.map(line => line.compactLabel)).toEqual([
-    ...(balance ? ['CNY'] : []), stalled === 'free' ? '7d calls' : 'Free'
+    ...(balance ? ['CNY'] : []), stalled === 'free' ? '' : 'Free'
   ])
-  expect(result?.error).toContain(stalled === 'free' ? 'Free quota' : 'Online usage')
-  expect(result?.error).toContain('timed out')
+  const reason = balance ? result?.notes?.join(' ') : result?.error
+  if (balance) expect(result?.error).toBeUndefined()
+  expect(reason).toContain(stalled === 'free' ? 'Free quota' : 'Online usage')
+  expect(reason).toContain('timed out')
   service.clear()
 })
 it('discards partial results when the query account changes and never reuses a failed reading', async () => {
@@ -350,6 +340,32 @@ it('clears previous Bailian readings on a failed refresh and bounds cache lifeti
   service.clear()
 })
 
+it.each([url, 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1'])('keeps a missing plan quota distinct from a successful balance at %s', async baseUrl => {
+  const original = fetcher.getMockImplementation()!
+  let balanceDenied = false
+  fetcher.mockImplementation(async (...args) => args[0] === 'https://business.aliyuncs.com/'
+    ? Response.json(balanceDenied ? { Success: false, Code: 'NoPermission' } : balanceResponse) : original(...args))
+  const service = createUsageService()
+  const selected = { ...model, baseUrl, usage: { ...settings, bailianShowBalance: true } }
+  data[bailianApi.usage] = {}
+  const result = await service.read(selected, 'zh-CN')
+  expect(result?.lines.map(line => line.value)).toEqual(['692.06'])
+  expect(result?.notes).toContain('套餐未返回额度数据。')
+  expect((await service.read(selected, 'en', false, true))?.notes).toContain('No quota data returned for this plan.')
+  const noBalance = await service.read({ ...model, baseUrl }, 'zh-CN')
+  expect(noBalance?.emptyLabel).toBe('套餐未返回额度数据。')
+  expect(noBalance?.notes).not.toContain('套餐未返回额度数据。')
+  balanceDenied = true
+  const denied = await service.read(selected, 'zh-CN', true)
+  expect(denied?.error).toContain('AliyunBSSReadOnlyAccess')
+  expect(denied?.notes).toContain('套餐未返回额度数据。')
+  balanceDenied = false
+  data[bailianApi.usage] = { per1MonthPercentage: 1 }
+  const exhausted = await service.read(selected, 'zh-CN', true)
+  expect(exhausted?.notes).not.toContain('套餐未返回额度数据。')
+  expect(exhausted?.lines[1].progress).toBe(0)
+})
+
 it('queries balance only when enabled and invalidates cached balances immediately when disabled', async () => {
   const original = fetcher.getMockImplementation()!
   fetcher.mockImplementation(async (...args) => args[0] === 'https://business.aliyuncs.com/' ? Response.json(balanceResponse) : original(...args))
@@ -359,11 +375,11 @@ it('queries balance only when enabled and invalidates cached balances immediatel
   const enabled = { ...model, usage: { ...settings, bailianShowBalance: true } }
   service.reconcile([enabled])
   const result = await service.read(enabled, 'zh-CN')
-  expect(result?.lines).toMatchObject([{ label: '阿里云账户余额', compactLabel: 'CNY', value: '692.06' }, { value: '96.39%' }])
-  expect(result?.lines[0].breakdown).toContainEqual({ label: '可用额度', value: 'CNY 700.00' })
+  expect(result?.lines).toMatchObject([{ label: '阿里云账户余额 (CNY)', compactLabel: 'CNY', value: '692.06' }, { value: '96.39%' }])
+  expect(result?.lines[0].breakdown).toBeUndefined()
   expect(fetcher.mock.calls.filter(([url]) => url === 'https://business.aliyuncs.com/')).toHaveLength(1)
   const count = fetcher.mock.calls.length
-  expect((await service.read(enabled, 'en', false, true))?.lines[0].label).toBe('Alibaba Cloud account balance')
+  expect((await service.read(enabled, 'en', false, true))?.lines[0].label).toBe('Alibaba Cloud account balance (CNY)')
   expect(fetcher).toHaveBeenCalledTimes(count)
   service.reconcile([model])
   expect((await service.read(model, 'zh-CN', false, true))?.lines).toEqual([])

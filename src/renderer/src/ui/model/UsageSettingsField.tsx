@@ -67,7 +67,7 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
           </div>
           <footer className="ui-dialog-footer">
             <button type="button" className="ui-button" onClick={() => setDraft(undefined)}>{t('common.cancel')}</button>
-            <button type="button" className="ui-button ui-button-primary" onClick={() => { onChange({ ...draft, enabled: settings.enabled, displayMode: settings.displayMode }); setDraft(undefined) }}>{t('common.save')}</button>
+            <button type="button" className="ui-button ui-button-primary" onClick={() => { onChange({ ...draft, enabled: settings.enabled }); setDraft(undefined) }}>{t('common.save')}</button>
           </footer>
         </Dialog.Content>
       </Dialog.Portal>

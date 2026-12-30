@@ -81,7 +81,6 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
 
 export interface UsageSettings extends VolcengineCredentials {
   enabled: boolean
-  displayMode: 'compact' | 'detailed'
   glmQuery: 'balance' | 'plan'
   tencentSecretId: string
   tencentSecretKey: string
@@ -96,12 +95,11 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('Invalid usage settings.')
   const raw = (value ?? {}) as Partial<UsageSettings>
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw new Error('Invalid usage enabled setting.')
-  if (raw.displayMode !== undefined && !['compact', 'detailed'].includes(raw.displayMode)) throw new Error('Invalid usage display mode.')
   if (raw.glmQuery !== undefined && !['balance', 'plan'].includes(raw.glmQuery)) throw new Error('Invalid GLM usage query.')
   if (raw.bailianShowBalance !== undefined && typeof raw.bailianShowBalance !== 'boolean') throw new Error('Invalid Bailian balance setting.')
   if (raw.tencentShowBalance !== undefined && typeof raw.tencentShowBalance !== 'boolean') throw new Error('Invalid Tencent balance setting.')
   if (raw.volcengineShowBalance !== undefined && typeof raw.volcengineShowBalance !== 'boolean') throw new Error('Invalid Volcengine balance setting.')
-  const result: UsageSettings = { enabled: Boolean(usageEndpoint(baseUrl)) && raw.enabled !== false, displayMode: raw.displayMode ?? 'compact',
+  const result: UsageSettings = { enabled: Boolean(usageEndpoint(baseUrl)) && raw.enabled !== false,
     glmQuery: raw.glmQuery ?? 'balance',
     tencentSecretId: '', tencentSecretKey: '', tencentShowBalance: raw.tencentShowBalance ?? true,
     volcengineAccessKeyId: '', volcengineSecretAccessKey: '', volcengineShowBalance: raw.volcengineShowBalance ?? true,
@@ -119,18 +117,16 @@ export function changeUsageEndpoint(settings: UsageSettings | undefined, previou
 }
 
 export interface UsageLine {
-  /** Stable across refreshes when the displayed label includes a position. */
-  metricId?: string
   label: string
   compactLabel: string
-  /** Unmarked quotas and plan status stay visible. Optional quotas yield space after the balance. */
-  compactRole?: 'balance' | 'limit' | 'spend' | 'tokens' | 'detail' | 'optionalQuota'
+  /** Only plan quotas have no role. Other readings stay out of the rings. */
+  compactRole?: 'balance' | 'limit' | 'spend' | 'tokens' | 'detail'
   compactValue?: string
   value: string
   progress?: number
+  /** A reported plan state, such as expiry or exhaustion, that prevents use. */
+  planUnavailable?: boolean
   description?: string
-  detail?: string
-  explanation?: string
   breakdown?: { label: string; value: string; compactSpendLabel?: string }[]
 }
 
@@ -142,14 +138,13 @@ export interface UsageContent {
   title: string
   lines: UsageLine[]
   notes?: string[]
-  detailGroups?: { summary?: string; text: string }[]
   emptyLabel?: string
   notice?: string
   error?: string
+  stale?: boolean
   updatedAt?: number
   configurationRequired?: boolean
 }
 export interface UsageApi {
-  setDisplayMode(providerId: string, mode: 'compact' | 'detailed'): Promise<import('./types').AppConfigSnapshot>
   read(modelId: string, refresh?: boolean, presentationOnly?: boolean): Promise<UsageContent | null>
 }

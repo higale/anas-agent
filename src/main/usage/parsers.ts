@@ -32,11 +32,11 @@ function parseQuota(payload: any, language: string, now = Date.now()) {
     if (!rows.length) throw new Error('quota');
     if (rows.length !== 1) throw new Error('response');
     const row = rows[0], zh = language.startsWith('zh');
-    const lines = [], detailGroups = [];
+    const lines = [];
     const formatPercent = (value: number) => `${Number(value.toFixed(2))}%`;
     for (const [period, endKey, label, compactLabel] of [
-        ['interval', 'end_time', zh ? '5h 限额' : '5h limit', '5h'],
-        ['weekly', 'weekly_end_time', zh ? '周限额' : 'Weekly limit', zh ? '周' : '1w']
+        ['interval', 'end_time', zh ? '5 小时剩余' : '5h remaining', '5h'],
+        ['weekly', 'weekly_end_time', zh ? '周额度剩余' : 'Weekly quota remaining', zh ? '周' : '1w']
     ]) {
         const prefix = `current_${period}_`;
         const state = row[prefix + 'status'];
@@ -48,16 +48,12 @@ function parseQuota(payload: any, language: string, now = Date.now()) {
         // An exhausted window may have rounded percentages. Other windows remain independent.
         const remaining = state === 2 ? 0 : total - used;
         const end = timestamp(row[endKey]);
-        lines.push({ label, compactLabel, value: formatPercent(remaining), progress: remaining / total,
-            ...(end ? { description: resetDescription(end, zh, now),
-                detail: `${zh ? '重置时间' : 'Resets'}: ${new Date(end).toLocaleString(language)}` } : {}) });
-        detailGroups.push({ summary: label, text: [
-            `${zh ? '总额度' : 'Total quota'}: ${formatPercent(total)}`,
-            `${zh ? '已用' : 'Used'}: ${formatPercent(used)}`
-        ].join('\n') });
+        const value = total === 100 ? formatPercent(remaining) : formatPercent(remaining) + ' / ' + formatPercent(total);
+        lines.push({ label, compactLabel, value, progress: remaining / total,
+            ...(end ? { description: resetDescription(end, zh, now) } : {}) });
     }
     if (!lines.length) throw new Error('quota');
-    return { lines, detailGroups };
+    return { lines };
 }
 function parseGlmQuota(payload: any, language: string, now = Date.now()): any {
     if (payload?.code !== 200 || payload.success === false) {
@@ -72,7 +68,7 @@ function parseGlmQuota(payload: any, language: string, now = Date.now()): any {
     const limits: any = payload.data?.limits;
     if (!Array.isArray(limits))
         throw new Error('response');
-    const zh = language.startsWith('zh'), lines: any = [], detailGroups: any = [];
+    const zh = language.startsWith('zh'), lines: any = [];
     // Match the official console: credit plans use CREDIT_LIMIT, older plans use
     // TOKENS_LIMIT and a separate monthly MCP allowance. Percentage means used.
     const creditPlan: any = limits.some((row: any) => row?.type === 'CREDIT_LIMIT');
@@ -93,12 +89,10 @@ function parseGlmQuota(payload: any, language: string, now = Date.now()): any {
         const end = timestamp(row.nextResetTime);
         lines.push({ label, compactLabel, value: `${Number(remaining.toFixed(1))}%`, progress: remaining / 100,
             ...(end ? { description: resetDescription(end, zh, now) } : {}) });
-        if (end)
-            detailGroups.push({ summary: label, text: `${zh ? '重置时间' : 'Resets'}: ${new Date(end).toLocaleString(language)}` });
     }
     if (!lines.length)
         throw new Error('glm_quota');
-    return { lines, detailGroups };
+    return { lines };
 }
 function parseBalance(payload: any, language: string): any {
     if (typeof payload?.is_available !== 'boolean' || !Array.isArray(payload.balance_infos))
@@ -114,11 +108,7 @@ function parseBalance(payload: any, language: string): any {
             if (typeof row[key] !== 'string' || row[key].length > 128 || !/^-?\d+(?:\.\d+)?$/.test(row[key]))
                 throw new Error('response');
         }
-        return { label: `${row.currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: row.currency, value: row.total_balance,
-            breakdown: [
-                { label: zh ? '赠金余额' : 'Granted balance', value: row.granted_balance },
-                { label: zh ? '充值余额' : 'Topped-up balance', value: row.topped_up_balance }
-            ] };
+        return { label: `${row.currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: row.currency, value: row.total_balance };
     });
     if (!lines.length && payload.is_available)
         throw new Error('response');
@@ -141,15 +131,8 @@ function parseMimoBalance(payload: any, language: string): any {
     const row: any = payload.balance_infos[0], zh = language.startsWith('zh');
     if (!row || typeof row.currency !== 'string' || !/^[A-Z]{3}$/.test(row.currency))
         throw new Error('response');
-    const fields = [
-        ['total_available', zh ? '总余额（含冻结）' : 'Total balance (including frozen)'],
-        ['cash_balance', zh ? '现金余额' : 'Cash balance'],
-        ['gift_balance', zh ? '赠金余额' : 'Gift balance'],
-        ['frozen_balance', zh ? '冻结金额' : 'Frozen balance'],
-        ['credit_limit', zh ? '授信额度' : 'Credit limit'],
-        ['credit_available', zh ? '可用授信额度' : 'Available credit']
-    ];
-    const amounts: Record<string, bigint> = Object.fromEntries(fields.map(([key]) => [key, mimoMoney(row[key])]));
+    const fields = ['total_available', 'cash_balance', 'gift_balance', 'frozen_balance', 'credit_limit', 'credit_available'];
+    const amounts = Object.fromEntries(fields.map(key => [key, mimoMoney(row[key])]));
     if (amounts.frozen_balance < 0n)
         throw new Error('response');
     // MiMo total_available includes the frozen amount. Subtract in integer cents
@@ -157,8 +140,7 @@ function parseMimoBalance(payload: any, language: string): any {
     const available = amounts.total_available - amounts.frozen_balance;
     const absolute = available < 0n ? -available : available;
     const value = `${available < 0n ? '-' : ''}${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
-    return { lines: [{ label: `${row.currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: row.currency, value,
-                breakdown: fields.map(([key, label]) => ({ label, value: `${row.currency} ${row[key]}` })) }],
+    return { lines: [{ label: `${row.currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: row.currency, value }],
         notice: payload.is_available ? undefined : (zh ? '余额不足，暂不可调用 API。' : 'Insufficient balance for API calls.') };
 }
 const dailyAmount = z.string().max(128).regex(/^\d+\.\d{6}$/).transform(value => BigInt(value.replace('.', '')))
@@ -179,13 +161,12 @@ export function parseMimoDaily(payload: unknown, language: string, date: string)
     if (!result.success) throw new Error('response')
     const zh = language.startsWith('zh')
     const title = zh ? '账户日用量' : 'Account daily usage'
-    const totals = new Map<string, { model: bigint; plugin: bigint; requests: bigint; tokens: bigint }>()
+    const totals = new Map<string, { spent: bigint; tokens?: bigint }>()
     for (const row of result.data.data) {
         if (row.date !== date) throw new Error('response')
-        const sum = totals.get(row.currency) ?? { model: 0n, plugin: 0n, requests: 0n, tokens: 0n }
-        sum[row.resource_type] += row.consumed_amount
-        sum.requests += BigInt(row.request_count)
-        if (row.resource_type === 'model') sum.tokens += BigInt(row.total_tokens)
+        const sum = totals.get(row.currency) ?? { spent: 0n }
+        sum.spent += row.consumed_amount
+        if (row.resource_type === 'model') sum.tokens = (sum.tokens ?? 0n) + BigInt(row.total_tokens)
         totals.set(row.currency, sum)
     }
     const lines: UsageLine[] = []
@@ -193,17 +174,11 @@ export function parseMimoDaily(payload: unknown, language: string, date: string)
         const money = (value: bigint) => `${currency} ${value / 1000000n}.${String(value % 1000000n).padStart(6, '0')}`
         lines.push({
             label: zh ? '账户今日消费（UTC）' : 'Account spend today (UTC)', compactRole: 'spend', compactLabel: zh ? '今日' : 'Today',
-            value: money(sum.model + sum.plugin),
-            explanation: `${date} UTC · ${zh ? '账户汇总，已扣折扣，未抵扣赠金。' : 'Account total after discounts, before gift credits.'}`,
-            breakdown: [
-                { label: zh ? '模型消费' : 'Model spend', value: money(sum.model) },
-                { label: zh ? '插件消费' : 'Plugin spend', value: money(sum.plugin) },
-                { label: zh ? '请求次数' : 'Requests', value: String(sum.requests) },
-                { label: zh ? '模型 Token 数' : 'Model tokens', value: String(sum.tokens) }
-            ]
+            value: money(sum.spent),
+            breakdown: sum.tokens === undefined ? undefined : [{ label: zh ? '模型 Token 数' : 'Model tokens', value: sum.tokens.toLocaleString(language) }]
         })
     }
-    return { title, lines, detailGroups: lines.length ? undefined : [{ text: zh ? '今日（UTC）暂无消费记录。' : 'No spend recorded today (UTC).' }] }
+    return { title, lines }
 }
 
 function mimoPeriodTime(value: unknown): number {
@@ -230,17 +205,7 @@ function parseMimoQuota(payload: any, language: string, now = Date.now()): any {
     const credits = (value: number) => `${new Intl.NumberFormat(language).format(value)} Credits`;
     return { lines: [{ label: zh ? '套餐额度剩余' : 'Plan quota remaining', compactLabel: zh ? '套餐' : 'Plan',
                 value: progress === undefined ? credits(quota.remaining_credits) : `${Number((progress * 100).toFixed(2))}%`, progress,
-                description: `${zh ? '周期结束' : 'Period ends'}: ${new Date(end).toLocaleString(language)}`,
-                breakdown: [
-                    { label: zh ? '总额度' : 'Total quota', value: credits(quota.total_credits) },
-                    { label: zh ? '已用' : 'Used', value: credits(quota.used_credits) },
-                    { label: zh ? '剩余额度' : 'Remaining credits', value: credits(quota.remaining_credits) }
-                ] }], detailGroups: [{ summary: zh ? '个人 Token Plan' : 'Personal Token Plan', text: [
-                    `${zh ? '套餐' : 'Plan'}: ${payload.plan_code}`,
-                    `${zh ? '周期开始' : 'Period starts'}: ${new Date(start).toLocaleString(language)}`,
-                    `${zh ? '自动续费' : 'Auto-renew'}: ${payload.auto_renew ? (zh ? '开启' : 'On') : (zh ? '关闭' : 'Off')}`,
-                    `MiMo Claw: ${payload.claw_enabled ? (zh ? '开启' : 'On') : (zh ? '关闭' : 'Off')}`
-                ].join('\n') }], notice: end <= now ? (zh ? '当前套餐周期已结束，请刷新查询。' : 'The current plan period has ended. Refresh to check.') : undefined };
+                description: `${zh ? '周期结束' : 'Period ends'}: ${new Date(end).toLocaleString(language)}` }], notice: end <= now ? (zh ? '当前套餐周期已结束，请刷新查询。' : 'The current plan period has ended. Refresh to check.') : undefined };
 }
 function parseGlmBalance(payload: any, language: string): any {
     if (payload?.code !== 200 || payload.success === false) {
@@ -252,26 +217,23 @@ function parseGlmBalance(payload: any, language: string): any {
     }
     const zh = language.startsWith('zh'), data: any = payload.data;
     const available = numberText(data?.availableBalance);
-    const breakdown = [
-        ['rechargeAmount', zh ? '累计充值' : 'Total top-ups'],
-        ['totalSpendAmount', zh ? '累计消费' : 'All-time spend'],
-        ['frozenBalance', zh ? '冻结余额' : 'Frozen balance']
-    ].filter(([key]) => data[key] != null).map(([key, label]) => ({ label, value: `CNY ${numberText(data[key])}`,
-        compactSpendLabel: key === 'totalSpendAmount' ? (zh ? '累计' : 'Spent') : undefined }));
+    for (const key of ['rechargeAmount', 'frozenBalance']) if (data[key] != null) numberText(data[key]);
+    const breakdown = data.totalSpendAmount == null ? [] : [{ label: zh ? '累计消费' : 'All-time spend',
+        value: 'CNY ' + numberText(data.totalSpendAmount), compactSpendLabel: zh ? '累计' : 'Spent' }];
     // Wallet balance does not include resource packages or Coding Plan allowances;
     // zero or negative cash alone cannot establish whether model calls are available.
-    return { lines: [{ label: zh ? 'CNY 可用余额' : 'CNY available', compactRole: 'balance', compactLabel: 'CNY', value: available, breakdown,
-                explanation: zh ? '账户余额，不包含资源包与 Coding Plan 额度。' : 'Account balance; excludes resource packages and Coding Plan quotas.' }] };
+    return { lines: [{ label: zh ? 'CNY 可用余额' : 'CNY available', compactRole: 'balance', compactLabel: 'CNY', value: available, breakdown }] };
 }
 function parseMoonshot(payload: any, language: string, currency: string): any {
     if (payload?.code !== 0 || payload.status !== true || !payload.data)
         throw new Error('response');
     const zh = language.startsWith('zh'), data: any = payload.data;
-    const available = numberText(data.available_balance), cash = numberText(data.cash_balance), voucher = numberText(data.voucher_balance);
+    const available = numberText(data.available_balance);
+    numberText(data.cash_balance);
+    numberText(data.voucher_balance);
     if (data.voucher_balance < 0)
         throw new Error('response');
-    return { lines: [{ label: `${currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: currency, value: available,
-                breakdown: [{ label: zh ? '代金券余额' : 'Voucher balance', value: voucher }, { label: zh ? '现金余额' : 'Cash balance', value: cash }] }],
+    return { lines: [{ label: `${currency} ${zh ? '可用余额' : 'available'}`, compactRole: 'balance', compactLabel: currency, value: available }],
         notice: data.available_balance <= 0 ? (zh ? '余额不足，暂不可调用 API。' : 'Insufficient balance for API calls.') : undefined };
 }
 
@@ -317,8 +279,7 @@ export function parseVercel(payload: unknown, language: string): UsageContent {
         lines.push({
             label: zh ? '5 小时剩余' : '5-hour remaining', compactLabel: '5h',
             value: `$${amount}`, progress,
-            description: resetLabel(resets_at, language),
-            breakdown: [{ label: zh ? '已用 / 上限' : 'Used / limit', value: `$${used} / $${limit}` }]
+            description: resetLabel(resets_at, language)
         })
     }
     return { title: 'Vercel AI Gateway', lines, notice: pass?.remaining === null
@@ -338,7 +299,7 @@ export function parseSynthetic(payload: unknown, language: string): UsageContent
     return { title: 'Synthetic', lines: [{
         label: zh ? '剩余请求额度' : 'Requests remaining', compactLabel: zh ? '剩余' : 'Left',
         value: `${amount} / ${limit}`, progress,
-        description: resetLabel(renewsAt, language), breakdown: [{ label: zh ? '已用' : 'Used', value: String(requests) }]
+        description: resetLabel(renewsAt, language)
     }] }
 }
 
@@ -350,19 +311,11 @@ const creditsSchema = z.object({ data: z.object({
 export function parseOpenRouterCredits(payload: unknown, language: string): UsageContent {
     const result = creditsSchema.safeParse(payload)
     if (!result.success) throw new Error('response')
-    const { total_credits, total_usage, grant_credits, grant_usage } = result.data.data
+    const { total_credits, total_usage } = result.data.data
     const zh = language.startsWith('zh')
-    const breakdown = [
-        { label: zh ? '已购积分' : 'Purchased credits', value: String(total_credits) },
-        { label: zh ? '已用积分' : 'Credits used', value: String(total_usage) }
-    ]
-    if (grant_credits !== undefined) breakdown.push({ label: zh ? '有效赠额' : 'Active grants', value: String(grant_credits) })
-    if (grant_usage !== undefined) breakdown.push({ label: zh ? '赠额已用（含预留）' : 'Grant usage (incl. reservations)', value: String(grant_usage) })
     return { title: 'OpenRouter', lines: [{
         label: zh ? '账户剩余积分' : 'Account credits left', compactRole: 'balance', compactLabel: zh ? '账户' : 'Account',
-        value: String(Number((total_credits - total_usage).toFixed(12))), breakdown,
-        explanation: zh ? '已购积分减去已用积分。有效赠额可能受模型或期限限制，单独列出。'
-            : 'Purchased credits less usage. Grants may have restrictions or expire and are listed separately.'
+        value: String(Number((total_credits - total_usage).toFixed(12)))
     }] }
 }
 
@@ -387,8 +340,6 @@ function parseOpenRouter(payload: any, language: string): any {
         return { label, value: `USD ${value}`, compactSpendLabel: key !== spendKey ? undefined
             : key === 'usage_daily' ? (zh ? '密钥今日' : 'Key today') : (zh ? '密钥累计' : 'Key spent') };
     });
-    if (!unlimited)
-        breakdown.unshift({ label: zh ? '密钥额度上限' : 'Key spending cap', value: `USD ${data.limit}` });
     if (data.limit_reset != null) {
         const resets: Record<string, string> = { daily: zh ? '每天' : 'Daily', weekly: zh ? '每周' : 'Weekly', monthly: zh ? '每月' : 'Monthly' };
         if (!Object.hasOwn(resets, data.limit_reset))
@@ -401,7 +352,6 @@ function parseOpenRouter(payload: any, language: string): any {
             throw new Error('response');
         breakdown.push({ label: zh ? '密钥到期时间' : 'Key expires', value: new Date(expires).toLocaleString(language) });
     }
-    return { lines: [{ label: zh ? '密钥剩余额度' : 'Key remaining credits', compactRole: unlimited ? 'detail' : 'limit', compactLabel: zh ? '密钥' : 'Key', value: remaining,
-                explanation: zh ? '仅当前 API Key 的额度，不代表账户余额。' : 'Current API key cap; not the account balance.', breakdown }] };
+    return { lines: [{ label: zh ? '密钥剩余额度' : 'Key remaining credits', compactRole: unlimited ? 'detail' : 'limit', compactLabel: zh ? '密钥' : 'Key', value: remaining, breakdown }] };
 }
 export { parseQuota, parseBalance, parseGlmQuota, parseMimoBalance, parseMimoQuota, parseGlmBalance, parseMoonshot, parseOpenRouter };

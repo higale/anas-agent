@@ -38,7 +38,7 @@ it('uses the Polza spendable balance and current key allowance independently, wi
   vi.stubGlobal('fetch', fetcher)
   const result = await service.read(polza, 'en')
   expect(result?.lines.map(l => l.value)).toEqual(['19.125', '₽73.25 / 100'])
-  expect(result?.lines[0].breakdown?.map(item => item.value)).toEqual(['RUB 80', 'RUB 1'])
+  expect(result?.lines[0].breakdown).toBeUndefined()
   expect(result?.lines[1].progress).toBe(0.7325)
   for (const path of ['/api/v2/balance', '/api/v1/key']) {
     expect(fetcher).toHaveBeenCalledWith('https://polza.ai' + path, expect.objectContaining({
@@ -51,7 +51,8 @@ it('uses the Polza spendable balance and current key allowance independently, wi
   deny = true
   const partial = await service.read(polza, 'en', true)
   expect(partial?.lines.map(l => l.value)).toEqual(['19.125'])
-  expect(partial?.notice).toContain('Key limit')
+  expect(partial?.notice).toBeUndefined()
+  expect(partial?.notes?.join(' ')).toContain('Key limit')
 })
 
 it('does not invent a remaining limit for an unrestricted Polza key', () => {
@@ -67,19 +68,19 @@ it('keeps NanoGPT compact priorities tied to the current route across shared req
   const fetcher = vi.fn(nanoResponse)
   vi.stubGlobal('fetch', fetcher)
   const [payg, pro] = await Promise.all([service.read(nano, 'en'), service.read(nanoPro, 'en')])
-  const ordinary = renderUsageMeter(payg!, 'en', true)
-  const subscription = renderUsageMeter(pro!, 'en', true)
-  expect(ordinary.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · Today $0.125')
-  expect(ordinary.dom.querySelector('[data-short-text]')?.textContent).toBe('USD 3.14')
-  expect(subscription.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · 0 / 500 · 1,800 / 2,000')
-  expect(subscription.dom.querySelector('[data-short-text]')?.textContent).toBe('0 / 500 · 1,800 / 2,000')
+  const ordinary = renderUsageMeter(payg!, 'en')
+  const subscription = renderUsageMeter(pro!, 'en')
+  expect(ordinary.text).toBe('USD 3.14')
+  expect(ordinary.rings).toEqual([])
+  expect(subscription.text).toBe('USD 3.14')
+  expect(subscription.rings).toEqual([0])
   expect(ordinary.details).toContain('Daily input tokens left 0 / 500')
   expect(subscription.details).toContain('Key net spend today $0.125')
-  expect(renderUsageMeter(payg!, 'en', false).text).toBe(renderUsageMeter(pro!, 'en', false).text)
+  expect(ordinary.details).toBe(subscription.details)
   const other = { ...nano, baseUrl: 'https://api.nano-gpt.com/api/' }
   service.reconcile([other])
   const cached = await service.read(other, 'zh-CN', false, true)
-  expect(renderUsageMeter(cached!, 'zh-CN', true).dom.querySelector('[data-full-text]')?.textContent).toBe('USD 3.14 · 今日 $0.125')
+  expect(renderUsageMeter(cached!, 'zh-CN').rings).toEqual([])
   expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
@@ -91,8 +92,22 @@ it.each(['plan', 'daily'])('does not promote the other NanoGPT reading when %s i
     return kind === missing ? new Response(null, { status: 403 }) : nanoResponse(url)
   }))
   const content = await service.read(missing === 'plan' ? nanoPro : nano, 'en')
-  const compact = renderUsageMeter(content!, 'en', true)
-  expect(compact.text).toBe('USD 0!')
+  const compact = renderUsageMeter(content!, 'en')
+  expect(compact.text).toBe(missing === 'plan' ? 'USD 0!' : 'USD 0')
+  const other = await service.read(missing === 'plan' ? nano : nanoPro, 'en', false, true)
+  expect(renderUsageMeter(other!, 'en').text).toBe(missing === 'plan' ? 'USD 0' : 'USD 0!')
+  const payg = missing === 'plan' ? other : content
+  const subscription = missing === 'plan' ? content : other
+  expect(payg?.configurationRequired).toBeFalsy()
+  expect(payg?.notes?.join(' ')).not.toContain('API key')
+  expect(subscription?.notice).toContain(missing === 'plan' ? 'Subscription quota' : 'daily spend')
+  if (missing === 'plan') {
+    expect(payg?.notes).toContain('Subscription quota query not authorized.')
+    const translated = await service.read(nano, 'zh-CN', false, true)
+    expect(translated?.notes).toContain('未获查询套餐额度的权限。')
+    expect(renderUsageMeter(translated!, 'zh-CN').details).not.toMatch(/配置|API Key/)
+  }
+  expect(compact.details).toContain(missing === 'plan' ? 'Subscription quota' : 'daily spend')
   expect(compact.details).toContain(missing === 'plan' ? 'Key net spend today $0.125' : 'Daily input tokens left 0 / 500')
 })
 
@@ -118,8 +133,8 @@ it('reads NanoGPT balance, input quotas and per-key daily net spend and refreshe
   }
   vi.setSystemTime(new Date('2026-10-11T00:00:01Z'))
   const updated = await service.read(nanoPro, 'zh-CN')
-  expect(updated?.lines[3].explanation).toBe('2026-10-11 UTC')
-  expect(renderUsageMeter(updated!, 'zh-CN', true).dom.querySelector('[data-short-text]')?.textContent).toBe('0 / 500 · 1,800 / 2,000')
+  expect(updated?.lines[3].breakdown?.[0].label).toContain('UTC')
+  expect(renderUsageMeter(updated!, 'zh-CN').rings).toEqual([0])
   expect(fetcher).toHaveBeenCalledTimes(4)
 })
 
@@ -132,7 +147,7 @@ it('keeps independent readings on partial failure and omits inactive subscriptio
   }))
   const result = await service.read(nano, 'en')
   expect(result?.lines.map(l => l.value)).toEqual(['$0.125'])
-  expect(renderUsageMeter(result!, 'en', true).text).toBe('Today $0.125!')
+  expect(renderUsageMeter(result!, 'en').text).toBe('Today $0.125!')
   expect(result?.error).toContain('Account balance')
   expect(result?.notice).toBeUndefined()
 })

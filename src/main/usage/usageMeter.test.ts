@@ -7,7 +7,6 @@ import { createUsageService } from './usageService'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 let service: ReturnType<typeof createUsageService>
-let displayMode: 'compact' | 'detailed' = 'detailed'
 const model = { id: 'm1', model: 'MiniMax-M2.7', providerId: 'p1', providerName: 'MiniMax CN', baseUrl: 'https://api.minimax.cn/anthropic', apiKey: 'test-secret' }
 const row = { model_name: 'general', current_interval_status: 1, current_interval_total_percent: '100%', current_interval_used_percent: '20%',
   current_weekly_status: 3, current_weekly_total_percent: '100%', current_weekly_used_percent: '1%', end_time: 1776373200000 }
@@ -18,50 +17,46 @@ const call = async (changes: Record<string, unknown> = {}) => {
   const selected = (changes.model ?? model) as typeof model
   const language = typeof changes.language === 'string' ? changes.language : 'zh-CN'
   const action = changes.action
-  if (action === 'show_compact') displayMode = 'compact'
-  if (action === 'show_detailed') displayMode = 'detailed'
   const usage = normalizeUsageSettings(changes.usage, selected.baseUrl)
-  const content = await service.read({ ...selected, usage }, language, action === 'refresh', ['redisplay', 'show_compact', 'show_detailed'].includes(String(action)))
-  return content && renderUsageMeter(content, language, displayMode === 'compact')
+  const content = await service.read({ ...selected, usage }, language, action === 'refresh', action === 'redisplay')
+  return content && renderUsageMeter(content, language)
 }
 beforeEach(() => {
   service = createUsageService()
-  displayMode = 'detailed'
   fetcher.mockReset().mockImplementation(async (url: string) => Response.json(url.endsWith('/credits') ? { data: { total_credits: 0, total_usage: 0 } }
     : url.includes('/platform/usage/daily') ? { object: 'list', data: [] } : payload()))
   vi.stubGlobal('fetch', fetcher)
 })
 afterEach(() => { service.clear(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-it('keeps free quota, calls and images in Bailian details when only token usage can be summarized', () => {
+it('shows available free quota and seven-day tokens without request or image counts', () => {
   const input = { user: { name: 'test' }, keyInfo: { workspace: 'test' }, free: [{ quotaTotal: 4500 }] }
   const selected = { ...model, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
   const summary = (tokens?: number) => renderUsageMeter(parseBailian({
     ...input, stats: { calls: 25, images: 3, tokens }
-  }, 'zh-CN', selected), 'zh-CN', true)
+  }, 'zh-CN', selected), 'zh-CN')
   expect(summary(0).text).toBe('0')
   const usage = summary(1275000)
   expect(usage.text).toBe('1.28M')
   expect(usage.details).toContain('此 Key 近 7 天在线 Token 1,275,000')
   const missing = summary()
-  expect(missing.text).toBe('查看用量')
+  expect(missing.rings).toHaveLength(0)
   expect(missing.details).toContain('4,500')
-  expect(missing.details).toContain('近 7 天在线调用 25')
-  expect(missing.details).toContain('图片数量: 3')
+  expect(missing.details).not.toContain('近 7 天在线调用 25')
+  expect(missing.details).not.toContain('图片数量: 3')
 })
 
-it('drops the balance before either Bailian quota and keeps periods and full precision in details', () => {
+it('shows the shortest Bailian quota alongside a balance and all exact percentages in details', () => {
   const plan = parseBailian({
     user: { name: 'test' }, plan: true, subscription: {}, usage: { per5HourPercentage: 0.0009, per1MonthPercentage: 0.865 }
   }, 'zh-CN', { ...model, baseUrl: 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1' })
-  expect(renderUsageMeter(plan, 'zh-CN', true).text).toBe('99.91% · 13.5%')
+  expect(renderUsageMeter(plan, 'zh-CN').rings).toEqual([0.9991])
   plan.lines.unshift(aliyunBalanceLine({ Currency: 'CNY', AvailableCashAmount: '123.79', AvailableAmount: '123.79' }, 'zh-CN'))
-  const compact = renderUsageMeter(plan, 'zh-CN', true)
-  expect(compact.dom.querySelector('[data-full-text]')?.textContent).toBe('￥ 123.79 · 99.91% · 13.5%')
-  expect(compact.dom.querySelector('[data-short-text]')?.textContent).toBe('99.91% · 13.5%')
+  const compact = renderUsageMeter(plan, 'zh-CN')
+  expect(compact.text).toBe('￥ 123.79')
+  expect(compact.rings).toEqual([0.9991])
   expect(compact.details).toContain('5 小时 剩余 99.91%')
   expect(compact.details).toContain('月额度剩余 13.50%')
-  expect(renderUsageMeter(plan, 'zh-CN', false).details).toBe(compact.details)
 })
 
 it('prioritizes even zero reported spend over tokens without hiding either in details', () => {
@@ -70,12 +65,11 @@ it('prioritizes even zero reported spend over tokens without hiding either in de
     { compactRole: 'tokens', label: 'Tokens', compactLabel: '', value: '8,000', compactValue: '8K' },
     { compactRole: 'spend', label: 'Spend today', compactLabel: 'Today', value: '$0' }
   ] }
-  const compact = renderUsageMeter(content, 'en', true)
-  expect(compact.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 15 · Today $0')
-  expect(compact.dom.querySelector('[data-short-text]')?.textContent).toBe('USD 15')
+  const compact = renderUsageMeter(content, 'en')
+  expect(compact.text).toBe('USD 15')
+  expect(renderUsageMeter({ ...content, lines: content.lines.slice(1) }, 'en').text).toBe('Today $0')
   expect(compact.details).toContain('Tokens 8,000')
   expect(compact.details).toContain('Spend today $0')
-  expect(renderUsageMeter(content, 'en', false).details).toBe(compact.details)
 })
 
 const vercel = { ...model, baseUrl: 'https://ai-gateway.vercel.sh/v1' }
@@ -94,9 +88,9 @@ it('keeps Vercel team credits, Token Pass and its rolling limit separate across 
   expect(result?.details).toContain('Token Pass 剩余 $12.34')
   expect(result?.details).toContain(new Date(reset).toLocaleString('zh-CN'))
   expect(result?.lines[0].progress).toBeCloseTo(2.75 / 4)
-  const compact = await call({ model: vercel, action: 'show_compact', language: 'en' })
-  expect(compact?.dom.querySelector('[data-full-text]')?.textContent).toBe('USD 95.5 · $12.34 · $2.75')
-  expect(compact?.dom.querySelector('[data-short-text]')?.textContent).toBe('$12.34 · $2.75')
+  const compact = await call({ model: vercel, action: 'redisplay', language: 'en' })
+  expect(compact?.text).toBe('USD 95.5')
+  expect(compact?.rings).toEqual([2.75 / 4])
   expect(compact?.dom.textContent).not.toContain('Spent')
   expect(compact?.details).toContain('Team balance')
   expect(fetcher).toHaveBeenCalledOnce()
@@ -147,11 +141,11 @@ it('shows only the available Kimi Code windows and keeps the coding share within
   expect(result?.lines.map(line => line.value)).toEqual(['87.66%', '28%'])
   expect(result?.lines[0].progress).toBeCloseTo(0.8766)
   expect(result?.details).toContain(new Date(kimiReset).toLocaleString('zh-CN'))
-  expect(result?.details).toContain('已用: 12.34%')
-  expect(result?.details).toContain('Kimi Code 占月总额度: 41%')
+  expect(result?.details).not.toContain('已用: 12.34%')
+  expect(result?.details).not.toContain('Kimi Code 占月总额度: 41%')
   expect(result?.details).not.toContain('周额度')
-  const compact = await call({ model: kimi, language: 'en', action: 'show_compact' })
-  expect(compact?.text).toBe('87.66% · 28%')
+  const compact = await call({ model: kimi, language: 'en', action: 'redisplay' })
+  expect(compact?.rings).toEqual([0.8766])
   expect(compact?.details).toContain('Monthly quota remaining')
   expect(fetcher).toHaveBeenCalledOnce()
 })
@@ -177,7 +171,7 @@ it('checks zeroed Kimi ratios against consistent counters for the same window on
   ] }))
   const measured = await call({ model: kimi })
   expect(measured?.lines.map(line => line.value)).toEqual(['0%', '18%'])
-  expect(measured?.details).toContain('同一周期')
+  expect(measured?.details).not.toContain('同一周期')
   fetcher.mockResolvedValueOnce(Response.json({ usages, usage: { ...usage, resetTime: '2027-02-09T13:19:04Z' },
     limits: [{ window, detail: { ...detail, used: '23' } }] }))
   expect((await call({ model: kimi, action: 'refresh' }))?.lines.map(line => line.value)).toEqual(['100%', '100%'])
@@ -266,9 +260,9 @@ it('uses the StepFun account balance without adding top-ups or vouchers to it', 
   expect(fetcher).toHaveBeenCalledWith('https://api.stepfun.com/v1/accounts',
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }), redirect: 'error' }))
   expect(result?.details).toContain('可用余额 0')
-  expect(result?.details).toContain('累计充值: CNY 11')
-  expect(result?.details).toContain('累计赠送: CNY 26')
-  expect((await call({ model: stepFun, action: 'show_compact' }))?.dom.textContent).toContain('￥ 0')
+  expect(result?.details).not.toContain('累计充值: CNY 11')
+  expect(result?.details).not.toContain('累计赠送: CNY 26')
+  expect((await call({ model: stepFun, action: 'redisplay' }))?.dom.textContent).toContain('￥ 0')
   expect(fetcher).toHaveBeenCalledOnce()
 })
 
@@ -276,7 +270,7 @@ it('keeps small StepFun balances and omits unavailable breakdowns', async () => 
   fetcher.mockResolvedValueOnce(Response.json({ object: 'account', type: 'postpaid', balance: 0.00012 }))
   const result = await call({ model: stepFun, language: 'en' })
   expect(result?.details).toContain('CNY available 0.00012')
-  expect(result?.details).toContain('Postpaid')
+  expect(result?.details).not.toContain('Postpaid')
   expect(result?.details).not.toMatch(/top-ups|vouchers/)
 })
 
@@ -294,15 +288,14 @@ it('renders Step Plan remaining credits with separate reset, bucket expiry and s
   expect(fetcher).toHaveBeenCalledWith('https://api.stepfun.com/step_plan/v1/usage',
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
   expect(result?.lines[0]).toMatchObject({ value: '61.44%', progress: 0.614375 })
-  expect(result?.details).toContain('Token Plus')
-  expect(result?.details).toContain('983,000,000')
-  expect(result?.details).toContain('617,000,000')
+  expect(result?.details).not.toContain('Token Plus')
+  expect(result?.details).not.toContain('983,000,000')
   expect(result?.details).toContain(new Date(credits.expires_at_ms).toLocaleString('zh-CN'))
   expect(result?.details).toContain(new Date(2010000000000).toLocaleString('zh-CN'))
   expect(result?.details).not.toMatch(/重置|private-|test-secret/)
-  const english = await call({ model: stepPlan, language: 'en', action: 'show_compact' })
-  expect(english?.details).toContain('Remaining')
-  expect(english?.dom.textContent).toContain('61.44%')
+  const english = await call({ model: stepPlan, language: 'en', action: 'redisplay' })
+  expect(english?.details).toContain('Plan remaining 61.44%')
+  expect(english?.details).toContain('61.44%')
   expect(fetcher).toHaveBeenCalledOnce()
 })
 
@@ -313,14 +306,14 @@ it('distinguishes multiple credit sources, exhausted credits and no active Step 
   ] })))
   const blocked = await call({ model: stepPlan })
   expect(blocked?.lines.map(line => line.progress)).toEqual([0, 0.3])
-  expect(blocked?.details).toContain('9,007,199,254,740,993')
+  expect(blocked?.details).not.toContain('9,007,199,254,740,993')
   expect(blocked?.details).toContain('重置')
   expect(blocked?.error).toContain('暂不可调用')
   expect(blocked?.html).not.toContain('private-reason')
   fetcher.mockResolvedValueOnce(Response.json({ ...planUsage({ allowed: false, reason: 'no_active_subscription', credit_buckets: [] }),
     plan: { state: 'known', name: null, subscription: null } }))
   const inactive = await call({ model: stepPlan, action: 'refresh' })
-  expect(inactive?.dom.textContent).toContain('暂无有效套餐')
+  expect(inactive?.details).toContain('暂无有效套餐')
   expect(inactive?.error).toBeUndefined()
   expect(inactive?.lines).toHaveLength(0)
 })
@@ -364,31 +357,31 @@ it('reads both MiniMax M Plan percentages and honors exhausted windows independe
   expect(current?.error).toBeUndefined()
 })
 
-it('shows boosted remaining quota in both modes and moves totals and usage into details', async () => {
-  fetcher.mockResolvedValueOnce(Response.json(payload({ current_interval_used_percent: '10%',
+it('normalizes boosted percentages against the actual limits and keeps the exact values in details', async () => {
+  fetcher.mockResolvedValueOnce(Response.json(payload({ current_interval_used_percent: '10%', end_time: Date.now() + 3600000,
     current_weekly_status: 1, current_weekly_used_percent: '1.5%', current_weekly_total_percent: '150%' })))
   const result = await call()
-  expect(result?.lines).toMatchObject([{ label: '5h 限额', value: '90%', progress: .9 }, { label: '周限额', value: '148.5%', progress: .99 }])
+  expect(result?.lines).toMatchObject([{ label: '5 小时剩余', value: '90%', progress: .9 }, { label: '周额度剩余', value: '148.5% / 150%', progress: .99 }])
   expect(result?.dom.textContent).not.toContain('总额度')
   expect(result?.dom.textContent).not.toContain('已用')
-  expect(result?.details).toContain('总额度: 100%\n已用: 10%')
-  expect(result?.details).toContain('总额度: 150%\n已用: 1.5%')
-  expect(result?.details).toContain('重置时间')
-  const chineseCompact = await call({ action: 'show_compact' })
-  expect(chineseCompact?.text).toBe('90% · 148.5%')
-  expect(chineseCompact?.dom.querySelector('.usage-meter-summary')?.getAttribute('aria-label')).toContain('5h 90% · 周 148.5%')
-  const compact = await call({ action: 'show_compact', language: 'en' })
-  expect(compact?.text).toBe('90% · 148.5%')
-  expect(compact?.dom.querySelector('.usage-meter-summary')?.getAttribute('aria-label')).toContain('5h 90% · 1w 148.5%')
-  expect(compact?.details).toContain('Weekly limit 148.5%\nTotal quota: 150%\nUsed: 1.5%')
+  expect(result?.details).not.toContain('总额度: 100%\n已用: 10%')
+  expect(result?.details).not.toContain('总额度: 150%\n已用: 1.5%')
+  expect(result?.details).toContain('重置')
+  const chineseCompact = await call({ action: 'redisplay' })
+  expect(chineseCompact?.rings).toEqual([.9])
+  expect(chineseCompact?.dom.querySelector('button')?.getAttribute('aria-label')).toContain('5 小时剩余 90% · 周额度剩余 148.5% / 150%')
+  const compact = await call({ action: 'redisplay', language: 'en' })
+  expect(compact?.rings).toEqual([.9])
+  expect(compact?.dom.querySelector('button')?.getAttribute('aria-label')).toContain('5h remaining 90% · Weekly quota remaining 148.5% / 150%')
+  expect(compact?.details).toContain('Weekly quota remaining 148.5% / 150%')
   fetcher.mockResolvedValueOnce(Response.json(payload({ current_interval_status: 2, current_interval_used_percent: '100%',
     current_weekly_status: 2, current_weekly_total_percent: '150%', current_weekly_used_percent: '150%' })))
-  const exhausted = await call({ action: 'show_detailed' })
-  // Layout changes reuse the previous snapshot; an explicit refresh gets new data.
-  expect(exhausted?.lines[1].value).toBe('148.5%')
+  const exhausted = await call({ action: 'redisplay' })
+  // A redraw reuses the last snapshot until the next refresh.
+  expect(exhausted?.lines[1].value).toBe('148.5% / 150%')
   const refreshed = await call({ action: 'refresh' })
-  expect(refreshed?.lines).toMatchObject([{ value: '0%', progress: 0 }, { value: '0%', progress: 0 }])
-  expect(refreshed?.details).toContain('总额度: 150%\n已用: 150%')
+  expect(refreshed?.lines).toMatchObject([{ value: '0%', progress: 0 }, { value: '0% / 150%', progress: 0 }])
+  expect(refreshed?.rings).toEqual([0])
 })
 
 it('keeps a valid reading on malformed MiniMax percentages, statuses and missing totals', async () => {
@@ -406,7 +399,7 @@ it('keeps a valid reading on malformed MiniMax percentages, statuses and missing
 it('shows a weekly-only MiniMax subscription without adding a five-hour window', async () => {
   fetcher.mockResolvedValueOnce(Response.json(payload({ current_interval_status: 3, current_weekly_status: 1 })))
   const weekly = await call()
-  expect(weekly?.lines).toMatchObject([{ label: '周限额', value: '99%' }])
+  expect(weekly?.lines).toMatchObject([{ label: '周额度剩余', value: '99%' }])
   expect(weekly?.details).not.toContain('5h')
   fetcher.mockResolvedValueOnce(Response.json(payload({ current_interval_status: 3, current_weekly_status: 3 })))
   const notEntitled = await call({ model: { ...model, apiKey: 'no-plan' } })
@@ -444,19 +437,19 @@ it('shows plan quota categories and recomputes reset countdowns from cached data
   const initial = await call({ model: { ...model, providerName: 'MiniMax' } })
   expect(initial?.title).toBe('MiniMax M Plan')
   expect(initial?.lines).toMatchObject([
-    { label: '5h 限额', value: '80%', description: '约 1 小时后重置' },
-    { label: '周限额', value: '99%', description: '约 3 天后重置' }
+    { label: '5 小时剩余', value: '80%', description: '约 1 小时后重置' },
+    { label: '周额度剩余', value: '99%', description: '约 3 天后重置' }
   ])
-  expect(initial?.details).toContain('总额度: 100%')
-  expect(initial?.details).toContain('重置时间')
+  expect(initial?.details).not.toContain('总额度: 100%')
+  expect(initial?.details).toContain('重置')
   vi.setSystemTime(now + 60000)
   const cached = await call({ language: 'en' })
   expect(cached?.lines).toMatchObject([
-    { label: '5h limit', description: 'Resets in 59m' },
-    { label: 'Weekly limit', description: 'Resets in 2d 23h' }
+    { label: '5h remaining', description: 'Resets in 59m' },
+    { label: 'Weekly quota remaining', description: 'Resets in 2d 23h' }
   ])
-  expect(initial?.updatedAt).toBe(`更新于: ${new Date(now).toLocaleString('zh-CN')}`)
-  expect(cached?.updatedAt).toBe(`Updated: ${new Date(now).toLocaleString('en')}`)
+  expect(initial?.updatedAt).toBe(now)
+  expect(cached?.updatedAt).toBe(now)
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
@@ -466,12 +459,12 @@ it('keeps the five-hour category when the API returns a shorter current interval
   vi.setSystemTime(now)
   fetcher.mockResolvedValueOnce(Response.json(payload({ model_name: 'general', start_time: now, end_time: now + 4 * 3600000 })))
   const detailed = await call()
-  expect(detailed?.lines[0]).toMatchObject({ label: '5h 限额', description: '约 4 小时后重置' })
-  expect(detailed?.details).toContain(new Date(now + 4 * 3600000).toLocaleString('zh-CN'))
-  const compact = await call({ action: 'show_compact' })
-  expect(compact?.dom.textContent).toContain('80%')
-  const english = await call({ action: 'show_detailed', language: 'en' })
-  expect(english?.lines[0]).toMatchObject({ label: '5h limit', description: 'Resets in 4h' })
+  expect(detailed?.lines[0]).toMatchObject({ label: '5 小时剩余', description: '约 4 小时后重置' })
+  expect(detailed?.details).toContain('约 4 小时后重置')
+  const compact = await call({ action: 'redisplay' })
+  expect(compact?.details).toContain('80%')
+  const english = await call({ action: 'redisplay', language: 'en' })
+  expect(english?.lines[0]).toMatchObject({ label: '5h remaining', description: 'Resets in 4h' })
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
@@ -480,13 +473,13 @@ it('does not invent missing reset times or plan expiry, and marks elapsed window
   const now = Date.parse('2026-10-15T08:00:00Z')
   vi.setSystemTime(now)
   fetcher.mockResolvedValueOnce(Response.json(payload({ start_time: now - 86370000, end_time: now + 30000 })))
-  expect((await call())?.lines[0]).toMatchObject({ label: '5h 限额', description: '不到 1 分钟后重置' })
+  expect((await call())?.lines[0]).toMatchObject({ label: '5 小时剩余', description: '不到 1 分钟后重置' })
   vi.setSystemTime(now + 60000)
   const elapsed = await call()
   expect(elapsed?.lines[0]).toMatchObject({ value: '80%', description: '周期已结束，待刷新' })
   fetcher.mockResolvedValueOnce(Response.json(payload({ end_time: null })))
   const missing = await call({ action: 'refresh' })
-  expect(missing?.lines).toEqual([{ label: '5h 限额', value: '80%', progress: .8 }])
+  expect(missing?.lines).toEqual([{ label: '5 小时剩余', value: '80%', progress: .8 }])
   fetcher.mockResolvedValueOnce(Response.json(payload({ end_time: 'invalid', weekly_end_time: -1 })))
   expect((await call({ action: 'refresh' }))?.lines).toEqual(missing?.lines)
 })
@@ -545,70 +538,70 @@ it('uses a fixed title regardless of provider name and renders native refresh co
   const result = await call({ model: { ...model, providerName } })
   expect(result?.dom.querySelector('script')).toBeNull()
   expect(result?.title).toBe('MiniMax M Plan')
-  expect(result?.dom.querySelector('header')?.textContent).toContain('MiniMax M Plan')
+  expect(result?.card.querySelector('strong')?.textContent).toBe('MiniMax M Plan')
   expect(result?.dom.textContent).not.toContain(providerName)
   expect(result?.details).not.toContain(providerName)
-  expect(result?.dom.querySelector('button[aria-label="立即刷新"]')).not.toBeNull()
+  expect(result?.card.querySelector('button[aria-label="立即刷新"]')).not.toBeNull()
 })
 
-it.each(['zh-CN', 'en'])('shares complete hover details between the title and compact summary (%s)', async language => {
+it.each(['zh-CN', 'en'])('shows a cache timestamp in the card only after a failed refresh (%s)', async language => {
   vi.useFakeTimers({ toFake: ['Date'] })
   const now = Date.now()
   const result = await call({ language })
-  const updated = `${language === 'zh-CN' ? '更新于' : 'Updated'}: ${new Date(now).toLocaleString(language)}`
-  expect(result?.updatedAt).toBe(updated)
+  const updated = new Date(now).toLocaleString(language)
+  expect(result?.details).not.toContain(updated)
   expect(result?.dom.textContent).not.toContain(updated)
   expect(result?.dom.querySelector('time, footer')).toBeNull()
   expect(result?.dom.querySelector('[data-details]')).toBeNull()
-  const title = result?.dom.querySelector('header button.usage-meter-summary')
-  expect(title?.textContent).toBe(result?.title)
+  const title = result?.dom.querySelector('button.usage-meter-summary')
+  expect(result?.rings).toEqual([.8])
   expect(title?.getAttribute('aria-label')).toContain(result?.title)
   expect(title?.getAttribute('aria-label')).toContain('80%')
   expect(title?.getAttribute('aria-haspopup')).toBe('dialog')
-  const compactInitial = await call({ language, action: 'show_compact' })
+  const compactInitial = await call({ language, action: 'redisplay' })
   expect(compactInitial?.details).toBe(result?.details)
-  await call({ language, action: 'show_detailed' })
+  await call({ language, action: 'redisplay' })
 
   vi.setSystemTime(now + 60_000)
   const cached = await call({ language })
-  expect(cached?.updatedAt).toBe(updated)
+  expect(cached?.details).not.toContain(updated)
+  expect(cached?.updatedAt).toBe(now)
   expect(fetcher).toHaveBeenCalledTimes(1)
   fetcher.mockResolvedValueOnce(new Response('', { status: 429 }))
   const failed = await call({ language, action: 'refresh' })
-  expect(failed?.updatedAt).toBe(updated)
+  expect(failed?.details).toContain(updated)
+  expect(failed?.updatedAt).toBe(now)
   expect(failed?.error).toBeTruthy()
-  const compact = await call({ language, action: 'show_compact' })
+  const compact = await call({ language, action: 'redisplay' })
   expect(compact?.details).toBe(failed?.details)
 })
 
-it('defaults to a compact summary with reset details on hover and switches layouts without refetching quota', async () => {
-  displayMode = 'compact'
+it('keeps reset details available while redisplaying the same ring without refetching', async () => {
   const now = Date.now()
   fetcher.mockResolvedValueOnce(Response.json(payload({ model_name: 'general', start_time: now - 4 * 3600000,
     end_time: now + 3600000, weekly_start_time: now - 6 * 86400000, weekly_end_time: now + 86400000,
     current_weekly_status: 1 })))
   const compact = await call()
-  expect(compact?.text).toBe('80% · 99%')
-  expect(compact?.dom.querySelector('progress')).toBeNull()
+  expect(compact?.rings).toEqual([.8])
   const details = compact?.details
   expect(details).toContain('MiniMax M Plan')
-  expect(details).toContain('重置时间')
-  expect(details).toContain('更新于')
-  expect(compact?.dom.querySelector('button')?.getAttribute('aria-label')).toBe('立即刷新')
-  const detailed = await call({ action: 'show_detailed' })
-  expect(detailed?.dom.querySelectorAll('progress')).toHaveLength(2)
-  const english = await call({ language: 'en', action: 'show_compact' })
-  expect(english?.text).toBe('80% · 99%')
+  expect(details).toContain('重置')
+  expect(details).not.toContain('更新于')
+  expect(compact?.card.querySelector('button')?.getAttribute('aria-label')).toBe('立即刷新')
+  const detailed = await call({ action: 'redisplay' })
+  expect(detailed?.rings).toEqual(compact?.rings)
+  const english = await call({ language: 'en', action: 'redisplay' })
+  expect(english?.rings).toEqual(compact?.rings)
   expect(english?.details).toContain('Resets')
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
 it('keeps compact cached quota with an accessible failure indicator', async () => {
   await call()
-  await call({ action: 'show_compact' })
+  await call({ action: 'redisplay' })
   fetcher.mockResolvedValueOnce(new Response('', { status: 429 }))
   const failed = await call({ action: 'refresh' })
-  expect(failed?.dom.textContent).toContain('80%')
+  expect(failed?.rings).toEqual([.8])
   expect(failed?.dom.querySelector('[role="status"]')?.getAttribute('aria-label')).toContain('限流')
   expect(failed?.details).toContain('限流')
 })
@@ -633,17 +626,12 @@ it('queries the MiMo wallet across protocols and subtracts frozen funds without 
     }))
     expect(result?.title).toBe('MiMo')
     expect(result?.dom.textContent).toContain('490.25')
-    expect(result?.dom.querySelector('progress')).toBeNull()
-    expect(result?.details).toContain('总余额（含冻结）: CNY 500.50')
-    expect(result?.details).toContain('现金余额: CNY 100.50')
-    expect(result?.details).toContain('赠金余额: CNY 20.00')
-    expect(result?.details).toContain('冻结金额: CNY 10.25')
-    expect(result?.details).toContain('授信额度: CNY 500.00')
-    expect(result?.details).toContain('可用授信额度: CNY 380.00')
+    expect(result?.rings).toHaveLength(0)
+    expect(result?.details).not.toMatch(/总余额|现金余额|赠金余额|冻结金额|授信额度/)
   }
-  const compact = await call({ model: mimo, action: 'show_compact', language: 'en' })
+  const compact = await call({ model: mimo, action: 'redisplay', language: 'en' })
   expect(compact?.dom.textContent).toContain('￥ 490.25')
-  expect(compact?.details).toContain('Frozen balance: CNY 10.25')
+  expect(compact?.details).not.toContain('Frozen balance: CNY 10.25')
   expect(fetcher).toHaveBeenCalledTimes(8)
 })
 
@@ -654,7 +642,7 @@ it.each([
   fetcher.mockResolvedValueOnce(Response.json(mimoBalancePayload({ currency: 'USD', total_available: total, frozen_balance: frozen }, isAvailable)))
   const result = await call({ model: mimo, language: 'en' })
   expect(result?.dom.textContent).toContain(available)
-  expect(result?.dom.textContent).toContain('USD available')
+  expect(result?.details).toContain('USD available')
   expect(result?.error).toBe(isAvailable ? undefined : 'Insufficient balance for API calls.')
 })
 
@@ -669,11 +657,7 @@ it.each(['cn', 'sgp', 'ams'])('queries the MiMo %s plan host without switching r
     expect(result?.title).toBe('MiMo Token Plan')
     expect(result?.lines).toMatchObject([{ label: '套餐额度剩余', value: '85%', progress: .85,
       description: `周期结束: ${new Date('2027-09-21T23:59:59Z').toLocaleString('zh-CN')}` }])
-    expect(result?.details).toContain('总额度: 10,000,000 Credits')
-    expect(result?.details).toContain('已用: 1,500,000 Credits')
-    expect(result?.details).toContain('剩余额度: 8,500,000 Credits')
-    expect(result?.details).toContain('自动续费: 关闭')
-    expect(result?.details).toContain('MiMo Claw: 开启')
+    expect(result?.details).not.toMatch(/总额度|已用|自动续费|MiMo Claw/)
     expect(result?.details).not.toContain('月额度')
     expect(result?.error).toBeUndefined()
   }
@@ -696,12 +680,12 @@ it('sums daily MiMo model and plugin rows in millionths by currency and changes 
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
   expect(first?.details).toContain('账户今日消费（UTC） CNY 0.012346')
   expect(first?.details).toContain('USD 9007199254740993.000001')
-  expect(first?.details).toContain('模型 Token 数: 1000')
-  expect(first?.details).toContain('请求次数: 3')
+  expect(first?.details).toContain('模型 Token 数: 1,000')
+  expect(first?.details).not.toContain('请求次数: 3')
   expect(first?.details).not.toContain('hidden-key')
   vi.advanceTimersByTime(20000)
   const next = await call({ model: mimo, language: 'en' })
-  expect(next?.details).toContain('No spend recorded')
+  expect(next?.details).not.toContain('USD 0')
   expect(next?.details).not.toContain('0.012346')
   expect(next?.details).toContain('490.25')
   expect(fetcher).toHaveBeenCalledTimes(3)
@@ -715,9 +699,11 @@ it('keeps the MiMo wallet on malformed daily data and only retries the failed qu
   const result = await call({ model: mimo })
   expect(result?.details).toContain('490.25')
   expect(result?.details).toContain('今日消费暂不可用')
+  expect(result?.error).toBeUndefined()
+  expect(result?.text).not.toContain('!')
   vi.advanceTimersByTime(60000)
   fetcher.mockResolvedValueOnce(Response.json({ object: 'list', data: [] }))
-  expect((await call({ model: mimo }))?.details).toContain('暂无消费记录')
+  expect((await call({ model: mimo }))?.details).not.toContain('今日消费暂不可用')
   expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
@@ -729,12 +715,13 @@ it('marks cached daily spend on transient failures and discards it across UTC mi
   fetcher.mockImplementation(async (url: string) => url.endsWith('/balance') ? Response.json(mimoBalancePayload({}, false)) : Response.json({}))
   const failed = await call({ model: mimo, action: 'refresh' })
   expect(failed?.error).toContain('余额不足')
-  expect(failed?.error).toContain('今日消费刷新失败')
-  expect(failed?.dom.textContent).toContain('0.123456')
-  const compact = await call({ model: mimo, action: 'show_compact', language: 'en' })
-  expect(compact?.error).toBe('!')
+  expect(failed?.error).not.toContain('今日消费刷新失败')
+  expect(failed?.details).toContain('今日消费刷新失败')
+  expect(failed?.details).toContain('0.123456')
+  const compact = await call({ model: mimo, action: 'redisplay', language: 'en' })
+  expect(compact?.text).toContain('!')
   expect(compact?.details).toContain('Daily spend refresh failed')
-  expect(compact?.dom.textContent).toContain('Today CNY 0.123456')
+  expect(compact?.details).toContain('Account spend today (UTC) CNY 0.123456')
   vi.advanceTimersByTime(50000)
   const next = await call({ model: mimo })
   expect(next?.details).not.toContain('0.123456')
@@ -748,10 +735,10 @@ it('keeps MiMo wallet, plan, region and credential caches separate and never reu
     : url.endsWith('/token_plan') ? mimoPlanPayload() : { object: 'list', data: [] }))
   await call({ model: mimo })
   await call({ model: mimoPlan })
-  const plan = await call({ model: mimoPlan, action: 'show_compact', language: 'en' })
-  expect(plan?.text).toBe('85%')
-  expect(plan?.details).toContain('Auto-renew: Off')
-  expect((await call({ model: mimo, action: 'show_detailed' }))?.dom.textContent).toContain('490.25')
+  const plan = await call({ model: mimoPlan, action: 'redisplay', language: 'en' })
+  expect(plan?.rings).toEqual([.85])
+  expect(plan?.details).not.toContain('Auto-renew: Off')
+  expect((await call({ model: mimo, action: 'redisplay' }))?.dom.textContent).toContain('490.25')
   expect(fetcher).toHaveBeenCalledTimes(3)
   fetcher.mockResolvedValueOnce(new Response('', { status: 403 }))
   const otherKey = await call({ model: { ...mimoPlan, apiKey: 'other-key' } })
@@ -778,7 +765,7 @@ it('shows exhausted and zero-total MiMo plans and marks ended cached periods wit
   expect(fetcher).toHaveBeenCalledTimes(1)
   fetcher.mockResolvedValueOnce(Response.json(mimoPlanPayload({ quota: { total_credits: 0, used_credits: 0, remaining_credits: 0 } })))
   const zero = await call({ model: mimoPlan, action: 'refresh' })
-  expect(zero?.dom.querySelector('progress')).toBeNull()
+  expect(zero?.rings).toHaveLength(0)
   expect(zero?.dom.textContent).toContain('0 Credits')
   expect(zero?.dom.textContent).not.toContain('NaN')
 })
@@ -822,25 +809,25 @@ const deepseek = { ...model, providerName: 'DeepSeek', baseUrl: 'https://api.dee
 const balance = { currency: 'CNY', total_balance: '110.00001', granted_balance: '10.00', topped_up_balance: '100.00001' }
 const balancePayload = (changes = {}) => ({ is_available: true, balance_infos: [balance], ...changes })
 
-it('recognizes DeepSeek URLs and displays exact balances and breakdowns without quota progress', async () => {
+it('recognizes DeepSeek URLs and displays exact balances without breakdowns or quota progress', async () => {
   fetcher.mockImplementation(async () => Response.json(balancePayload()))
   for (const baseUrl of ['https://api.deepseek.com', 'https://api.deepseek.com/v1', 'https://api.deepseek.com/anthropic']) {
     const result = await call({ model: { ...deepseek, baseUrl }, action: 'refresh' })
     expect(fetcher).toHaveBeenLastCalledWith('https://api.deepseek.com/user/balance', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
     expect(result?.title).toBe('DeepSeek 余额')
-    expect(result?.dom.textContent).toContain('CNY 可用余额')
+    expect(result?.details).toContain('CNY 可用余额')
     expect(result?.dom.textContent).toContain('110.00001')
     expect(result?.dom.textContent).not.toContain('赠金余额')
-    expect(result?.details).toContain('CNY 可用余额 110.00001\n赠金余额: 10.00\n充值余额: 100.00001')
-    expect(result?.dom.querySelector('header button.usage-meter-summary')).not.toBeNull()
+    expect(result?.details).not.toMatch(/赠金余额|充值余额/)
+    expect(result?.dom.querySelector('button.usage-meter-summary')).not.toBeNull()
     expect(result?.dom.querySelector('footer')).toBeNull()
-    expect(result?.dom.querySelector('progress')).toBeNull()
+    expect(result?.rings).toHaveLength(0)
     expect(result?.dom.textContent).not.toMatch(/重置|%/)
     expect(result?.error).toBeUndefined()
   }
-  const compact = await call({ model: { ...deepseek, model: 'another-model' }, action: 'show_compact' })
+  const compact = await call({ model: { ...deepseek, model: 'another-model' }, action: 'redisplay' })
   expect(compact?.dom.textContent).toContain('￥ 110.00001')
-  expect(compact?.details).toContain('赠金余额: 10.00\n充值余额: 100.00001')
+  expect(compact?.details).not.toContain('赠金余额: 10.00\n充值余额: 100.00001')
   expect(fetcher).toHaveBeenCalledTimes(3)
   for (const baseUrl of ['https://api.deepseek.com.example/v1', 'https://proxy.example/deepseek']) expect(await call({ model: { ...deepseek, baseUrl } })).toBeNull()
   expect(fetcher).toHaveBeenCalledTimes(3)
@@ -852,12 +839,12 @@ it('recognizes DeepSeek URLs and displays exact balances and breakdowns without 
 it('keeps currencies separate and reports zero or negative unavailable balances', async () => {
   fetcher.mockResolvedValueOnce(Response.json(balancePayload({ balance_infos: [balance, { ...balance, currency: 'USD', total_balance: '0.000001' }] })))
   await call({ model: deepseek })
-  const multi = await call({ model: deepseek, action: 'show_compact', language: 'en' })
+  const multi = await call({ model: deepseek, action: 'redisplay', language: 'en' })
   expect(multi?.dom.textContent).toContain('￥ 110.00001 · USD 0.000001')
-  expect(multi?.details).toContain('Granted balance')
-  const detailed = await call({ model: deepseek, action: 'show_detailed', language: 'en' })
-  expect(detailed?.details).toContain('CNY available 110.00001\nGranted balance: 10.00\nTopped-up balance: 100.00001\n\nUSD available 0.000001\nGranted balance: 10.00\nTopped-up balance: 100.00001')
-  await call({ model: deepseek, action: 'show_compact' })
+  expect(multi?.details).not.toContain('Granted balance')
+  const detailed = await call({ model: deepseek, action: 'redisplay', language: 'en' })
+  expect(detailed?.details).toContain('CNY available 110.00001\n\nUSD available 0.000001')
+  await call({ model: deepseek, action: 'redisplay' })
   fetcher.mockResolvedValueOnce(Response.json(balancePayload({ is_available: false, balance_infos: [{ ...balance, total_balance: '0.00', granted_balance: '0.00', topped_up_balance: '0.00' }] })))
   const empty = await call({ model: deepseek, action: 'refresh' })
   expect(empty?.dom.textContent).toContain('￥ 0.00')
@@ -893,16 +880,16 @@ it('queries Moonshot regional balances without summing negative cash and voucher
     const provider = { ...model, providerName: 'Kimi', baseUrl: `https://${host}/v1` }
     const result = await call({ model: provider })
     expect(fetcher).toHaveBeenLastCalledWith(`https://${host}/v1/users/me/balance`, expect.anything())
-    expect(result?.dom.textContent).toContain(`${currency} 可用余额`)
+    expect(result?.details).toContain(`${currency} 可用余额`)
     expect(result?.dom.textContent).toContain('46.58893')
     expect(result?.dom.textContent).not.toContain('-3.00001')
-    expect(result?.details).toContain('现金余额: -3.00001')
+    expect(result?.details).not.toContain('现金余额: -3.00001')
     expect(result?.details).toContain(`${currency} 可用余额 46.58893`)
-    expect(result?.dom.querySelector('progress')).toBeNull()
-    const compact = await call({ model: provider, action: 'show_compact', language: 'en' })
+    expect(result?.rings).toHaveLength(0)
+    const compact = await call({ model: provider, action: 'redisplay', language: 'en' })
     expect(compact?.dom.textContent).toContain(`${compactCurrency} 46.58893`)
-    expect(compact?.details).toContain('Voucher balance')
-    await call({ model: provider, action: 'show_detailed' })
+    expect(compact?.details).not.toContain('Voucher balance')
+    await call({ model: provider, action: 'redisplay' })
   }
   expect(fetcher).toHaveBeenCalledTimes(2)
   const provider = { ...model, baseUrl: 'https://api.moonshot.cn/v1' }
@@ -914,7 +901,7 @@ it('queries Moonshot regional balances without summing negative cash and voucher
   expect((await call({ model: provider, action: 'refresh' }))?.error).toContain('余额不足')
 })
 
-it('separates OpenRouter purchased credits, active grants and key limits, and handles organization restrictions', async () => {
+it('keeps OpenRouter account and key readings separate and handles organization restrictions', async () => {
   const provider = { ...model, baseUrl: 'https://openrouter.ai/api' }
   const key = { data: { limit: 20, limit_remaining: 15, usage: 5 } }
   const credits = { data: { total_credits: 100.5, total_usage: 25.75, grant_credits: 250, grant_usage: 102.43 } }
@@ -924,19 +911,48 @@ it('separates OpenRouter purchased credits, active grants and key limits, and ha
     expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
   expect(result?.details).toContain('密钥剩余额度 USD 15')
   expect(result?.details).toContain('账户剩余积分 74.75')
-  expect(result?.details).toContain('有效赠额: 250')
-  expect(result?.details).toContain('赠额已用（含预留）: 102.43')
-  expect((await call({ model: provider, action: 'show_compact', language: 'en' }))?.details).toContain('Account credits left 74.75')
+  expect(result?.details).not.toContain('有效赠额: 250')
+  expect(result?.details).not.toContain('赠额已用（含预留）: 102.43')
+  expect((await call({ model: provider, action: 'redisplay', language: 'en' }))?.details).toContain('Account credits left 74.75')
   expect(fetcher).toHaveBeenCalledTimes(2)
   fetcher.mockImplementation(async (url: string) => url.endsWith('/key') ? Response.json(key) : new Response('private', { status: 403 }))
   const denied = await call({ model: provider, action: 'refresh' })
   expect(denied?.details).toContain('组织账户')
   expect(denied?.details).not.toMatch(/74.75|private/)
   expect(denied?.dom.textContent).toContain('USD 15')
-  expect(denied?.error).toBe('!')
-  expect(denied?.dom.textContent).not.toContain('配置')
+  expect(denied?.text).toContain('!')
+  expect(denied?.card.textContent).not.toContain('配置')
   fetcher.mockImplementation(async (url: string) => url.endsWith('/key') ? Response.json(key) : new Response('', { status: 500 }))
   expect((await call({ model: provider, action: 'refresh' }))?.details).not.toContain('74.75')
+})
+
+it('limits an OpenRouter key permission failure to its own reading when credits succeed', async () => {
+  const provider = { ...model, baseUrl: 'https://openrouter.ai/api' }
+  let creditsDenied = false
+  fetcher.mockImplementation(async (url: string) => url.endsWith('/key') || creditsDenied
+    ? new Response('private', { status: 403 }) : Response.json({ data: { total_credits: 10, total_usage: 10 } }))
+  const result = await call({ model: provider })
+  expect(result?.text).toBe('账户 0')
+  expect(result?.details).toContain('未获查询密钥额度的权限')
+  expect(result?.details).not.toMatch(/配置|API Key|private/)
+  expect(result?.error).toBeUndefined()
+  const en = await call({ model: provider, action: 'redisplay', language: 'en' })
+  expect(en?.details).toContain('Key limit query not authorized')
+  creditsDenied = true
+  const denied = await call({ model: provider, action: 'refresh' })
+  expect(denied?.error).toContain('API Key')
+  expect(denied?.card.textContent).toContain('配置')
+})
+
+it('shows OpenRouter key query errors only in details when account credits are available', async () => {
+  const provider = { ...model, baseUrl: 'https://openrouter.ai/api' }
+  fetcher.mockImplementation(async (url: string) => url.endsWith('/key') ? new Response('', { status: 429 })
+    : Response.json({ data: { total_credits: 10, total_usage: 10 } }))
+  const result = await call({ model: provider })
+  expect(result?.text).toBe('账户 0')
+  expect(result?.error).toBeUndefined()
+  expect(result?.details).toContain('密钥额度暂不可用')
+  expect(result?.details).toContain('限流')
 })
 
 it('keeps zero account credits visible with a scoped warning until an independent retry succeeds', async () => {
@@ -945,18 +961,17 @@ it('keeps zero account credits visible with a scoped warning until an independen
   const key = { data: { limit: 100, limit_remaining: 100, usage: 0 } }
   fetcher.mockResolvedValueOnce(Response.json(key))
   await call({ model: provider })
-  await call({ model: provider, action: 'show_compact' })
+  await call({ model: provider, action: 'redisplay' })
   vi.advanceTimersByTime(300000)
   fetcher.mockResolvedValueOnce(Response.json(key)).mockResolvedValueOnce(new Response('private', { status: 429 }))
   const limited = await call({ model: provider })
-  expect(limited?.dom.querySelector('[data-full-text]')?.textContent).toBe('账户 0 · 密钥累计 USD 0')
-  expect(limited?.dom.querySelector('[data-short-text]')?.textContent).toBe('账户 0')
+  expect(limited?.text).toBe('账户 0!')
+  expect(limited?.details).toContain('累计消费: USD 0')
   expect(limited?.details).toContain('密钥剩余额度 USD 100')
-  expect(limited?.error).toBe('!')
   expect(limited?.details).toContain('账户积分刷新失败')
   expect(limited?.details).toContain('限流')
   expect(limited?.details).not.toContain('private')
-  const details = await call({ model: provider, action: 'show_detailed', language: 'en' })
+  const details = await call({ model: provider, action: 'redisplay', language: 'en' })
   expect(details?.error).toContain('Account credits refresh failed')
   expect(details?.error).toContain(new Date('2026-11-08T12:00:00Z').toLocaleString('en'))
   vi.advanceTimersByTime(60000)
@@ -964,8 +979,7 @@ it('keeps zero account credits visible with a scoped warning until an independen
   const recovered = await call({ model: provider })
   expect(recovered?.error).toBeUndefined()
   expect(recovered?.details).toContain('账户剩余积分 1')
-  expect(recovered?.details).toContain('密钥额度 更新于 ' + new Date('2026-11-08T12:05:00Z').toLocaleString('zh-CN'))
-  expect(recovered?.details).toContain('账户积分 更新于 ' + new Date('2026-11-08T12:06:00Z').toLocaleString('zh-CN'))
+  expect(recovered?.details).not.toMatch(/更新于|刷新失败/)
   expect(fetcher).toHaveBeenCalledTimes(5)
   expect(fetcher.mock.calls[4][0]).toMatch(/\/credits$/)
 })
@@ -984,7 +998,7 @@ it('reports each failed OpenRouter reading without leaking old values to another
   expect(changed?.error).toContain('密钥额度暂不可用')
   const missing = await call({ model: { ...provider, apiKey: '' } })
   expect(missing?.error).toBe('请检查当前模型的 API Key。')
-  expect(missing?.dom.textContent).toContain('配置')
+  expect(missing?.card.textContent).toContain('配置')
 })
 
 it('discards both readings if the account request is invalidated after the key query completed', async () => {
@@ -1026,26 +1040,29 @@ it('shows OpenRouter key limits and spend without presenting them as account bal
   fetcher.mockResolvedValueOnce(Response.json({ data }))
   const result = await call({ model: provider })
   expect(fetcher).toHaveBeenCalledWith('https://openrouter.ai/api/v1/key', expect.anything())
-  expect(result?.dom.textContent).toContain('USD 74.5')
-  expect(result?.dom.textContent).toContain('密钥剩余额度')
+  expect(result?.details).toContain('USD 74.5')
+  expect(result?.details).toContain('密钥剩余额度')
   expect(result?.dom.textContent).not.toMatch(/消费|重置周期|密钥到期/)
   expect(result?.details).toContain('今日消费（UTC）: USD 0')
   expect(result?.details).toContain('额度重置周期: 每月')
   expect(result?.details).toContain('密钥到期时间')
-  expect(result?.details).toContain('不代表账户余额')
-  expect(result?.dom.querySelector('progress')).toBeNull()
-  await call({ model: provider, action: 'show_compact' })
+  expect(result?.details).not.toContain('不代表账户余额')
+  expect(result?.rings).toHaveLength(0)
+  await call({ model: provider, action: 'redisplay' })
   expect(fetcher).toHaveBeenCalledTimes(2)
   fetcher.mockResolvedValueOnce(Response.json({ data: { ...data, limit: null, limit_remaining: null, limit_reset: null, expires_at: null } }))
   const unlimited = await call({ model: provider, action: 'refresh', language: 'en' })
-  expect(unlimited?.dom.querySelector('[data-full-text]')?.textContent).toBe('Account 0 · Key today USD 0')
+  expect(unlimited?.text).toBe('Account 0')
   expect(unlimited?.dom.textContent).not.toContain('No cap')
   expect(unlimited?.details).toContain('Key remaining credits No cap')
-  expect(unlimited?.details).toContain('not the account balance')
+  expect(unlimited?.details).not.toContain('not the account balance')
   fetcher.mockResolvedValueOnce(Response.json({ data: { ...data, limit: 0, limit_remaining: 0 } }))
   expect((await call({ model: provider, action: 'refresh' }))?.details).toContain('密钥剩余额度 USD 0')
   fetcher.mockResolvedValueOnce(Response.json({ data: { ...data, limit_remaining: null } }))
-  expect((await call({ model: provider, action: 'refresh' }))?.dom.querySelector('[role="status"]')).not.toBeNull()
+  const failedKey = await call({ model: provider, action: 'refresh' })
+  expect(failedKey?.text).toBe('账户 0')
+  expect(failedKey?.details).toContain('密钥额度刷新失败')
+  expect(failedKey?.error).toBeUndefined()
 })
 
 const glm = { ...model, providerName: 'GLM', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', model: 'glm-5.3' }
@@ -1094,7 +1111,7 @@ it.each(['open.bigmodel.cn', 'api.z.ai'])('reads GLM quotas from %s with raw-key
       { label: 'MCP 每月额度剩余', value: '60%', progress: .6 }
     ])
     expect(result?.dom.textContent).not.toMatch(/余额|重置/)
-    expect(result?.updatedAt).toMatch(/^更新于: /)
+    expect(result?.details).not.toContain('更新于')
     expect(result?.details).not.toContain('重置')
   }
   for (const baseUrl of [`https://${host}.example/api/anthropic`, `https://proxy.example/${host}`]) {
@@ -1120,7 +1137,7 @@ it('keeps balance and plan caches separate when switching paths with the same ke
   const balance = await call({ model: glmOrdinary })
   expect(balance?.title).toBe('GLM 余额')
   expect(balance?.dom.textContent).toContain('0.123456789')
-  expect(balance?.dom.querySelector('progress')).toBeNull()
+  expect(balance?.rings).toHaveLength(0)
   expect((await call({ model: glm }))?.lines).toEqual(plan?.lines)
   expect((await call({ model: glmOrdinary }))?.html).toBe(balance?.html)
   expect((await call({ model: glmResponses }))?.html).toBe(balance?.html)
@@ -1138,28 +1155,28 @@ it.each([glmOrdinary, glmResponses, { ...glm, baseUrl: 'https://open.bigmodel.cn
       headers: expect.objectContaining({ Authorization: 'test-secret' }), redirect: 'error'
     }))
     expect(result?.title).toBe('GLM 余额')
-    expect(result?.dom.textContent).toContain('CNY 可用余额')
+    expect(result?.details).toContain('CNY 可用余额')
     expect(result?.dom.textContent).toContain('0.123456789')
     expect(result?.dom.textContent).not.toMatch(/累计充值|累计消费|冻结余额/)
-    expect(result?.details).toContain('累计充值: CNY 20')
+    expect(result?.details).not.toContain('累计充值: CNY 20')
     expect(result?.details).toContain('累计消费: CNY 18.5')
-    expect(result?.details).toContain('冻结余额: CNY 0.25')
-    expect(result?.dom.querySelector('progress')).toBeNull()
+    expect(result?.details).not.toContain('冻结余额: CNY 0.25')
+    expect(result?.rings).toHaveLength(0)
     expect(result?.error).toBeUndefined()
   }
-  const compact = await call({ model: provider, action: 'show_compact', language: 'en' })
+  const compact = await call({ model: provider, action: 'redisplay', language: 'en' })
   expect(compact?.title).toBe('GLM Balance')
-  expect(compact?.dom.querySelector('[data-full-text]')?.textContent).toBe('￥ 0.123456789 · Spent CNY 18.5')
-  expect(compact?.dom.querySelector('[data-short-text]')?.textContent).toBe('￥ 0.123456789')
-  expect(compact?.details).toContain('Total top-ups: CNY 20')
-  expect(compact?.details).toContain('excludes resource packages and Coding Plan quotas')
+  expect(compact?.text).toBe('￥ 0.123456789')
+  expect(compact?.details).toContain('All-time spend: CNY 18.5')
+  expect(compact?.details).not.toContain('Total top-ups: CNY 20')
+  expect(compact?.details).not.toContain('excludes resource packages and Coding Plan quotas')
   expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
 it('keeps zero and negative GLM balances without inferring model availability or inventing missing breakdowns', async () => {
   fetcher.mockResolvedValueOnce(Response.json(glmBalancePayload({ availableBalance: 0, rechargeAmount: null, totalSpendAmount: undefined, frozenBalance: 0 })))
   const result = await call({ model: glmOrdinary })
-  expect(result?.details).toContain('冻结余额: CNY 0')
+  expect(result?.details).not.toContain('冻结余额: CNY 0')
   expect(result?.details).not.toMatch(/累计充值|累计消费/)
   expect(result?.dom.textContent).not.toContain('余额不足')
   expect(result?.error).toBeUndefined()
@@ -1200,8 +1217,8 @@ it('uses credit-plan percentages without mixing in old token or MCP allowances',
   ])))
   const result = await call({ model: glm })
   expect(result?.lines.map(line => line.value)).toEqual(['100%', '0%'])
-  const compact = await call({ model: { ...glm, id: 'next', model: 'glm-5.3-flash' }, action: 'show_compact', language: 'en' })
-  expect(compact?.dom.textContent).toContain('100% · 0%')
+  const compact = await call({ model: { ...glm, id: 'next', model: 'glm-5.3-flash' }, action: 'redisplay', language: 'en' })
+  expect(compact?.rings).toEqual([1])
   expect(compact?.details).toContain('Weekly quota remaining 0%')
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
@@ -1219,13 +1236,13 @@ it('uses GLM reset timestamps independently and recomputes countdowns from the c
     { value: '87.7%', description: '约 1 小时后重置' },
     { value: '58%', description: '约 1 天后重置' }
   ])
-  expect(initial?.details).toContain(new Date(now + 3600000).toLocaleString('zh-CN'))
-  expect(initial?.details).toContain(new Date(now + 86400000).toLocaleString('zh-CN'))
+  expect(initial?.details).toContain('1 小时后重置')
+  expect(initial?.details).toContain('1 天后重置')
   vi.setSystemTime(now + 60000)
   const cached = await call({ model: glm, language: 'en' })
   expect(cached?.lines).toMatchObject([{ description: 'Resets in 59m' }, { description: 'Resets in 23h 59m' }])
-  expect(initial?.updatedAt).toBe(`更新于: ${new Date(now).toLocaleString('zh-CN')}`)
-  expect(cached?.updatedAt).toBe(`Updated: ${new Date(now).toLocaleString('en')}`)
+  expect(initial?.updatedAt).toBe(now)
+  expect(cached?.updatedAt).toBe(now)
   expect(fetcher).toHaveBeenCalledTimes(1)
 })
 
@@ -1271,19 +1288,19 @@ it('retains GLM readings on malformed quota values without inventing periods or 
 
 it('redraws cold, expired and in-flight readings without waiting for or starting a provider query', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
-  const cold = await call({ action: 'show_compact' })
-  expect(cold?.dom.textContent).toContain('暂无额度')
+  const cold = await call({ action: 'redisplay' })
+  expect(cold?.details).toContain('暂无额度')
   expect(fetcher).not.toHaveBeenCalled()
   await call()
   vi.setSystemTime(Date.now() + 600_000)
-  expect((await call({ action: 'show_detailed' }))?.lines[0].value).toBe('80%')
+  expect((await call({ action: 'redisplay' }))?.lines[0].value).toBe('80%')
   expect(fetcher).toHaveBeenCalledTimes(1)
   let finish!: (response: Response) => void
   fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
   const checking = call()
-  expect((await call({ action: 'show_compact' }))?.dom.textContent).toContain('80%')
-  expect((await call({ action: 'redisplay', language: 'en' }))?.dom.textContent).toContain('80%')
+  expect((await call({ action: 'redisplay' }))?.details).toContain('80%')
+  expect((await call({ action: 'redisplay', language: 'en' }))?.details).toContain('80%')
   expect(fetcher).toHaveBeenCalledTimes(2)
   finish(Response.json(payload({ current_interval_used_percent: '60%' })))
-  expect((await checking)?.dom.textContent).toContain('40%')
+  expect((await checking)?.details).toContain('40%')
 })

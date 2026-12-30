@@ -79,11 +79,11 @@ describe('model provider configuration mapper', () => {
     expect(normalizeModelProvider(initial, 0).usage?.enabled).toBe(true)
     expect(initial).not.toHaveProperty('usage')
     const saved = rawModelProviderFromSave(providerSave({ baseUrl: 'https://api.deepseek.com/v1', usage: {
-      enabled: false, displayMode: 'detailed', glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false,
+      enabled: false, glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false,
       volcengineAccessKeyId: 'ark-id', volcengineSecretAccessKey: 'ark-secret', volcengineShowBalance: false,
       bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
     } }), 'provider-id', initial)
-    expect(saved.usage).toMatchObject({ enabled: false, display_mode: 'detailed', glm_query: 'plan', tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
+    expect(saved.usage).toMatchObject({ enabled: false, glm_query: 'plan', tencent_secret_key: 'secret', tencent_show_balance: false, bailian_show_balance: true })
     const provider = normalizeModelProvider(saved, 0)
     expect(provider.usage?.enabled).toBe(false)
     expect(provider.usage?.glmQuery).toBe('plan')

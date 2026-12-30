@@ -54,9 +54,11 @@ function response(payload: any): any {
         if (typeof code !== 'string')
             throw new Error('response');
         // Never propagate the upstream message, which may contain request information.
-        throw new Error(code.startsWith('AuthFailure') ? 'tencent_auth'
-            : code.startsWith('UnauthorizedOperation') ? 'tencent_permission'
-                : code.startsWith('RequestLimitExceeded') ? 'rate' : 'response');
+        if (code === 'OperationDenied.WorkspaceRootOnly') throw new Error('tencent_root_only');
+        if (code.startsWith('AuthFailure')) throw new Error('tencent_auth');
+        if (code.startsWith('UnauthorizedOperation')) throw new Error('tencent_permission');
+        if (code.startsWith('RequestLimitExceeded')) throw new Error('rate');
+        throw new Error('response');
     }
     return data;
 }
@@ -216,13 +218,13 @@ async function enterprisePlans(request: PlanRequest) {
 function queryError(error: unknown) {
     const code = error instanceof Error ? error.message : '';
     if (code === 'auth') return 'tencent_auth';
-    return ['tencent_auth', 'tencent_permission', 'tencent_pending', 'rate', 'response', 'network', 'timeout'].includes(code) ? code : 'network';
+    return ['tencent_auth', 'tencent_permission', 'tencent_root_only', 'tencent_pending', 'rate', 'response', 'network', 'timeout'].includes(code) ? code : 'network';
 }
 async function query(provider: UsageEndpoint & { showBalance: boolean }, auth: { id: string; key: string }, requestJson: (url: string, options: RequestInit) => Promise<unknown>, signal: AbortSignal): Promise<any> {
     const now = Date.now(), start = monthStart(now), end = new Date(Math.floor(now / 60000) * 60000).toISOString();
-    // Finish the individual reads before the service's outer deadline so a stalled
-    // plan cannot suppress the other plans or a successful account balance.
-    const deadline = provider.kind === 'plan' ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : signal;
+    // Settle each parallel read before the outer deadline so either result can survive a timeout.
+    const parallel = provider.kind === 'plan' || (provider.kind === 'usage' && provider.showBalance);
+    const deadline = parallel ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : signal;
     const read = async (service: string, version: string, action: string, params: Record<string, unknown>, region?: string) => {
         const request = signedRequest(service, version, action, params, auth, region, now);
         try {
@@ -281,11 +283,13 @@ async function query(provider: UsageEndpoint & { showBalance: boolean }, auth: {
 const errors: Record<'zh' | 'en', Record<string, string>> = {
     zh: { tencent_config: '请在用量仪表的模型设置中填写腾讯 SecretId 和 SecretKey。',
         tencent_auth: '请检查模型设置中的腾讯 SecretId 和 SecretKey。',
+        tencent_root_only: '此项查询仅限腾讯云主账号。',
         tencent_pending: '当月用量统计尚未生成，请稍后刷新。',
         tencent_permission: '腾讯查询凭据缺少此项查询权限。', rate: '查询受到限流，请稍后刷新。',
         response: '腾讯接口未返回可识别的数据。', timeout: '腾讯查询超时，请稍后刷新。', network: '腾讯查询失败，请稍后刷新。' },
     en: { tencent_config: 'Enter Tencent SecretId and SecretKey in Usage Meter model settings.',
         tencent_auth: 'Check Tencent SecretId and SecretKey in model settings.',
+        tencent_root_only: 'Tencent Cloud restricts this query to the root account.',
         tencent_pending: 'Monthly usage statistics are not available yet. Refresh shortly.',
         tencent_permission: 'The Tencent credentials lack permission for this query.', rate: 'Rate limited. Try again later.',
         response: 'Unrecognized Tencent response.', timeout: 'Tencent query timed out. Refresh to retry.', network: 'Tencent query failed. Try again later.' }
@@ -304,45 +308,31 @@ function enterpriseLine(plan: EnterprisePlan, index: number, language: string, n
     else if (reason === 'FROZEN') state = zh ? '已冻结' : 'Frozen';
     else if (!plan.enabled || (reason && reason !== 'NORMAL' && reason !== 'none')) state = zh ? '已停用' : 'Disabled';
     const progress = !state && total && remaining !== undefined ? remaining / total : undefined;
-    const breakdown = [];
-    if (total !== undefined) breakdown.push({ label: zh ? '总额度' : 'Total quota', value: amount(total) });
-    if (used !== undefined) breakdown.push({ label: zh ? '已用' : 'Used', value: amount(used) });
-    if (remaining !== undefined && !state) breakdown.push({ label: zh ? '剩余额度' : 'Remaining', value: amount(remaining) });
     const product = tokens ? (zh ? '企业轻享' : 'Enterprise Auto') : (zh ? '企业专业' : 'Enterprise Pro');
     return {
-        metricId: `tencent-team-${plan.id}`, label: `${product} · ${plan.name}`, compactLabel: `${zh ? '企业' : 'Team'} ${index + 1}`,
+        label: `${product} · ${plan.name}`, compactLabel: `${zh ? '企业' : 'Team'} ${index + 1}`,
         value: state ?? (progress !== undefined ? `${Number((progress * 100).toFixed(2))}%`
             : remaining !== undefined ? amount(remaining) : zh ? '暂无额度数据' : 'Quota unavailable'),
-        progress, breakdown,
+        progress, planUnavailable: state !== undefined,
         description: expiry ? `${zh ? '套餐到期' : 'Plan expires'}: ${new Date(expiry.time).toLocaleString(language)}` : undefined
     };
 }
 
 function parse(data: any, language: string, now = Date.now()): any {
-    const zh = language.startsWith('zh'), lines: any = [], detailGroups: any = [], failures: string[] = [];
+    const zh = language.startsWith('zh'), lines: UsageLine[] = [], failures: string[] = [];
     const format = (value: number) => new Intl.NumberFormat(language, { maximumFractionDigits: 6 }).format(value);
     const money = (value: number) => new Intl.NumberFormat(language, { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value / 100);
     const accountLabel = zh ? '云账户可用余额' : 'Cloud account available balance';
     if (data.balance?.data) {
         const balance: any = validBalance(data.balance.data);
-        lines.push({ label: accountLabel, compactRole: 'balance', compactLabel: 'CNY', value: money(balance.RealBalance), breakdown: [
-                ['CashAccountBalance', zh ? '现金余额' : 'Cash balance'], ['IncomeIntoAccountBalance', zh ? '收益转入' : 'Income transferred'],
-                ['PresentAccountBalance', zh ? '赠送余额' : 'Gift balance'], ['FreezeAmount', zh ? '冻结金额' : 'Frozen funds'], ['OweAmount', zh ? '欠费金额' : 'Amount owed']
-            ].filter(([key]: any) => balance[key] !== undefined).map(([key, label]: any) => ({ label, value: `CNY ${money(balance[key])}` })) });
+        lines.push({ label: accountLabel + ' (CNY)', compactRole: 'balance', compactLabel: 'CNY', value: money(balance.RealBalance) });
     }
     else if (data.balance?.error)
         failures.push(`${accountLabel}: ${errors[zh ? 'zh' : 'en'][data.balance.error]}`);
     const usageLabel = zh ? '本月用量' : 'Usage this month';
     if (data.usage?.data) {
         const usage: any = validUsage({ TotalStats: data.usage.data });
-        lines.push({ label: usageLabel, ...compactTokenReading(usage.TotalToken), value: `${format(usage.TotalToken)} tokens`, breakdown: [
-                ['InputTotalToken', zh ? '输入' : 'Input'], ['OutputTotalToken', zh ? '输出' : 'Output'], ['CacheTotalToken', zh ? '缓存命中' : 'Cache reads']
-            ].filter(([key]: any) => usage[key] !== undefined).map(([key, label]: any) => ({ label, value: `${format(usage[key])} tokens` })) });
-        detailGroups.push({ summary: usageLabel, text: [
-                `${zh ? '地域' : 'Region'}: ${data.region}`,
-                `${new Date(data.start).toLocaleString(language)} – ${new Date(data.end).toLocaleString(language)}`,
-                zh ? '当天按分钟统计，历史用量以腾讯汇总为准。' : 'Today uses minute-level statistics; historical usage follows Tencent rollups.'
-            ].join('\n') });
+        lines.push({ label: usageLabel, ...compactTokenReading(usage.TotalToken), value: `${format(usage.TotalToken)} tokens` });
     }
     else if (data.usage?.error)
         failures.push(`${usageLabel}: ${errors[zh ? 'zh' : 'en'][data.usage.error]}`);
@@ -365,70 +355,29 @@ function parse(data: any, language: string, now = Date.now()): any {
             const past = (value: ReturnType<typeof planDate> | undefined) => value && (value.dateOnly ? value.value < today : value.time <= now);
             const ended = past(plan.ExpireTime), cycleEnded = past(plan.PeriodEndDate);
             const state = ended ? (zh ? '已到期，请刷新' : 'Expired; refresh to check') : states[plan.status];
-            if (plan.status === 'unpurchased') {
-                detailGroups.push({ summary: label, text: `${zh ? '状态' : 'Status'}: ${state}` });
-                continue;
-            }
+            if (plan.status === 'unpurchased') continue;
             const remaining: any = plan.TotalCredits !== undefined && plan.TotalUsed !== undefined ? Math.max(0, plan.TotalCredits - plan.TotalUsed) : undefined;
             const available = plan.status === 'active' && !ended && !cycleEnded;
             const progress = available && plan.TotalCredits > 0 ? remaining / plan.TotalCredits : undefined;
             const credits = (value: number) => `${format(value)} ${zh ? '积分' : 'Credits'}`;
-            const breakdown = [
-                ['TotalCredits', zh ? '总额度' : 'Total quota'], ['TotalUsed', zh ? '已用' : 'Used']
-            ].filter(([key]) => plan[key] !== undefined).map(([key, name]) => ({ label: name, value: credits(plan[key]) }));
-            if (remaining !== undefined)
-                breakdown.push({ label: zh ? '剩余额度' : 'Remaining credits', value: credits(remaining) });
-            for (const [key, name] of [['InputToken', zh ? '输入' : 'Input'], ['OutputToken', zh ? '输出' : 'Output'], ['CacheToken', zh ? '缓存命中' : 'Cache reads']]) {
-                if (plan[key] !== undefined)
-                    breakdown.push({ label: name, value: `${format(plan[key])} tokens` });
-            }
-            if (plan.CycleCredits !== undefined && plan.CycleCredits !== plan.TotalCredits)
-                breakdown.push({ label: zh ? '单周期额度' : 'Quota per cycle', value: credits(plan.CycleCredits) });
-            if (plan.TotalCycles > 1)
-                for (const [key, name] of [['TotalCycles', zh ? '总周期数' : 'Total cycles'], ['CurrentCycle', zh ? '当前周期' : 'Current cycle'], ['RemainCycles', zh ? '剩余周期数' : 'Remaining cycles']]) {
-                    if (plan[key] !== undefined)
-                        breakdown.push({ label: name, value: format(plan[key]) });
-                }
-            for (const [key, name] of [['StartTime', zh ? '套餐生效' : 'Plan starts'], ['ExpireTime', zh ? '套餐到期' : 'Plan expires']]) {
-                if (plan[key])
-                    breakdown.push({ label: name, value: date(plan[key]) });
-            }
-            if (plan.AutoRenewFlag !== undefined)
-                breakdown.push({ label: zh ? '自动续费' : 'Auto-renew', value: plan.AutoRenewFlag ? (zh ? '开启' : 'On') : (zh ? '关闭' : 'Off') });
-            lines.push({ label, compactLabel: product === 'personal' ? (zh ? '通用' : 'General') : 'Hy', progress, breakdown,
+            const breakdown = plan.ExpireTime ? [{ label: zh ? '套餐到期' : 'Plan expires', value: date(plan.ExpireTime) }] : undefined;
+            lines.push({ label, compactLabel: product === 'personal' ? (zh ? '通用' : 'General') : 'Hy', progress, breakdown, planUnavailable: !available,
                 value: available ? (progress === undefined ? credits(remaining) : `${Number((progress * 100).toFixed(2))}%`)
                     : cycleEnded && !ended && plan.status === 'active' ? (zh ? '周期已结束，请刷新' : 'Period ended; refresh to check') : state,
                 description: plan.PeriodEndDate ? `${zh ? '周期结束' : 'Period ends'}: ${date(plan.PeriodEndDate)}` : undefined });
         }
-    if (data.kind === 'plan' && personalProducts.every((product) => data[product]?.data?.status === 'active'))
-        detailGroups.push({
-            summary: zh ? '套餐抵扣顺序' : 'Plan deduction order',
-            text: zh ? '同一模型被两种套餐支持时，腾讯优先抵扣本计费周期内较早到期的套餐包。'
-                : 'For models supported by both plans, Tencent first debits the package that expires earlier in the current billing cycle.'
-        });
     if (data.enterprise) {
         const label = zh ? '企业版 Token Plan' : 'Enterprise Token Plan';
         const info = data.enterprise.data;
         const issues: string[] = info?.errors ?? [data.enterprise.error];
         for (const code of issues) failures.push(`${label}: ${errors[zh ? 'zh' : 'en'][code]}`);
-        if (info && !info.plans.length && !issues.length)
-            detailGroups.push({ summary: label, text: zh ? '状态: 未购买' : 'Status: Not purchased' });
         info?.plans.forEach((plan: EnterprisePlan, index: number) => lines.push(enterpriseLine(plan, index, language, now)));
     }
-    const scope = zh ? '统计范围为查询凭据对应的云账户。' : 'Figures cover the cloud account identified by the query credentials. ';
-    const region = data.region === 'ap-singapore' ? (zh ? '新加坡' : 'Singapore') : (zh ? '广州' : 'Guangzhou');
-    let details = '';
-    if (data.kind === 'plan') {
-        const plans = data.enterprise ? (zh ? '个人版通用、Hy 和企业版套餐' : 'personal General, Hy and enterprise plans')
-            : (zh ? '个人版通用和 Hy 套餐' : 'personal General and Hy plans');
-        details = zh ? `查询${region}${plans}，未与当前模型 API Key 核对。` : `${region} ${plans}, not matched to the current model API key.`;
-    } else if (data.kind === 'usage') {
-        details = zh ? '余额不含 Token Plan 套餐额度，用量仅含所选地域的普通 TokenHub API，不是当前模型密钥或对话的用量。'
-            : 'Balance excludes Token Plan quota. Usage covers ordinary TokenHub API calls in the selected region, not the current model key or conversation.';
-    } else {
-        details = zh ? '仅查询云账户余额，不含 Coding Plan 套餐额度。' : 'Account balance only. Coding Plan quota is excluded.';
+    const noPlan = data.kind === 'plan' && !failures.length && !lines.some(line => !line.compactRole);
+    if (noPlan) {
+        const message = zh ? '暂无有效套餐' : 'No active plan';
+        return lines.length ? { lines, notes: [message] } : { lines, emptyLabel: message };
     }
-    detailGroups.unshift({ summary: zh ? '查询范围' : 'Query scope', text: scope + details });
-    return { lines, detailGroups, ...(failures.length ? { error: failures.join('\n') } : {}) };
+    return { lines, error: failures.join('\n') || undefined };
 }
 export { query, parse, monthStart, errors };

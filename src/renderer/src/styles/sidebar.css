@@ -152,8 +152,7 @@
   flex: 0 0 auto;
 }
 
-.plugin-widget,
-.usage-meter {
+.plugin-widget {
   display: grid;
   gap: 5px;
   min-width: 0;
@@ -165,9 +164,24 @@
 
 .plugin-widget-error { color: var(--text-secondary); overflow-wrap: anywhere; }
 
-.sidebar-settings {
+.sidebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sidebar-actions .sidebar-settings {
+  flex: 1 0 auto;
+  width: auto;
   font-size: var(--font-size-ui);
 }
+
+/* A balance needs its full precision. Keep the settings icon when the label no longer fits. */
+.sidebar-actions:has(.usage-meter .ui-adaptive-text):not(:has(.usage-ring)) .sidebar-settings {
+  flex-basis: 32px;
+  min-width: 32px;
+}
+.sidebar-settings > svg { flex: none; }
 
 .sidebar-settings:hover,
 .sidebar-settings.active {
@@ -192,51 +206,36 @@
   font-weight: 600;
 }
 
-.usage-meter { max-height: 50vh; overflow: auto; }
-.usage-meter-summary,
-.usage-meter-line {
-  min-width: 0;
-  padding: 0;
+.usage-meter { min-width: 0; }
+.usage-meter-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 100%;
+  height: var(--control-height);
+  padding: 0 6px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--control-radius);
   background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
+  color: var(--text-secondary);
+  font-size: var(--font-size-small);
 }
-
-.usage-meter-summary { flex: 1; }
-.usage-meter-summary > [role="status"] { margin-inline-start: auto; }
-.usage-meter-line { display: block; width: 100%; }
-.usage-meter-summary:is(:hover, [data-state="open"]),
-.usage-meter-line:is(:hover, [data-state="open"]) { background: var(--bg-hover); }
-
+.usage-meter-summary:is(:hover, :focus-visible, [data-state="open"]) {
+  background: var(--list-item-hover-bg);
+  color: var(--text);
+}
+.usage-meter-summary [data-short-text] { display: flex; justify-content: end; align-items: center; }
+.usage-meter-summary > [role="status"] { font-weight: 700; color: var(--warning); }
+.usage-ring { flex: none; color: var(--text-subtle); }
+.usage-ring-track { stroke: color-mix(in srgb, var(--text) 17%, transparent); }
+.usage-ring g[data-tone="warning"],
+.usage-meter-detail[data-tone="warning"] > :first-child > :last-child { color: var(--warning); }
+.usage-ring g[data-tone="danger"],
+.usage-meter-detail[data-tone="danger"] > :first-child > :last-child { color: var(--danger); }
+.usage-ring g[data-tone="danger"] .usage-ring-track { stroke: color-mix(in srgb, var(--danger) 40%, transparent); }
 .usage-meter-detail { display: grid; gap: 3px; }
 .usage-meter-detail + .usage-meter-detail { margin-top: 3px; }
-.usage-meter-detail > .ui-muted { padding-inline-start: 14px; }
+.usage-meter-detail > small { font-size: inherit; }
 .usage-meter-message { white-space: pre-line; }
 .usage-meter-error { color: var(--danger); }
-.usage-meter-updated {
-  padding-top: 6px;
-  margin-top: 2px;
-  border-top: 1px solid var(--border-muted);
-  color: var(--text-muted);
-}
-
-.usage-meter .usage-meter-readings,
-.usage-meter section .ui-row-between { flex-wrap: wrap; row-gap: 0; }
-.usage-meter .usage-meter-readings { display: flex; column-gap: 1em; overflow: clip; white-space: normal; overflow-wrap: anywhere; }
-.usage-meter-readings > span { position: relative; }
-/* A separator in the gap before an item falls outside the row when that item wraps. */
-.usage-meter-readings > span > span { position: absolute; inset-inline-start: -1em; width: 1em; text-align: center; }
-.usage-meter section .ui-numeric { margin-inline-start: auto; white-space: normal; overflow-wrap: anywhere; }
-.usage-meter-refresh { flex: none; }
-.usage-meter-refresh > svg { grid-area: 1 / 1; }
-.usage-meter-refresh-icon { opacity: 0; }
-.usage-meter-header:is(:hover, :has(:focus-visible)) .usage-meter-refresh-icon,
-.usage-meter-refresh:disabled .usage-meter-refresh-icon { opacity: 1; }
-.usage-meter-header:is(:hover, :has(:focus-visible)) .usage-meter-indicator,
-.usage-meter-refresh:disabled .usage-meter-indicator { opacity: 0; }
-.usage-meter progress { appearance: none; display: block; width: 100%; height: 4px; margin-block: 4px; overflow: hidden; border: 0; border-radius: 2px; background: var(--bg-soft); }
-.usage-meter progress::-webkit-progress-bar { background: var(--bg-soft); }
-.usage-meter progress::-webkit-progress-value { background: var(--accent); }

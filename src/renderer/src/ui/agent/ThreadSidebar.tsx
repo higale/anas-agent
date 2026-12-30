@@ -1,5 +1,7 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { CircleHelp, Info, Plus, Power, Settings } from 'lucide-react'
+import { useLayoutEffect, useRef } from 'react'
+import { observeAdaptiveText } from '../adaptiveText'
 import { useTranslation } from 'react-i18next'
 import type { AgentThread } from '@shared/agentTypes'
 import type { SidebarReorderRequest } from '@shared/sidebarOrder'
@@ -80,6 +82,8 @@ export function ThreadSidebarContent(props: ThreadSidebarContentProps) {
 
 export function ThreadSidebarFooter(props: ThreadSidebarFooterProps) {
   const { t } = useTranslation()
+  const settings = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => settings.current ? observeAdaptiveText(settings.current) : undefined, [])
   const buildTime = props.buildInfo?.builtAt
     ? formatBuildTime(props.buildInfo.builtAt)
     : ''
@@ -88,13 +92,15 @@ export function ThreadSidebarFooter(props: ThreadSidebarFooterProps) {
     <DropdownMenuRoot open={props.appMenuOpen} onOpenChange={props.onAppMenuOpenChange}>
       <DropdownMenuTrigger asChild>
         <NoFocusButton
+          ref={settings}
+          aria-label={t('settings.title')}
           className={props.appMenuOpen
             ? 'sidebar-settings ui-sidebar-action ui-list-item ui-list-item-active active'
             : 'sidebar-settings ui-sidebar-action ui-list-item'}
           type="button"
         >
           <Settings size={16} />
-          <span>{t('settings.title')}</span>
+          <span className="ui-adaptive-text"><span data-full-text>{t('settings.title')}</span><span data-short-text /></span>
         </NoFocusButton>
       </DropdownMenuTrigger>
       <DropdownMenu.Portal>

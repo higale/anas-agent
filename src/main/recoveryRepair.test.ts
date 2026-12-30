@@ -292,15 +292,15 @@ describe('field-level recovery', () => {
 
   it('repairs only invalid usage fields and preserves model credentials and explicit choices', () => {
     const provider = { ...models.provider_defaults, id: 'provider', name: 'Usage', api_key: 'model-fixture', protocol: 'openai_chat_completions',
-      base_url: 'https://api.deepseek.com/v1', model_list_url: '', models: [], usage: { enabled: false, display_mode: 'invalid',
+      base_url: 'https://api.deepseek.com/v1', model_list_url: '', models: [], usage: { enabled: false,
         glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42,
         volcengine_access_key_id: 'ark-id', volcengine_secret_access_key: 42, volcengine_show_balance: false } }
     const original = { version: 0, providers: [provider] }
     const repaired = repairDocument('models.json', original)
-    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, display_mode: 'compact', glm_query: 'balance',
+    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, glm_query: 'balance',
       bailian_access_key_secret: '', volcengine_secret_access_key: '' } }])
-    expect(repaired.fields).toHaveLength(4)
-    expect(provider.usage.display_mode).toBe('invalid')
+    expect(repaired.fields).toHaveLength(3)
+    expect(provider.usage.glm_query).toBe('invalid')
     expect(repairDocument('models.json', repaired.value).fields).toEqual([])
   })
   it('salvages MCP discovery metadata without losing server connections or valid tool choices', () => {

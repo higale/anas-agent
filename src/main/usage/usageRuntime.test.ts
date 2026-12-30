@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => Promise<any>>(),
   config: vi.fn(), language: vi.fn(), envFile: vi.fn()
 }))
-vi.mock('../config/appConfig', () => ({ getAppConfigSnapshot: state.config, onAppConfigChanged: vi.fn(), updateUsageDisplayMode: vi.fn() }))
+vi.mock('../config/appConfig', () => ({ getAppConfigSnapshot: state.config, onAppConfigChanged: vi.fn() }))
 vi.mock('../config/dataDir', () => ({ getEnvFile: state.envFile, getBundledEnvFile: state.envFile }))
 vi.mock('../languageStore', () => ({ resolveConfiguredLanguage: state.language }))
 vi.mock('../ipcSecurity', () => ({ handleMainIpc: (name: string, handler: (...args: any[]) => Promise<any>) => state.handlers.set(name, handler) }))

@@ -24,6 +24,8 @@ const errors: Record<string, [string, string]> = {
   tencent_config: ['请在模型设置的用量设置中填写 SecretId 和 SecretKey。', 'Enter SecretId and SecretKey in the model usage settings.'],
   tencent_auth: ['腾讯查询凭据无效，请检查 SecretId 和 SecretKey。', 'Check the Tencent SecretId and SecretKey.'],
   tencent_permission: ['腾讯查询权限不足，请检查云账户授权。', 'Check the Tencent cloud account permissions.'],
+  tencent_root_only: [tencent.errors.zh.tencent_root_only, tencent.errors.en.tencent_root_only],
+  tencent_pending: [tencent.errors.zh.tencent_pending, tencent.errors.en.tencent_pending],
   volcengine_config: ['请在用量查询设置中填写火山引擎 AccessKeyID 和 SecretAccessKey。', 'Enter the Volcengine AccessKeyID and SecretAccessKey in usage settings.'],
   volcengine_clock: ['火山引擎请求签名时间异常，请同步系统时间后重试。', 'Volcengine rejected the request timestamp. Sync your system clock and retry.'],
   volcengine_auth: ['请检查火山引擎访问密钥是否有效。', 'Check that your Volcengine access key is valid.'],
@@ -67,6 +69,11 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
       addError(data.usage?.statsError, zh ? '在线用量' : 'Online usage')
       addError(data.balanceError)
       if (failures.length) content.error = failures.join('\n')
+      // A balance or an alert replaces the empty state, but the plan still lacks quota data.
+      if (content.emptyLabel && (content.lines.length || content.error || content.notice)) {
+        content.notes = [...(content.notes ?? []), content.emptyLabel]
+        delete content.emptyLabel
+      }
       return content
     }
     case 'stepfun': return endpoint.kind === 'plan' ? parseStepPlan(data, language) : parseStepFunBalance(data, language)
@@ -125,9 +132,17 @@ function notices(...messages: (string | undefined)[]) {
 
 interface UsagePart { endpoint: UsageQuery; content: UsageContent }
 
-function combinedUsage(parts: UsagePart[], language: string): UsageContent {
+function displayUsage(parts: UsagePart[], route: UsageEndpoint, language: string): UsageContent {
   const zh = language.startsWith('zh')
   const [{ endpoint, content: primary }] = parts
+  // The current route matters even when PAYG and subscription endpoints share a cache.
+  const payg = route.kind !== 'plan' && route.kind !== 'coding' && route.detailOnlyKind !== 'daily'
+  const balanceReady = payg && parts.some(({ content }) =>
+    !content.stale && content.lines.some(line => line.compactRole === 'balance'))
+  if (parts.length === 1) {
+    if (!balanceReady || !primary.error) return primary
+    return { ...primary, error: undefined, notes: [...(primary.notes ?? []), ...primary.error.split('\n')] }
+  }
   const titles: Partial<Record<UsageEndpoint['provider'], string>> = { openrouter: 'OpenRouter', mimo: 'MiMo', polza: 'Polza AI', nanogpt: 'NanoGPT' }
   const title = titles[endpoint.provider] ?? primary.title
   const labels: Record<string, string> = {
@@ -154,26 +169,26 @@ function combinedUsage(parts: UsagePart[], language: string): UsageContent {
     if (content.configurationRequired && endpoint.kind === 'daily') {
       return zh ? '此 Key 无权查询今日消费。' : 'This key cannot access daily spend.'
     }
+    if (balanceReady && content.configurationRequired) {
+      return zh ? `未获查询${label}的权限。` : `${label} query not authorized.`
+    }
     return zh ? `${label}暂不可用。${content.error}` : `${label} unavailable. ${content.error}`
   }
-  const detailGroups = parts.flatMap(({ content }) => content.detailGroups ?? [])
-  const times = parts.flatMap(({ content }) => content.updatedAt ?? [])
-  let updatedAt: number | undefined = times[0]
-  if (Math.max(...times) - Math.min(...times) >= 1000) {
-    // Independent retries may have different timestamps. Failed readings already show their cache time.
-    updatedAt = undefined
-    for (const { content, endpoint } of parts) {
-      if (!content.error && content.updatedAt !== undefined && content.lines.length) {
-        detailGroups.push({ text: `${labels[endpoint.kind]} ${zh ? '更新于' : 'updated'} ${new Date(content.updatedAt).toLocaleString(language)}` })
-      }
-    }
+
+  const notes = parts.flatMap(({ content }) => content.notes ?? [])
+  const failures = parts.map(failure)
+  if (balanceReady) {
+    for (const message of failures) if (message) notes.push(message)
   }
   const readings = endpoint.provider === 'volcengine' ? [...parts].reverse() : parts
+  // These endpoints share credentials. A failed companion read alone does not require reconfiguration.
+  const configurationRequired = endpoint.provider === 'volcengine'
+    ? parts.some(({ content }) => content.configurationRequired) : primary.configurationRequired
   return {
-    ...primary, title, lines: readings.flatMap(({ content }) => content.lines), detailGroups, updatedAt,
-    configurationRequired: endpoint.provider === 'volcengine' ? parts.some(({ content }) => content.configurationRequired) : primary.configurationRequired,
-    notice: notices(...messages, ...parts.slice(1).map(failure)),
-    error: failure(parts[0])
+    ...primary, title, lines: readings.flatMap(({ content }) => content.lines), notes, updatedAt: undefined, stale: false,
+    configurationRequired: !balanceReady && configurationRequired,
+    notice: notices(...messages, ...(balanceReady ? [] : failures.slice(1))),
+    error: balanceReady ? undefined : failures[0]
   }
 }
 
@@ -243,7 +258,7 @@ export function createUsageService() {
         parts.push({ endpoint, content })
       }
       if (!parts.length) return null
-      return parts.length === 1 ? parts[0].content : combinedUsage(parts, language)
+      return displayUsage(parts, endpoints[0], language)
     } finally {
       for (const { current } of entries) current.readers--
       if (cache.size > maxIdleEndpoints) {
@@ -342,14 +357,15 @@ export function createUsageService() {
         : endpoint.provider === 'tencent' ? tencent.title(endpoint.kind) : endpoint.provider, lines: [] }
     if (error) {
       content.error = errors[error][zh ? 0 : 1]
-      content.configurationRequired = /^(auth|tencent_|bailian_|volcengine_config|volcengine_auth)/.test(error)
+      content.configurationRequired = /^(auth|tencent_(config|auth|permission)|bailian_|volcengine_config|volcengine_auth)/.test(error)
     }
     if (current.locallyLimited) {
       const warning = zh ? '本地并发查询已达上限，本次刷新受到限流。' : 'Rate limited locally. Too many usage queries are running.'
       if (content.error) content.notice = notices(content.notice, warning)
       else content.error = warning
     }
-    return { ...content, emptyLabel: content.emptyLabel ?? (zh ? '暂无额度' : 'Quota unavailable'), updatedAt: current.updatedAt }
+    return { ...content, emptyLabel: content.emptyLabel ?? (zh ? '暂无额度' : 'Quota unavailable'), updatedAt: current.updatedAt,
+      stale: current.updatedAt !== undefined && (!!error || current.locallyLimited) }
   }
   return { read, clear, reconcile }
 }

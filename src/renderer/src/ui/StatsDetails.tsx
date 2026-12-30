@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-export function StatsDetails({ title, value, children }: { title: string; value?: string; children: ReactNode }) {
+export function StatsDetails({ title, value, children }: { title: string; value?: ReactNode; children: ReactNode }) {
   return <div className="ui-stats-details">
     <strong><span>{title}</span>{value && <span>{value}</span>}</strong>
     {children}

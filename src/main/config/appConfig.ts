@@ -17,7 +17,6 @@ import type { SearchToolId, SearchToolConfig, SearchToolSnapshot } from '@shared
 import type { AppConfigSnapshot, AppProfile, AppProfileUpdate, AppSettings, AppSettingsUpdate, AttachmentTextOverflowMode, ChatContentWidth, McpServerConfigSave, McpServerUpdate, ModelProviderConfig, ModelProviderConfigSave, ProviderModelConfigSave, ResolvedModelConfig, RuntimeLogLevel, SidebarCollapsedSections, SpeechReplyConfig, SubagentConfigSave } from '@shared/types'
 import { normalizeSidebarWidth, normalizeUiFontSize, normalizeWorkspacePanelWidth } from '@shared/uiPreferences'
 import { mcpServerConfigDetail, normalizeMcpDefinition, normalizeMcpServer, resolveMcpDefinition, rawMcpServerFromSave, type McpServerConfig } from './mcpServerConfigMapper'
-import { usageFromRaw, usageToRaw } from './modelConfigMapper'
 import { modelProviderConfigDetail, normalizeModelProvider, normalizeProviderModel, rawModelProviderFromSave, rawProviderModelFromSave, resolveModelConfig } from './modelConfigMapper'
 import {
   asRecord,
@@ -1190,17 +1189,5 @@ export async function setMcpToolEnabled(id: string, names: string[], enabled: bo
     }
     servers[index] = { ...asRecord(servers[index]), disabled_tools: [...disabledTools] }
     await writeRawMcpServersConfig(raw)
-  })
-}
-
-export async function updateUsageDisplayMode(providerId: string, mode: 'compact' | 'detailed'): Promise<AppConfigSnapshot> {
-  if (typeof providerId !== 'string' || !['compact', 'detailed'].includes(mode)) throw new Error('Invalid usage display preference.')
-  return serializeConfigMutation(async () => {
-    const raw = await readRawConfig()
-    const provider = raw.providers?.find(item => item.id === providerId)
-    if (!provider) throw new Error('Provider not found.')
-    provider.usage = usageToRaw({ ...usageFromRaw(provider.usage, provider.base_url ?? ''), displayMode: mode })
-    await writeRawModelsConfig(raw)
-    return savedModelsSnapshot()
   })
 }

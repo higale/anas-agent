@@ -21,8 +21,7 @@ const membership = z.object({
   usages: z.object({
     limit_5h: quota,
     limit_7d: quota,
-    limit_month_total: quota,
-    limit_month_code: quota
+    limit_month_total: quota
   }),
   usage: counter.optional().catch(undefined),
   limits: z.array(fiveHours.optional().catch(undefined)).optional().catch(undefined)
@@ -45,22 +44,15 @@ export function parseKimiCode(payload: unknown, language: string): UsageContent 
       : undefined
     const used = matched ? matched.used / matched.limit : entry.used_ratio
     const remaining = 1 - used
-    const breakdown = [{ label: zh ? '已用' : 'Used', value: percent(used) }]
     lines.push({
       label: zh ? `${label}剩余` : `${label} remaining`, compactLabel,
       value: percent(remaining), progress: remaining,
-      description: reset == null ? undefined : `${zh ? '重置' : 'Resets'} ${new Date(reset).toLocaleString(language)}`,
-      explanation: matched ? (zh ? '接口已用比例为零，按同一周期的用量计数计算。' : 'The API reported a zero ratio. Calculated from matching usage counts.') : undefined,
-      breakdown
+      description: reset == null ? undefined : `${zh ? '重置' : 'Resets'} ${new Date(reset).toLocaleString(language)}`
     })
-    return breakdown
   }
   add(usages.limit_5h, zh ? '5 小时额度' : '5-hour quota', '5h', limits)
   add(usages.limit_7d, zh ? '周额度' : 'Weekly quota', zh ? '周' : 'Week', [usage])
-  const monthly = add(usages.limit_month_total, zh ? '月额度' : 'Monthly quota', zh ? '月' : 'Month')
+  add(usages.limit_month_total, zh ? '月额度' : 'Monthly quota', zh ? '月' : 'Month')
   if (!lines.length) throw new Error('response')
-  if (monthly && usages.limit_month_code) {
-    monthly.push({ label: zh ? '其中 Kimi Code 占月总额度' : 'Kimi Code share of monthly quota', value: percent(usages.limit_month_code.used_ratio) })
-  }
   return { title: 'Kimi Code', lines }
 }

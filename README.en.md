@@ -39,7 +39,7 @@ See the [user guide](data/help/USER_GUIDE.en.md#plugins) for plugin installation
 
 ## Usage Information
 
-Enable **Show usage information** on the API Key row in model settings to view provider quotas, balances or spending, with compact/detailed layouts and refresh. Support follows the API URL; unsupported addresses disable and clear the checkbox. Configure Tencent, Bailian and Qianwen AI query credentials beside it. This is built in, with no Usage Meter plugin or Bailian CLI required. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
+Enable **Show usage information** next to the API key in model settings. A ring at the bottom of the sidebar shows the remaining plan quota for the shortest available window. Hover to preview or click to pin the details and refresh. Support depends on the API URL. Tencent, Volcengine, Bailian and Qianwen AI have additional credential settings. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
 
 To set up RAM permissions for Bailian and Qianwen AI or troubleshoot queries, see the [setup guide](data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting).
 

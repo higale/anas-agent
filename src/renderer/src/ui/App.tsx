@@ -69,7 +69,7 @@ import { useAppLayoutEffects } from './useAppLayoutEffects'
 import { useSidebarPeek } from './useSidebarPeek'
 import { focusAfterRender } from './focusAfterRender'
 import { useAppLifecycle } from './useAppLifecycle'
-import { mergeModelConfig, mergeSavedSettings } from './appConfigState'
+import { mergeSavedSettings } from './appConfigState'
 import { GlobalTooltip } from './GlobalTooltip'
 import { ProjectDialog } from './projects/ProjectDialog'
 import { SearchSettingsNavigation } from './SearchToolSettings'
@@ -1148,25 +1148,23 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
         sidebarVisible={sidebarVisible}
         sidebarWidth={sidebarWidth}
         footer={<>
-          <UsageMeter model={selectedModel} usage={config?.providers.find(provider => provider.id === selectedModel?.providerId)?.usage} active={!settingsOpen && sidebarVisible && initialAppReady} onSettings={() => { void openModelSettings() }}
-            onDisplayMode={async mode => {
-              if (!selectedModel) return
-              const saved = await window.gale.usage.setDisplayMode(selectedModel.providerId, mode)
-              setConfig(current => mergeModelConfig(current, saved))
-            }} />
           <PluginWidgets plugins={pluginRegistry.plugins} model={selectedModel} active={!settingsOpen && sidebarVisible && initialAppReady} />
           {settingsOpen ? (
             <SettingsSidebarFooter onBack={() => closeSettings(ensureModelDraftCanLeave)} />
           ) : (
-            <ThreadSidebarFooter
-              appMenuOpen={appMenuOpen}
-              buildInfo={appBuildInfo}
-              onOpenHelp={openHelpFromMenu}
-              onOpenSettings={openSettingsFromMenu}
-              onQuit={quitFromMenu}
-              onShowAbout={showAboutFromMenu}
-              onAppMenuOpenChange={setAppMenuOpen}
-            />
+            <div className="sidebar-actions">
+              <ThreadSidebarFooter
+                appMenuOpen={appMenuOpen}
+                buildInfo={appBuildInfo}
+                onOpenHelp={openHelpFromMenu}
+                onOpenSettings={openSettingsFromMenu}
+                onQuit={quitFromMenu}
+                onShowAbout={showAboutFromMenu}
+                onAppMenuOpenChange={setAppMenuOpen}
+              />
+              <UsageMeter model={selectedModel} usage={config?.providers.find(provider => provider.id === selectedModel?.providerId)?.usage}
+                active={sidebarVisible && initialAppReady} onSettings={() => { void openModelSettings() }} />
+            </div>
           )}
         </>}
         onAvatarClick={settingsOpen

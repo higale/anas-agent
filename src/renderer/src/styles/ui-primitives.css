@@ -2810,7 +2810,7 @@ html.ui-tab-dragging, html.ui-tab-dragging * { cursor: grabbing !important; user
   white-space: nowrap;
 }
 .ui-adaptive-text > [data-short-text],
-.ui-adaptive-text[data-condensed] > [data-full-text] { visibility: hidden; }
+.ui-adaptive-text > [data-full-text][aria-hidden="true"] { visibility: hidden; }
 .ui-adaptive-text[data-condensed] > [data-short-text] { visibility: visible; }
 
 /* Resource identities share a compact row, wrapping only when space is limited. */

@@ -1,20 +1,23 @@
-/** Both variants keep their layout boxes, avoiding resize oscillation. */
+/** Try full readings in priority order. Keep all layout boxes to avoid resize oscillation. */
 export function observeAdaptiveText(root: ParentNode): () => void {
   const rows = [...root.querySelectorAll<HTMLElement>('.ui-adaptive-text')].flatMap(container => {
-    const full = container.querySelector<HTMLElement>(':scope > [data-full-text]')
+    const full = [...container.querySelectorAll<HTMLElement>(':scope > [data-full-text]')]
     const short = container.querySelector<HTMLElement>(':scope > [data-short-text]')
-    return full && short ? [{ container, full, short }] : []
+    return full.length && short ? [{ container, full, short }] : []
   })
   const fit = () => {
     for (const { container, full, short } of rows) {
-      const condensed = full.scrollWidth > container.clientWidth
-      container.toggleAttribute('data-condensed', condensed)
-      full.setAttribute('aria-hidden', String(condensed))
-      short.setAttribute('aria-hidden', String(!condensed))
+      const visible = full.find(item => item.scrollWidth <= container.clientWidth)
+      container.toggleAttribute('data-condensed', !visible)
+      for (const item of full) item.setAttribute('aria-hidden', String(item !== visible))
+      short.setAttribute('aria-hidden', String(!!visible))
     }
   }
   const observer = rows.length ? new ResizeObserver(fit) : undefined
-  for (const { container, full } of rows) { observer!.observe(container); observer!.observe(full) }
+  for (const { container, full } of rows) {
+    observer!.observe(container)
+    for (const item of full) observer!.observe(item)
+  }
   document.fonts?.addEventListener('loadingdone', fit)
   fit()
   return () => { observer?.disconnect(); document.fonts?.removeEventListener('loadingdone', fit) }

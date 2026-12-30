@@ -2,14 +2,15 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'rea
 import * as Popover from '@radix-ui/react-popover'
 import { PopoverContent } from './PopoverContent'
 
-/** Read-only details: hover to preview, activate to keep open for reading/copying. */
-export function DetailsPopover({ label, text, className, disabled, ariaLabel, iconSrc, previewOnFocus, previewGroup, side = 'top', children }: {
+/** Hover to preview, activate to keep open for reading, copying or using actions. */
+export function DetailsPopover({ label, text, className, disabled, ariaLabel, iconSrc, previewOnFocus, previewGroup, interactive, side = 'top', children }: {
   label: string; text: ReactNode; className?: string; disabled?: boolean; ariaLabel?: string; iconSrc?: string; children?: ReactNode
-  previewOnFocus?: boolean; previewGroup?: RefObject<HTMLElement | null>; side?: 'top' | 'right'
+  previewOnFocus?: boolean; interactive?: boolean; previewGroup?: RefObject<HTMLElement | null>; side?: 'top' | 'right'
 }) {
   const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed')
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const trigger = useRef<HTMLButtonElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
   const triggerPointerDown = useRef<Event | null>(null)
   const clearTimer = () => { clearTimeout(timer.current); timer.current = undefined }
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -31,6 +32,11 @@ export function DetailsPopover({ label, text, className, disabled, ariaLabel, ic
     <Popover.Trigger asChild>
       <button ref={trigger} type="button" className={className} disabled={disabled} aria-label={ariaLabel}
         data-details-pinned={mode === 'pinned' ? '' : undefined}
+        onKeyDown={event => {
+          if (!interactive || mode !== 'pinned' || event.key !== 'Tab' || event.shiftKey) return
+          const first = panel.current?.querySelector<HTMLButtonElement>('button:enabled')
+          if (first) { event.preventDefault(); first.focus() }
+        }}
         onPointerDown={event => { triggerPointerDown.current = event.nativeEvent }}
         onFocus={event => { if (previewOnFocus && event.currentTarget.matches(':focus-visible')) enter() }}
         onBlur={previewOnFocus ? leave : undefined}
@@ -49,8 +55,9 @@ export function DetailsPopover({ label, text, className, disabled, ariaLabel, ic
         }}>{iconSrc ? <img src={iconSrc} alt="" draggable={false} /> : children ?? label}</button>
     </Popover.Trigger>
     <Popover.Portal>
-      <PopoverContent className="ui-popover ui-details-popover" side={side} align={children ? 'center' : 'start'} sideOffset={7} collisionPadding={12}
-        role={mode === 'pinned' ? 'dialog' : 'tooltip'} aria-label={ariaLabel ?? label}
+      <PopoverContent ref={panel} className="ui-popover ui-details-popover" side={side} align={children ? 'center' : 'start'} sideOffset={7} collisionPadding={12}
+        role={interactive || mode === 'pinned' ? 'dialog' : 'tooltip'} aria-label={ariaLabel ?? label}
+        onFocus={interactive ? () => { clearTimer(); setMode('pinned') } : undefined}
         onPointerOver={clearTimer} onPointerOut={event => {
           if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) leave()
         }}

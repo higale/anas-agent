@@ -1619,7 +1619,7 @@
     "failed": "用量信息读取失败，请刷新重试。",
     "account_balance": "账户余额",
     "glm_help": "此地址可使用不同类型的 Key。请选择要查询的用量。此设置仅影响显示，不改变计费方式。Coding Plan 限官方指定工具使用。",
-    "tencent_help": "为查询凭据对应的腾讯云用户添加 ReadOnlyAccess 权限，再填写 SecretId 和 SecretKey。查询结果为云账户范围，不代表当前模型 Key 的用量。",
+    "tencent_help": "填写具有 ReadOnlyAccess 权限的腾讯云子用户的 SecretId 和 SecretKey。查询范围为云账户。TokenHub 本月用量可能仅限主账号查询，仍可查看子用户有权查询的余额。",
     "bailian_help": "阿里云创建用户并添加凭证，添加 AliyunTokenPlanReadOnlyAccess、AliyunBSSReadOnlyAccess、AliyunModelStudioFullAccess 权限。\n在阿里云百炼的“账号管理”中添加上述 RAM 用户，再到“权限管理”中选择业务空间，同时勾选“智能体-操作”和“API-Key”两项权限。"
   },
   "expert": {

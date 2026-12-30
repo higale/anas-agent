@@ -1,15 +1,15 @@
-## Anas v6.1.6
+## Anas v6.1.7
 
 ### 中文
 
-- 新增 DeepSeek 搜索，支持网页搜索、文搜图和以图搜图。在内置工具中启用并填写 API Key 后即可使用。
-- 其余八个搜索引擎也可按各自的能力调用。例如，百度可按城市、站点和时间筛选，Firecrawl 可同时搜索网页、新闻、图片和论文。搜索结果保留更多长正文及图文片段。
-- 搜索引擎设置集中到“设置 → 工具 → 内置工具”。可用的工具排在前面，停用的引擎默认隐藏。能力页仅列出已启用的引擎，配置有误时以警告色标出。点击“搜索引擎设置”可直接查看全部引擎，返回时保留项目草稿。
-- 模型误传 `needs_approval` 时，错误提示会根据当前权限模式和工具要求，说明应移除该字段还是改用布尔值。
+- 用量移到聊天侧栏底部的“设置”右侧，取消精简与详细模式切换。套餐用一个带灰色菱形的圆环显示最短周期的剩余额度。侧栏变窄时，套餐优先保留圆环，按量计费优先保留余额。
+- 悬停预览用量，点击固定详情并可手动刷新。详情列出各项额度、重置和到期时间、消费或 Token 总量。键盘用户可按 Enter 固定，再按 Tab 进入刷新按钮。
+- 按量计费时，查到有效余额后，其他用量或消费查询失败只在详情中以灰字提示。余额刷新失败、余额不足和套餐异常仍会提醒。
+- 腾讯云 TokenHub 的余额和本月用量有一项超时时，保留另一项的完整结果。子账号无法查询月用量时，详情会说明主账号限制。
 
 ### English
 
-- DeepSeek now searches the web and finds images using text or another image. Enable it in Built-in tools and enter an API key to get started.
-- The other eight search engines now expose their own options. Baidu can filter by city, site and date, for example, and Firecrawl can search the web, news, images and papers together. Results preserve more article text and keep images with their surrounding text.
-- Manage search engines in Settings → Tools → Built-in tools. Available tools appear first, and disabled engines are hidden by default. The capability editor lists only enabled engines and highlights configuration issues. Open Search engine settings to see all engines without losing your project draft.
-- When a model sends an invalid `needs_approval` argument, the error message now tells it to remove the field or use a boolean, depending on the current permission mode and tool.
+- Usage now sits next to Settings at the bottom of the chat sidebar. A single ring with a gray diamond shows the remaining quota for the shortest available window. The layout replaces the compact and detailed modes. Narrow sidebars prioritize the ring for plans and the balance for pay-as-you-go accounts.
+- Hover to preview usage or click to pin the details and refresh. The card lists all quotas, reset and expiration times, spending and token totals where available. Keyboard users can press Enter to pin the card and Tab to reach Refresh.
+- When a pay-as-you-go balance is available, failures to read other usage or spending data appear as gray notes in the card. Balance refresh failures, insufficient funds and plan issues still trigger alerts.
+- If either the Tencent TokenHub balance or monthly usage query times out, the other result remains visible when complete. The card explains when only the root account can access monthly usage.

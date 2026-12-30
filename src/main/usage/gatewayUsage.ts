@@ -12,12 +12,10 @@ const keyUsage = z.object({
 export function parsePolzaBalance(payload: unknown, language: string): UsageContent {
   const result = balance.safeParse(payload)
   if (!result.success) throw new Error('response')
-  const { available, amount, reservedAmount } = result.data
+  const { available } = result.data
   const zh = language.startsWith('zh')
-  const breakdown = [{ label: zh ? '账户余额' : 'Account balance', value: `RUB ${amount}` }]
-  if (reservedAmount !== undefined) breakdown.push({ label: zh ? '预留金额' : 'Reserved', value: `RUB ${reservedAmount}` })
   return { title: 'Polza AI', lines: [{
-    label: zh ? '可用余额 (RUB)' : 'Available (RUB)', compactRole: 'balance', compactLabel: 'RUB', value: String(available), breakdown
+    label: zh ? '可用余额 (RUB)' : 'Available (RUB)', compactRole: 'balance', compactLabel: 'RUB', value: String(available)
   }] }
 }
 
@@ -69,13 +67,12 @@ export function parseNanoBalance(payload: unknown, language: string): UsageConte
 export function parseNanoDaily(payload: unknown, language: string, day: string): UsageContent {
   const result = nanoUsage.safeParse(payload)
   if (!result.success || result.data.from !== day || result.data.to !== day) throw new Error('response')
-  const { netCostUsd, requests, totalTokens } = result.data.totals
+  const { netCostUsd, totalTokens } = result.data.totals
   const zh = language.startsWith('zh')
   return { title: 'NanoGPT', lines: [{
     label: zh ? '密钥今日净消费' : 'Key net spend today', compactRole: 'spend', compactLabel: zh ? '今日' : 'Today', value: `$${netCostUsd}`,
-    explanation: `${day} UTC`, breakdown: [
-      { label: zh ? '请求数' : 'Requests', value: String(requests) },
-      { label: 'Tokens', value: String(totalTokens) }
+    breakdown: [
+      { label: zh ? '今日 Token (UTC)' : 'Tokens today (UTC)', value: totalTokens.toLocaleString(language) }
     ]
   }] }
 }

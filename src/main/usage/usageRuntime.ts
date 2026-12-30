@@ -1,6 +1,6 @@
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import type { AppConfigSnapshot } from '@shared/types'
-import { getAppConfigSnapshot, onAppConfigChanged, updateUsageDisplayMode } from '../config/appConfig'
+import { getAppConfigSnapshot, onAppConfigChanged } from '../config/appConfig'
 import { resolveModelApiKey } from '../config/apiKeys'
 import { resolveConfiguredLanguage } from '../languageStore'
 import { runApplicationDataOperation } from '../applicationDataLifecycle'
@@ -24,8 +24,6 @@ export function registerUsageIpc(): void {
     try { service.reconcile(usageModels(change.snapshot)) }
     catch { service.clear() }
   })
-  handleMainIpc('usage:setDisplayMode', (_event, providerId: string, mode: 'compact' | 'detailed') =>
-    runApplicationDataOperation(() => updateUsageDisplayMode(providerId, mode)))
   handleMainIpc('usage:read', async (_event, modelId: string, refresh = false, presentationOnly = false) => {
     if (typeof modelId !== 'string' || modelId.length > 200 || typeof refresh !== 'boolean' || typeof presentationOnly !== 'boolean') throw new Error('Invalid usage request.')
     const started = generation
@@ -45,10 +43,7 @@ export function registerUsageIpc(): void {
       const models = usageModels(await getAppConfigSnapshot())
       service.reconcile(models)
       const latest = models.find(item => item.id === modelId)
-      const querySettings = (model: typeof prepared.model) => {
-        const { displayMode: _display, ...settings } = normalizeUsageSettings(model.usage, model.baseUrl)
-        return JSON.stringify(settings)
-      }
+      const querySettings = (model: typeof prepared.model) => JSON.stringify(normalizeUsageSettings(model.usage, model.baseUrl))
       return latest && latest.model === prepared.model.model && latest.baseUrl === prepared.model.baseUrl && latest.apiKey === prepared.model.apiKey
         && querySettings(latest) === querySettings(prepared.model) ? result : null
     })

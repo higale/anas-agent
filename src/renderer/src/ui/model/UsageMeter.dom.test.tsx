@@ -1,96 +1,130 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { UsageContent } from '@shared/usageMeter'
+import type { UsageContent, UsageLine } from '@shared/usageMeter'
 import { UsageMeterContent } from './UsageMeter'
 
-const content: UsageContent = {
-  title: 'Account', updatedAt: 1000,
-  lines: [{ label: 'Available', compactRole: 'balance', compactLabel: 'CNY', value: '12.34', description: 'Balance after fees',
-    breakdown: [{ label: 'Granted', value: '0.00' }], detail: 'Account balance', explanation: 'Excludes credits' }],
-  notes: ['Personal plan'], detailGroups: [{ summary: 'Available', text: 'Total: 15.00\nUsed: 2.66' },
-    { summary: 'Subscription', text: 'No renewal' }], notice: 'Cached reading', error: 'Refresh failed'
+const balance: UsageLine = { label: 'Available', compactRole: 'balance', compactLabel: 'CNY', value: '12.34' }
+const quota = (label: string, progress: number): UsageLine => ({
+  label, compactLabel: label, value: Math.round(progress * 100) + '%', progress
+})
+const plan: UsageContent = {
+  title: 'Plan', updatedAt: 1000,
+  lines: [balance, { ...quota('5h', .89), description: 'Resets at 18:00' }, quota('Week', .53), quota('Month', .13)],
+  notes: ['Plan expires tomorrow']
 }
-
-const props = () => ({ content, language: 'en', compact: true, onRefresh: vi.fn(), onToggle: vi.fn(), onSettings: vi.fn() })
+const props = (content = plan) => ({ content, language: 'en', onRefresh: vi.fn(), onSettings: vi.fn() })
 afterEach(() => vi.useRealTimers())
 
-it('pins the complete usage preview, retains updates and keeps refresh and expansion separate', () => {
+it('previews, pins and updates the entire plan with only the first quota on the sidebar', () => {
   vi.useFakeTimers()
   const options = props()
   const { rerender } = render(<UsageMeterContent {...options} />)
-  const button = screen.getByRole('button', { name: /Account.*12.34/ })
-  fireEvent.pointerEnter(button, { pointerType: 'mouse' })
+  const button = screen.getByRole('button', { name: /Plan.*12.34.*5h 89%.*Week 53%.*Month 13%/ })
+  expect(button).toHaveTextContent('￥ 12.34')
+  const arcs = () => [...button.querySelectorAll('circle[stroke-dasharray]')].map(el => parseFloat(el.getAttribute('stroke-dasharray')!))
+  expect(arcs()).toEqual([.89])
+  fireEvent.pointerOver(button, { pointerType: 'mouse' })
   act(() => vi.advanceTimersByTime(500))
-  const card = within(screen.getByRole('tooltip'))
-  for (const text of ['Available', '12.34', 'Balance after fees', 'Granted', '0.00', 'Account balance', 'Excludes credits',
-    'Total', '15.00', 'Used', '2.66', 'Personal plan', 'Subscription', 'No renewal', 'Cached reading', 'Refresh failed', 'Updated']) {
+  const card = within(screen.getByRole('dialog'))
+  for (const text of ['Available', '12.34', '89%', '53%', '13%', 'Resets at 18:00', 'Plan expires tomorrow']) {
     expect(card.getByText(text)).toBeVisible()
   }
+  expect(screen.queryByText('Updated')).toBeNull()
   fireEvent.click(button)
-  fireEvent.pointerLeave(button)
+  fireEvent.pointerOut(button)
   act(() => vi.advanceTimersByTime(1000))
-  expect(screen.getByRole('dialog')).toBeVisible()
-  rerender(<UsageMeterContent {...options} content={{ ...content, notes: ['Updated reading'] }} />)
-  expect(screen.getByRole('dialog')).toHaveTextContent('Updated reading')
+  rerender(<UsageMeterContent {...options} content={{ ...plan, lines: [quota('Week', 0), quota('Trial', .75)] }} />)
+  expect(arcs()).toEqual([0])
+  expect(screen.getByRole('dialog')).toHaveTextContent('0%')
+  expect(screen.getByRole('dialog')).not.toHaveTextContent('Month')
   fireEvent.click(button)
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(options.onToggle).not.toHaveBeenCalled()
   expect(options.onRefresh).not.toHaveBeenCalled()
 })
 
-it('shows the detailed view and dismisses the pinned reading when clicking outside', async () => {
+it('warns only below the quota thresholds, including fractions derived from usage', () => {
+  const meter = (progress: number) => <UsageMeterContent {...props({ ...plan, lines: [quota('5h', progress)] })} />
+  const { rerender } = render(meter(1 - .8))
+  const ring = () => screen.getByRole('button').querySelector('svg g')
+  expect(ring()).not.toHaveAttribute('data-tone')
+  rerender(meter(.19))
+  expect(ring()).toHaveAttribute('data-tone', 'warning')
+  rerender(meter(1 - .9))
+  expect(ring()).toHaveAttribute('data-tone', 'warning')
+  rerender(meter(0))
+  expect(ring()).toHaveAttribute('data-tone', 'danger')
+})
+
+it('keeps manual refresh in the pinned card and shows the time only for stale data', async () => {
   const user = userEvent.setup()
   const options = props()
-  render(<UsageMeterContent {...options} compact={false} />)
-  await user.click(screen.getByRole('button', { name: 'Available 12.34' }))
-  expect(screen.getByRole('dialog')).toHaveTextContent('Granted')
-  expect(screen.getByRole('dialog')).toHaveTextContent('15.00')
-  expect(screen.getByRole('dialog')).not.toHaveTextContent('No renewal')
-  await user.click(screen.getByRole('button', { name: 'Refresh now' }))
-  expect(screen.queryByRole('dialog')).toBeNull()
+  const { rerender } = render(<UsageMeterContent {...options} />)
+  const trigger = screen.getByRole('button')
+  await user.tab()
+  await user.keyboard('{Enter}')
+  await user.tab()
+  const refresh = screen.getByRole('button', { name: 'Refresh now' })
+  expect(refresh).toHaveFocus()
+  await user.keyboard('{Enter}')
   expect(options.onRefresh).toHaveBeenCalledOnce()
+  rerender(<UsageMeterContent {...options} busy />)
+  expect(refresh).toHaveAttribute('aria-disabled', 'true')
+  await user.keyboard('{Enter}')
+  await user.click(refresh)
+  expect(options.onRefresh).toHaveBeenCalledOnce()
+  rerender(<UsageMeterContent {...options} content={{ ...plan, error: 'Refresh failed', stale: true }} />)
+  expect(refresh).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(options.onRefresh).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('status')).toHaveAccessibleName('Refresh failed')
+  const card = screen.getByRole('dialog')
+  expect(card).toHaveTextContent('Cached at')
+  expect(card).toHaveTextContent('Refresh failed')
+  expect(card).toHaveTextContent('89%')
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(trigger).toHaveFocus()
 })
 
-it.each(['Available 12.34', 'Weekly 75%'])('keeps only the matching pin after a refresh of %s', name => {
-  const options = { ...props(), compact: false }
-  const weekly = { label: 'Weekly', compactLabel: 'Week', value: '75%', detail: 'Weekly quota' }
-  const { rerender } = render(<UsageMeterContent {...options} content={{ ...content, lines: [...content.lines, weekly] }} />)
-  fireEvent.click(screen.getByRole('button', { name }))
-  expect(screen.getByRole('dialog')).toBeVisible()
-  rerender(<UsageMeterContent {...options} content={{ ...content, lines: [{ ...weekly, value: '70%' }] }} />)
-  if (name === 'Weekly 75%') expect(screen.getByRole('dialog')).toHaveTextContent('70%')
-  else expect(screen.queryByRole('dialog')).toBeNull()
+it('keeps plan warnings visible with a wallet or another active plan', () => {
+  const stopped = { label: 'Personal', compactLabel: 'Plan', value: 'Expired', planUnavailable: true }
+  const { rerender } = render(<UsageMeterContent {...props({ ...plan, lines: [balance, stopped] })} />)
+  const summary = screen.getByRole('button')
+  expect(summary).toHaveTextContent('￥ 12.34 · Expired')
+  expect(screen.getByRole('status')).toHaveAccessibleName('Expired')
+  expect(summary.querySelector('circle')).toBeNull()
+  rerender(<UsageMeterContent {...props({ ...plan, lines: [balance, stopped, quota('Week', .5)] })} />)
+  expect(summary.querySelectorAll('circle[stroke-dasharray]')).toHaveLength(1)
+  expect(screen.getByRole('status')).toHaveAccessibleName('Expired')
+  rerender(<UsageMeterContent {...props()} />)
+  expect(screen.queryByRole('status')).toBeNull()
 })
 
-it('follows a renumbered credit source and dismisses the pin when the identity becomes ambiguous', () => {
-  const options = { ...props(), compact: false }
-  const credits = (metricId: string, label: string) => ({ metricId, label, compactLabel: label, value: '50%', detail: metricId })
-  const view = (lines: UsageContent['lines']) => <UsageMeterContent {...options} content={{ title: 'Plan', lines }} />
-  const { rerender } = render(view([credits('plan', 'Credit 1'), credits('bonus', 'Credit 2')]))
-  fireEvent.click(screen.getByRole('button', { name: 'Credit 2 50%' }))
-  rerender(view([credits('bonus', 'Credit 1'), credits('plan', 'Credit 2')]))
-  expect(screen.getByRole('dialog')).toHaveTextContent('bonus')
-  expect(screen.getByRole('dialog')).toHaveTextContent('Credit 1')
-  rerender(view([credits('bonus', 'Credit 1'), credits('bonus', 'Credit 2')]))
+it('preserves free or unknown readings without manufacturing progress and links to missing settings', async () => {
+  const user = userEvent.setup()
+  const options = props({ title: 'Account', configurationRequired: true, error: 'Check key',
+    lines: [{ ...balance, value: '0' }, { label: 'Plan', value: 'Unknown', compactLabel: 'Plan' }] })
+  render(<UsageMeterContent {...options} />)
+  const summary = screen.getByRole('button')
+  expect(summary).toHaveTextContent('￥ 0')
+  expect(summary.querySelector('circle[stroke-dasharray]')).toBeNull()
+  await user.click(summary)
+  expect(screen.getByRole('dialog')).toHaveTextContent('Unknown')
+  await user.click(screen.getByRole('button', { name: 'Configure' }))
+  expect(options.onSettings).toHaveBeenCalledOnce()
+  await user.click(document.body)
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
-it('keeps a pinned account visible while hovering another reading', () => {
+it('shows the empty state in the card and does not leave an unpinned preview open', () => {
   vi.useFakeTimers()
-  render(<UsageMeterContent {...props()} compact={false} />)
-  fireEvent.click(screen.getByRole('button', { name: /Account.*12.34/ }))
-  fireEvent.pointerOver(screen.getByRole('button', { name: 'Available 12.34' }), { pointerType: 'mouse' })
+  render(<UsageMeterContent {...props({ title: 'Plan', lines: [], emptyLabel: 'No quota' })} />)
+  const button = screen.getByRole('button', { name: /Plan.*No quota/ })
+  fireEvent.pointerOver(button, { pointerType: 'mouse' })
   act(() => vi.advanceTimersByTime(500))
-  expect(screen.getByRole('dialog')).toHaveTextContent('No renewal')
-  expect(screen.queryByRole('tooltip')).toBeNull()
-})
-
-it('renders an empty account with its explanation and no fabricated readings', async () => {
-  const user = userEvent.setup()
-  render(<UsageMeterContent {...props()} content={{ title: 'Plan', lines: [], emptyLabel: 'No quota' }} />)
-  await user.click(screen.getByRole('button', { name: /Plan.*No quota/ }))
   expect(screen.getByRole('dialog')).toHaveTextContent('No quota')
-  await user.keyboard('{Escape}')
+  fireEvent.pointerOut(button)
+  act(() => vi.advanceTimersByTime(500))
   expect(screen.queryByRole('dialog')).toBeNull()
 })
