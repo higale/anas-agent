@@ -72,9 +72,30 @@ async function verifyIcons(launchApplication) {
     assert.deepEqual((await avatar()).icon, { type: 'icon', name: 'heart', color: 'red' })
     await expect(page.locator('.sidebar-profile-header [data-icon-color="red"]')).toBeVisible()
 
-    // The two SVG branches fill the real consumer frame identically, without probe overrides.
     const square = '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="red"/></svg>'
     const squareData = `data:image/svg+xml;base64,${Buffer.from(square).toString('base64')}`
+    await open()
+    await picker.getByText(labels.image_tab, { exact: true }).click()
+    const emptyCanvas = picker.getByRole('button', { name: labels.image_hint })
+    const [cancelled] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      picker.locator('.icon-image-canvas').click({ position: { x: 8, y: 8 } })
+    ])
+    await cancelled.setFiles([])
+    await expect(emptyCanvas).toBeEnabled()
+    if (process.env.ANAS_E2E_ICON_SCREENSHOT) await picker.screenshot({ path: `${process.env.ANAS_E2E_ICON_SCREENSHOT}-empty.png` })
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), emptyCanvas.press('Enter')])
+    await chooser.setFiles({ name: 'square.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(square) })
+    await expect(picker.locator('.icon-image-crop')).toBeVisible()
+    await expect(emptyCanvas).toHaveCount(0)
+    await expect(done).toBeEnabled()
+    await picker.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(emptyCanvas).toBeEnabled()
+    await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(picker).toHaveCount(0)
+    assert.deepEqual((await avatar()).icon, { type: 'icon', name: 'heart', color: 'red' })
+
+    // The two SVG branches fill the real consumer frame identically, without probe overrides.
     for (const svgTransform of [undefined, { crop: { x: 0, y: 0, width: 100, height: 100 }, rotation: 0 }]) {
       await page.evaluate(icon => globalThis.gale.files.setAvatar(icon), { type: 'image', data: squareData, svgTransform })
       const icon = page.locator('.sidebar-profile-header .ui-icon-image').first()
@@ -236,6 +257,8 @@ async function verifyIcons(launchApplication) {
     await rm(widePngPath)
     await open()
     await expect(picker.locator('.icon-image-preview')).toBeVisible()
+    await expect(emptyCanvas).toHaveCount(0)
+    await expect(picker.getByRole('button', { name: labels.upload_icon, exact: true })).toBeEnabled()
     await expect(picker.getByRole('button', { name: 'Reset', exact: true })).toBeDisabled()
     await expect(keep).toBeChecked()
     await expect(keep).toBeEnabled()

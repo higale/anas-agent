@@ -170,6 +170,17 @@
 .icon-image-editor { grid-template-rows: auto var(--font-line-height-small) repeat(2, var(--control-height)); }
 .icon-image-canvas { display: grid; place-items: center; width: min(100%, max(120px, calc(var(--radix-popover-content-available-height) - 290px)), 250px); justify-self: center; aspect-ratio: 1; position: relative; overflow: hidden; border-radius: 8px; background: var(--bg-soft); }
 .icon-image-canvas::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--border); border-radius: inherit; pointer-events: none; }
+.icon-image-choose {
+  position: absolute;
+  inset: 0;
+  padding: 8px;
+  border: 0;
+  border-radius: inherit;
+  outline-offset: -3px;
+  background: transparent;
+  color: var(--text-muted);
+}
+.icon-image-choose:enabled:is(:hover, :focus-visible) { background: var(--bg-hover); color: var(--text); }
 .icon-image-crop .reactEasyCrop_CropArea { border: 0; box-shadow: none; }
 .icon-image-crop .reactEasyCrop_CropAreaGrid::before, .icon-image-crop .reactEasyCrop_CropAreaGrid::after { border-color: var(--border); }
 .icon-image-preview { display: block; position: absolute; inset: 0; margin: auto; width: 100%; height: 100%; object-fit: contain; }

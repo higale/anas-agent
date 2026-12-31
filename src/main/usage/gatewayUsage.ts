@@ -38,11 +38,11 @@ export function parsePolzaKey(payload: unknown, language: string): UsageContent 
     : { daily: 'daily', weekly: 'weekly', monthly: 'monthly', never: 'lifetime' }
   return { title: 'Polza AI', lines: [{
     label: zh ? `密钥${periods[period]}额度剩余` : `Key ${periods[period]} remaining`, compactRole: 'limit', compactLabel: zh ? '密钥' : 'Key',
-    value: `₽${left} / ${limit}`, progress: progress(left, limit), breakdown
+    value: `₽${left} / ${limit}`, progress: remainingFraction(left, limit), breakdown
   }] }
 }
 
-function progress(remaining: number, limit: number) {
+export function remainingFraction(remaining: number, limit: number) {
   return limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : undefined
 }
 
@@ -100,7 +100,7 @@ export function parseNanoPlan(payload: unknown, language: string): UsageContent 
     lines.push({
       label, compactLabel,
       value: left === null ? (zh ? '未知' : 'Unknown') : `${left.toLocaleString(language)} / ${total.toLocaleString(language)}`,
-      progress: left === null ? undefined : progress(left, total),
+      progress: left === null ? undefined : remainingFraction(left, total),
       description: window.resetAt ? `${zh ? '重置' : 'Resets'} ${new Date(window.resetAt).toLocaleString(language)}` : undefined
     })
   }

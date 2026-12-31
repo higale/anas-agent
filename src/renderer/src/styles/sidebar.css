@@ -227,15 +227,39 @@
 }
 .usage-meter-summary [data-short-text] { display: flex; justify-content: end; align-items: center; }
 .usage-meter-summary > [role="status"] { font-weight: 700; color: var(--warning); }
+@media (prefers-reduced-motion: reduce) {
+  .usage-meter-summary > .agent-spin,
+  .usage-meter-refresh > .agent-spin { animation: none; }
+}
 .usage-ring { flex: none; color: var(--text-subtle); }
 .usage-ring-track { stroke: color-mix(in srgb, var(--text) 17%, transparent); }
-.usage-ring g[data-tone="warning"],
-.usage-meter-detail[data-tone="warning"] > :first-child > :last-child { color: var(--warning); }
-.usage-ring g[data-tone="danger"],
-.usage-meter-detail[data-tone="danger"] > :first-child > :last-child { color: var(--danger); }
+.usage-ring g[data-tone="warning"] { color: var(--warning); }
+.usage-ring g[data-tone="danger"] { color: var(--danger); }
 .usage-ring g[data-tone="danger"] .usage-ring-track { stroke: color-mix(in srgb, var(--danger) 40%, transparent); }
 .usage-meter-detail { display: grid; gap: 3px; }
 .usage-meter-detail + .usage-meter-detail { margin-top: 3px; }
 .usage-meter-detail > small { font-size: inherit; }
+.usage-meter-detail:has(> progress) { gap: 5px; }
+.usage-meter-detail:has(> progress) + .usage-meter-detail { margin-top: 7px; }
+.usage-meter-detail[data-tone="warning"] { --quota-tone: var(--warning); }
+.usage-meter-detail[data-tone="danger"] { --quota-tone: var(--danger); }
+.usage-meter-detail:has(> progress) > .context-meter-row:first-child > :last-child {
+  color: var(--quota-tone, var(--text));
+  font-weight: 600;
+}
+.usage-meter-detail progress {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+}
+.usage-meter-detail progress::-webkit-progress-bar { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.usage-meter-detail progress::-webkit-progress-value {
+  background: var(--quota-tone, var(--accent));
+  border-radius: 999px;
+}
 .usage-meter-message { white-space: pre-line; }
 .usage-meter-error { color: var(--danger); }

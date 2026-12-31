@@ -5,21 +5,23 @@ import { serializeToolDefinition } from './toolSchemaSerialization'
 import { defineContentTool } from '../runtime/toolDefinition'
 import { fileToolDefinitions } from './llm/fileTools'
 import { modelToolDeclaration } from './agent/modelToolDeclarations'
+import { toolDefinitionText } from '../renderer/src/ui/settings/toolDefinitionText'
 import codexPatchSpec from './codexPatchSpec.json'
 
 describe('tool schema serialization', () => {
-  it('previews both patch formats using the actual model declarations', () => {
+  it('previews flat patch parameters and preserves the Responses Freeform declaration in every mode', () => {
     const patch = fileToolDefinitions({ primaryFolder: process.cwd(), maxReadBytes: 1000 }).find(tool => tool.name === 'apply_patch')!
     const preview = serializeToolDefinition(patch)
-    expect(preview.definitionVariants).toEqual([
-      { format: 'json', definition: modelToolDeclaration(patch, 'openai_chat_completions') },
-      { format: 'freeform', definition: modelToolDeclaration(patch, 'openai_responses') }
-    ])
-    expect(preview.definitionVariants![0].definition).toMatchObject({ type: 'function', function: {
-      name: 'apply_patch', parameters: { required: ['patch'], additionalProperties: false }
-    } })
-    expect(preview.definitionVariants![1].definition).toEqual(codexPatchSpec)
-    expect(serializeToolDefinition({ ...patch, metadata: undefined }).definitionVariants).toBeUndefined()
+    for (const mode of ['strict_approval', 'smart_approval', 'full_access'] as const) {
+      const displayed = JSON.parse(toolDefinitionText(preview, mode))
+      const smart = mode === 'smart_approval'
+      const tool = { ...patch, metadata: { ...patch.metadata, smartApproval: smart } }
+      expect(displayed).toEqual(modelToolDeclaration(tool, 'openai_chat_completions').function)
+      expect(displayed.parameters).toEqual(modelToolDeclaration(tool, 'anthropic_messages').input_schema)
+      expect(displayed.parameters.required).toEqual(smart ? ['patch', 'needs_approval'] : ['patch'])
+      expect(JSON.parse(toolDefinitionText(preview, mode, 'freeform'))).toEqual(codexPatchSpec)
+    }
+    expect(serializeToolDefinition({ ...patch, metadata: undefined }).freeformDefinition).toBeUndefined()
   })
 
   it('describes native inputs without executing transforms or business handlers', () => {
@@ -57,7 +59,18 @@ describe('tool schema serialization', () => {
       inputSchema: z.object({})
     })
 
-    expect(serializeToolDefinition(shell).capabilityId).toBe('run_shell')
+    const preview = serializeToolDefinition(shell)
+    expect(preview.capabilityId).toBe('run_shell')
+    const smart = JSON.parse(toolDefinitionText(preview, 'smart_approval'))
+    const strict = JSON.parse(toolDefinitionText(preview, 'strict_approval'))
+    expect(strict).toEqual(JSON.parse(toolDefinitionText(preview, 'full_access')))
+    expect(strict).toEqual({ name: 'pwsh', description: shell.description, parameters: preview.inputSchema })
+    expect(strict.parameters.properties).not.toHaveProperty('needs_approval')
+    expect(smart).toEqual({ ...strict, parameters: {
+      ...strict.parameters, required: ['command', 'needs_approval'],
+      properties: { ...strict.parameters.properties, needs_approval: expect.objectContaining({ type: 'boolean', default: true }) }
+    } })
+    expect(smart.parameters).toEqual(modelToolDeclaration({ ...shell, metadata: { ...shell.metadata, smartApproval: true } }, 'openai_responses').parameters)
     expect(serializeToolDefinition(unrelated).capabilityId).toBeUndefined()
   })
 })

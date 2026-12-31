@@ -182,12 +182,10 @@ describe('tool catalog', () => {
   it('switches and copies patch formats from one catalog entry and resets on reopen', async () => {
     const user = userEvent.setup()
     const writeText = vi.spyOn(navigator.clipboard, 'writeText')
-    const json = { type: 'function', function: { name: 'apply_patch', description: 'Patch with JSON arguments.',
-      parameters: { type: 'object', properties: { patch: { type: 'string' } }, required: ['patch'], additionalProperties: false } } }
+    const json = { name: 'apply_patch', description: 'Patch with JSON arguments.',
+      parameters: { type: 'object', properties: { patch: { type: 'string' } }, required: ['patch'], additionalProperties: false } }
     render(<ToolsSettings {...props} runtimeToolStatus={{ checkedAt: '', toolNames: ['apply_patch'], tools: [
-      { name: 'apply_patch', description: 'Patch with JSON arguments.', parameters: [], definitionVariants: [
-        { format: 'json', definition: json }, { format: 'freeform', definition: codexPatchSpec }
-      ] }
+      { name: json.name, description: json.description, parameters: [], inputSchema: json.parameters, freeformDefinition: codexPatchSpec }
     ] }} />)
     const entry = screen.getByRole('button', { name: 'apply_patch: settings.tools_view_details' })
     await user.click(entry)
@@ -209,10 +207,10 @@ describe('tool catalog', () => {
 
   it('shows approval parameters only in the smart JSON preview', async () => {
     const user = userEvent.setup()
-    const normal = { name: 'apply_patch', parameters: { type: 'object', properties: { patch: { type: 'string' } } } }
+    const normal = { name: 'apply_patch', description: '', parameters: { type: 'object', properties: { patch: { type: 'string' } } } }
     const smart = { ...normal, parameters: { ...normal.parameters, properties: { ...normal.parameters.properties, needs_approval: { type: 'boolean', default: true } } } }
     render(<ToolsSettings {...props} runtimeToolStatus={{ checkedAt: '', toolNames: ['apply_patch'], tools: [{ name: 'apply_patch', description: '', parameters: [],
-      smartApprovalDefinition: smart, definitionVariants: [{ format: 'json', definition: normal }, { format: 'freeform', definition: codexPatchSpec }] }] }} />)
+      inputSchema: normal.parameters, smartApprovalInputSchema: smart.parameters, freeformDefinition: codexPatchSpec }] }} />)
     await user.click(screen.getByRole('button', { name: 'apply_patch: settings.tools_view_details' }))
     const dialog = screen.getByRole('dialog'), displayed = () => JSON.parse(dialog.querySelector('pre')!.textContent!)
     expect(displayed()).toEqual(smart)
@@ -221,6 +219,28 @@ describe('tool catalog', () => {
     }
     await user.click(within(dialog).getByRole('radio', { name: 'chat.access_smart_approval' })); expect(displayed()).toEqual(smart)
     await user.click(within(dialog).getByRole('radio', { name: 'apply_patch (Freeform)' })); expect(displayed()).toEqual(codexPatchSpec)
+    await user.click(within(dialog).getByRole('radio', { name: 'chat.access_strict_approval' }))
+    expect(displayed()).toEqual(codexPatchSpec)
+    await user.click(within(dialog).getByRole('radio', { name: 'apply_patch (JSON)' }))
+    expect(displayed()).toEqual(normal)
+  })
+
+  it('copies the same flat shell definition shown in each approval mode', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
+    const schema = { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] }
+    const smart = { ...schema, properties: { ...schema.properties, needs_approval: { type: 'boolean' } }, required: ['command', 'needs_approval'] }
+    const shell = { name: 'pwsh', capabilityId: 'run_shell', description: 'Run PowerShell.', parameters: [], inputSchema: schema, smartApprovalInputSchema: smart }
+    render(<ToolsSettings {...props} runtimeToolStatus={{ checkedAt: '', toolNames: ['pwsh'], tools: [shell] }} />)
+    await user.click(screen.getByRole('button', { name: 'pwsh: settings.tools_view_details' }))
+    const dialog = screen.getByRole('dialog')
+    for (const [name, parameters] of [['chat.access_strict_approval', schema], ['chat.access_smart_approval', smart], ['chat.access_full', schema]] as const) {
+      await user.click(within(dialog).getByRole('radio', { name }))
+      const displayed = dialog.querySelector('pre')!.textContent!
+      expect(JSON.parse(displayed)).toEqual({ name: shell.name, description: shell.description, parameters })
+      await user.click(within(dialog).getByRole('button', { name: 'common.copy' }))
+      expect(writeText).toHaveBeenLastCalledWith(displayed)
+    }
   })
 
   it('groups every built-in and framework tool under its matching capability', async () => {

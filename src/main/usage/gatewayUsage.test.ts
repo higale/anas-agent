@@ -77,6 +77,10 @@ it('keeps NanoGPT compact priorities tied to the current route across shared req
   expect(ordinary.details).toContain('Daily input tokens left 0 / 500')
   expect(subscription.details).toContain('Key net spend today $0.125')
   expect(ordinary.details).toBe(subscription.details)
+  for (const { card } of [ordinary, subscription]) {
+    const daily = card.querySelector('progress[aria-label="Daily input tokens left"]')
+    expect(daily?.parentElement?.dataset.tone).toBe('danger')
+  }
   const other = { ...nano, baseUrl: 'https://api.nano-gpt.com/api/' }
   service.reconcile([other])
   const cached = await service.read(other, 'zh-CN', false, true)

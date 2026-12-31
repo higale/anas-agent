@@ -61,6 +61,7 @@ async function verifyUsageMeter(launchApplication) {
       globalThis.usageBalanceCalls = 0
       globalThis.fetch = async (url, options) => {
         globalThis.usageTestCalls++
+        if (globalThis.usageGate) await globalThis.usageGate.promise
         if (url === 'https://business.aliyuncs.com/') {
           globalThis.usageBalanceCalls++
           const amount = globalThis.usageCashAmount ?? '12.34'
@@ -173,6 +174,7 @@ async function verifyUsageMeter(launchApplication) {
       await actions.screenshot({ path: join(output, `ring-${fontSize}.png`) })
       await summary.hover()
       await expect(details).toContainText('148.5% / 150%')
+      await expect(details.getByRole('progressbar', { name: '周额度剩余' })).toHaveJSProperty('position', 0.99)
       await expect(details).not.toContainText('已用')
       assert.deepEqual(await summary.boundingBox(), before)
       await page.mouse.move(600, 300)
@@ -458,12 +460,29 @@ async function verifyUsageMeter(launchApplication) {
       .filter(item => globalThis.getComputedStyle(item).visibility === 'visible').every(item =>
         item.scrollWidth <= item.clientWidth + 1 && item.scrollHeight <= item.clientHeight + 1)), 'Account balance must fit with the warning visible')
     await page.screenshot({ path: join(output, 'compact-account-warning.png') })
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await application.evaluate(() => { globalThis.usageGate = Promise.withResolvers() })
     await page.evaluate(async id => {
       const api = globalThis.gale
       const provider = (await api.config.get()).providers.find(p => p.id === id)
       await api.config.saveModelProvider({ ...provider, baseUrl: 'https://api.deepseek.com/v1' })
     }, selected.providerId)
+    await expect(meter).toHaveAttribute('aria-busy', 'true')
+    await expect(summary).toHaveAccessibleName(/Loading/i)
+    const spinning = (target = summary) => target.evaluate(el => el.getAnimations({ subtree: true }).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity))
+    await expect.poll(spinning).toBe(true)
+    await verifyLayout()
+    await summary.click()
+    const loadingCard = page.getByRole('dialog').filter({ hasText: 'Loading' })
+    await expect.poll(() => spinning(loadingCard)).toBe(true)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await expect.poll(spinning).toBe(false)
+    await expect.poll(() => spinning(loadingCard)).toBe(false)
+    await page.keyboard.press('Escape')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await application.evaluate(() => { globalThis.usageGate.resolve(); delete globalThis.usageGate })
     await expect.poll(visibleSummary).toBe('￥ 110.00001')
+    await expect.poll(spinning).toBe(false)
     await verifyLayout()
     await summary.click()
     await expect(details).toContainText('0.000001')
@@ -501,6 +520,7 @@ async function verifyUsageMeter(launchApplication) {
     await actions.screenshot({ path: join(output, 'volcengine-narrow-plan.png') })
     await summary.click()
     await expect(details).toContainText('Volcengine Ark Agent Plan')
+    await expect(details.getByRole('progressbar')).toHaveCount(3)
     await expect(details).toContainText('18.56')
     await expect(details).toContainText('57.48%')
     await expect(details).not.toContainText('AFP')

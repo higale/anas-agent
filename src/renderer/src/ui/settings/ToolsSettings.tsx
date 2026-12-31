@@ -144,12 +144,7 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
   const selectedEntry = selectedToolKey ? toolDefinitions.get(selectedToolKey) : undefined
   const selectedTool = selectedEntry && 'parameters' in selectedEntry ? selectedEntry : undefined
   const selectedName = selectedEntry?.name ?? (selectedToolKey?.startsWith('runtime:') ? selectedToolKey.slice('runtime:'.length) : undefined)
-  const selectedVariant = selectedTool?.definitionVariants?.find(variant => variant.format === selectedFormat)
-    ?? selectedTool?.definitionVariants?.[0]
-  const smartDefinition = previewAccessMode === 'smart_approval' && selectedVariant?.format !== 'freeform'
-    ? selectedTool?.smartApprovalDefinition : undefined
-  const selectedToolText = smartDefinition ? JSON.stringify(smartDefinition, null, 2) : selectedVariant ? JSON.stringify(selectedVariant.definition, null, 2)
-    : selectedTool ? toolDefinitionText(selectedTool) : ''
+  const selectedToolText = selectedTool ? toolDefinitionText(selectedTool, previewAccessMode, selectedFormat) : ''
   function renderToolRow(key: string, catalogName: string) {
     const entry = toolDefinitions.get(key)
     const name = entry?.name ?? catalogName
@@ -227,16 +222,15 @@ export function ToolsSettings({ actionsTarget, plugins, pluginError, customTools
           effect: t(`plugins.effect_${selectedEntry.pluginTool.effect}`), code: selectedEntry.pluginTool.effect,
           count: selectedEntry.pluginTool.timeoutSeconds
         })}</p>}
-        {selectedTool?.smartApprovalDefinition && <div className="settings-tool-definition-formats">
+        {selectedTool?.smartApprovalInputSchema && <div className="settings-tool-definition-formats">
           <SegmentedControl<AgentAccessMode> ariaLabel={t('chat.access_mode')} value={previewAccessMode} onChange={setPreviewAccessMode}
             options={(['strict_approval', 'smart_approval', 'full_access'] as const).map(value => ({ value,
               label: t(value === 'full_access' ? 'chat.access_full' : `chat.access_${value}`) }))} />
         </div>}
-        {selectedTool?.definitionVariants && selectedVariant && <div className="settings-tool-definition-formats">
-          <SegmentedControl<'json' | 'freeform'> ariaLabel={t('settings.tool_definition_format')} value={selectedVariant.format} onChange={setSelectedFormat}
-            options={selectedTool.definitionVariants.map(variant => ({ value: variant.format,
-              label: `${selectedTool.name} (${variant.format === 'json' ? 'JSON' : 'Freeform'})` }))} />
-          <small className="ui-field-hint">{t(`settings.tool_definition_${selectedVariant.format}_hint`)}</small>
+        {selectedTool?.freeformDefinition && <div className="settings-tool-definition-formats">
+          <SegmentedControl<'json' | 'freeform'> ariaLabel={t('settings.tool_definition_format')} value={selectedFormat} onChange={setSelectedFormat}
+            options={[{ value: 'json', label: `${selectedTool.name} (JSON)` }, { value: 'freeform', label: `${selectedTool.name} (Freeform)` }]} />
+          <small className="ui-field-hint">{t(`settings.tool_definition_${selectedFormat}_hint`)}</small>
         </div>}
         {selectedTool ? <pre className="ui-code-block settings-code-preview-code">{selectedToolText}</pre>
           : <p role="status">{t('settings.tool_definition_unavailable')}</p>}

@@ -74,6 +74,7 @@ function IconPickerSession({ value, onChange, maxImageSize, disabled = false, on
   const operation = useRef(0)
   const savingRef = useRef(false)
   const input = useRef<HTMLInputElement>(null)
+  const openImageFileDialog = () => input.current?.click()
   const busy = disabled || loading || saving
   useEffect(() => () => { operation.current++ }, [])
 
@@ -163,6 +164,7 @@ function IconPickerSession({ value, onChange, maxImageSize, disabled = false, on
       onDragOver={event => { if (!busy && dataTransferHasFiles(event.dataTransfer)) event.preventDefault() }}
       onDrop={event => { event.preventDefault(); event.stopPropagation(); if (!busy) void chooseImage(event.dataTransfer.files[0]) }}>
       <ImageCropEditor key={sourceVersion} source={source} preview={draft?.type === 'image' ? draft.data : undefined}
+        onChooseImage={openImageFileDialog}
         sourcePath={draft?.type === 'image' ? draft.edit?.sourcePath : undefined}
         initialTransform={crop} disabled={busy} loading={loading} onChange={setCrop} onEdit={() => setImageChanged(true)}
         unavailableReason={sourceUnavailable ? t('icon_picker.image_source_unavailable') : undefined}
@@ -172,7 +174,7 @@ function IconPickerSession({ value, onChange, maxImageSize, disabled = false, on
       <input ref={input} hidden type="file" accept={iconImageAccept} aria-label={t('icon_picker.upload_icon')}
         onChange={event => { void chooseImage(event.target.files?.[0]); event.target.value = '' }} />
       <div className="ui-row-between">
-        <button className="ui-button ui-button-compact" type="button" disabled={busy} onClick={() => input.current?.click()}>{t('icon_picker.upload_icon')}</button>
+        <button className="ui-button ui-button-compact" type="button" disabled={busy} onClick={openImageFileDialog}>{t('icon_picker.upload_icon')}</button>
         {(source || draft?.type === 'image') && <button className="ui-button ui-button-compact" type="button" disabled={busy} onClick={() => select(undefined)}>{t('common.delete')}</button>}
       </div>
     </div>}

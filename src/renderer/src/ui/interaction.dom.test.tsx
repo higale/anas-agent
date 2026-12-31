@@ -1340,10 +1340,13 @@ describe('renderer interaction accessibility', () => {
       await user.click(screen.getByRole('button', { name: 'project.add_folders' }))
       await user.click(screen.getByRole('button', { name: 'icon_picker.choose_icon' }))
       await user.click(screen.getByRole('radio', { name: 'icon_picker.image_tab' }))
+      const emptyCanvas = screen.getByRole('button', { name: 'icon_picker.image_hint' })
+      expect(emptyCanvas).toBeEnabled()
       fireEvent.change(screen.getByLabelText('icon_picker.upload_icon', { selector: 'input' }), {
         target: { files: [new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' })] }
       })
       await waitFor(() => expect(decode).toHaveBeenCalled())
+      expect(emptyCanvas).toBeDisabled()
       expect(screen.getByRole('button', { name: 'common.done' })).toBeDisabled()
       await user.click(screen.getByRole('button', { name: 'common.cancel' }))
       await act(async () => decoded())

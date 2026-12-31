@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { UsageContent, UsageLine } from '@shared/usageMeter'
+import { remainingFraction } from './gatewayUsage'
 
 function timestamp(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 8.64e15 ? value : undefined;
@@ -352,6 +353,10 @@ function parseOpenRouter(payload: any, language: string): any {
             throw new Error('response');
         breakdown.push({ label: zh ? '密钥到期时间' : 'Key expires', value: new Date(expires).toLocaleString(language) });
     }
-    return { lines: [{ label: zh ? '密钥剩余额度' : 'Key remaining credits', compactRole: unlimited ? 'detail' : 'limit', compactLabel: zh ? '密钥' : 'Key', value: remaining, breakdown }] };
+    return { lines: [{
+        label: zh ? '密钥剩余额度' : 'Key remaining credits', compactRole: unlimited ? 'detail' : 'limit',
+        compactLabel: zh ? '密钥' : 'Key', value: remaining, breakdown,
+        progress: unlimited ? undefined : remainingFraction(data.limit_remaining, data.limit)
+    }] };
 }
 export { parseQuota, parseBalance, parseGlmQuota, parseMimoBalance, parseMimoQuota, parseGlmBalance, parseMoonshot, parseOpenRouter };

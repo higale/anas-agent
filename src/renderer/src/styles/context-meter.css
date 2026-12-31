@@ -84,6 +84,15 @@
   color: var(--text);
 }
 
+.ui-stats-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ui-stats-title > :first-child { flex: none; }
+
 .ui-stats-details .context-meter-row span:last-child {
   flex: 0 1 auto;
   text-align: end;

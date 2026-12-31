@@ -22,6 +22,14 @@ export function withResponseTools<T, R>(tools: readonly T[], responseTools: read
   })]
 }
 
+/** Settings previews and model requests use the same parameters before protocol formatting. */
+export function withApprovalParameter(schema: Fields): Fields {
+  return { ...schema,
+    properties: { ...record(schema.properties), needs_approval: approvalParameterSchema },
+    required: [...new Set([...(Array.isArray(schema.required) ? schema.required : []), 'needs_approval'])]
+  }
+}
+
 /** One projection for model binding, request budgeting and usage calibration. */
 export function modelToolDeclaration(value: unknown, protocol: ModelProtocol = 'openai_chat_completions', strict?: boolean): Fields {
   const tool = record(value), metadata = record(tool.metadata), extras = record(tool.extras)
@@ -31,10 +39,7 @@ export function modelToolDeclaration(value: unknown, protocol: ModelProtocol = '
   else if (metadata.customTool) native = { type: 'custom', ...record(metadata.customTool) }
   else if (typeof tool.name === 'string' && ('inputSchema' in tool || 'schema' in tool)) {
     const baseSchema = modelToolJsonSchema('inputSchema' in tool ? tool.inputSchema : tool.schema)
-    const schema = metadata.smartApproval === true ? { ...baseSchema,
-      properties: { ...record(baseSchema.properties), needs_approval: approvalParameterSchema },
-      required: [...new Set([...(Array.isArray(baseSchema.required) ? baseSchema.required : []), 'needs_approval'])]
-    } : baseSchema
+    const schema = metadata.smartApproval === true ? withApprovalParameter(baseSchema) : baseSchema
     native = protocol === 'anthropic_messages'
       ? { name: tool.name, description: tool.description, input_schema: schema,
         ...Object.fromEntries(['cache_control', 'defer_loading', 'input_examples', 'allowed_callers', 'strict']

@@ -8,7 +8,7 @@ import type { IconImageSource, ImageCrop } from './iconImageEditing'
 
 export interface CropSelection { crop: ImageCrop; rotation: number }
 
-export function ImageCropEditor({ source, preview, sourcePath, initialTransform, disabled, loading, unavailableReason, onChange, onEdit, imageInfoControl }: {
+export function ImageCropEditor({ source, preview, sourcePath, initialTransform, disabled, loading, unavailableReason, onChooseImage, onChange, onEdit, imageInfoControl }: {
   source?: IconImageSource
   preview?: string
   sourcePath?: string
@@ -17,6 +17,7 @@ export function ImageCropEditor({ source, preview, sourcePath, initialTransform,
   loading: boolean
   unavailableReason?: string
   imageInfoControl: ReactNode
+  onChooseImage(): void
   onChange(value: CropSelection | undefined): void
   onEdit(): void
 }) {
@@ -74,7 +75,9 @@ export function ImageCropEditor({ source, preview, sourcePath, initialTransform,
         onCropAreaChange={crop => onChange({ crop, rotation })} />
         : preview ? <img className="icon-image-preview" src={preview} alt={t('icon_picker.image_preview')} draggable={false}
           onLoad={event => { const image = event.currentTarget; setPreviewSize({ data: preview, width: image.naturalWidth, height: image.naturalHeight }) }} />
-          : <p className="icon-picker-empty">{t('icon_picker.image_hint')}</p>}
+          : !source && <button type="button" className="icon-image-choose" disabled={disabled} onClick={onChooseImage}>
+            {t('icon_picker.image_hint')}
+          </button>}
     </div>
     <div className="icon-image-info" data-tooltip={details} aria-live="polite">{summary}</div>
     <RangeField className="icon-image-zoom" disabled={blocked}

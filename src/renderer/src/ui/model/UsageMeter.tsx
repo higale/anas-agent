@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Gauge, RefreshCw } from 'lucide-react'
+import { Gauge, LoaderCircle, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { normalizeUsageSettings, type UsageContent, type UsageLine, type UsageSettings } from '@shared/usageMeter'
-import type { ResolvedModelConfig } from '@shared/types'
+import type { IconFields } from '@shared/iconAppearance'
+import { normalizeUsageSettings, type UsageContent, type UsageLine } from '@shared/usageMeter'
+import type { ModelProviderConfig, ResolvedModelConfig } from '@shared/types'
 import { observeAdaptiveText } from '../adaptiveText'
 import { DetailsPopover } from '../DetailsPopover'
 import { StatsDetails, StatsRow } from '../StatsDetails'
+import { ProviderIcon } from './ProviderIcon'
 
 function reading(line: UsageLine) {
   const label = line.compactLabel === 'CNY' ? '￥' : line.compactLabel
@@ -33,7 +35,8 @@ function sidebarReadings(lines: UsageLine[], hasRing: boolean, unavailable?: Usa
 }
 
 function quotaTone(line: UsageLine) {
-  if (line.compactRole || line.progress === undefined) return
+  // A plan may appear only in the details on a PAYG route. Key limits stay neutral.
+  if (line.progress === undefined || line.compactRole === 'limit') return
   // Providers often report usage, so a remaining 10% may be represented as 1 - 0.9.
   const remaining = line.progress + Number.EPSILON
   if (remaining < 0.1) return 'danger'
@@ -52,22 +55,25 @@ function QuotaRing({ line }: { line: UsageLine }) {
 
 type UsageProps = {
   content: UsageContent
+  provider?: IconFields
   language: string
-  busy?: boolean
+  pending?: 'loading' | 'refreshing'
   onRefresh(): void
   onSettings(): void
 }
 
-export function UsageDetails({ content, language, busy, onRefresh, onSettings }: UsageProps) {
+export function UsageDetails({ content, provider, language, pending, onRefresh, onSettings }: UsageProps) {
+  const busy = !!pending
   const zh = language.startsWith('zh')
   const refresh = zh ? '立即刷新' : 'Refresh now'
-  const actions = <button type="button" className="ui-tool-button ui-tool-button-small" aria-disabled={busy} onClick={busy ? undefined : onRefresh}
+  const actions = <button type="button" className="ui-tool-button ui-tool-button-small usage-meter-refresh" aria-disabled={busy} onClick={busy ? undefined : onRefresh}
     aria-label={refresh} data-tooltip={refresh}>
     <RefreshCw size={14} className={busy ? 'agent-spin' : undefined} />
   </button>
-  return <StatsDetails title={content.title} value={actions}>
+  return <StatsDetails icon={<ProviderIcon {...provider} size={16} />} title={content.title} value={actions}>
     {content.lines.map((line, index) => <div key={index} className="usage-meter-detail" data-tone={quotaTone(line)}>
       <StatsRow label={line.label} value={line.value} />
+      {line.progress !== undefined && <progress aria-label={line.label} max={1} value={line.progress} />}
       {line.description && <small className="ui-muted">{line.description}</small>}
       {line.breakdown?.map((row, i) => <StatsRow key={i} label={row.label} value={row.value} detail />)}
     </div>)}
@@ -81,7 +87,7 @@ export function UsageDetails({ content, language, busy, onRefresh, onSettings }:
 }
 
 export function UsageMeterContent(props: UsageProps) {
-  const { content, busy } = props
+  const { content, pending } = props
   const root = useRef<HTMLElement>(null)
   useLayoutEffect(() => root.current ? observeAdaptiveText(root.current) : undefined, [content])
   const quota = content.lines.find(line => !line.compactRole && line.progress !== undefined)
@@ -90,8 +96,10 @@ export function UsageMeterContent(props: UsageProps) {
   const status = [content.notice, content.error, unavailable?.value].filter(Boolean).join('\n')
   const label = [content.title, ...content.lines.map(line => `${line.label} ${line.value}`),
     !content.lines.length && content.emptyLabel, content.notice, content.error].filter(Boolean).join(' · ')
-  const fallback = !quota && !status && <Gauge size={16} aria-hidden="true" />
-  return <section ref={root} className="usage-meter" aria-label={content.title} aria-busy={busy}>
+  const fallback = pending === 'loading'
+    ? <LoaderCircle className="agent-spin" size={20} aria-hidden="true" />
+    : !quota && !status && <Gauge size={16} aria-hidden="true" />
+  return <section ref={root} className="usage-meter" aria-label={content.title} aria-busy={!!pending}>
     <DetailsPopover className="usage-meter-summary" previewOnFocus interactive
       label={content.title} ariaLabel={label} text={<UsageDetails {...props} />}>
       {readings.length ? <span className="ui-numeric ui-adaptive-text">
@@ -104,11 +112,11 @@ export function UsageMeterContent(props: UsageProps) {
   </section>
 }
 
-export function UsageMeter({ model, usage, active, onSettings }: {
-  model?: ResolvedModelConfig; usage?: UsageSettings; active: boolean; onSettings(): void
+export function UsageMeter({ model, provider, active, onSettings }: {
+  model?: ResolvedModelConfig; provider?: ModelProviderConfig; active: boolean; onSettings(): void
 }) {
   const { i18n, t } = useTranslation()
-  const settings = normalizeUsageSettings(usage, model?.baseUrl ?? '')
+  const settings = normalizeUsageSettings(provider?.usage, model?.baseUrl ?? '')
   const enabled = active && settings.enabled
   const identity = JSON.stringify([model?.id, model?.baseUrl, model?.apiKey, model?.model, settings])
   const latest = useRef({ t, language: i18n.language })
@@ -143,6 +151,7 @@ export function UsageMeter({ model, usage, active, onSettings }: {
   if (!enabled) return null
   const content = state.identity === identity ? state.content : undefined
   if (content === null) return null
-  return <UsageMeterContent key={model?.id} content={content ?? { title: t('usage.title'), lines: [], emptyLabel: t('common.loading') }}
-    language={i18n.language} busy={state.busy} onRefresh={() => refresh.current()} onSettings={onSettings} />
+  const pending = content === undefined ? 'loading' : state.busy ? 'refreshing' : undefined
+  return <UsageMeterContent key={model?.id} provider={provider} content={content ?? { title: t('usage.title'), lines: [], emptyLabel: t('common.loading') }}
+    language={i18n.language} pending={pending} onRefresh={() => refresh.current()} onSettings={onSettings} />
 }

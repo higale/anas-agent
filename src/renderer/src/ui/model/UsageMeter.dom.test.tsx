@@ -16,6 +16,24 @@ const plan: UsageContent = {
 const props = (content = plan) => ({ content, language: 'en', onRefresh: vi.fn(), onSettings: vi.fn() })
 afterEach(() => vi.useRealTimers())
 
+it('updates the provider icon in pinned details without changing the sidebar reading', async () => {
+  const user = userEvent.setup()
+  const iconData = 'data:image/svg+xml;base64,PHN2Zy8+'
+  const options = props()
+  const { rerender } = render(<UsageMeterContent {...options} provider={{ iconData }} />)
+  const summary = screen.getByRole('button')
+  await user.click(summary)
+  const card = screen.getByRole('dialog')
+  expect(card.querySelector('img')).toHaveAttribute('src', iconData)
+  expect(summary.querySelector('img')).toBeNull()
+  rerender(<UsageMeterContent {...options} provider={{ iconEmoji: '🍍' }} />)
+  expect(card.querySelector('img')).toBeNull()
+  expect(card).toHaveTextContent('🍍Plan')
+  expect(summary).toHaveTextContent('￥ 12.34')
+  expect(summary).not.toHaveTextContent('🍍')
+  expect(options.onRefresh).not.toHaveBeenCalled()
+})
+
 it('previews, pins and updates the entire plan with only the first quota on the sidebar', () => {
   vi.useFakeTimers()
   const options = props()
@@ -30,6 +48,10 @@ it('previews, pins and updates the entire plan with only the first quota on the 
   for (const text of ['Available', '12.34', '89%', '53%', '13%', 'Resets at 18:00', 'Plan expires tomorrow']) {
     expect(card.getByText(text)).toBeVisible()
   }
+  expect(card.getAllByRole('progressbar')).toHaveLength(3)
+  expect(card.getByRole('progressbar', { name: '5h' })).toHaveProperty('position', .89)
+  expect(card.getByRole('progressbar', { name: 'Week' })).toHaveProperty('position', .53)
+  expect(card.getByRole('progressbar', { name: 'Month' })).toHaveProperty('position', .13)
   expect(screen.queryByText('Updated')).toBeNull()
   fireEvent.click(button)
   fireEvent.pointerOut(button)
@@ -37,6 +59,7 @@ it('previews, pins and updates the entire plan with only the first quota on the 
   rerender(<UsageMeterContent {...options} content={{ ...plan, lines: [quota('Week', 0), quota('Trial', .75)] }} />)
   expect(arcs()).toEqual([0])
   expect(screen.getByRole('dialog')).toHaveTextContent('0%')
+  expect(screen.getByRole('progressbar', { name: 'Week' })).toHaveProperty('position', 0)
   expect(screen.getByRole('dialog')).not.toHaveTextContent('Month')
   fireEvent.click(button)
   expect(screen.queryByRole('dialog')).toBeNull()
@@ -68,7 +91,9 @@ it('keeps manual refresh in the pinned card and shows the time only for stale da
   expect(refresh).toHaveFocus()
   await user.keyboard('{Enter}')
   expect(options.onRefresh).toHaveBeenCalledOnce()
-  rerender(<UsageMeterContent {...options} busy />)
+  rerender(<UsageMeterContent {...options} pending="refreshing" />)
+  expect(trigger).toHaveTextContent('￥ 12.34')
+  expect(trigger).toHaveAccessibleName(/5h 89%/)
   expect(refresh).toHaveAttribute('aria-disabled', 'true')
   await user.keyboard('{Enter}')
   await user.click(refresh)
@@ -111,6 +136,7 @@ it('preserves free or unknown readings without manufacturing progress and links 
   expect(summary.querySelector('circle[stroke-dasharray]')).toBeNull()
   await user.click(summary)
   expect(screen.getByRole('dialog')).toHaveTextContent('Unknown')
+  expect(screen.queryByRole('progressbar')).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Configure' }))
   expect(options.onSettings).toHaveBeenCalledOnce()
   await user.click(document.body)

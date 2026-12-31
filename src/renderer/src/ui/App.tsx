@@ -1162,7 +1162,7 @@ function AppContent({ onRestoreData }: { onRestoreData(sourcePath: string): void
                 onShowAbout={showAboutFromMenu}
                 onAppMenuOpenChange={setAppMenuOpen}
               />
-              <UsageMeter model={selectedModel} usage={config?.providers.find(provider => provider.id === selectedModel?.providerId)?.usage}
+              <UsageMeter model={selectedModel} provider={config?.providers.find(provider => provider.id === selectedModel?.providerId)}
                 active={sidebarVisible && initialAppReady} onSettings={() => { void openModelSettings() }} />
             </div>
           )}
