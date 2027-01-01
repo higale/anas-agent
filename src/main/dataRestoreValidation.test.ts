@@ -166,6 +166,15 @@ describe('restored native data validation', () => {
     await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
   })
 
+  it('accepts a missing default model without rewriting the backup settings', async () => {
+    const root = await fixture()
+    const path = join(root, 'config/settings.json')
+    const text = JSON.stringify({ ...JSON.parse(await readFile(path, 'utf8')), default_model_id: 'missing-model' })
+    await writeText(path, text)
+    await expect(validateRestoredDataDirectory(root)).resolves.toBeUndefined()
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
   it('rejects malformed and semantically invalid configuration', async () => {
     const root = await fixture()
     await writeText(join(root, 'config', 'settings.json'), '{not json')
@@ -173,9 +182,9 @@ describe('restored native data validation', () => {
 
     await cp(join(process.cwd(), 'data', 'config', 'settings.json'), join(root, 'config', 'settings.json'), { force: true })
     const parsed = JSON.parse(await readFile(join(root, 'config', 'settings.json'), 'utf8')) as Record<string, unknown>
-    parsed.default_model_id = 'missing-model'
+    parsed.default_model_id = 42
     await writeText(join(root, 'config', 'settings.json'), JSON.stringify(parsed))
-    await expect(validateRestoredDataDirectory(root)).rejects.toThrow('Default model configuration ID')
+    await expect(validateRestoredDataDirectory(root)).rejects.toThrow('default_model_id')
 
     const skillsRoot = await fixture()
     await writeText(join(skillsRoot, 'config', 'skills.json'), JSON.stringify({ version: 1, order: [], sources: 'invalid', availability: {} }))

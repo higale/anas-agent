@@ -242,7 +242,9 @@ describe('background memory model selection', () => {
     expect((await appConfig.getAppSettings()).showMemoryActivityInTitlebar).toBe(false)
   })
   it('defaults to background mode and retains the selected model when switching modes', async () => {
-    const { appConfig } = await loadAppConfig(rawConfig())
+    const raw = rawConfig()
+    raw.providers!.push(rawProvider('memory-model', 'Memory'))
+    const { appConfig } = await loadAppConfig(raw)
     expect((await appConfig.getAppSettings()).memoryMode).toBe('background')
     await appConfig.updateSettings({ memoryModelId: 'memory-model', memoryMode: 'foreground' })
     expect((await appConfig.getAppSettings()).memoryMode).toBe('foreground')
@@ -727,6 +729,41 @@ describe('configuration domain writes', () => {
     expect(listener).not.toHaveBeenCalled()
   })
 
+  it('treats missing model preferences as unselected and clears them on the next settings save', async () => {
+    const raw = rawConfig()
+    raw.settings!.default_model_id = 'removed-model'
+    raw.settings!.memory_model_id = 'removed-memory-model'
+    const { appConfig, writeRawSettingsConfig, writeRawModelsConfig } = await loadAppConfig(raw)
+    const snapshot = await appConfig.getAppConfigSnapshot()
+    expect(snapshot.defaultModelId).toBeUndefined()
+    expect(snapshot.defaultModel).toBeUndefined()
+    expect(snapshot.settings.memoryModelId).toBeNull()
+    expect((await appConfig.getAppSettings()).memoryModelId).toBeNull()
+    expect(snapshot.providers[0].models[0].id).toBe('first')
+    expect(raw.settings!.default_model_id).toBe('removed-model')
+    expect(writeRawSettingsConfig).not.toHaveBeenCalled()
+    const before = structuredClone(raw.settings)
+    await appConfig.updateSettings({ theme: 'dark' })
+    expect(raw.settings).toEqual({ ...before, default_model_id: null, memory_model_id: null, theme: 'dark' })
+    expect(writeRawSettingsConfig).toHaveBeenCalledOnce()
+    expect(writeRawModelsConfig).not.toHaveBeenCalled()
+    expect((await appConfig.selectDefaultModel('first')).defaultModel?.id).toBe('first')
+  })
+
+  it('opens without models, honors a restored reference and rejects explicit invalid assignments', async () => {
+    const raw = rawConfig()
+    raw.providers = []
+    const { appConfig, writeRawSettingsConfig } = await loadAppConfig(raw)
+    expect((await appConfig.getAppConfigSnapshot()).defaultModelId).toBeUndefined()
+    await expect(appConfig.selectDefaultModel('missing')).rejects.toThrow('Model configuration not found')
+    await expect(appConfig.updateConfigValue('settings', 'default_model_id', 'missing')).rejects.toThrow()
+    expect(writeRawSettingsConfig).not.toHaveBeenCalled()
+    raw.providers.push(rawProvider('first', 'First'))
+    expect((await appConfig.getAppConfigSnapshot()).defaultModel?.id).toBe('first')
+    raw.settings!.default_model_id = 42 as unknown as string
+    await expect(appConfig.getAppConfigSnapshot()).rejects.toThrow('default_model_id')
+  })
+
   it('stores the default leaf model ID with settings config', async () => {
     const raw = rawConfig()
     raw.providers = [rawProvider('first', 'First'), rawProvider('second', 'Second')]
@@ -1011,10 +1048,12 @@ describe('configuration domain writes', () => {
       rawProvider('third', 'Third')
     ]
     raw.settings!.default_model_id = 'second'
+    raw.settings!.memory_model_id = 'first'
     const { appConfig } = await loadAppConfig(raw)
 
     await appConfig.deleteModelProvider('first-provider')
     expect(raw.settings?.default_model_id).toBe('second')
+    expect(raw.settings?.memory_model_id).toBeNull()
 
     const snapshot = await appConfig.deleteModelProvider('second-provider')
     expect(raw.settings?.default_model_id).toBeNull()
@@ -1152,7 +1191,10 @@ describe('configuration domain writes', () => {
     expect(moved.providers[0].models.map((entry) => entry.id)).toEqual([addedModel.id, 'first'])
     expect(moved.defaultModelId).toBe('first')
 
+    await appConfig.updateSettings({ memoryModelId: 'first' })
     const deleted = await appConfig.deleteProviderModel('first-provider', 'first')
+    expect(deleted.settings.memoryModelId).toBeNull()
+    expect(raw.settings?.memory_model_id).toBeNull()
     expect(deleted.providers[0].models.map((entry) => entry.id)).toEqual([addedModel.id])
     expect(deleted.defaultModelId).toBeUndefined()
     const emptied = await appConfig.deleteProviderModel('first-provider', addedModel.id)

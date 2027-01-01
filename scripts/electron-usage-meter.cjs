@@ -62,6 +62,34 @@ async function verifyUsageMeter(launchApplication) {
       globalThis.fetch = async (url, options) => {
         globalThis.usageTestCalls++
         if (globalThis.usageGate) await globalThis.usageGate.promise
+        if (url.startsWith('https://unsupported.test/v1/dashboard/billing/')) {
+          if (options.headers.Authorization !== 'Bearer fixture-key') return new Response(null, { status: 401 })
+          if (url.endsWith('/subscription')) return Response.json({ hard_limit_usd: globalThis.tinyQuota ? 1e-9 : 80, access_until: 1924992000 })
+          if (url.endsWith('/usage')) return Response.json({ total_usage: globalThis.tinyQuota ? 0 : 1234.56 })
+        }
+        if (url === 'https://unsupported.test/v1/usage') {
+          if (options.headers.Authorization !== 'Bearer fixture-key') return new Response(null, { status: 401 })
+          if (globalThis.simulateUsageTimeout) {
+            globalThis.simulateUsageTimeout = false
+            return new Promise((_resolve, reject) => {
+              options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+            })
+          }
+          if (globalThis.sub2apiKeyLimits) return Response.json({
+            mode: 'quota_limited', quota: { limit: 100, used: 84.3185, remaining: 15.6815, unit: 'USD' },
+            rate_limits: [
+              { window: '5h', limit: 10, used: 10, remaining: 0, reset_at: '2030-12-31T13:05:00Z' },
+              { window: '1d', limit: 20, used: 12, remaining: 8, reset_at: '2030-12-31T22:00:00Z' },
+              { window: '7d', limit: 70, used: 24, remaining: 46, reset_at: '2031-01-04T00:00:00Z' }
+            ]
+          })
+          return Response.json(globalThis.sub2apiPlan
+            ? { mode: 'unrestricted', planName: 'Pro', remaining: 0.5, subscription: {
+                daily_limit_usd: 10, daily_usage_usd: 9.5, weekly_limit_usd: 100, weekly_usage_usd: 31,
+                monthly_limit_usd: 200, monthly_usage_usd: 46, expires_at: '2031-01-01T00:00:00Z'
+              }, usage: { today: { requests: 12, total_tokens: 31870, actual_cost: 1.25 }, total: { requests: 100, total_tokens: 320000, actual_cost: 16.5 } } }
+            : { mode: 'unrestricted', balance: 12.344999999, remaining: 12.344999999 })
+        }
         if (url === 'https://business.aliyuncs.com/') {
           globalThis.usageBalanceCalls++
           const amount = globalThis.usageCashAmount ?? '12.34'
@@ -95,7 +123,7 @@ async function verifyUsageMeter(launchApplication) {
           current_interval_status: 1, current_interval_used_percent: '10%', current_interval_total_percent: '100%',
           current_weekly_status: 1, current_weekly_used_percent: '1.5%', current_weekly_total_percent: '150%', end_time: Date.now() + 3600000, weekly_end_time: Date.now() + 86400000 }] })
         if (url.includes('deepseek')) return Response.json({ is_available: true, balance_infos: [
-          { currency: 'CNY', total_balance: '110.00001', granted_balance: '0', topped_up_balance: '110.00001' },
+          { currency: 'CNY', total_balance: '1234567.89001', granted_balance: '0', topped_up_balance: '1234567.89001' },
           { currency: 'USD', total_balance: '0.000001', granted_balance: '0', topped_up_balance: '0.000001' }
         ] })
         if (url.includes('tencentcloudapi')) {
@@ -150,8 +178,9 @@ async function verifyUsageMeter(launchApplication) {
     const meter = page.locator('.usage-meter')
     const summary = meter.locator('.usage-meter-summary')
     const arcs = summary.locator('circle[stroke-dasharray]')
-    const details = page.locator('.ui-details-popover').filter({ has: page.locator('.usage-meter-detail, .usage-meter-error') })
+    const details = page.locator('.ui-details-popover').filter({ has: page.locator('.usage-meter-refresh') })
     const refresh = details.getByRole('button', { name: /立即刷新|Refresh now/ })
+    const spinning = (target = summary) => target.evaluate(el => el.getAnimations({ subtree: true }).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity))
     const actions = page.locator('.sidebar-actions')
     const verifyLayout = async () => {
       await expect.poll(() => actions.evaluate(row => {
@@ -238,6 +267,103 @@ async function verifyUsageMeter(launchApplication) {
     await expect(checkbox).toBeDisabled()
     await expect(checkbox).not.toBeChecked()
     const settings = page.getByRole('button', { name: '用量查询设置', exact: true })
+    await settings.click()
+    const manualDialog = page.getByRole('dialog', { name: '用量查询设置', exact: true })
+    await expect(manualDialog.getByRole('radio', { name: '不查询' })).toBeChecked()
+    await manualDialog.getByText('Sub2API', { exact: true }).click()
+    await manualDialog.screenshot({ path: join(output, 'sub2api-settings.png') })
+    await manualDialog.getByRole('button', { name: '保存' }).click()
+    await expect(checkbox).toBeChecked()
+    const manualQuery = () => page.evaluate(async id => (await globalThis.gale.config.get()).providers.find(p => p.id === id).usage.manualQuery, selected.providerId)
+    await expect.poll(manualQuery).toBe('sub2api')
+    await application.evaluate(() => { globalThis.simulateUsageTimeout = true })
+    await page.reload()
+    await expect(summary).toHaveAccessibleName(/用量查询超时/, { timeout: 24000 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await summary.hover()
+    await expect(details).toContainText('用量查询超时')
+    const failedCalls = await application.evaluate(() => {
+      globalThis.usageGate = Promise.withResolvers()
+      return globalThis.usageTestCalls
+    })
+    await refresh.click()
+    await expect.poll(() => application.evaluate(() => globalThis.usageTestCalls)).toBe(failedCalls + 1)
+    await expect(refresh).toHaveAttribute('aria-disabled', 'true')
+    await expect(details).toContainText('正在重新查询')
+    await expect(details).not.toContainText('超时')
+    await expect(summary).toHaveAccessibleName(/正在重新查询/)
+    await expect.poll(spinning).toBe(true)
+    await expect.poll(() => spinning(refresh)).toBe(true)
+    await details.screenshot({ path: join(output, 'sub2api-retrying.png') })
+    await application.evaluate(() => { globalThis.usageGate.resolve(); delete globalThis.usageGate })
+    await expect(summary).toHaveAccessibleName(/钱包余额.*12\.344999999/)
+    await expect(summary).toHaveText('$12.34')
+    await expect(details).toContainText('$12.344999999')
+    await expect(details).toContainText('钱包余额')
+    await expect(details).not.toContainText('超时')
+    await expect(refresh).toBeEnabled()
+    await expect.poll(spinning).toBe(false)
+    await expect.poll(() => spinning(refresh)).toBe(false)
+    await page.keyboard.press('Escape')
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await expect(arcs).toHaveCount(0)
+    await application.evaluate(() => { globalThis.sub2apiPlan = true })
+    await refreshUsage()
+    await expect(arcs).toHaveCount(1)
+    await summary.click()
+    await expect(details.getByRole('progressbar')).toHaveCount(3)
+    await expect(details.getByRole('progressbar', { name: '每日剩余' })).toHaveJSProperty('position', 0.05)
+    await expect(details).toContainText('31,870 Token')
+    await expect(details).not.toContainText('钱包余额')
+    await details.screenshot({ path: join(output, 'sub2api-plan.png') })
+    await page.keyboard.press('Escape')
+    await application.evaluate(() => { globalThis.sub2apiKeyLimits = true })
+    await refreshUsage()
+    await expect(summary).toHaveAccessibleName(/密钥剩余额度.*15\.68/)
+    await expect(summary).toHaveText('$15.68')
+    await actions.screenshot({ path: join(output, 'sub2api-key-summary.png') })
+    await expect(arcs).toHaveCount(0)
+    await summary.click()
+    await expect(details.getByRole('progressbar')).toHaveCount(4)
+    await expect(details).toContainText('密钥剩余额度')
+    await expect(details).toContainText('$15.6815 / $100.00')
+    await expect(details).toContainText('已用 $84.3185')
+    await expect(details).toContainText('重置')
+    await details.screenshot({ path: join(output, 'sub2api-key.png') })
+    await page.keyboard.press('Escape')
+    await page.locator('.sidebar-settings').click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+    await page.locator('[data-settings-tab="model"]').click()
+    await settings.click()
+    await expect(manualDialog.getByRole('radio', { name: 'Sub2API' })).toBeChecked()
+    await manualDialog.getByText('New API', { exact: true }).click()
+    await manualDialog.screenshot({ path: join(output, 'newapi-settings.png') })
+    await manualDialog.getByRole('button', { name: '保存' }).click()
+    await expect.poll(manualQuery).toBe('newapi')
+    await page.reload()
+    await expect(summary).toHaveText('67.65')
+    await expect(arcs).toHaveCount(0)
+    await summary.click()
+    await expect(details).toContainText('New API')
+    await expect(details).toContainText('67.6544 / 80')
+    await expect(details).toContainText('已用 12.3456')
+    await expect(details).toContainText('密钥到期')
+    await expect(details.getByRole('progressbar', { name: '剩余额度' })).toHaveJSProperty('position', 0.84568)
+    await details.screenshot({ path: join(output, 'newapi-details.png') })
+    await application.evaluate(() => { globalThis.tinyQuota = true })
+    await refresh.click()
+    await expect(summary).toHaveText('<0.01')
+    await expect(details).toContainText('0.000000001 / 0.000000001')
+    await expect(details.getByRole('progressbar', { name: '剩余额度' })).toHaveJSProperty('position', 1)
+    await page.keyboard.press('Escape')
+    await page.locator('.sidebar-settings').click()
+    await page.getByRole('menuitem', { name: '设置', exact: true }).click()
+    await page.locator('[data-settings-tab="model"]').click()
+    await expect(checkbox).toBeChecked()
+    await baseUrl.fill('https://other.test/v1')
+    await baseUrl.press('Tab')
+    await expect.poll(manualQuery).toBe('none')
+    await expect(checkbox).toBeDisabled()
     await baseUrl.fill('https://open.bigmodel.cn/api/anthropic')
     await baseUrl.press('Tab')
     await expect.poll(() => page.evaluate(async id => (await globalThis.gale.usage.read(id))?.lines[0]?.value, selected.modelId)).toBe('5.25')
@@ -469,29 +595,29 @@ async function verifyUsageMeter(launchApplication) {
     }, selected.providerId)
     await expect(meter).toHaveAttribute('aria-busy', 'true')
     await expect(summary).toHaveAccessibleName(/Loading/i)
-    const spinning = (target = summary) => target.evaluate(el => el.getAnimations({ subtree: true }).some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity))
     await expect.poll(spinning).toBe(true)
     await verifyLayout()
     await summary.click()
     const loadingCard = page.getByRole('dialog').filter({ hasText: 'Loading' })
     await expect.poll(() => spinning(loadingCard)).toBe(true)
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await expect.poll(spinning).toBe(false)
-    await expect.poll(() => spinning(loadingCard)).toBe(false)
+    await expect.poll(spinning).toBe(true)
+    await expect.poll(() => spinning(loadingCard)).toBe(true)
     await page.keyboard.press('Escape')
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     await application.evaluate(() => { globalThis.usageGate.resolve(); delete globalThis.usageGate })
-    await expect.poll(visibleSummary).toBe('￥ 110.00001')
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89')
     await expect.poll(spinning).toBe(false)
     await verifyLayout()
     await summary.click()
+    await expect(details).toContainText('1234567.89001')
     await expect(details).toContainText('0.000001')
     await page.keyboard.press('Escape')
     const currencyCalls = await application.evaluate(() => globalThis.usageTestCalls)
     await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 400, fontSize: 14 }))
-    await expect.poll(visibleSummary).toBe('￥ 110.00001 · USD 0.000001')
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89 · USD <0.01')
     await page.evaluate(() => globalThis.gale.config.updateSettings({ sidebarWidth: 220, fontSize: 18 }))
-    await expect.poll(visibleSummary).toBe('￥ 110.00001')
+    await expect.poll(visibleSummary).toBe('￥ 1234567.89')
     assert.equal(await application.evaluate(() => globalThis.usageTestCalls), currencyCalls)
     await page.evaluate(async id => {
       const api = globalThis.gale

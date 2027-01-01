@@ -78,15 +78,11 @@ function normalizeParameters(value: unknown, path: string): Record<string, unkno
   return parameters
 }
 
-function normalizeParameterPresets(
-  value: RawProviderModelConfig['parameter_presets'],
-  path: string
-): ModelParameterPreset[] {
-  if (value === undefined) return []
-  if (!Array.isArray(value)) throw new Error(`Config value ${path} must be an array.`)
+// Saving and recovery use the same per-model identity and validation rules.
+export function createParameterPresetParser(path: string) {
   const ids = new Set<string>()
   const names = new Set<string>()
-  return value.map((raw, index) => {
+  return (raw: Record<string, unknown>, index: number): ModelParameterPreset => {
     const presetPath = `${path}[${index}]`
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error(`Config value ${presetPath} must be an object.`)
@@ -96,14 +92,20 @@ function normalizeParameterPresets(
     if (!name) throw new Error(`Config value ${presetPath}.name must not be empty.`)
     if (ids.has(id)) throw new Error(`Config value ${path} contains duplicate ID "${id}".`)
     if (names.has(name)) throw new Error(`Config value ${path} contains duplicate name "${name}".`)
+    const parameters = normalizeParameters(raw.parameters, `${presetPath}.parameters`)
     ids.add(id)
     names.add(name)
-    return {
-      id,
-      name,
-      parameters: normalizeParameters(raw.parameters, `${presetPath}.parameters`)
-    }
-  })
+    return { id, name, parameters }
+  }
+}
+
+function normalizeParameterPresets(
+  value: RawProviderModelConfig['parameter_presets'],
+  path: string
+): ModelParameterPreset[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new Error(`Config value ${path} must be an array.`)
+  return value.map(createParameterPresetParser(path))
 }
 
 function normalizeDefaultParameterPresetId(
@@ -165,6 +167,11 @@ export function rawModelProviderFromSave(
   const appearanceChanged = provider.iconData !== undefined || provider.iconEmoji !== undefined
     || provider.icon !== undefined || provider.iconColor !== undefined || provider.iconImageEdit !== undefined || provider.iconSvgTransform !== undefined
   const appearance = appearanceChanged ? iconChoiceFromFields(provider) : iconChoiceFromRaw(existing?.icon_choice)
+  const previousUrl = existing?.base_url ?? provider.baseUrl
+  // A full provider save can also carry a previous deployment's opt-in across a URL edit.
+  const previousQuery = existing?.usage?.manual_query ?? 'none'
+  const carryUsage = provider.usage === undefined ||
+    (previousQuery !== 'none' && provider.usage?.manualQuery === previousQuery && previousUrl !== provider.baseUrl)
   return {
     id,
     name: requireString(provider.name, 'provider.name'),
@@ -179,8 +186,8 @@ export function rawModelProviderFromSave(
       provider.anthropicUseBearer === undefined ? existing?.anthropic_use_bearer : provider.anthropicUseBearer,
       'provider.anthropicUseBearer'
     ),
-    usage: usageToRaw(provider.usage === undefined
-      ? changeUsageEndpoint(usageFromRaw(existing?.usage, existing?.base_url ?? provider.baseUrl), existing?.base_url ?? provider.baseUrl, provider.baseUrl)
+    usage: usageToRaw(carryUsage
+      ? changeUsageEndpoint(provider.usage ?? usageFromRaw(existing?.usage, previousUrl), previousUrl, provider.baseUrl)
       : normalizeUsageSettings(provider.usage, provider.baseUrl)),
     parameters: normalizeParameters(provider.parameters, 'provider.parameters'),
     models
@@ -357,13 +364,13 @@ export function resolveModelConfig(
 
 export function usageFromRaw(raw: RawModelProviderConfig['usage'], baseUrl: string): UsageSettings {
   if (raw !== undefined && (!raw || typeof raw !== 'object' || Array.isArray(raw))) throw new Error('Invalid usage settings.')
-  return normalizeUsageSettings(raw === undefined ? undefined : { enabled: raw.enabled, glmQuery: raw.glm_query,
+  return normalizeUsageSettings(raw === undefined ? undefined : { enabled: raw.enabled, manualQuery: raw.manual_query, glmQuery: raw.glm_query,
     tencentSecretId: raw.tencent_secret_id, tencentSecretKey: raw.tencent_secret_key, tencentShowBalance: raw.tencent_show_balance,
     volcengineAccessKeyId: raw.volcengine_access_key_id, volcengineSecretAccessKey: raw.volcengine_secret_access_key, volcengineShowBalance: raw.volcengine_show_balance,
     bailianAccessKeyId: raw.bailian_access_key_id, bailianAccessKeySecret: raw.bailian_access_key_secret, bailianShowBalance: raw.bailian_show_balance }, baseUrl)
 }
 export function usageToRaw(value: UsageSettings): NonNullable<RawModelProviderConfig['usage']> {
-  return { enabled: value.enabled, glm_query: value.glmQuery,
+  return { enabled: value.enabled, manual_query: value.manualQuery, glm_query: value.glmQuery,
     tencent_secret_id: value.tencentSecretId, tencent_secret_key: value.tencentSecretKey, tencent_show_balance: value.tencentShowBalance,
     volcengine_access_key_id: value.volcengineAccessKeyId, volcengine_secret_access_key: value.volcengineSecretAccessKey, volcengine_show_balance: value.volcengineShowBalance,
     bailian_access_key_id: value.bailianAccessKeyId, bailian_access_key_secret: value.bailianAccessKeySecret, bailian_show_balance: value.bailianShowBalance }

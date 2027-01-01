@@ -2,7 +2,7 @@ import { useState } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import { Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { normalizeUsageSettings, usageEndpoint, type UsageSettings } from '@shared/usageMeter'
+import { manualUsageBaseUrl, manualUsageQueries, normalizeUsageSettings, usageEndpoint, type UsageSettings } from '@shared/usageMeter'
 import { SegmentedControl } from '../SegmentedControl'
 import { CheckboxField } from '../CheckboxField'
 
@@ -25,16 +25,24 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
   baseUrl: string; value: UsageSettings; onChange(value: UsageSettings): void
 }) {
   const { t } = useTranslation()
-  const endpoint = usageEndpoint(baseUrl, value.glmQuery)
   const settings = normalizeUsageSettings(value, baseUrl)
+  const endpoint = usageEndpoint(baseUrl, settings.glmQuery)
+  const manual = !endpoint && !!manualUsageBaseUrl(baseUrl)
+  const configured = !!endpoint || settings.manualQuery !== 'none'
   const [draft, setDraft] = useState<UsageSettings>()
   const [visible, setVisible] = useState<string>()
   const provider = endpoint?.provider
   const form = provider === 'tencent' || provider === 'volcengine' || provider === 'bailian' ? credentialForms[provider] : undefined
-  const extra = endpoint?.glmQuerySelectable || form
+  const extra = manual || endpoint?.glmQuerySelectable || form
+  const help = manual ? 'usage.manual_help' : form?.help ?? 'usage.glm_help'
+  function save(changes: UsageSettings) {
+    const enabled = changes.manualQuery === settings.manualQuery ? settings.enabled : changes.manualQuery !== 'none'
+    onChange({ ...changes, enabled })
+    setDraft(undefined)
+  }
   return <span className="ui-row usage-settings-actions">
-    <CheckboxField checked={settings.enabled} disabled={!endpoint} label={t('usage.show')}
-      tooltip={!endpoint ? t('usage.unsupported') : undefined}
+    <CheckboxField checked={settings.enabled} disabled={!configured} label={t('usage.show')}
+      tooltip={configured ? undefined : t(manual ? 'usage.choose_query' : 'usage.unsupported')}
       onChange={enabled => onChange({ ...settings, enabled })} />
     {extra && <button type="button" className="ui-tool-button" aria-label={t('usage.settings')} title={t('usage.settings')}
       onClick={() => { setVisible(undefined); setDraft({ ...settings }) }}><Settings size={16} /></button>}
@@ -48,10 +56,13 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
           <div className="ui-dialog-body ui-form-section">
             <Dialog.Description asChild>
               <div className="ui-dialog-description ui-field-stack">
-                {t(form?.help ?? 'usage.glm_help').split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
+                {t(help).split('\n').map(paragraph => <div key={paragraph}>{paragraph}</div>)}
               </div>
             </Dialog.Description>
-            {!form ? <SegmentedControl<UsageSettings['glmQuery']> ariaLabel={t('usage.settings')}
+            {manual ? <SegmentedControl<UsageSettings['manualQuery']> ariaLabel={t('usage.query_type')}
+              value={draft.manualQuery} onChange={manualQuery => setDraft({ ...draft, manualQuery })}
+              options={[{ value: 'none', label: t('usage.no_query') }, ...manualUsageQueries]} />
+            : !form ? <SegmentedControl<UsageSettings['glmQuery']> ariaLabel={t('usage.settings')}
               value={draft.glmQuery} onChange={glmQuery => setDraft({ ...draft, glmQuery })}
               options={[{ value: 'balance', label: t('usage.account_balance') }, { value: 'plan', label: 'Coding Plan' }]} /> : <>
               {form.fields.map(([key, label]) => <label className="ui-field-stack" key={key}>
@@ -67,7 +78,7 @@ export function UsageSettingsField({ baseUrl, value, onChange }: {
           </div>
           <footer className="ui-dialog-footer">
             <button type="button" className="ui-button" onClick={() => setDraft(undefined)}>{t('common.cancel')}</button>
-            <button type="button" className="ui-button ui-button-primary" onClick={() => { onChange({ ...draft, enabled: settings.enabled }); setDraft(undefined) }}>{t('common.save')}</button>
+            <button type="button" className="ui-button ui-button-primary" onClick={() => save(draft)}>{t('common.save')}</button>
           </footer>
         </Dialog.Content>
       </Dialog.Portal>

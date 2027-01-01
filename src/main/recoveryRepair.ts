@@ -2,18 +2,18 @@ import { parsePluginConfiguration, parsePluginHostSettings, serializePluginHostS
 import pluginDefaults from '../../data/config/plugins.json'
 import { normalizeSubagentPackageSettings } from '@shared/subagentPackages'
 import { normalizeUsageSettings } from '@shared/usageMeter'
-import { usageFromRaw, usageToRaw } from './config/modelConfigMapper'
+import { createParameterPresetParser, normalizeModelProvider, normalizeProviderModel, usageFromRaw, usageToRaw } from './config/modelConfigMapper'
 import { isSearchTool, searchToolConfig, searchToolIds } from '@shared/searchTools'
 import { parseSearchTools } from './config/searchTools'
 import { normalizeAnthropicUseBearer } from '@shared/modelConfig'
-import { mcpTimeoutSeconds } from './config/mcpServerConfigMapper'
+import { mcpTimeoutSeconds, normalizeMcpDefinition } from './config/mcpServerConfigMapper'
 import { parseMcpToolCatalog, parseMcpDisabledTools } from '@shared/mcpCatalog'
 import { normalizeMcpHttpHeaders } from '@shared/mcpHeaders'
-import { parsePlatformValue, isPlatformValue, platformKeys, type PlatformKey } from '@shared/platformValue'
+import { parsePlatformValue, isPlatformValue, platformKeys, platformArguments, platformStringRecord, platformText, type PlatformKey } from '@shared/platformValue'
 import { compressionPromptError } from '@shared/summaryPrompt'
 import { requireDataVersion } from '@shared/dataVersion'
 import { UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN } from '@shared/uiPreferences'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -26,13 +26,15 @@ import { normalizeToolSettings } from '@shared/toolPackages'
 import toolsDefaults from '../../data/config/tools.json'
 import projectDefaultsDocument from '../../data/config/projects.json'
 import { defaultCapabilities, parseCapabilities, serializeCapabilities } from '@shared/agentCapabilities'
-import { errorDetail, recoverableAuxiliaryFiles, resettableConfigFiles, type RecoveryFile, type RecoveryFileStatus, type RecoveryRepairResult } from '@shared/recovery'
+import { errorDetail, recoverableAuxiliaryFiles, resettableConfigFiles, type ResettableConfigFile, type RecoveryFile, type RecoveryFileStatus, type RecoveryRepairResult } from '@shared/recovery'
 import { parseInputHistoryStore } from './inputHistoryStore'
 import { validateAvatarChoice } from './avatarImage'
 import { PreferenceMemoryStore } from './agent/preferenceMemoryStore'
 import { samePath } from './pathContainment'
 import { normalizeAppConfigSnapshot } from './config/appConfig'
-import type { RawAppConfig } from './config/rawAppConfig'
+import { mergeSettings, type RawAppConfig, type RawAppSettings } from './config/rawAppConfig'
+import { createPreservationDirectory } from './recoveryData'
+import { writeTextFileAtomic } from './atomicJson'
 import { parseProjectStore } from './projectStore'
 import { iconChoiceFromRaw, repairIconChoice, normalizeAvatarRequest } from '@shared/iconChoice'
 import { expertSelection } from '@shared/expert'
@@ -45,7 +47,7 @@ import { normalizeExpertPackageSettings } from '@shared/expertPackages'
 import { expertMcpRegistrations } from '@shared/expertMcp'
 import expertDefaults from '../../data/config/experts.json'
 import { packageExists, repairExpertTransaction } from './expertPackages'
-import { repairResourcePackageEdit } from './resourcePackageEdit'
+import { repairResourcePackageEdit, resourceEditJournal } from './resourcePackageEdit'
 import { parseGlobalResourceSources, parseResourceEntries, parseResourcePackages, parseResourceSources, requireResourceKey } from '@shared/resourceTree'
 import { newResourceKey } from './resourceRegistration'
 import { repairSubagentTransaction } from './subagentPackages'
@@ -65,6 +67,17 @@ const templates: Record<string, unknown> = {
   'mcps.json': mcpDefaults, 'skills.json': skillsDefaults, 'tools.json': toolsDefaults
 }
 
+function salvageMcpEntries(raw: unknown, parse: (value: unknown) => Record<string, string>) {
+  const kept = new Map<string, string>()
+  for (const [name, value] of Object.entries(isObject(raw) ? raw : {})) {
+    try {
+      const [entry] = Object.entries(parse({ [name]: value }))
+      if (!kept.has(entry[0])) kept.set(...entry)
+    } catch { /* Invalid entries remain in the preservation copy. */ }
+  }
+  return Object.fromEntries(kept)
+}
+
 class Repair {
   fields: string[] = []
   constructor(readonly file: string) {}
@@ -75,6 +88,18 @@ class Repair {
   replace(object: RecordValue, key: string, fallback: unknown, path: string): void {
     Object.defineProperty(object, key, { value: structuredClone(fallback), enumerable: true, configurable: true, writable: true })
     this.record(path)
+  }
+  mcpField(server: RecordValue, path: string, key: string, parse: (raw: unknown) => unknown, fallback: (raw: unknown) => unknown): void {
+    const raw = server[key]
+    if (raw === undefined) return
+    try { parsePlatformValue(raw, parse, key); return } catch { /* Recover each branch independently. */ }
+    const branches = isPlatformValue(raw) && isObject(raw.$platform)
+      ? Object.entries(raw.$platform).filter(([name]) => platformKeys.includes(name as PlatformKey)) : []
+    const next = branches.length ? { $platform: Object.fromEntries(branches.map(([name, value]) => {
+      try { parse(value); return [name, value] }
+      catch { return [name, fallback(value)] }
+    })) } : fallback(isPlatformValue(raw) ? undefined : raw)
+    this.replace(server, key, next, `${path}.${key}`)
   }
   // Walk only schema fields; never rewrite arbitrary provider parameters or
   // match user list entries by position. Valid false, zero and empty lists stay.
@@ -110,6 +135,19 @@ class Repair {
       if (!isObject(item)) throw new Error(`${path}[${index}]: invalid item; cannot infer its identity.`)
       return item
     })
+  }
+  // A broken identity has no default. Keep the original in the preservation
+  // copy and let valid registrations in the same file remain available.
+  registrations(owner: RecordValue, key: string, path: string, repair: (entry: RecordValue, index: number) => void): void {
+    const items = owner[key] as unknown[]
+    const kept: RecordValue[] = []
+    for (const [index, item] of items.entries()) {
+      if (isObject(item)) {
+        try { repair(item, index); kept.push(item); continue } catch { /* Isolate this registration only. */ }
+      }
+      this.record(`${path}[${index}] (isolated unreadable registration)`)
+    }
+    if (kept.length !== items.length) owner[key] = kept
   }
   resourceTree(owner: RecordValue, field: 'sources' | 'packages' | 'skill_sources' | 'tool_sources' | 'entries', path: string = field, required = false): void {
     if (owner[field] === undefined && !required) return
@@ -190,8 +228,23 @@ class Repair {
     }
     for (const key of Object.keys(object)) {
       if (Object.hasOwn(defaults, key) || accepts({ ...defaults, [key]: object[key] })) continue
-      // A rejected field absent from the current defaults has no replacement.
-      // Remove it without translating its meaning into another setting.
+      // Optional maps (expert modes, provider parameters, image limits) may
+      // contain independent entries even when the bundled file omits the map.
+      const value = object[key]
+      if (isObject(value) && accepts({ ...defaults, [key]: {} })) {
+        const validMap = (map: RecordValue) => accepts({ ...defaults, [key]: map })
+        const kept = Object.fromEntries(Object.entries(value).filter(([name, entry]) => validMap({ [name]: entry })))
+        // Individually valid dimensions can contradict each other. There is
+        // no basis for preferring one side, but the other constraints stand.
+        if (key === 'image_limits' && !validMap(kept)) {
+          delete kept.min_short_side
+          delete kept.max_long_side
+        }
+        if (validMap(kept)) {
+          this.replace(object, key, kept, path ? `${path}.${key}` : key)
+          continue
+        }
+      }
       delete object[key]
       this.record(path ? `${path}.${key}` : key)
     }
@@ -209,12 +262,14 @@ function validateConfig(file: string, value: RecordValue): void {
   const raw: RawAppConfig = {
     settings: structuredClone(settingsDefaults) as RawAppConfig['settings'], providers: [], subagents: [], mcp_servers: []
   }
-  if (file === 'settings.json') {
-    // Model references are checked against the actual models separately, not
-    // cleared merely because this file is being checked in isolation.
-    raw.settings = { ...value, default_model_id: null }
-  } else if (file === 'models.json') raw.providers = value.providers as RawAppConfig['providers']
-  else raw.mcp_servers = value.mcp_servers as unknown[]
+  if (file === 'settings.json') raw.settings = value
+  else if (file === 'models.json') {
+    if (!Array.isArray(value.providers)) throw new Error('Invalid provider list.')
+    raw.providers = value.providers
+  } else {
+    if (!Array.isArray(value.mcp_servers) || value.mcp_servers.length > 1000) throw new Error('Invalid MCP server list.')
+    raw.mcp_servers = value.mcp_servers
+  }
   normalizeAppConfigSnapshot(raw)
 }
 
@@ -262,7 +317,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
     parseProjectStore(value)
   } else {
     if (!templates[file]) throw new Error('Unsupported repair file.')
-    if (file !== 'subagents.json' && file !== 'plugins.json' && file !== 'skills.json') repair.fill(value, templates[file] as RecordValue, '',
+    if (file === 'settings.json' || file === 'models.json' || file === 'mcps.json' || file === 'tools.json') repair.fill(value, templates[file] as RecordValue, '',
       file === 'settings.json' ? { 'profile.assistant.new_avatar': normalizeAvatarRequest } : {})
     if (file === 'settings.json') {
       repair.searchTools(value)
@@ -284,6 +339,7 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
         repair.number(value, key, min, max, settingsDefaults[key], 'settings')
       }
       repair.number(value.speech_reply as RecordValue, 'speed', 0.25, 4, settingsDefaults.speech_reply.speed, 'speech_reply', false)
+      repair.validated(value, settingsDefaults, settings => validateConfig(file, settings))
     } else if (file === 'subagents.json') {
       if ('subagents' in value) throw new Error('Subagent array configuration is no longer supported. Create or import Agent packages; the original configuration is retained.')
       repair.resourceTree(value, 'packages')
@@ -342,10 +398,16 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       })
       if (order.length !== ((value.order ?? []) as unknown[]).length) repair.replace(value, 'order', order, 'order')
     } else if (file === 'models.json') {
-      for (const [index, provider] of repair.list(value.providers, 'providers').entries()) {
+      const providerIds = new Set<string>()
+      const modelIds = new Set<string>()
+      repair.registrations(value, 'providers', 'providers', (provider, index) => {
         const path = `providers[${index}]`
+        const identity = { id: provider.id, name: provider.id, protocol: provider.protocol, base_url: provider.base_url }
+        const connection = (input: RecordValue) => normalizeModelProvider({ ...input, models: [] }, index)
+        const { id, protocol } = connection(identity)
+        if (providerIds.has(id)) throw new Error('Duplicate provider ID.')
         const bearerPath = `${path}.anthropic_use_bearer`
-        repair.fill(provider, { ...modelDefaults.provider_defaults, models: [], api_key: '', model_list_url: '' }, path, {
+        repair.fill(provider, { models: [], anthropic_use_bearer: false }, path, {
           [bearerPath]: value => normalizeAnthropicUseBearer(value, bearerPath)
         })
         try { iconChoiceFromRaw(provider.icon_choice) } catch { repair.replace(provider, 'icon_choice', repairIconChoice(provider.icon_choice), `${path}.icon_choice`) }
@@ -358,15 +420,38 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
             catch { repair.replace(provider.usage, key, fallback, `${path}.usage.${key}`) }
           }
         }
-        for (const [modelIndex, model] of repair.list(provider.models, `${path}.models`).entries()) {
+        repair.validated(provider, identity, connection, path)
+        providerIds.add(id)
+        repair.registrations(provider, 'models', `${path}.models`, (model, modelIndex) => {
           const modelPath = `${path}.models[${modelIndex}]`
           repair.fill(model, modelDefaults.model_defaults, modelPath)
           repair.choice(model, 'parameter_preset_mode', ['protocol_default', 'custom', 'none'], modelDefaults.model_defaults.parameter_preset_mode, modelPath)
           repair.number(model, 'max_context_tokens', 2000, Number.MAX_SAFE_INTEGER, modelDefaults.model_defaults.max_context_tokens, modelPath)
           repair.number(model, 'max_output_tokens', 0, Number.MAX_SAFE_INTEGER, modelDefaults.model_defaults.max_output_tokens, modelPath)
           repair.number(model, 'context_compression_threshold', 0.1, 0.95, modelDefaults.model_defaults.context_compression_threshold, modelPath, false)
-        }
-      }
+          if (Number(model.max_output_tokens) >= Number(model.max_context_tokens)) {
+            repair.replace(model, 'max_output_tokens', modelDefaults.model_defaults.max_output_tokens < Number(model.max_context_tokens)
+              ? modelDefaults.model_defaults.max_output_tokens : 0, `${modelPath}.max_output_tokens`)
+          }
+          const parse = (input: RecordValue) => normalizeProviderModel(input, index, modelIndex, protocol)
+          if (Array.isArray(model.parameter_presets)) {
+            const presetsPath = `${modelPath}.parameter_presets`
+            repair.registrations(model, 'parameter_presets', presetsPath, createParameterPresetParser(presetsPath))
+          }
+          // A custom preset reference must be checked against this model's
+          // recovered presets, never against the protocol's default list.
+          repair.validated(model, { ...modelDefaults.model_defaults, id: model.id, model: model.model,
+            max_context_tokens: model.max_context_tokens, max_output_tokens: model.max_output_tokens },
+            input => parse({ ...input, default_parameter_preset_id: undefined }), modelPath)
+          try { parse(model) } catch {
+            delete model.default_parameter_preset_id
+            repair.record(`${modelPath}.default_parameter_preset_id`)
+          }
+          const modelId = parse(model).id
+          if (modelIds.has(modelId)) throw new Error('Duplicate model ID.')
+          modelIds.add(modelId)
+        })
+      })
     } else if (file === 'skills.json') {
       repair.resourceTree(value, 'sources', 'sources', true)
       if (value.disabled_skills !== undefined) {
@@ -380,11 +465,18 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
       // inventing new roots or dropping existing directories.
     } else if (file === 'tools.json') {
       repair.resourceTree(value, 'sources')
+      for (const field of ['order', 'disabled_tools']) {
+        const list = value[field]
+        if (!Array.isArray(list)) continue
+        const valid = list.filter(item => typeof item === 'string' && item)
+        if (list.length !== valid.length) repair.replace(value, field, valid, field)
+      }
     } else if (file === 'mcps.json') {
-      const servers = repair.list(value.mcp_servers, 'mcp_servers')
+      const servers = (value.mcp_servers as unknown[]).filter(isObject)
       const occupied = servers.flatMap(server => { try { return [{ key: requireResourceKey(server.key) }] } catch { return [] } })
       const keys = new Set<string>()
-      for (const [index, server] of servers.entries()) {
+      const ids = new Set<string>()
+      repair.registrations(value, 'mcp_servers', 'mcp_servers', (server, index) => {
         const path = `mcp_servers[${index}]`
         if (server.key !== undefined) {
           try {
@@ -395,29 +487,23 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
             repair.replace(server, 'key', key, `${path}.key`)
             occupied.push({ key })
           }
-          keys.add(server.key as string)
         }
-        repair.fill(server, { enabled: false, args: [], env: {} }, path)
+        if (server.enabled !== undefined && typeof server.enabled !== 'boolean') repair.replace(server, 'enabled', false, `${path}.enabled`)
+        if (server.name !== undefined && typeof server.name !== 'string') repair.replace(server, 'name', server.id, `${path}.name`)
         for (const field of ['startup_timeout_sec', 'tool_timeout_sec'] as const) {
           try { mcpTimeoutSeconds(server[field], field) }
           catch { repair.replace(server, field, mcpTimeoutSeconds(undefined, field), `${path}.${field}`) }
         }
-        try { parsePlatformValue(server.http_headers, normalizeMcpHttpHeaders, 'http_headers') } catch {
-          const salvage = (raw: unknown) => {
-            const headers = new Map<string, string>()
-            for (const [name, value] of Object.entries(isObject(raw) ? raw : {})) {
-              try {
-                const [entry] = Object.entries(normalizeMcpHttpHeaders({ [name]: value }))
-                if (!headers.has(entry[0])) headers.set(...entry)
-              } catch { /* Preserve invalid entries in the recovery copy. */ }
-            }
-            return Object.fromEntries(headers)
-          }
-          const branches = isPlatformValue(server.http_headers) && isObject(server.http_headers.$platform)
-            ? Object.entries(server.http_headers.$platform).filter(([key]) => platformKeys.includes(key as PlatformKey)) : undefined
-          const next = branches?.length ? { $platform: Object.fromEntries(branches.map(([key, value]) => [key, salvage(value)])) } : salvage(server.http_headers)
-          repair.replace(server, 'http_headers', next, `${path}.http_headers`)
-        }
+        repair.mcpField(server, path, 'http_headers', normalizeMcpHttpHeaders, value => salvageMcpEntries(value, normalizeMcpHttpHeaders))
+        // Only reset unused endpoints. Never infer a connection from a damaged address or command.
+        if (server.type === 'http' || server.type === 'sse') repair.mcpField(server, path, 'command', platformText, () => '')
+        if (server.type === 'stdio') repair.mcpField(server, path, 'url', platformText, () => '')
+        // A positional argument list is a unit. Removing one item can change the meaning of the rest.
+        let launchChanged = false
+        const resetLaunchValue = (value: unknown) => { launchChanged = true; return value }
+        repair.mcpField(server, path, 'args', platformArguments, () => resetLaunchValue([]))
+        repair.mcpField(server, path, 'working_dir', platformText, () => resetLaunchValue(''))
+        repair.mcpField(server, path, 'env', platformStringRecord, value => resetLaunchValue(salvageMcpEntries(value, platformStringRecord)))
         try { parseMcpToolCatalog(server.tool_catalog) } catch {
           const raw = isObject(server.tool_catalog) ? server.tool_catalog : {}
           let catalog: ReturnType<typeof parseMcpToolCatalog>
@@ -442,12 +528,13 @@ export function repairDocument(file: string, input: unknown): { value: RecordVal
           const names = Array.isArray(server.disabled_tools) ? server.disabled_tools : []
           repair.replace(server, 'disabled_tools', [...new Set(names.filter(name => typeof name === 'string' && name))], `${path}.disabled_tools`)
         }
-        // Connection endpoints and transport identity are not guessed.
-        if (!['stdio', 'http', 'sse'].includes(server.type as string)) throw new Error(`${path}.type: cannot determine the transport; review or reset.`)
-        if ((server.args as unknown[]).some((arg) => typeof arg !== 'string') || Object.values(server.env as RecordValue).some((entry) => typeof entry !== 'string')) {
-          throw new Error(`${path}: invalid command arguments or environment; no reliable replacement.`)
-        }
-      }
+        // Use the regular parser, including its platform-specific argument and environment rules.
+        const { id, key, type, enabled } = normalizeMcpDefinition(server, index)
+        if (type === 'stdio' && enabled && launchChanged) repair.replace(server, 'enabled', false, `${path}.enabled`)
+        if (ids.has(id)) throw new Error('Duplicate MCP server ID.')
+        ids.add(id)
+        if (key !== undefined) keys.add(key)
+      })
     }
     validateConfig(file, value)
   }
@@ -494,10 +581,88 @@ async function inspectMemoryWithoutProjects(root: string): Promise<void> {
   } finally { await rm(staged, { recursive: true, force: true }) }
 }
 
+const withoutBom = (text: string) => text.replace(/^\uFEFF/, '')
+const documentText = (value: RecordValue) => `${JSON.stringify(value, null, 2)}\n`
+
+// Only application-owned configuration is eligible for unattended recovery.
+// Never use the full recovery inspection here: it also examines user data.
+function startupReplacement(file: ResettableConfigFile, original: string): string | undefined {
+  const text = withoutBom(original)
+  // The normal readers expect plain UTF-8. Keep all other bytes for a BOM-only repair.
+  const encodingChange = text !== original ? text : undefined
+  let input: unknown
+  try { input = JSON.parse(text) }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error }
+  const defaults = templates[file] as RecordValue
+  if (!isObject(input)) {
+    validateConfig(file, defaults)
+    return documentText(defaults)
+  }
+  // Other declared formats belong to explicit recovery, not an implicit migration.
+  if (typeof input.version === 'number' && input.version !== defaults.version) return
+  if (file === 'settings.json') {
+    // Optional fields are normally supplied by the reader, not written to disk.
+    const merged = mergeSettings(settingsDefaults as RawAppSettings, input)
+    const repaired = repairDocument(file, { ...merged, version: input.version })
+    return repaired.fields.length ? documentText(repaired.value) : encodingChange
+  }
+  try {
+    validateConfig(file, input)
+    return encodingChange
+  } catch {
+    return documentText(repairDocument(file, input).value)
+  }
+}
+
+// Pending resource edits use the exact configuration bytes to decide which
+// side of a transaction committed. Leave those files to their owning store.
+async function hasPendingEdit(root: string, file: ResettableConfigFile): Promise<boolean> {
+  if (file === 'subagents.json') return packageExists(join(root, 'subagents/.transaction'))
+  if (file === 'experts.json' && await packageExists(join(root, 'experts/.transaction'))) return true
+  if (file === 'skills.json' || file === 'tools.json' || file === 'experts.json') {
+    return packageExists(resourceEditJournal(join(root, 'config', file)))
+  }
+  if (file === 'plugins.json' && await packageExists(join(root, 'plugins'))) {
+    return (await readdir(join(root, 'plugins'))).some(name => /^\.transaction-(?:remove|replace)-/.test(name))
+  }
+  return false
+}
+
+export async function recoverStartupConfiguration(dataDir: string, destination: string): Promise<string | undefined> {
+  const root = await realpath(dataDir)
+  const config = join(root, 'config')
+  const pending = await Promise.all(resettableConfigFiles.map(async file => {
+    const path = join(config, file)
+    const before = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!before) return
+    const after = startupReplacement(file, before.toString('utf8'))
+    if (!after || await hasPendingEdit(root, file)) return
+    const verify = async () => {
+      if (!samePath(await realpath(config), config) || !(await lstat(path)).isFile()) {
+        throw new Error(`Cannot repair a linked configuration: ${path}`)
+      }
+      if (!(await readFile(path)).equals(before)) throw new Error(`Configuration changed during repair: ${path}`)
+    }
+    await verify()
+    return { file, path, before, after, verify }
+  }))
+  const changes = pending.filter(item => item !== undefined)
+  if (!changes.length) return
+  const saved = await createPreservationDirectory(root, destination)
+  const originals = join(saved, 'config')
+  await mkdir(originals, { mode: 0o700 })
+  for (const { file, before } of changes) {
+    await writeFile(join(originals, file), before, { flag: 'wx', mode: 0o600, flush: true })
+  }
+  for (const { path, after, verify } of changes) await writeTextFileAtomic(path, after, verify)
+  return saved
+}
+
 export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRepairPlan> {
   const root = await realpath(dataDir)
   const plan: RecoveryRepairPlan = { candidates: [], issues: [], files: [] }
-  const documents = new Map<string, RecordValue>()
   for (const file of [...resettableConfigFiles, 'projects.json', ...recoverableAuxiliaryFiles] as const) {
     const auxiliary = recoverableAuxiliaryFiles.includes(file as typeof recoverableAuxiliaryFiles[number])
     const path = file === 'experts/.transaction' || file === 'subagents/.transaction' ? join(root, file)
@@ -524,31 +689,19 @@ export async function inspectRecoveryRepair(dataDir: string): Promise<RecoveryRe
         await inspectMemoryWithoutProjects(root)
         continue
       }
-      const repaired = repairDocument(file, before === undefined ? {} : JSON.parse(before))
+      const text = before === undefined || auxiliary || file === 'projects.json' ? before : withoutBom(before)
+      const repaired = repairDocument(file, text === undefined ? {} : JSON.parse(text))
       if (repaired.unresolved?.length) status.error = repaired.unresolved.join('\n')
       if (file === 'projects.json') {
         const storage = await inspectProjectStorageRepair(root, before!, JSON.stringify(repaired.value))
         repaired.fields.push(...storage.fields)
         if (storage.issues.length) status.error = storage.issues.join('\n')
       }
-      documents.set(file, repaired.value)
+      const needsRepair = repaired.fields.length > 0 || text === undefined
+      if (text !== before) repaired.fields.push(`${file}: UTF-8 BOM`)
       status.repairableFields = repaired.fields
-      if (repaired.fields.length || before === undefined) plan.candidates.push({ file, path, before, after: `${JSON.stringify(repaired.value, null, 2)}\n`, fields: repaired.fields, unresolved: repaired.unresolved })
+      if (needsRepair || text !== before) plan.candidates.push({ file, path, before, after: needsRepair ? documentText(repaired.value) : text, fields: repaired.fields, unresolved: repaired.unresolved })
     } catch (error) { status.error = errorDetail(error) }
-  }
-  if (['settings.json', 'models.json', 'subagents.json', 'mcps.json', 'tools.json'].every((file) => documents.has(file))) {
-    try {
-      normalizeAppConfigSnapshot({
-        settings: documents.get('settings.json') as RawAppConfig['settings'],
-        providers: documents.get('models.json')!.providers as RawAppConfig['providers'],
-        subagents: [],
-        mcp_servers: documents.get('mcps.json')!.mcp_servers as unknown[]
-      })
-    } catch (error) {
-      // Each domain has passed validation above. The remaining cross-domain
-      // constraint is settings.default_model_id referencing a configured model.
-      plan.files.find((file) => file.name === 'settings.json')!.error = errorDetail(error)
-    }
   }
   plan.issues = plan.files.flatMap((file) => file.error ? [`${file.name}: ${file.error}`] : [])
   return plan

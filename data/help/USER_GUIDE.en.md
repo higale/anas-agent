@@ -409,7 +409,12 @@ Set Vision and Tool use to match the model's actual capabilities. Turning Tool u
 
 ### Usage information
 
-In **Settings → Models**, select a provider. **Show usage information** on the right of the API Key label controls the sidebar meter. Supported API URLs default to on; unsupported or invalid URLs disable and clear the checkbox. Switching back to a supported type enables it by default. Editing a URL within the same supported type, reopening settings, or restarting preserves a manual off choice. Models under the same provider share this setting.
+In **Settings → Models**, select a provider. **Show usage information** on the right of the API Key label controls the sidebar meter. Recognized URLs default to on. Unrecognized URLs default to off. Invalid URLs cannot be enabled. Switching back to a supported type enables it by default. Editing a URL within the same supported type, reopening settings, or restarting preserves a manual off choice. Models under the same provider share this setting.
+
+For a valid URL that Anas does not recognize, click the gear next to **Show usage information**, choose the query type your service supports, and save. Anas uses the current model’s API key to query that service. No extra credentials are needed. Uncheck the box to pause queries or choose **Off** to clear the selection. Select the type again if you change the host, port, scheme, or deployment path. Adding or removing a trailing `/v1` keeps the setting.
+
+- **Sub2API** uses `/v1/usage` to show the wallet balance, remaining daily, weekly and monthly subscription quotas and expiration, or key limits. For a limited key, the card shows the total, used and remaining amounts, five-hour, daily and weekly caps and reset times. When available, it also shows today's and lifetime token counts, requests and actual spending for the key.
+- **New API** works with services that support its billing endpoints, such as PackyAPI. The sidebar shows remaining quota. The details include the total, usage and key expiration when available. Unlimited keys show cumulative usage. The service determines the units and whether the figures cover the account or the key.
 
 Tencent, Volcengine, Bailian and Qianwen AI have a settings button after the checkbox, available even while display is off. Enter SecretId / SecretKey for Tencent, AccessKeyID / SecretAccessKey for Volcengine, or AccessKey ID / Secret separately for each Bailian or Qianwen AI provider. Cancel discards edits. Secrets are visible only while their input has focus and are masked again on blur. Credentials are saved per provider in `config/models.json` and included in ordinary backups; masking is not encryption. Query credentials do not use the application `.env`. Changing the URL retains saved provider credentials.
 
@@ -680,6 +685,8 @@ Settings > Dev provides developer tools, logs, and Start in console. Console sta
 - **Operation awaits confirmation**: allow or reject it as prompted. If the outcome is uncertain, retry only when repeating the operation is acceptable.
 
 ### Startup Recovery
+
+At startup, Anas saves a copy of each configuration file that needs repair. For valid UTF-8 files with a byte order mark (BOM), it removes only the mark. If a repair changes the arguments, working directory, or environment variables of a stdio MCP server, Anas keeps the server and disables it. Review the configuration in MCP settings before enabling it again.
 
 If startup data cannot load, the recovery page lists affected files. View error details, open logs, and choose:
 

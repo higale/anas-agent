@@ -227,10 +227,6 @@
 }
 .usage-meter-summary [data-short-text] { display: flex; justify-content: end; align-items: center; }
 .usage-meter-summary > [role="status"] { font-weight: 700; color: var(--warning); }
-@media (prefers-reduced-motion: reduce) {
-  .usage-meter-summary > .agent-spin,
-  .usage-meter-refresh > .agent-spin { animation: none; }
-}
 .usage-ring { flex: none; color: var(--text-subtle); }
 .usage-ring-track { stroke: color-mix(in srgb, var(--text) 17%, transparent); }
 .usage-ring g[data-tone="warning"] { color: var(--warning); }

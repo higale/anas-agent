@@ -1,3 +1,4 @@
+/// <reference lib="es2023.intl" />
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Gauge, LoaderCircle, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -9,9 +10,31 @@ import { DetailsPopover } from '../DetailsPopover'
 import { StatsDetails, StatsRow } from '../StatsDetails'
 import { ProviderIcon } from './ProviderIcon'
 
+const plainAmount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false })
+const groupedAmount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
+
+// Only format money in the sidebar. Keep currency prefixes and the two
+// amounts of a remaining / limit pair separate from labels and time windows.
+function sidebarAmount(value: string) {
+  return value.split(' / ').map(part => {
+    const match = /^([^\d]*)(\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?)$/i.exec(part)
+    if (!match) return part
+    const [, prefix, amount] = match
+    const format = amount.includes(',') ? groupedAmount : plainAmount
+    // Intl accepts decimal strings directly, without losing digits to a Number conversion.
+    const raw = amount.replaceAll(',', '') as `${number}`
+    const rounded = format.format(raw)
+    // A tiny balance or debt is different from an exhausted account.
+    if (rounded === '0' && Number(raw) > 0) return (prefix.includes('-') ? '>' : '<') + prefix + '0.01'
+    return prefix + rounded
+  }).join(' / ')
+}
+
 function reading(line: UsageLine) {
   const label = line.compactLabel === 'CNY' ? '￥' : line.compactLabel
-  const value = line.compactValue ?? line.value
+  const raw = line.compactValue ?? line.value
+  const value = line.compactRole === 'balance' || line.compactRole === 'limit' || line.compactRole === 'spend'
+    ? sidebarAmount(raw) : raw
   return label ? `${label} ${value}` : value
 }
 
@@ -28,7 +51,7 @@ function sidebarReadings(lines: UsageLine[], hasRing: boolean, unavailable?: Usa
   if (fallback) return [reading(fallback)]
   for (const line of lines) {
     const spend = line.breakdown?.find(row => row.compactSpendLabel)
-    if (spend) return [`${spend.compactSpendLabel} ${spend.value}`]
+    if (spend) return [`${spend.compactSpendLabel} ${sidebarAmount(spend.value)}`]
   }
   const tokens = lines.find(line => line.compactRole === 'tokens')
   return tokens ? [reading(tokens)] : []
@@ -62,8 +85,14 @@ type UsageProps = {
   onSettings(): void
 }
 
-export function UsageDetails({ content, provider, language, pending, onRefresh, onSettings }: UsageProps) {
+function retryMessage({ content, pending, language }: UsageProps) {
+  if (pending === 'refreshing' && content.error) return language.startsWith('zh') ? '正在重新查询…' : 'Retrying…'
+}
+
+export function UsageDetails(props: UsageProps) {
+  const { content, provider, language, pending, onRefresh, onSettings } = props
   const busy = !!pending
+  const retry = retryMessage(props)
   const zh = language.startsWith('zh')
   const refresh = zh ? '立即刷新' : 'Refresh now'
   const actions = <button type="button" className="ui-tool-button ui-tool-button-small usage-meter-refresh" aria-disabled={busy} onClick={busy ? undefined : onRefresh}
@@ -80,7 +109,8 @@ export function UsageDetails({ content, provider, language, pending, onRefresh, 
     {!content.lines.length && !content.error && !content.notice && <span>{content.emptyLabel}</span>}
     {content.notes?.map((note, index) => <span key={index} className="ui-muted">{note}</span>)}
     {content.notice && <span className="usage-meter-message">{content.notice}</span>}
-    {content.error && <span className="usage-meter-message usage-meter-error">{content.error}</span>}
+    {retry ? <span className="ui-muted" role="status">{retry}</span>
+      : content.error && <span className="usage-meter-message usage-meter-error">{content.error}</span>}
     {content.stale && content.updatedAt !== undefined && <StatsRow label={zh ? '缓存时间' : 'Cached at'} value={new Date(content.updatedAt).toLocaleString(language)} />}
     {content.configurationRequired && <button type="button" className="ui-button" onClick={onSettings}>{zh ? '配置' : 'Configure'}</button>}
   </StatsDetails>
@@ -93,10 +123,11 @@ export function UsageMeterContent(props: UsageProps) {
   const quota = content.lines.find(line => !line.compactRole && line.progress !== undefined)
   const unavailable = content.lines.find(line => line.planUnavailable)
   const readings = sidebarReadings(content.lines, !!quota, unavailable)
-  const status = [content.notice, content.error, unavailable?.value].filter(Boolean).join('\n')
+  const retry = retryMessage(props)
+  const status = [content.notice, !retry && content.error, unavailable?.value].filter(Boolean).join('\n')
   const label = [content.title, ...content.lines.map(line => `${line.label} ${line.value}`),
-    !content.lines.length && content.emptyLabel, content.notice, content.error].filter(Boolean).join(' · ')
-  const fallback = pending === 'loading'
+    !retry && !content.lines.length && content.emptyLabel, content.notice, retry ?? content.error].filter(Boolean).join(' · ')
+  const fallback = pending === 'loading' || (retry && !quota && !readings.length)
     ? <LoaderCircle className="agent-spin" size={20} aria-hidden="true" />
     : !quota && !status && <Gauge size={16} aria-hidden="true" />
   return <section ref={root} className="usage-meter" aria-label={content.title} aria-busy={!!pending}>

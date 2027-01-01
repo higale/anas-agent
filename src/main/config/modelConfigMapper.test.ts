@@ -73,13 +73,27 @@ describe('model provider configuration mapper', () => {
     expect(() => rawModelProviderFromSave(providerSave({ anthropicUseBearer: invalid }), 'provider-id')).toThrow('anthropicUseBearer')
   })
 
+  it.each(['sub2api', 'newapi'] as const)('stores %s only on its provider and clears it on deployment changes', manualQuery => {
+    const provider = rawProvider({ usage: { manual_query: manualQuery, enabled: false } })
+    const parsed = normalizeModelProvider(provider, 0)
+    expect(parsed.usage).toMatchObject({ enabled: false, manualQuery })
+    expect(resolveModelConfig(parsed, parsed.models[0])).not.toHaveProperty('usage')
+    const saved = rawModelProviderFromSave(providerSave({ usage: parsed.usage }), parsed.id, provider)
+    expect(saved.usage).toMatchObject({ manual_query: manualQuery, enabled: false })
+    const changed = rawModelProviderFromSave(providerSave({ baseUrl: 'https://other.test' }), parsed.id, saved)
+    expect(changed.usage).toMatchObject({ manual_query: 'none', enabled: false })
+    const moved = rawModelProviderFromSave(providerSave({ baseUrl: 'https://other.test', usage: parsed.usage }), parsed.id, saved)
+    expect(moved.usage).toMatchObject({ manual_query: 'none', enabled: false })
+    expect(() => normalizeModelProvider({ ...provider, usage: { manual_query: 'invalid' } } as unknown as RawModelProviderConfig, 0)).toThrow()
+  })
+
   it('round-trips usage settings without including query credentials in execution configuration', () => {
     const initial = rawProvider({ base_url: 'https://api.deepseek.com/v1' })
     delete initial.usage
     expect(normalizeModelProvider(initial, 0).usage?.enabled).toBe(true)
     expect(initial).not.toHaveProperty('usage')
     const saved = rawModelProviderFromSave(providerSave({ baseUrl: 'https://api.deepseek.com/v1', usage: {
-      enabled: false, glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false,
+      enabled: false, manualQuery: 'none', glmQuery: 'plan', tencentSecretId: 'id', tencentSecretKey: 'secret', tencentShowBalance: false,
       volcengineAccessKeyId: 'ark-id', volcengineSecretAccessKey: 'ark-secret', volcengineShowBalance: false,
       bailianAccessKeyId: '', bailianAccessKeySecret: '', bailianShowBalance: true
     } }), 'provider-id', initial)

@@ -26,24 +26,40 @@ export function parsePolzaKey(payload: unknown, language: string): UsageContent 
   if ((limit == null) !== (left == null) || (limit == null) !== (period == null)) throw new Error('response')
   const zh = language.startsWith('zh')
   const breakdown = [
-    { label: zh ? '密钥今日消费' : 'Key spend today', value: `RUB ${usage_daily}`, compactSpendLabel: zh ? '密钥今日' : 'Key today' },
+    { label: zh ? '密钥今日消费' : 'Key spend today', value: `RUB ${usage_daily}`, compactSpendLabel: zh ? '今日' : 'Today' },
     { label: zh ? '密钥本月消费' : 'Key spend this month', value: `RUB ${usage_monthly}` },
     { label: zh ? '密钥累计消费' : 'Key spend to date', value: `RUB ${usage}` }
   ]
   if (limit === null || left === null || !period) return { title: 'Polza AI', lines: [{
-    label: zh ? '密钥今日消费' : 'Key spend today', compactRole: 'spend', compactLabel: zh ? '密钥今日' : 'Key today', value: `₽${usage_daily}`,
+    label: zh ? '密钥今日消费' : 'Key spend today', compactRole: 'spend', compactLabel: zh ? '今日' : 'Today', value: `₽${usage_daily}`,
     breakdown: breakdown.slice(1)
   }] }
   const periods = zh ? { daily: '日', weekly: '周', monthly: '月', never: '总' }
     : { daily: 'daily', weekly: 'weekly', monthly: 'monthly', never: 'lifetime' }
   return { title: 'Polza AI', lines: [{
-    label: zh ? `密钥${periods[period]}额度剩余` : `Key ${periods[period]} remaining`, compactRole: 'limit', compactLabel: zh ? '密钥' : 'Key',
+    label: zh ? `密钥${periods[period]}额度剩余` : `Key ${periods[period]} remaining`, compactRole: 'limit', compactLabel: '',
     value: `₽${left} / ${limit}`, progress: remainingFraction(left, limit), breakdown
   }] }
 }
 
 export function remainingFraction(remaining: number, limit: number) {
   return limit > 0 ? Math.max(0, Math.min(1, remaining / limit)) : undefined
+}
+
+// Align the reported decimals before subtraction. Floating-point subtraction
+// can otherwise turn 0.3 - 0.2 into 0.09999999999999998 or obscure a small remainder.
+function decimalParts(value: number) {
+  const [mantissa, exponent = '0'] = String(value).split('e')
+  const [whole, fraction = ''] = mantissa.split('.')
+  return { digits: BigInt(whole + fraction), scale: fraction.length - Number(exponent) }
+}
+
+export function remainingQuota(limit: number, used: number) {
+  const total = decimalParts(limit)
+  const spent = decimalParts(used)
+  const scale = Math.max(total.scale, spent.scale)
+  const left = total.digits * 10n ** BigInt(scale - total.scale) - spent.digits * 10n ** BigInt(scale - spent.scale)
+  return left > 0n ? Number(`${left}e${-scale}`) : 0
 }
 
 const nanoBalance = z.object({ usd_balance: decimal, nano_balance: decimal })

@@ -4,6 +4,7 @@ import { createUsageService } from './usageService'
 import { renderUsageMeter } from './usageMeterTestView'
 import { normalizeUsageSettings } from '@shared/usageMeter'
 import { parseNanoPlan, parsePolzaKey } from './gatewayUsage'
+import { parseOpenRouter } from './parsers'
 
 const polza = { id: 'model', model: 'sample', providerId: 'p', baseUrl: 'https://polza.ai/api', apiKey: 'fixture' }
 const nano = { ...polza, baseUrl: 'https://api.nano-gpt.com/api/v1' }
@@ -28,6 +29,20 @@ async function nanoResponse(url: string) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+it('does not reuse an automatic provider response for a manual query at the same URL', async () => {
+  const service = createUsageService()
+  vi.stubGlobal('fetch', vi.fn(nanoResponse))
+  await service.read(nanoPro, 'en')
+  const baseUrl = 'https://api.nano-gpt.com/api/subscription'
+  const manual = { ...nano, baseUrl, usage: normalizeUsageSettings({ manualQuery: 'sub2api' }, baseUrl) }
+  service.reconcile([manual])
+  const fetcher = vi.fn(async () => Response.json({ mode: 'unrestricted', balance: 5 }))
+  vi.stubGlobal('fetch', fetcher)
+  const result = await service.read(manual, 'en')
+  expect(result).toMatchObject({ title: 'Sub2API', lines: [{ value: '$5.00' }] })
+  expect(fetcher).toHaveBeenCalledOnce()
+})
 
 it('uses the Polza spendable balance and current key allowance independently, with ordinary Bearer credentials', async () => {
   const service = createUsageService()
@@ -55,9 +70,23 @@ it('uses the Polza spendable balance and current key allowance independently, wi
   expect(partial?.notes?.join(' ')).toContain('Key limit')
 })
 
+it('keeps key labels in the details only for standalone limits and spend readings', () => {
+  const polzaLimit = renderUsageMeter(parsePolzaKey(key, 'zh-CN'), 'zh-CN')
+  expect(polzaLimit.text).toBe('₽73.25 / 100')
+  expect(polzaLimit.details).toContain('密钥月额度剩余')
+  const router = (data: object) => renderUsageMeter({ title: 'OpenRouter', ...parseOpenRouter({ data }, 'zh-CN') }, 'zh-CN')
+  const limited = router({ limit: 20, limit_remaining: 12, usage: 8 })
+  expect(limited.text).toBe('USD 12')
+  expect(limited.details).toContain('密钥剩余额度')
+  const unlimited = { limit: null, limit_remaining: null, usage: 8 }
+  expect(router(unlimited).text).toBe('累计 USD 8')
+  expect(router({ ...unlimited, usage_daily: 0 }).text).toBe('今日 USD 0')
+})
+
 it('does not invent a remaining limit for an unrestricted Polza key', () => {
   const content = parsePolzaKey({ ...key, limit: null, limit_remaining: null, limit_reset: null }, 'en')
   expect(content.lines[0]).toMatchObject({ label: 'Key spend today', value: '₽5' })
+  expect(renderUsageMeter(content, 'en').text).toBe('Today ₽5')
   expect(content.lines[0].progress).toBeUndefined()
   expect(() => parsePolzaKey({ ...key, limit_remaining: null }, 'en')).toThrow('response')
 })
@@ -151,7 +180,7 @@ it('keeps independent readings on partial failure and omits inactive subscriptio
   }))
   const result = await service.read(nano, 'en')
   expect(result?.lines.map(l => l.value)).toEqual(['$0.125'])
-  expect(renderUsageMeter(result!, 'en').text).toBe('Today $0.125!')
+  expect(renderUsageMeter(result!, 'en').text).toBe('Today $0.13!')
   expect(result?.error).toContain('Account balance')
   expect(result?.notice).toBeUndefined()
 })

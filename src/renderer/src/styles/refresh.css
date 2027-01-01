@@ -1,9 +1,9 @@
-.refresh-button.loading svg {
-  animation: refreshButtonSpin 0.85s linear infinite;
+/* Keep progress visible with reduced motion. Stop spinning when the operation ends. */
+.agent-spin,
+.refresh-button.loading svg,
+.memory-activity-spinning {
+  animation: ui-busy-spin 900ms linear infinite;
 }
 
-@keyframes refreshButtonSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+.refresh-button.loading svg { animation-duration: 850ms; }
+.memory-activity-spinning { animation-duration: 1.2s; }

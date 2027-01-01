@@ -29,6 +29,4 @@
 }
 progress::-webkit-progress-bar { background: var(--bg-soft); }
 progress::-webkit-progress-value { background: var(--accent); }
-:host([aria-busy="true"]) .ui-busy-icon { animation: widget-spin 1s linear infinite; }
-@keyframes widget-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { :host([aria-busy="true"]) .ui-busy-icon { animation: none; } }
+:host([aria-busy="true"]) .ui-busy-icon { animation: ui-busy-spin 1s linear infinite; }

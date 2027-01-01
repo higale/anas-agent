@@ -72,6 +72,17 @@ describe('configuration publication ownership', () => {
     expect(applyLanguagePreference).toHaveBeenLastCalledWith('zh-CN')
   })
 
+  it('clears the memory model only when its target disappears from the published providers', async () => {
+    const { result, notify } = mountLifecycle()
+    await waitFor(() => expect(result.current.config).toBe(initial))
+    const providers = [{ id: 'provider', models: [{ id: 'memory' }] }] as AppConfigSnapshot['providers']
+    act(() => result.current.setConfig({ ...initial, providers, settings: { ...initial.settings, memoryModelId: 'memory' } }))
+    act(() => notify({ config: 'models', key: 'providers', snapshot: { ...initial, providers } }))
+    expect(result.current.config?.settings.memoryModelId).toBe('memory')
+    act(() => notify({ config: 'models', key: 'providers', snapshot: { ...initial, providers: [] } }))
+    expect(result.current.config?.settings.memoryModelId).toBeNull()
+  })
+
   it('publishes default model selection without replacing provider definitions or settings', async () => {
     const { result, notify } = mountLifecycle()
     await waitFor(() => expect(result.current.config).toBe(initial))

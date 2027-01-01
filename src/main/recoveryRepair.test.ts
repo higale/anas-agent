@@ -10,7 +10,9 @@ import tools from '../../data/config/tools.json'
 import capabilities from '../../data/config/capabilities.json'
 import { DEFAULT_WORKSPACE_PROJECT_ID } from '@shared/types'
 import { resettableConfigFiles } from '@shared/recovery'
-import { inspectRecoveryRepair, repairDocument, repairRecoveryData } from './recoveryRepair'
+import { defaultCapabilities, mcpToolAllowed } from '@shared/agentCapabilities'
+import { normalizeModelProvider } from './config/modelConfigMapper'
+import { inspectRecoveryRepair, recoverStartupConfiguration, repairDocument, repairRecoveryData } from './recoveryRepair'
 import { preserveRecoveryData } from './recoveryData'
 import { AgentStorage } from './agent/agentStorage'
 import { readInputHistoryStoreFile } from './inputHistoryStore'
@@ -38,7 +40,257 @@ function providerFixture() {
   }
 }
 
+describe('automatic configuration recovery before startup', () => {
+  it.each([true, false])('keeps project MCP choices when an unreadable copy shares a key (copy first: %s)', async first => {
+    const { root, data } = await fixture()
+    const path = join(data, 'config/mcps.json')
+    const server = { id: 'remote', key: 'aaaaaaaaaaaa', enabled: true, type: 'http', url: 'https://example.test/mcp' }
+    const copy = { ...server, id: 'bad id' }
+    const original = JSON.stringify({ version: 0, mcp_servers: first ? [copy, server] : [server, copy] })
+    await writeFile(path, original)
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    expect(await readFile(join(saved!, 'config/mcps.json'), 'utf8')).toBe(original)
+    const { mcp_servers: servers } = JSON.parse(await readFile(path, 'utf8'))
+    for (const [defaultMode, mode] of [['all', 'off'], ['selected', 'all']] as const) {
+      const mcp = { defaultMode, servers: [{ id: server.key, mode, tools: [] }] }
+      expect(mcpToolAllowed({ ...defaultCapabilities, mcp }, servers[0].key, 'mcp__remote__lookup')).toBe(mode === 'all')
+    }
+    expect(servers).toEqual([server])
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('isolates invalid model presets and expert modes without losing unrelated entries or valid defaults', async () => {
+    const { root, data } = await fixture()
+    const preset = { id: 'keep', name: 'Normal', parameters: { temperature: 0 } }
+    const second = { id: 'another', name: 'Detailed', parameters: { custom: false } }
+    const provider = providerFixture()
+    const model = { ...provider.models[0], parameter_preset_mode: 'custom', default_parameter_preset_id: 'keep',
+      parameter_presets: [{ ...preset, parameters: 7 }, preset, null, { ...second, name: ' Normal ' }, second, { ...second, name: 'Duplicate' }] }
+    const broken = { ...model, id: 'other', default_parameter_preset_id: 'removed',
+      parameter_presets: [second, { id: 'removed', name: '', parameters: {} }] }
+    const rawProvider = { ...provider, models: [model, broken] }
+    expect(() => normalizeModelProvider(JSON.parse(JSON.stringify(rawProvider)), 0)).toThrow('parameters')
+    const packages = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb', 'cccccccccccc'].map(key => ({
+      key, source_id: 'user', relative_path: key, skill_sources: [], tool_sources: []
+    }))
+    const experts = { version: 0, order: ['aaaaaaaaaaaa'], disabled: ['bbbbbbbbbbbb'], packages,
+      default_modes: { aaaaaaaaaaaa: 'always', bbbbbbbbbbbb: 'broken', cccccccccccc: 'retain', invalid: 'always' } }
+    const documents = { 'models.json': { version: 0, providers: [rawProvider] }, 'experts.json': experts }
+    for (const [name, value] of Object.entries(documents)) await writeFile(join(data, 'config', name), JSON.stringify(value))
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    for (const [name, value] of Object.entries(documents)) expect(JSON.parse(await readFile(join(saved!, 'config', name), 'utf8'))).toEqual(value)
+    const [savedProvider] = JSON.parse(await readFile(join(data, 'config/models.json'), 'utf8')).providers
+    const [kept, cleared] = normalizeModelProvider(savedProvider, 0).models
+    expect(kept.parameterPresets).toEqual([preset, second])
+    expect(kept.defaultParameterPresetId).toBe('keep')
+    expect(cleared.parameterPresets).toEqual([second])
+    expect(cleared.defaultParameterPresetId).toBeUndefined()
+    expect(JSON.parse(await readFile(join(data, 'config/experts.json'), 'utf8'))).toEqual({
+      ...experts, default_modes: { aaaaaaaaaaaa: 'always', cccccccccccc: 'retain' }
+    })
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('removes only a leading UTF-8 BOM from valid configuration and preserves the exact originals', async () => {
+    const { root, data } = await fixture()
+    const modelText = JSON.stringify({ version: 0, providers: [providerFixture()] }, null, 4) + '\r\n'
+    const settingsText = '{"version":0,"sidebar_visible":false,"log_retention_days":0}'
+    const originals = new Map<string, string>()
+    for (const name of resettableConfigFiles) {
+      const path = join(data, 'config', name)
+      const text = name === 'models.json' ? modelText : name === 'settings.json' ? settingsText : await readFile(path, 'utf8')
+      originals.set(name, text)
+      await writeFile(path, '\uFEFF' + text)
+    }
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    for (const [name, text] of originals) {
+      expect(await readFile(join(saved!, 'config', name), 'utf8')).toBe('\uFEFF' + text)
+      expect(await readFile(join(data, 'config', name), 'utf8')).toBe(text)
+    }
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('checks document versions and repairs individual fields after decoding a BOM', async () => {
+    const { root, data } = await fixture()
+    const settingsPath = join(data, 'config/settings.json')
+    const modelsPath = join(data, 'config/models.json')
+    const differentVersion = '\uFEFF{"version":99,"providers":[]}'
+    await writeFile(modelsPath, differentVersion)
+    await writeFile(settingsPath, '\uFEFF{"version":0,"theme":"dark","sidebar_visible":true,"log_retention_days":"bad"}')
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    expect(await readdir(join(saved!, 'config'))).toEqual(['settings.json'])
+    expect(await readFile(modelsPath, 'utf8')).toBe(differentVersion)
+    expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toMatchObject({ theme: 'dark', log_retention_days: settings.log_retention_days })
+  })
+
+  it('retains remote MCP registrations when unused process launch fields are malformed', async () => {
+    const { root, data } = await fixture()
+    const path = join(data, 'config/mcps.json')
+    const server = { id: 'remote', key: 'aaaaaaaaaaaa', enabled: true, type: 'http', url: 'https://example.test/mcp',
+      http_headers: { Authorization: 'fixture' }, disabled_tools: ['keep'] }
+    const servers = [{ ...server, args: [42] }, { ...server, id: 'env', key: 'bbbbbbbbbbbb', type: 'sse', env: { keep: 'ok', bad: 0 } },
+      { ...server, id: 'cwd', key: 'cccccccccccc', working_dir: 42 }]
+    const original = JSON.stringify({ version: 0, mcp_servers: servers })
+    await writeFile(path, original)
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    expect(await readFile(join(saved!, 'config/mcps.json'), 'utf8')).toBe(original)
+    expect(JSON.parse(await readFile(path, 'utf8')).mcp_servers).toEqual([
+      { ...servers[0], args: [] }, { ...servers[1], env: { keep: 'ok' } }, { ...servers[2], working_dir: '' }
+    ])
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('leaves optional fields, false, zero, empty lists and a temporarily missing default alone', async () => {
+    const { root, data } = await fixture()
+    const path = join(data, 'config/settings.json')
+    const original = JSON.stringify({ version: 0, default_model_id: 'missing', log_retention_days: 0, show_model_rounds: false })
+    await writeFile(path, original)
+    await rm(join(data, 'config/skills.json'))
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+    expect(await readFile(path, 'utf8')).toBe(original)
+    expect(await readdir(root)).toEqual(['data'])
+    await expect(readFile(join(data, 'config/skills.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('restores only invalid preferences, including nested fields, and keeps the original bytes outside the profile', async () => {
+    const { root, data } = await fixture()
+    const path = join(data, 'config/settings.json')
+    const original = JSON.stringify({
+      version: 0, default_model_id: 42, memory_mode: 'invalid', running_process_display: 'bad',
+      theme: 'dark', sidebar_visible: false, log_retention_days: 0,
+      profile: { assistant: { name: '   ', role: 'Keep role' }, user: { preferred_name: 'Keep name' } },
+      environment_context: { current_date: 'false', bundled_rg: false },
+      search_tools: { baidu_search: { enabled: false, api_key: 'test-key' }, firecrawl_search: { api_key: 42 } }
+    })
+    await writeFile(path, original)
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    expect(await readdir(join(saved!, 'config'))).toEqual(['settings.json'])
+    expect(await readFile(join(saved!, 'config/settings.json'), 'utf8')).toBe(original)
+    expect(JSON.parse(await readFile(path, 'utf8'))).toMatchObject({
+      default_model_id: null, memory_mode: settings.memory_mode, running_process_display: settings.running_process_display,
+      theme: 'dark', sidebar_visible: false, log_retention_days: 0,
+      profile: { assistant: { name: settings.profile.assistant.name, role: 'Keep role' }, user: { preferred_name: 'Keep name' } },
+      environment_context: { current_date: settings.environment_context.current_date, bundled_rg: false },
+      search_tools: { baidu_search: { enabled: false, api_key: 'test-key' }, firecrawl_search: { enabled: false } }
+    })
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('isolates damaged entries without losing valid models, credentials, platform settings or disabled resources', async () => {
+    const { root, data } = await fixture()
+    const provider = providerFixture()
+    const model = provider.models[0]
+    const custom = { ...model, id: 'another', max_context_tokens: 8192, max_output_tokens: 1024,
+      parameter_preset_mode: 'custom', default_parameter_preset_id: 'my-preset',
+      parameter_presets: [{ id: 'my-preset', name: 'Custom', parameters: { temperature: 0.4 } }] }
+    const args = { $platform: { darwin: ['one'], win32: ['two'] } }
+    const server = { id: 'keep', type: 'stdio', command: 'test', enabled: false, args }
+    const damaged = {
+      'models.json': { version: 0, providers: [null, { ...provider, models: [
+        null, { ...model, stream: 7, default_parameter_preset_id: 'removed' }, { ...custom, image_limits: false }, model
+      ] }, { id: 'broken' }] },
+      'mcps.json': { version: 0, mcp_servers: [server, null, { id: 'bad id' }, { ...server, id: 'second', enabled: 'false', tool_timeout_sec: -1 }] },
+      'tools.json': { version: 1, order: ['keep', 0], disabled_tools: ['x', false], sources: [] },
+      'skills.json': { version: 1, sources: [], disabled_skills: [42, 'disabled'] },
+      'experts.json': { version: 0, packages: [], disabled: ['alpha'], order: 1 },
+      'subagents.json': { version: 1, packages: [], disabled: ['beta'], order: 1 },
+      'plugins.json': { version: 0, plugins: [{ id: 'keep', enabled: false }, null] }
+    }
+    const read = async (name: string) => JSON.parse(await readFile(join(data, 'config', name + '.json'), 'utf8'))
+    for (const [name, value] of Object.entries(damaged)) await writeFile(join(data, 'config', name), JSON.stringify(value))
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    for (const [name, value] of Object.entries(damaged)) expect(JSON.parse(await readFile(join(saved!, 'config', name), 'utf8'))).toEqual(value)
+    expect(await read('models')).toEqual({ version: 0, providers: [{ ...provider, models: [model, custom] }] })
+    expect((await read('mcps')).mcp_servers).toEqual([server, { ...server, id: 'second', tool_timeout_sec: 60 }])
+    expect(await read('tools')).toMatchObject({ order: ['keep'], disabled_tools: ['x'] })
+    expect(await read('skills')).toMatchObject({ disabled_skills: ['disabled'] })
+    expect(await read('experts')).toMatchObject({ order: [], disabled: ['alpha'] })
+    expect(await read('subagents')).toMatchObject({ order: [], disabled: ['beta'] })
+    expect(await read('plugins')).toMatchObject({ plugins: [{ id: 'keep', enabled: false }] })
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+
+  it('leaves an interrupted edit and a separately versioned document for their owners', async () => {
+    const { root, data } = await fixture()
+    const path = join(data, 'config/tools.json')
+    await writeFile(path, '{')
+    await writeFile(path + '.edit', 'pending')
+    await writeFile(join(data, 'config/settings.json'), '{"version":99}')
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+    expect(await readFile(path, 'utf8')).toBe('{')
+    expect(await readFile(join(data, 'config/settings.json'), 'utf8')).toBe('{"version":99}')
+  })
+
+  it('preserves all unparseable originals before replacing them and never tries to reset databases or history', async () => {
+    const { root, data } = await fixture()
+    for (const file of resettableConfigFiles) await writeFile(join(data, 'config', file), '{')
+    await writeFile(join(data, 'db/input_history.json'), 'damaged history')
+    await expect(recoverStartupConfiguration(data, join(data, 'inside'))).rejects.toThrow('outside')
+    for (const file of resettableConfigFiles) expect(await readFile(join(data, 'config', file), 'utf8')).toBe('{')
+    const saved = await recoverStartupConfiguration(data, join(root, 'saved'))
+    for (const file of resettableConfigFiles) {
+      expect(await readFile(join(saved!, 'config', file), 'utf8')).toBe('{')
+      const current = JSON.parse(await readFile(join(data, 'config', file), 'utf8'))
+      expect(current.version).toBe(JSON.parse(await readFile(join('data/config', file), 'utf8')).version)
+    }
+    expect(await readFile(join(data, 'db/input_history.json'), 'utf8')).toBe('damaged history')
+    expect(await recoverStartupConfiguration(data, join(root, 'saved'))).toBeUndefined()
+  })
+})
+
 describe('field-level recovery', () => {
+  it.each([
+    { limits: { max_pixels: -2, min_short_side: 64 }, kept: { min_short_side: 64 } },
+    { limits: { max_pixels: 16000000, min_short_side: 4000, max_long_side: 2000 }, kept: { max_pixels: 16000000 } },
+    { limits: { max_long_side: 0, min_short_side: 512 }, kept: { min_short_side: 512 } }
+  ])('preserves independent provider parameters and image limits after repairing $limits', ({ limits, kept }) => {
+    const provider = providerFixture()
+    const model = { ...provider.models[0], image_limits: { max_count: 0, ...limits, max_bytes: 1234 } }
+    const damaged = { ...provider, models: [model], parameters: { temperature: 0.3, model: 'reserved' } }
+    const repaired = repairDocument('models.json', { version: 0, providers: [damaged] })
+    expect(repaired.value.providers).toEqual([{ ...provider, models: [{ ...model, image_limits: { max_count: 0, ...kept, max_bytes: 1234 } }] }])
+    expect(repairDocument('models.json', repaired.value).fields).toEqual([])
+  })
+
+  it('can inspect and explicitly repair a BOM without losing providers or rewriting other bytes', async () => {
+    const { data } = await fixture()
+    const path = join(data, 'config/models.json')
+    const text = JSON.stringify({ version: 0, providers: [providerFixture()] })
+    await writeFile(path, '\uFEFF' + text)
+    const plan = await inspectRecoveryRepair(data)
+    expect(plan.candidates.find(entry => entry.file === 'models.json')?.after).toBe(text)
+    expect(await readFile(path, 'utf8')).toBe('\uFEFF' + text)
+    const result = await repairRecoveryData(data, 'models.json', async () => 'preserved')
+    expect(result.unresolved).toEqual([])
+    expect(await readFile(path, 'utf8')).toBe(text)
+  })
+
+  it('keeps a damaged process definition editable without running a changed command line', () => {
+    const server = { id: 'local', type: 'stdio', command: 'node', enabled: true, args: ['server.js', 42], env: { port: '1000' } }
+    const remote = { id: 'remote', type: 'http', url: 'https://example.test', enabled: true }
+    const repaired = repairDocument('mcps.json', { version: 0, mcp_servers: [server, { ...remote, command: 42 }] })
+    expect(repaired.value.mcp_servers).toEqual([{ ...server, enabled: false, args: [] }, { ...remote, command: '' }])
+  })
+
+  it('keeps stdio enabled if all supported launch values survive a platform key repair', () => {
+    const server = { id: 'local', type: 'stdio', command: 'node', enabled: true, args: { $platform: { default: ['serve.js'], invalid: 3 } } }
+    const repaired = repairDocument('mcps.json', { version: 0, mcp_servers: [server] })
+    expect(repaired.value.mcp_servers).toEqual([{ ...server, args: { $platform: { default: ['serve.js'] } } }])
+  })
+
+  it('recovers MCP values by platform, without shifting positional arguments or dropping valid environment variables', () => {
+    const server = { id: 'local', type: 'stdio', command: 'node', enabled: false,
+      args: { $platform: { win32: ['--file', 42, 'other'], darwin: ['serve'] } },
+      working_dir: { $platform: { win32: 'bad\0path', default: 'keep' } },
+      env: { $platform: { win32: { '': 'bad', keep: 'ok', bad: 7 }, darwin: { other: 'value' }, invalid: {} } } }
+    const repaired = repairDocument('mcps.json', { version: 0, mcp_servers: [server] })
+    expect(repaired.value.mcp_servers).toEqual([{ ...server,
+      args: { $platform: { win32: [], darwin: ['serve'] } },
+      working_dir: { $platform: { win32: '', default: 'keep' } },
+      env: { $platform: { win32: { keep: 'ok' }, darwin: { other: 'value' } } } }])
+    expect(repairDocument('mcps.json', repaired.value).fields).toEqual([])
+  })
+
   it('repairs expert MCP registrations without discarding package selections or valid identities', () => {
     const raw = { version: 0, order: ['aaaaaaaaaaaa'], disabled: [], external_directories: [], packages: [{ key: 'aaaaaaaaaaaa', source_id: 'user', relative_path: 'reader', skill_sources: [], tool_sources: [],
       settings: { capabilities, mcp_servers: [{ key: 'bbbbbbbbbbbb', id: 'local' }, { key: 'invalid', id: 'bad' }, { key: 'cccccccccccc', id: 'remote' }] } }] }
@@ -293,13 +545,13 @@ describe('field-level recovery', () => {
   it('repairs only invalid usage fields and preserves model credentials and explicit choices', () => {
     const provider = { ...models.provider_defaults, id: 'provider', name: 'Usage', api_key: 'model-fixture', protocol: 'openai_chat_completions',
       base_url: 'https://api.deepseek.com/v1', model_list_url: '', models: [], usage: { enabled: false,
-        glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42,
+        manual_query: 'invalid', glm_query: 'invalid', tencent_secret_id: 'fixture-id', tencent_secret_key: 'fixture-secret', bailian_access_key_secret: 42,
         volcengine_access_key_id: 'ark-id', volcengine_secret_access_key: 42, volcengine_show_balance: false } }
     const original = { version: 0, providers: [provider] }
     const repaired = repairDocument('models.json', original)
-    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, glm_query: 'balance',
+    expect(repaired.value.providers).toEqual([{ ...provider, usage: { ...provider.usage, manual_query: 'none', glm_query: 'balance',
       bailian_access_key_secret: '', volcengine_secret_access_key: '' } }])
-    expect(repaired.fields).toHaveLength(3)
+    expect(repaired.fields).toHaveLength(4)
     expect(provider.usage.glm_query).toBe('invalid')
     expect(repairDocument('models.json', repaired.value).fields).toEqual([])
   })
@@ -698,13 +950,14 @@ describe('field-level recovery', () => {
     expect(repaired.disabled_skills).toEqual(['valid:id'])
   })
 
-  it('reports broken cross-file model references without clearing the saved model choice', async () => {
+  it('does not block startup or require manual repair for an unavailable default model', async () => {
     const { data } = await fixture()
     const value = { ...settings, default_model_id: 'missing-model' }
     await writeFile(join(data, 'config/settings.json'), JSON.stringify(value))
     const plan = await inspectRecoveryRepair(data)
-    expect(plan.issues.join('\n')).toContain('missing-model')
+    expect(plan.issues).toEqual([])
     expect(plan.candidates).toEqual([])
+    expect(JSON.parse(await readFile(join(data, 'config/settings.json'), 'utf8'))).toEqual(value)
   })
 
   it.each([{ sourceFolders: undefined }, { sourceFolders: [] }, { sourceFolders: ['/keep/path'] }])('preserves effective project folders during field repair: $sourceFolders', ({ sourceFolders }) => {

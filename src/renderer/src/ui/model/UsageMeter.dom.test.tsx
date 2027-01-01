@@ -16,6 +16,24 @@ const plan: UsageContent = {
 const props = (content = plan) => ({ content, language: 'en', onRefresh: vi.fn(), onSettings: vi.fn() })
 afterEach(() => vi.useRealTimers())
 
+it.each([
+  ['1.005', '1.01'],
+  ['12.30', '12.3'],
+  ['-1,234.5678', '-1,234.57'],
+  ['9007199254740993.995', '9007199254740994'],
+  ['1e-7', '<0.01'],
+  ['-$0.001', '>-$0.01'],
+  ['₽2.789 / 12.345', '₽2.79 / 12.35']
+])('shortens sidebar amounts without changing the detail or accessible value of %s', async (value, expected) => {
+  const user = userEvent.setup()
+  render(<UsageMeterContent {...props({ title: 'Usage', lines: [{ label: 'Key quota', compactRole: 'limit', compactLabel: '', value }] })} />)
+  const summary = screen.getByRole('button')
+  expect(summary.textContent).toBe(expected)
+  expect(summary).toHaveAccessibleName('Usage · Key quota ' + value)
+  await user.click(summary)
+  expect(within(screen.getByRole('dialog')).getByText(value)).toBeVisible()
+})
+
 it('updates the provider icon in pinned details without changing the sidebar reading', async () => {
   const user = userEvent.setup()
   const iconData = 'data:image/svg+xml;base64,PHN2Zy8+'
@@ -107,6 +125,17 @@ it('keeps manual refresh in the pinned card and shows the time only for stale da
   expect(card).toHaveTextContent('Cached at')
   expect(card).toHaveTextContent('Refresh failed')
   expect(card).toHaveTextContent('89%')
+  rerender(<UsageMeterContent {...options} content={{ ...plan, error: 'Refresh failed', stale: true }} pending="refreshing" />)
+  expect(within(card).getByRole('status')).toHaveTextContent('Retrying')
+  expect(card).not.toHaveTextContent('Refresh failed')
+  expect(trigger).not.toHaveAccessibleName(/Refresh failed/)
+  expect(card).toHaveTextContent('Cached at')
+  expect(card).toHaveTextContent('89%')
+  expect(trigger).toHaveTextContent('￥ 12.34')
+  expect(refresh).toHaveFocus()
+  rerender(<UsageMeterContent {...options} />)
+  expect(card).not.toHaveTextContent(/Retrying|Cached at|Refresh failed/)
+  expect(refresh).toHaveAttribute('aria-disabled', 'false')
   await user.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(trigger).toHaveFocus()

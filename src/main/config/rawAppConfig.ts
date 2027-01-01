@@ -6,6 +6,7 @@ import { writeJsonFileAtomic } from '../atomicJson'
 import { access, copyFile, mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { RuntimeLogLevel } from '@shared/types'
+import type { UsageSettings } from '@shared/usageMeter'
 import { mcpServerWriter, readMcpServerDocument } from './mcpServerStore'
 import {
   configDirName,
@@ -54,7 +55,7 @@ export interface RawProviderModelConfig {
 
 export interface RawModelProviderConfig {
   usage?: {
-    enabled?: boolean; glm_query?: 'balance' | 'plan'
+    enabled?: boolean; manual_query?: UsageSettings['manualQuery']; glm_query?: 'balance' | 'plan'
     tencent_secret_id?: string; tencent_secret_key?: string; tencent_show_balance?: boolean
     volcengine_access_key_id?: string; volcengine_secret_access_key?: string; volcengine_show_balance?: boolean
     bailian_access_key_id?: string; bailian_access_key_secret?: string; bailian_show_balance?: boolean
@@ -264,7 +265,7 @@ async function readConfigFiles(bundled: boolean): Promise<RawConfigFiles> {
   return readConfigFilesFrom(bundled ? getBundledConfigFile : getConfigFile, !bundled)
 }
 
-function mergeSettings(bundled: RawSettingsConfigFile, parsed: RawSettingsConfigFile): RawAppSettings {
+export function mergeSettings(bundled: RawAppSettings, parsed: RawAppSettings): RawAppSettings {
   return {
     ...bundled,
     ...parsed,

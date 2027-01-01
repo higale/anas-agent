@@ -172,9 +172,6 @@
 .memory-activity-panel > .ui-scroll-list { height: auto; max-height: calc(var(--control-height) * 6); }
 .memory-activity-panel > .ui-editor { max-height: none; overflow: visible; }
 .memory-activity-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.memory-activity-spinning { animation: memory-activity-spin 1.2s linear infinite; }
-@keyframes memory-activity-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .memory-activity-spinning { animation: none; } }
 
 .process-list-panel { height: 100%; overflow: auto; padding: 12px; }
 .process-list-call { margin-block: 16px; overflow-wrap: anywhere; }

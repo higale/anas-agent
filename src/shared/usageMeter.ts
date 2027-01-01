@@ -1,7 +1,12 @@
 import { providerUrlForMatching } from './modelProviderUrl'
 import type { VolcengineCredentials } from './volcengine'
 
-export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'volcengine' | 'bailian' | 'vercel' | 'synthetic' | 'polza' | 'nanogpt'
+export const manualUsageQueries = [
+  { value: 'sub2api', label: 'Sub2API' },
+  { value: 'newapi', label: 'New API' }
+] as const
+type ManualUsageProvider = typeof manualUsageQueries[number]['value']
+export type UsageProvider = 'minimax' | 'deepseek' | 'moonshot' | 'kimi' | 'openrouter' | 'glm' | 'mimo' | 'stepfun' | 'tencent' | 'volcengine' | 'bailian' | 'vercel' | 'synthetic' | 'polza' | 'nanogpt' | ManualUsageProvider
 export interface UsageEndpoint {
   provider: UsageProvider
   kind: string
@@ -12,8 +17,27 @@ export interface UsageEndpoint {
   detailOnlyKind?: 'plan' | 'daily'
 }
 
-/** The settings form and query service use the same exact endpoint classification. */
-export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery'] = 'balance'): UsageEndpoint | undefined {
+/** A self-hosted deployment must keep the original origin, including the port and any path prefix. */
+export function manualUsageBaseUrl(baseUrl: string): string | undefined {
+  if (!/^https?:\/\//i.test(baseUrl.trim())) return
+  let url: URL
+  try { url = new URL(baseUrl) } catch { return }
+  if (url.username || url.password) return
+  const path = url.pathname.replace(/\/+$/, '')
+  return `${url.origin}${path}${path.endsWith('/v1') ? '' : '/v1'}`
+}
+
+/** Known routes always win. Never try a self-hosted query without a provider opt-in. */
+export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery'] = 'balance', manualQuery: UsageSettings['manualQuery'] = 'none'): UsageEndpoint | undefined {
+  const known = automaticUsageEndpoint(baseUrl, glmQuery)
+  if (known || manualQuery === 'none') return known
+  const base = manualUsageBaseUrl(baseUrl)
+  if (!base) return
+  if (manualQuery === 'sub2api') return { provider: manualQuery, kind: 'usage', url: `${base}/usage` }
+  if (manualQuery === 'newapi') return { provider: manualQuery, kind: 'billing', url: `${base}/dashboard/billing` }
+}
+
+function automaticUsageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery']): UsageEndpoint | undefined {
   const url = providerUrlForMatching(baseUrl)
   if (!url) return
   const host = url.hostname, path = url.pathname.replace(/\/+$/, '')
@@ -81,6 +105,7 @@ export function usageEndpoint(baseUrl: string, glmQuery: UsageSettings['glmQuery
 
 export interface UsageSettings extends VolcengineCredentials {
   enabled: boolean
+  manualQuery: 'none' | ManualUsageProvider
   glmQuery: 'balance' | 'plan'
   tencentSecretId: string
   tencentSecretKey: string
@@ -95,11 +120,14 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
   if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw new Error('Invalid usage settings.')
   const raw = (value ?? {}) as Partial<UsageSettings>
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw new Error('Invalid usage enabled setting.')
+  if (raw.manualQuery !== undefined && raw.manualQuery !== 'none' && !manualUsageQueries.some(query => query.value === raw.manualQuery)) throw new Error('Invalid manual usage query.')
   if (raw.glmQuery !== undefined && !['balance', 'plan'].includes(raw.glmQuery)) throw new Error('Invalid GLM usage query.')
   if (raw.bailianShowBalance !== undefined && typeof raw.bailianShowBalance !== 'boolean') throw new Error('Invalid Bailian balance setting.')
   if (raw.tencentShowBalance !== undefined && typeof raw.tencentShowBalance !== 'boolean') throw new Error('Invalid Tencent balance setting.')
   if (raw.volcengineShowBalance !== undefined && typeof raw.volcengineShowBalance !== 'boolean') throw new Error('Invalid Volcengine balance setting.')
-  const result: UsageSettings = { enabled: Boolean(usageEndpoint(baseUrl)) && raw.enabled !== false,
+  const endpoint = usageEndpoint(baseUrl, raw.glmQuery, raw.manualQuery)
+  const result: UsageSettings = { enabled: Boolean(endpoint) && raw.enabled !== false,
+    manualQuery: endpoint && endpoint.provider === raw.manualQuery ? endpoint.provider : 'none',
     glmQuery: raw.glmQuery ?? 'balance',
     tencentSecretId: '', tencentSecretKey: '', tencentShowBalance: raw.tencentShowBalance ?? true,
     volcengineAccessKeyId: '', volcengineSecretAccessKey: '', volcengineShowBalance: raw.volcengineShowBalance ?? true,
@@ -112,7 +140,9 @@ export function normalizeUsageSettings(value: unknown, baseUrl: string): UsageSe
 }
 export function changeUsageEndpoint(settings: UsageSettings | undefined, previous: string, next: string): UsageSettings {
   const value = normalizeUsageSettings(settings, previous)
-  const before = usageEndpoint(previous, value.glmQuery), after = usageEndpoint(next, value.glmQuery)
+  const before = usageEndpoint(previous, value.glmQuery, value.manualQuery)
+  if (value.manualQuery !== 'none' && manualUsageBaseUrl(previous) !== manualUsageBaseUrl(next)) value.manualQuery = 'none'
+  const after = usageEndpoint(next, value.glmQuery, value.manualQuery)
   return normalizeUsageSettings({ ...value, enabled: !after ? false : !before || before.provider !== after.provider || before.kind !== after.kind ? true : value.enabled }, next)
 }
 

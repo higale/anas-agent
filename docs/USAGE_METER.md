@@ -4,10 +4,10 @@
 
 ## 配置与生命周期
 
-- API Key 标签右侧提供“显示用量信息”。按 URL 的精确主机、路径和地域识别，支持类型默认开启，不支持或无效地址关闭且禁用。从不支持切回支持类型默认开启，同一类型保留手动选择。模板可用 `usage_enabled` 指定新供应商的开关初值。MiniMax 按量模板关闭套餐查询，M Plan 开启。模板 ID 不参与持久化和运行时识别。
+- API Key 标签右侧提供“显示用量信息”。按 URL 的精确主机、路径和地域识别，自动识别的类型默认开启。未识别的有效 HTTP(S) 地址可通过齿轮手动选择查询类型，默认不查询。无效地址关闭且禁用。从不支持切回支持类型默认开启，同一类型保留手动选择。模板可用 `usage_enabled` 指定新供应商的开关初值。MiniMax 按量模板关闭套餐查询，M Plan 开启。模板 ID 不参与持久化和运行时识别。
 - 腾讯、火山引擎、百炼和千问 AI 在 API Key 标签同行提供额外查询凭据设置按钮，关闭显示仍可编辑。凭据按供应商隔离，切换类型不删除。弹窗取消不保存，保存沿用供应商的串行自动保存和失败重试；查询密钥仅输入聚焦时显示，失焦遮蔽，悬停不显示；遮蔽不代表加密。
 - 腾讯设置及中英文手册说明：为查询凭据对应的腾讯云用户添加 `ReadOnlyAccess` 权限，再填写 SecretId 和 SecretKey。腾讯可能将本月用量查询限定为主账号操作，保留有余额查询权限的子用户凭据即可。
-- `config/models.json` v0 的供应商可选 `usage` 分组保存 `enabled`、`glm_query`、`tencent_secret_id`、`tencent_secret_key`、`tencent_show_balance`、`volcengine_access_key_id`、`volcengine_secret_access_key`、`volcengine_show_balance`、`bailian_access_key_id`、`bailian_access_key_secret`、`bailian_show_balance`。缺省为支持地址开启、空凭据。百炼余额默认关闭，腾讯和火山引擎默认开启。`glm_query` 可取 `balance`（默认）或 `plan`。保留显式 false，不升级格式或回写已有文件。查询设置不附加到模型执行快照。
+- `config/models.json` v0 的供应商可选 `usage` 分组保存 `enabled`、`manual_query`、`glm_query`、`tencent_secret_id`、`tencent_secret_key`、`tencent_show_balance`、`volcengine_access_key_id`、`volcengine_secret_access_key`、`volcengine_show_balance`、`bailian_access_key_id`、`bailian_access_key_secret`、`bailian_show_balance`。缺省为自动识别地址开启、空凭据。`manual_query` 可取 `none`（默认）、`sub2api` 或 `newapi`。百炼余额默认关闭，腾讯和火山引擎默认开启。`glm_query` 可取 `balance`（默认）或 `plan`。保留显式 false，不升级格式或回写已有文件。查询设置不附加到模型执行快照。
 - 侧栏跟随当前模型。窗口可见且仪表活动时每分钟读取，成功数据缓存五分钟；手动刷新绕过缓存。展示、语言与字号变化不触发网络查询。临时失败通常保留同一上下文的成功数据。百炼和千问 AI 查询失败时清空对应读数。请求去重、有界缓存、响应上限 1 MiB；普通接口限时 15 秒，百炼完整链路限时 30 秒。
 - 同时最多执行 32 项接口查询。本地限流提示独立于供应商错误，切换语言时仍可显示，实际查询结束后清除。跳过刷新不会覆盖配置提示、增加失败次数或缩短失败后的等待时间。没有失败记录的跳过项可在下次读取时重试。空闲缓存按最近使用顺序保留最多 32 项。仍在读取的条目不占用空闲名额，包括已完成但还在等待另一项结果的条目。
 - 模型配置或凭据变化使旧上下文失效；关闭显示、恢复数据和退出会取消相关工作，包括一个并行请求失败后的其他请求；恢复期间尚在加载配置的旧请求不会再启动网络查询，迟到结果不能发布到新上下文。查询不持有应用数据锁等待网络。临时令牌和读数仅在内存，不需要持久化用量数据库。
@@ -29,6 +29,8 @@
 | Synthetic | OpenAI 和 Anthropic 模板用同一模型 Key 查询 [`/v2/quotas`](https://dev.synthetic.new/docs/synthetic/quotas)。通过 `subscription.limit` 和 `subscription.requests` 计算剩余请求额度，按 `renewsAt` 显示重置时间。 |
 | Polza AI | 同一模型 Key 通过 Bearer 读取[账户可用余额](https://polza.ai/docs/api-reference/other/balance-v2)和[密钥限额](https://polza.ai/docs/api-reference/other/key)。账户余额使用 `available`。密钥无上限时显示今日消费。金额单位为卢布。 |
 | NanoGPT | 模型 Key 以 `x-api-key` 调用 [POST /api/check-balance](https://docs.nano-gpt.com/api-reference/endpoint/check-balance)，以 Bearer 读取[套餐](https://docs.nano-gpt.com/api-reference/endpoint/subscription-usage)和[当日消费](https://docs.nano-gpt.com/api-reference/endpoint/usage)。美元与 Nano 分开，日、周输入和试用 Token 按实际窗口显示，降级计数显示未知。消费只统计当前 Key 自 UTC 零点起的 `netCostUsd`。`/api`、`/api/v1` 优先显示余额，`/api/subscription/v1` 优先显示套餐额度。切换入口复用同一供应商、同一 Key 的查询缓存，详情保留全部读数。 |
+| Sub2API | [用量接口](#sub2api)仅供手动选择。使用模型 Key 查询钱包、密钥额度或订阅套餐，以及今日和累计用量。 |
+| New API | 手动选择后使用模型 Key 查询[计费额度](#new-api)，显示剩余、总额、已用及可选的密钥到期时间。 |
 | 腾讯 | 普通 TokenHub 查询广州或新加坡当月用量，历史与当天统计区间不重叠。Token Plan 查询广州、新加坡的个人版套餐，新加坡另查企业版。Coding Plan 仅查云账户余额。“显示余额”默认开启，关闭后保留用量与套餐请求，仅余额地址隐藏仪表。 |
 | 火山引擎 | 北京方舟按量入口查询近七天账户推理用量，个人版 Agent Plan 查询 AFP 额度，个人版 Coding Plan 查询订阅状态。云账户可用余额独立查询。 |
 | 百炼、千问 AI | 下述百炼 RAM AccessKey 直接 HTTP 链路，支持个人套餐、当前模型免费额度和完整匹配 Key 近七天的在线 Token 总量。 |
@@ -37,11 +39,13 @@ MiMo 按量账户的余额与日用量、OpenRouter 的密钥额度与账户积�
 
 侧栏用量和“设置”共用底部一行。与[输入框统计](UI_CONVENTIONS.md#输入框底部统计)共用详情卡片。悬停或键盘聚焦可预览，点击或按 Enter 固定后可选择和复制文字。再次点击、点击外部或按 Esc 关闭。卡片左上角使用模型选择器中当前供应商的图标，变更图标不影响查询缓存。右上角可刷新，凭据问题时保留配置入口。固定期间自动更新读数，切换模型关闭卡片。查看详情和改变侧栏宽度均不触发查询。
 
-侧栏只显示一组读数，不单独保存布局偏好。首次读取或切换模型时显示旋转加载图标，系统启用减少动态效果时，加载图标和详情刷新按钮均停止旋转。刷新同一模型时保留已有读数。`!` 提示异常，有缓存时在错误信息或详情中标明缓存时间。
+侧栏只显示一组读数，不单独保存布局偏好。侧栏省略“密钥”前缀，保留币种和周期。所有供应商的侧栏金额最多显示两位小数，不补零。非零金额舍入为零时用 `<0.01` 或 `>-0.01` 区分微小余额和欠款。详情卡片及无障碍名称保留原标签和精度。首次读取或切换模型时显示旋转加载图标。加载图标和详情刷新按钮遵循[共享控件规则](UI_CONVENTIONS.md#共享控件)，查询期间始终旋转。刷新同一模型时保留已有读数。`!` 提示异常，有缓存时在错误信息或详情中标明缓存时间。
 
 - 按量优先显示余额，空间不足先隐藏“设置”文字。多币种余额放不下时，按接口顺序保留能完整显示的第一项，详情仍列出全部币种。取得有效余额（含零值）时，其他用量、消费和密钥统计的查询错误仅作为详情中的灰色提示，失败项按原规则重试。火山引擎、MiMo、OpenRouter、Polza AI 和 NanoGPT 的按量入口共用各自的查询凭据，余额有效时，附加接口拒绝访问只提示对应项未获授权，不要求重新配置。余额刷新失败时的旧读数不能消除告警。余额不足和套餐异常仍提示。没有余额时按可用信息显示密钥额度、消费或缩写 Token 数。不把无总量的读数画成比例。
 - 套餐用 20px 单环显示详情中第一项有剩余比例的额度，中心为灰色小菱形。多周期按短到长排列，独立套餐按供应商顺序排列。圆环默认灰色，剩余不足 20% 用警告色，不足 10% 用危险色。余额放在环左侧，空间不足先隐藏余额。腾讯 Token Plan 返回用尽、停用等不可用状态或火山 Coding Plan 到期时显示 `!`，没有可用圆环时优先保留状态文字。
-- 详情保留余额、各项剩余额度、重置和到期时间、消费及 Token 总量。有剩余比例时，在数值下方用 4px 进度条显示该比例，零额度保留空轨道。套餐进度条和数值沿用圆环的告警阈值，包括仅在详情中显示的套餐。OpenRouter、Polza AI 密钥额度有正数上限时显示剩余比例，进度条不使用套餐告警色。省略账户身份、资金拆分、调用和缓存明细、正常状态与例行刷新时间。缺少读数时保留仪表入口，实际为零的读数仍显示。百炼和千问 AI 套餐未返回额度时，详情保留提示，即使同时显示云账户余额。
+- 详情保留余额、各项剩余额度、重置和到期时间、消费及 Token 总量。有剩余比例时，在数值下方用 4px 进度条显示该比例，零额度保留空轨道。套餐进度条和数值沿用圆环的告警阈值，包括仅在详情中显示的套餐。OpenRouter、Polza AI、Sub2API 的密钥额度和 New API 的计费额度有正数上限时显示剩余比例，进度条不使用套餐告警色。省略账户身份、资金拆分、逐次调用和缓存明细、正常状态与例行刷新时间。缺少读数时保留仪表入口，实际为零的读数仍显示。百炼和千问 AI 套餐未返回额度时，详情保留提示，即使同时显示云账户余额。
+
+查询出错后手动刷新可直接重试，无需等待自动重试间隔。重试期间详情用“正在重新查询…”替换旧错误，并保留已有读数。没有读数时侧栏显示加载图标。连接建立超时与整次查询超时分别提示，成功后清除错误。
 
 接口未返回的字段不补造，不跨币种求和，不在本地重置到期额度。
 
@@ -50,6 +54,25 @@ Kimi Code 用量查询参考[官方客户端实现](https://github.com/MoonshotA
 针对[部分账户已用比例误报为零](https://github.com/MoonshotAI/kimi-code/issues/3908)，仅在同一响应已有对应周期且重置时间相差不足两秒时，用 300 分钟的 `limits[].detail` 或周额度的 `usage` 核对零值。计数须满足 `0 < used <= limit`。额度耗尽时接口可能省略 `remaining`，提供时须等于 `limit - used`。
 
 Step Plan 使用 v1 快照的 `quota.credit_buckets`。用整数字符串计算总量和剩余量，进度为剩余量除以总量。总量为零时只显示数量。额度到期和订阅到期分别读取。当前不可调用时提示受限，`no_active_subscription` 显示“暂无有效套餐”，不沿用上一份套餐读数。快照不提供单个 Key 的调用明细。
+
+## 手动选择查询类型
+
+- 已识别地址优先使用内置查询。未识别地址默认不查询，手动选择类型并保存时开启显示，取消勾选只暂停查询。切换到其他部署或已知供应商时清除手动选择，等价的末尾斜杠和 `/v1` 调整保留选择。不会自动探测或请求管理接口。
+- 两种类型都以模型 Key 做 Bearer 鉴权，沿用统一请求链路。保留原始协议、主机、端口及部署前缀，末尾已有 `/v1` 时不重复追加。不复制查询串、片段或 URL 凭据，不按供应商别名改写域名。
+
+### New API
+
+- 并行读取 [New API 计费接口](https://github.com/QuantumNous/new-api/blob/276da3bd240f31dd90aad57a8f4e18cbc7b13d68/router/dashboard.go#L9-L20) 的 `GET /v1/dashboard/billing/subscription` 和 `GET /v1/dashboard/billing/usage`。两项共用超时、取消和缓存，成功后成对更新。单项临时失败时只沿用上次完整读数，鉴权失败清除读数。
+- 按[上游计算规则](https://github.com/QuantumNous/new-api/blob/276da3bd240f31dd90aad57a8f4e18cbc7b13d68/controller/billing.go#L10-L110)，已用为 `total_usage / 100`，剩余为 `hard_limit_usd` 减去已用，最低显示零。站点决定额度单位及统计范围，不能据字段名假定为美元或账户余额。上限为无限密钥占位值 `100000000` 时只显示已用量。正数 `access_until` 按 Unix 秒显示密钥到期时间。
+- 还原已用量时，仅在乘回 100 能精确复现接口读数时消除换算产生的浮点误差。用十进制金额相减后再按侧栏规则显示，保留真实的微小余额。
+
+### Sub2API
+
+- 查询 `GET /v1/usage`。
+- 密钥额度优先使用接口报告的剩余值。仅当剩余值缺失或与上限减已用的浮点结果完全相同时，按十进制重新计算，避免详情出现多余尾数。
+- 按[上游 Usage 及相关函数](https://github.com/Wei-Shaw/sub2api/blob/73c6954c498473e98a166d2143d5653dae8458d3/backend/internal/handler/gateway_handler.go#L1938-L2254)处理直接返回的 JSON。`quota_limited` 读取 `quota`、`rate_limits` 的 5h、1d、7d 窗口、可选重置时间和密钥到期时间。密钥额度只用中性进度条。
+- `unrestricted` 只将 `balance` 作为钱包余额。订阅按日、周、月的美元上限和已用金额计算剩余比例，圆环使用最短有效周期。顶层 `remaining` 不是钱包余额，订阅无限额时为 `-1`。服务端仅返回套餐名时保留缺少额度的提示。
+- 详情按当前 Key 汇总 `usage.today`、`usage.total` 的 Token、请求数及实际消费 `actual_cost`。不从 `cost` 推算实际扣费。模拟响应覆盖不同计费模式，未使用真实站点或密钥验证。
 
 ## 火山引擎账户与个人套餐
 

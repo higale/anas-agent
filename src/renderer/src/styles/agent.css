@@ -652,10 +652,6 @@
   height: 100%;
 }
 
-.agent-spin {
-  animation: agent-spin 900ms linear infinite;
-}
-
 .agent-approval {
   --ui-dialog-width: min(760px, calc(100vw - 36px));
   --ui-dialog-z-index: 150;
@@ -788,10 +784,6 @@
 .agent-approval-full-access,
 .agent-approval-full-access:hover:not(:disabled) {
   color: var(--warning);
-}
-
-@keyframes agent-spin {
-  to { transform: rotate(360deg); }
 }
 
 .agent-model-retry-actions {

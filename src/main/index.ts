@@ -25,7 +25,8 @@ import { initializePluginsStore, stopPluginChangeNotifications } from './plugins
 import { validateBundledExamples } from './bundledExamples'
 import { getInputHistory } from './inputHistoryStore'
 import { validateExecutionStorageDirectory } from './executionStorageValidation'
-import { recoverInterruptedDataRestore } from './backupService'
+import { defaultRecoveryDirectory, recoverInterruptedDataRestore } from './backupService'
+import { recoverStartupConfiguration } from './recoveryRepair'
 import { reportStartupFailure } from './startupFailure'
 import { registerSpeechReplyIpc } from './speech/speechReplyIpc'
 import { registerSpeechInputIpc } from './speech/speechInputIpc'
@@ -87,12 +88,14 @@ function startApplication(): void {
     const recoveredInterruptedRestore = await recoverInterruptedDataRestore()
     await validateExecutionStorageDirectory(getDataDir())
     await validateBundledExamples()
+    const repairedConfig = await recoverStartupConfiguration(getDataDir(), defaultRecoveryDirectory())
     await initializePluginsStore()
     await recoverPendingProjectDeletion()
     await initializeAgentRuntime()
     await initializeAppProfile()
     const config = await getAppConfigSnapshot()
     configureRuntimeLogger(config.settings.logLevel, config.settings.logRetentionDays)
+    if (repairedConfig) runtimeLog('info', 'recovery', 'Recovered configuration at startup.', { originals: repairedConfig })
     applyNativeTheme(config.settings.theme)
     runtimeLog('info', 'runtime', 'Application started.', {
       version: app.getVersion(),

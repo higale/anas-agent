@@ -142,7 +142,35 @@ it('distinguishes provider paths and regions without guessing proxy URLs', () =>
   expect(usageEndpoint('https://tokenhub-intl.tencentmaas.com/plan/v3')).toMatchObject({ region: 'ap-singapore', kind: 'plan' })
   for (const url of ['https://api.deepseek.com.evil.test/v1', 'https://proxy.test/deepseek/v1', 'file:///v1', 'https://api.deepseek.com/unknown']) expect(usageEndpoint(url)).toBeUndefined()
 })
+it.each([['sub2api', '/usage'], ['newapi', '/dashboard/billing']] as const)('limits manual %s queries to one HTTP deployment and preserves automatic routes', (manualQuery, suffix) => {
+  for (const [base, expected] of [
+    ['https://gateway.test', 'https://gateway.test/v1'],
+    ['https://gateway.test/v1///', 'https://gateway.test/v1'],
+    ['http://localhost:8080/prefix/v1/?x=1#abc', 'http://localhost:8080/prefix/v1'],
+    ['https://example.test/foo%20bar/deploy/', 'https://example.test/foo%20bar/deploy/v1'],
+    ['https://apihub.agnes-ai.cn/custom', 'https://apihub.agnes-ai.cn/custom/v1']
+  ]) {
+    expect(usageEndpoint(base)).toBeUndefined()
+    expect(normalizeUsageSettings({ enabled: true }, base)).toMatchObject({ manualQuery: 'none', enabled: false })
+    expect(usageEndpoint(base, 'balance', manualQuery)).toMatchObject({ provider: manualQuery, url: expected + suffix })
+  }
+  for (const url of ['', 'invalid', 'file:///tmp', 'ftp://example.test', 'https://user:pass@example.test']) {
+    expect(usageEndpoint(url, 'balance', manualQuery)).toBeUndefined()
+  }
+  expect(usageEndpoint(supported, 'balance', manualQuery)).toEqual(usageEndpoint(supported))
+  const base = 'https://gateway.test/proxy'
+  const on = normalizeUsageSettings({ manualQuery }, base)
+  expect(on.enabled).toBe(true)
+  expect(changeUsageEndpoint(on, base, base + '/v1/')).toEqual(on)
+  const off = { ...on, enabled: false }
+  expect(changeUsageEndpoint(off, base, base + '/v1')).toEqual(off)
+  for (const target of [base + '/other', 'http://gateway.test/proxy', 'https://gateway.test:8443/proxy', 'https://other.test/proxy', '']) {
+    expect(changeUsageEndpoint(on, base, target)).toMatchObject({ manualQuery: 'none', enabled: false })
+  }
+  expect(changeUsageEndpoint(off, base, supported)).toMatchObject({ manualQuery: 'none', enabled: true })
+})
 it('rejects invalid settings while preserving false, empty fields and display preferences', () => {
+  for (const manualQuery of [false, 'other', null, '']) expect(() => normalizeUsageSettings({ manualQuery }, supported)).toThrow()
   expect(normalizeUsageSettings({ enabled: false, bailianAccessKeySecret: '' }, supported)).toMatchObject({ enabled: false, bailianAccessKeySecret: '' })
   for (const value of [null, [], { enabled: 0 }, { tencentSecretKey: 123 }, { glmQuery: 'auto' }, { glmQuery: null }, { bailianShowBalance: 'true' }, { tencentShowBalance: 0 }]) expect(() => normalizeUsageSettings(value, supported)).toThrow()
 })

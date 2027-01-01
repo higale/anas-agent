@@ -5,7 +5,13 @@ export function mergeDefaultModelConfig(current: AppConfigSnapshot | undefined, 
 }
 
 export function mergeModelConfig(current: AppConfigSnapshot | undefined, saved: AppConfigSnapshot): AppConfigSnapshot {
-  return { ...mergeDefaultModelConfig(current, saved), providers: saved.providers }
+  const config = mergeDefaultModelConfig(current, saved)
+  const memoryId = config.settings.memoryModelId
+  // A late model save must not overwrite a newer, still valid memory selection.
+  const settings = memoryId && !saved.providers.some(provider => provider.models.some(model => model.id === memoryId))
+    ? { ...config.settings, memoryModelId: null }
+    : config.settings
+  return { ...config, providers: saved.providers, settings }
 }
 
 export function mergeSavedSettings(current: AppConfigSnapshot | undefined, saved: AppConfigSnapshot, update: Partial<AppSettings>): AppConfigSnapshot {

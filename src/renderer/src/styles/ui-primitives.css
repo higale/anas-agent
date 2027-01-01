@@ -3,6 +3,11 @@
   color: var(--text);
 }
 
+/* Busy indicators convey pending work, including in widget shadow roots. */
+@keyframes ui-busy-spin {
+  to { transform: rotate(360deg); }
+}
+
 .ui-visually-hidden {
   position: absolute;
   width: 1px;

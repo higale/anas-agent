@@ -82,7 +82,7 @@ it('reuses cached data across languages and models, and uses changed settings wi
   const switched = await call({ action: 'redisplay' })
   expect(switched?.html).not.toContain('109.63')
   expect(fetcher).toHaveBeenCalledTimes(3) // Presentation changes cannot query the provider.
-  expect((await call())?.text).toContain('5.00')
+  expect((await call())?.text).toBe('￥ 5')
   expect(fetcher).toHaveBeenCalledTimes(6)
   settings.tencent_secret_key = 'different-secret-key'
   await call()
@@ -526,7 +526,7 @@ it.each([model.baseUrl, 'https://tokenhub-intl.tencentmaas.com/v1'])('keeps work
   fetcher.mockImplementation(async (_url, options) => Response.json({ Response: options.headers['X-TC-Action'] === 'DescribeAccountBalance'
     ? { RealBalance: 0 } : { Error: { Code: 'OperationDenied.WorkspaceRootOnly', Message: 'private upstream message' } } }))
   const result = await call({ model: selected })
-  expect(result?.text).toBe('￥ 0.00')
+  expect(result?.text).toBe('￥ 0')
   expect(result?.error).toBeUndefined()
   expect(result?.details).toContain('主账号')
   expect(result?.details).not.toMatch(/private|未返回可识别的数据|0 tokens/)

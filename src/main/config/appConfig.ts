@@ -118,10 +118,10 @@ function assertUniqueMcpServerIds(servers: unknown[]): void {
   })
 }
 
-function assertUniqueModelConfigIds(providers: NonNullable<RawAppConfig['providers']>): void {
+function normalizeModelProviders(providers: NonNullable<RawAppConfig['providers']>): ModelProviderConfig[] {
   const providerIds = new Map<string, number>()
   const modelIds = new Map<string, string>()
-  providers.forEach((rawProvider, providerIndex) => {
+  return providers.map((rawProvider, providerIndex) => {
     const provider = normalizeModelProvider(rawProvider, providerIndex)
     const existingProviderIndex = providerIds.get(provider.id)
     if (existingProviderIndex !== undefined) {
@@ -130,11 +130,12 @@ function assertUniqueModelConfigIds(providers: NonNullable<RawAppConfig['provide
     providerIds.set(provider.id, providerIndex)
     for (const model of provider.models) {
       const existingProviderName = modelIds.get(model.id)
-      if (existingProviderName) {
+      if (existingProviderName !== undefined) {
         throw new Error(`Model configuration ID "${model.id}" is already used by providers "${existingProviderName}" and "${provider.name}".`)
       }
       modelIds.set(model.id, provider.name)
     }
+    return provider
   })
 }
 
@@ -242,6 +243,15 @@ function normalizeMemoryModelId(value: unknown): string | null {
   return value
 }
 
+// Preferences and model definitions are stored separately. A missing target
+// means no selection, including while only one of the files has been synced.
+function storedModelId(raw: RawAppConfig, key: 'default_model_id' | 'memory_model_id'): string | null {
+  const value = raw.settings?.[key]
+  if (value == null) return null
+  const id = requireString(value, `settings.${key}`)
+  return raw.providers?.some(provider => provider.models?.some(model => model.id?.trim() === id)) ? id : null
+}
+
 function normalizeRunningProcessDisplay(value: unknown): AppSettings['runningProcessDisplay'] {
   if (value === undefined) return 'expanded'
   if (value !== 'expanded' && value !== 'collapsed') throw new Error('settings.running_process_display must be expanded or collapsed.')
@@ -268,7 +278,7 @@ function normalizeSettings(raw: RawAppConfig): AppSettings {
     runningProcessDisplay: normalizeRunningProcessDisplay(settings.running_process_display),
     showModelRounds: settings.show_model_rounds === undefined || requireBoolean(settings.show_model_rounds, 'settings.show_model_rounds'),
     memoryMode: normalizeMemoryMode(settings.memory_mode),
-    memoryModelId: normalizeMemoryModelId(settings.memory_model_id),
+    memoryModelId: storedModelId(raw, 'memory_model_id'),
     showMemoryActivityInTitlebar: settings.show_memory_activity_in_titlebar === undefined || requireBoolean(settings.show_memory_activity_in_titlebar, 'settings.show_memory_activity_in_titlebar'),
     environmentContext: normalizeEnvironmentContext(raw),
     sidebarVisible: requireBoolean(settings.sidebar_visible, 'settings.sidebar_visible'),
@@ -310,24 +320,16 @@ export async function getAppResourceAppearance(): Promise<Pick<AppConfigSnapshot
 
 export function normalizeAppConfigSnapshot(raw: RawAppConfig): AppConfigSnapshot {
   const settings = normalizeSettings(raw)
-  const providers = (raw.providers ?? []).map(normalizeModelProvider)
-  assertUniqueModelConfigIds(raw.providers ?? [])
+  const providers = normalizeModelProviders(raw.providers ?? [])
   const providerDetails = providers.map(modelProviderConfigDetail)
-  const resolvedModels = providers.flatMap((provider) => provider.models.map((model) => resolveModelConfig(provider, model)))
   const subagents = (raw.subagents ?? []).map(normalizeSubagent)
   assertUniqueSubagentIds(raw.subagents ?? [])
   assertUniqueMcpServerIds(raw.mcp_servers ?? [])
   const mcpServers = (raw.mcp_servers ?? []).map(mcpServerConfigDetail)
   const mcpKeys = mcpServers.flatMap(server => server.key === undefined ? [] : [server.key])
   if (new Set(mcpKeys).size !== mcpKeys.length) throw new Error('Duplicate MCP registration key.')
-  const defaultModelId = raw.settings?.default_model_id ?? undefined
-  const defaultModel = defaultModelId
-    ? resolvedModels.find((model) => model.id === defaultModelId)
-    : undefined
-  if (defaultModelId && !defaultModel) {
-    throw new Error(`Default model configuration ID "${defaultModelId}" is not configured.`)
-  }
-  return { searchTools: parseSearchTools(raw.settings?.search_tools), experts: raw.experts ?? [], customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId, defaultModel }
+  const defaultModel = findResolvedModelConfig({ providers: providerDetails }, storedModelId(raw, 'default_model_id') ?? undefined)
+  return { searchTools: parseSearchTools(raw.settings?.search_tools), experts: raw.experts ?? [], customTools: [], providers: providerDetails, subagents, mcpServers, settings, defaultModelId: defaultModel?.id, defaultModel }
 }
 
 const maxConfigValueBytes = 256 * 1024
@@ -544,11 +546,27 @@ export async function saveModelProvider(provider: ModelProviderConfigSave): Prom
       if (index < 0) throw new Error(`Provider not found: ${provider.id}`)
       providers[index] = rawModelProviderFromSave(provider, provider.id, providers[index])
     }
-    assertUniqueModelConfigIds(providers)
+    normalizeModelProviders(providers)
     raw.providers = providers
     await writeRawModelsConfig(raw)
     return savedModelsSnapshot()
   })
+}
+
+async function clearDeletedModelPreferences(raw: RawAppConfig, deleted: Set<string>): Promise<void> {
+  const settings = { ...raw.settings }
+  let changed = false
+  for (const key of ['default_model_id', 'memory_model_id'] as const) {
+    const id = settings[key]
+    if (id && deleted.has(id)) {
+      settings[key] = null
+      changed = true
+    }
+  }
+  if (changed) {
+    raw.settings = settings
+    await writeRawSettingsConfig(raw)
+  }
 }
 
 export async function deleteModelProvider(providerId: string): Promise<AppConfigSnapshot> {
@@ -559,17 +577,8 @@ export async function deleteModelProvider(providerId: string): Promise<AppConfig
     if (index < 0) throw new Error(`Provider not found: ${providerId}`)
     const deletedModelIds = new Set(normalizeModelProvider(providers[index], index).models.map((model) => model.id))
     providers.splice(index, 1)
-    const defaultDeleted = raw.settings?.default_model_id
-      ? deletedModelIds.has(raw.settings.default_model_id)
-      : false
     raw.providers = providers
-    if (defaultDeleted) {
-      raw.settings = {
-        ...raw.settings,
-        default_model_id: null
-      }
-    }
-    if (defaultDeleted) await writeRawSettingsConfig(raw)
+    await clearDeletedModelPreferences(raw, deletedModelIds)
     await writeRawModelsConfig(raw)
     return savedModelsSnapshot()
   })
@@ -612,7 +621,7 @@ export async function saveProviderModel(model: ProviderModelConfigSave): Promise
     }
     provider.models = models
     providers[providerIndex] = provider
-    assertUniqueModelConfigIds(providers)
+    normalizeModelProviders(providers)
     raw.providers = providers
     await writeRawModelsConfig(raw)
     return savedModelsSnapshot()
@@ -644,7 +653,7 @@ export async function addProviderModels(modelsToAdd: ProviderModelConfigSave[]):
     models.push(...modelsToAdd.map((model) => rawProviderModelFromSave(model, randomUUID(), protocol)))
     provider.models = models
     providers[providerIndex] = provider
-    assertUniqueModelConfigIds(providers)
+    normalizeModelProviders(providers)
     raw.providers = providers
     await writeRawModelsConfig(raw)
     return savedModelsSnapshot()
@@ -668,11 +677,7 @@ export async function deleteProviderModel(providerId: string, modelConfigId: str
     provider.models = models
     providers[providerIndex] = provider
     raw.providers = providers
-    const defaultDeleted = raw.settings?.default_model_id === modelConfigId
-    if (defaultDeleted) {
-      raw.settings = { ...raw.settings, default_model_id: null }
-      await writeRawSettingsConfig(raw)
-    }
+    await clearDeletedModelPreferences(raw, new Set([modelConfigId]))
     await writeRawModelsConfig(raw)
     return savedModelsSnapshot()
   })
@@ -910,6 +915,7 @@ export async function updateSettings(settings: AppSettingsUpdate): Promise<AppCo
     const raw = await readRawConfig()
     raw.settings = {
       ...raw.settings,
+      default_model_id: storedModelId(raw, 'default_model_id'),
       project_default_directory: settings.projectDefaultDirectory === undefined ? raw.settings?.project_default_directory : requireString(settings.projectDefaultDirectory, 'settings.project_default_directory').trim(),
       language: settings.language ?? raw.settings?.language,
       theme: settings.theme === undefined ? raw.settings?.theme : normalizeTheme(settings.theme),
@@ -932,7 +938,7 @@ export async function updateSettings(settings: AppSettingsUpdate): Promise<AppCo
         ? raw.settings?.show_model_rounds : requireBoolean(settings.showModelRounds, 'settings.show_model_rounds'),
       memory_mode: settings.memoryMode === undefined ? raw.settings?.memory_mode : normalizeMemoryMode(settings.memoryMode),
       memory_model_id: settings.memoryModelId === undefined
-        ? raw.settings?.memory_model_id
+        ? storedModelId(raw, 'memory_model_id')
         : normalizeMemoryModelId(settings.memoryModelId),
       show_memory_activity_in_titlebar: settings.showMemoryActivityInTitlebar ?? raw.settings?.show_memory_activity_in_titlebar,
       environment_context: settings.environmentContext ? serializeEnvironmentContext(settings.environmentContext) : raw.settings?.environment_context,

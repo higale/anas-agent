@@ -102,11 +102,15 @@ async function verifyBackgroundMemory(launch) {
     const existingB = (await openNewChat()).thread.id
     await expect.poll(() => Boolean(releaseExtraction), { timeout: 20000 }).toBe(true)
     assert.ok(JSON.stringify(requests.find(input => input.model === 'memory').messages).includes('second turn'))
-    await expect(page.locator('.memory-activity-spinning')).toBeVisible()
-    await page.getByRole('button', { name: /^Memory activity/ }).click()
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const shortcut = page.getByRole('button', { name: /^Memory activity/ })
+    await expect(shortcut).toBeVisible()
+    await expect.poll(() => shortcut.evaluate(button => button.getAnimations({ subtree: true })
+      .some(animation => animation.playState === 'running' && animation.effect.getTiming().iterations === Infinity))).toBe(true)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await shortcut.click()
     const sidebar = await panelPage(application, 'memory')
     await expect(sidebar.locator('.memory-activity-panel')).toContainText('Memory source')
-    const shortcut = page.getByRole('button', { name: /^Memory activity/ })
     const checkbox = { name: 'Title bar button', exact: true }
     await expect(sidebar.getByRole('checkbox', checkbox)).toBeChecked()
     assert.ok(await sidebar.getByRole('checkbox', checkbox).evaluate(input => {

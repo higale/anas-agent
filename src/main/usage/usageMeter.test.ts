@@ -636,13 +636,13 @@ it('queries the MiMo wallet across protocols and subtracts frozen funds without 
 })
 
 it.each([
-  ['0.30', '0.29', '0.01', true], ['0.00', '0.01', '-0.01', false],
-  ['0.00', '0.00', '0.00', false], ['9007199254740993.20', '0.10', '9007199254740993.10', true]
-])('preserves exact MiMo monetary values: %s minus %s', async (total, frozen, available, isAvailable) => {
+  ['0.30', '0.29', '0.01', true, '0.01'], ['0.00', '0.01', '-0.01', false, '-0.01'],
+  ['0.00', '0.00', '0.00', false, '0'], ['9007199254740993.20', '0.10', '9007199254740993.10', true, '9007199254740993.1']
+])('preserves exact MiMo monetary values: %s minus %s', async (total, frozen, available, isAvailable, compact) => {
   fetcher.mockResolvedValueOnce(Response.json(mimoBalancePayload({ currency: 'USD', total_available: total, frozen_balance: frozen }, isAvailable)))
   const result = await call({ model: mimo, language: 'en' })
-  expect(result?.dom.textContent).toContain(available)
-  expect(result?.details).toContain('USD available')
+  expect(result?.text).toBe(`USD ${compact}${isAvailable ? '' : '!'}`)
+  expect(result?.details).toContain(`USD available ${available}`)
   expect(result?.error).toBe(isAvailable ? undefined : 'Insufficient balance for API calls.')
 })
 
@@ -809,14 +809,15 @@ const deepseek = { ...model, providerName: 'DeepSeek', baseUrl: 'https://api.dee
 const balance = { currency: 'CNY', total_balance: '110.00001', granted_balance: '10.00', topped_up_balance: '100.00001' }
 const balancePayload = (changes = {}) => ({ is_available: true, balance_infos: [balance], ...changes })
 
-it('recognizes DeepSeek URLs and displays exact balances without breakdowns or quota progress', async () => {
+it('recognizes DeepSeek URLs and keeps exact balances in the details without breakdowns or quota progress', async () => {
   fetcher.mockImplementation(async () => Response.json(balancePayload()))
   for (const baseUrl of ['https://api.deepseek.com', 'https://api.deepseek.com/v1', 'https://api.deepseek.com/anthropic']) {
     const result = await call({ model: { ...deepseek, baseUrl }, action: 'refresh' })
     expect(fetcher).toHaveBeenLastCalledWith('https://api.deepseek.com/user/balance', expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer test-secret' }) }))
     expect(result?.title).toBe('DeepSeek 余额')
     expect(result?.details).toContain('CNY 可用余额')
-    expect(result?.dom.textContent).toContain('110.00001')
+    expect(result?.text).toBe('￥ 110')
+    expect(result?.details).toContain('110.00001')
     expect(result?.dom.textContent).not.toContain('赠金余额')
     expect(result?.details).not.toMatch(/赠金余额|充值余额/)
     expect(result?.dom.querySelector('button.usage-meter-summary')).not.toBeNull()
@@ -826,7 +827,7 @@ it('recognizes DeepSeek URLs and displays exact balances without breakdowns or q
     expect(result?.error).toBeUndefined()
   }
   const compact = await call({ model: { ...deepseek, model: 'another-model' }, action: 'redisplay' })
-  expect(compact?.dom.textContent).toContain('￥ 110.00001')
+  expect(compact?.text).toBe('￥ 110')
   expect(compact?.details).not.toContain('赠金余额: 10.00\n充值余额: 100.00001')
   expect(fetcher).toHaveBeenCalledTimes(3)
   for (const baseUrl of ['https://api.deepseek.com.example/v1', 'https://proxy.example/deepseek']) expect(await call({ model: { ...deepseek, baseUrl } })).toBeNull()
@@ -840,17 +841,17 @@ it('keeps currencies separate and reports zero or negative unavailable balances'
   fetcher.mockResolvedValueOnce(Response.json(balancePayload({ balance_infos: [balance, { ...balance, currency: 'USD', total_balance: '0.000001' }] })))
   await call({ model: deepseek })
   const multi = await call({ model: deepseek, action: 'redisplay', language: 'en' })
-  expect(multi?.dom.textContent).toContain('￥ 110.00001 · USD 0.000001')
+  expect(multi?.dom.textContent).toContain('￥ 110 · USD <0.01')
   expect(multi?.details).not.toContain('Granted balance')
   const detailed = await call({ model: deepseek, action: 'redisplay', language: 'en' })
   expect(detailed?.details).toContain('CNY available 110.00001\n\nUSD available 0.000001')
   await call({ model: deepseek, action: 'redisplay' })
   fetcher.mockResolvedValueOnce(Response.json(balancePayload({ is_available: false, balance_infos: [{ ...balance, total_balance: '0.00', granted_balance: '0.00', topped_up_balance: '0.00' }] })))
   const empty = await call({ model: deepseek, action: 'refresh' })
-  expect(empty?.dom.textContent).toContain('￥ 0.00')
+  expect(empty?.text).toBe('￥ 0!')
   expect(empty?.dom.querySelector('[role="status"]')?.getAttribute('aria-label')).toContain('余额不足')
   fetcher.mockResolvedValueOnce(Response.json(balancePayload({ is_available: false, balance_infos: [{ ...balance, total_balance: '-0.001' }] })))
-  expect((await call({ model: deepseek, action: 'refresh' }))?.dom.textContent).toContain('￥ -0.001')
+  expect((await call({ model: deepseek, action: 'refresh' }))?.text).toBe('￥ >-0.01!')
 })
 
 it('retains the last DeepSeek balance on invalid responses and clears notices after recovery', async () => {
@@ -860,7 +861,8 @@ it('retains the last DeepSeek balance on invalid responses and clears notices af
     balancePayload({ balance_infos: [{ ...balance, total_balance: 'NaN' }] }), balancePayload({ balance_infos: [{ ...balance, granted_balance: null }] })]) {
     fetcher.mockResolvedValueOnce(Response.json(data))
     const failed = await call({ model: deepseek, action: 'refresh' })
-    expect(failed?.dom.textContent).toContain('110.00001')
+    expect(failed?.text).toBe('￥ 110!')
+    expect(failed?.details).toContain('110.00001')
     expect(failed?.updatedAt).toBe(initial?.updatedAt)
     expect(failed?.error).toBeTruthy()
     expect(failed?.html).not.toContain('secret')
@@ -881,13 +883,13 @@ it('queries Moonshot regional balances without summing negative cash and voucher
     const result = await call({ model: provider })
     expect(fetcher).toHaveBeenLastCalledWith(`https://${host}/v1/users/me/balance`, expect.anything())
     expect(result?.details).toContain(`${currency} 可用余额`)
-    expect(result?.dom.textContent).toContain('46.58893')
+    expect(result?.dom.textContent).toContain('46.59')
     expect(result?.dom.textContent).not.toContain('-3.00001')
     expect(result?.details).not.toContain('现金余额: -3.00001')
     expect(result?.details).toContain(`${currency} 可用余额 46.58893`)
     expect(result?.rings).toHaveLength(0)
     const compact = await call({ model: provider, action: 'redisplay', language: 'en' })
-    expect(compact?.dom.textContent).toContain(`${compactCurrency} 46.58893`)
+    expect(compact?.text).toBe(`${compactCurrency} 46.59`)
     expect(compact?.details).not.toContain('Voucher balance')
     await call({ model: provider, action: 'redisplay' })
   }
@@ -895,7 +897,8 @@ it('queries Moonshot regional balances without summing negative cash and voucher
   const provider = { ...model, baseUrl: 'https://api.moonshot.cn/v1' }
   fetcher.mockResolvedValueOnce(Response.json({ ...data, code: 1 }))
   const failed = await call({ model: provider, action: 'refresh' })
-  expect(failed?.dom.textContent).toContain('46.58893')
+  expect(failed?.dom.textContent).toContain('46.59')
+  expect(failed?.details).toContain('46.58893')
   expect(failed?.error).toBeTruthy()
   fetcher.mockResolvedValueOnce(Response.json({ ...data, data: { available_balance: 0, voucher_balance: 0, cash_balance: 0 } }))
   expect((await call({ model: provider, action: 'refresh' }))?.error).toContain('余额不足')
@@ -1153,7 +1156,8 @@ it('keeps balance and plan caches separate when switching paths with the same ke
   fetcher.mockResolvedValueOnce(Response.json(glmBalancePayload()))
   const balance = await call({ model: glmOrdinary })
   expect(balance?.title).toBe('GLM 余额')
-  expect(balance?.dom.textContent).toContain('0.123456789')
+  expect(balance?.text).toBe('￥ 0.12')
+  expect(balance?.details).toContain('0.123456789')
   expect(balance?.rings).toHaveLength(0)
   expect((await call({ model: glm }))?.lines).toEqual(plan?.lines)
   expect((await call({ model: glmOrdinary }))?.html).toBe(balance?.html)
@@ -1173,7 +1177,8 @@ it.each([glmOrdinary, glmResponses, { ...glm, baseUrl: 'https://open.bigmodel.cn
     }))
     expect(result?.title).toBe('GLM 余额')
     expect(result?.details).toContain('CNY 可用余额')
-    expect(result?.dom.textContent).toContain('0.123456789')
+    expect(result?.text).toBe('￥ 0.12')
+    expect(result?.details).toContain('0.123456789')
     expect(result?.dom.textContent).not.toMatch(/累计充值|累计消费|冻结余额/)
     expect(result?.details).not.toContain('累计充值: CNY 20')
     expect(result?.details).toContain('累计消费: CNY 18.5')
@@ -1183,7 +1188,7 @@ it.each([glmOrdinary, glmResponses, { ...glm, baseUrl: 'https://open.bigmodel.cn
   }
   const compact = await call({ model: provider, action: 'redisplay', language: 'en' })
   expect(compact?.title).toBe('GLM Balance')
-  expect(compact?.text).toBe('￥ 0.123456789')
+  expect(compact?.text).toBe('￥ 0.12')
   expect(compact?.details).toContain('All-time spend: CNY 18.5')
   expect(compact?.details).not.toContain('Total top-ups: CNY 20')
   expect(compact?.details).not.toContain('excludes resource packages and Coding Plan quotas')
@@ -1199,7 +1204,8 @@ it('keeps zero and negative GLM balances without inferring model availability or
   expect(result?.error).toBeUndefined()
   fetcher.mockResolvedValueOnce(Response.json(glmBalancePayload({ availableBalance: -0.001 })))
   const negative = await call({ model: glmOrdinary, action: 'refresh' })
-  expect(negative?.dom.textContent).toContain('-0.001')
+  expect(negative?.text).toBe('￥ >-0.01')
+  expect(negative?.details).toContain('-0.001')
   expect(negative?.error).toBeUndefined()
 })
 
@@ -1212,7 +1218,8 @@ it('retains the last GLM wallet reading on bad data and reports errors without r
     { code: 500, success: false, msg: 'test-secret' }]) {
     fetcher.mockResolvedValueOnce(Response.json(data))
     const failed = await call({ model: glmOrdinary, action: 'refresh' })
-    expect(failed?.dom.textContent).toContain('0.123456789')
+    expect(failed?.text).toBe('￥ 0.12!')
+    expect(failed?.details).toContain('0.123456789')
     expect(failed?.updatedAt).toBe(initial?.updatedAt)
     expect(failed?.error).toBeTruthy()
     expect(failed?.html).not.toContain('test-secret')

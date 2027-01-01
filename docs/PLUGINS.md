@@ -119,7 +119,7 @@ return {
 - 宿主在 Shadow DOM 中加载共享 `base.css`、`ui-primitives.css` 与锚点基础样式，继承主题变量和字号。内容可使用分组、列表、表格、`details`、`progress` 等标准 HTML 自由组合；不再使用固定的 `lines` / `actions` 展示数据结构。外部 CSS 不影响片段内部，片段不影响宿主其他区域。区域最高为窗口高度的 50%，超出可滚动。
 - HTML 仅描述静态展示和原生交互。自定义 CSS（`style` 属性、`style` / `link` 元素、旧式颜色属性）、脚本、事件属性、自定义元素、嵌入页面和表单导航不属于锚点协议；不符合规范时明确报错并保留上一份有效展示，不静默剥除内容。需要独立脚本的完整页面继续使用插件 `ui` 入口。
 - 常用布局类为 `ui-stack` / `ui-stack-tight`、`ui-row` / `ui-row-between`、`ui-grid-2` / `ui-grid-3`；文字类为 `ui-truncate`、`ui-muted`、`ui-field-hint`、`ui-numeric`。按钮复用 `ui-button`、`ui-icon-button`、`ui-tool-button`，普通按钮默认补上 `ui-button`，遵循 `--control-height`。内嵌图标操作可用 `ui-tool-button-small`。原生 `progress` 和表格由宿主统一着色和排版。
-- 按钮用 `data-action="操作 ID"`，必须在清单 `actions` 中声明；点击或键盘激活后仍调用原 handler，并传 `action`。宿主在请求期间禁用操作，保留插件声明的 `disabled`；可给图标加 `ui-busy-icon` 显示加载旋转，遵循减少动画设置。按钮没有额外参数，业务状态仍由后台校验。
+- 按钮用 `data-action="操作 ID"`，必须在清单 `actions` 中声明；点击或键盘激活后仍调用原 handler，并传 `action`。宿主在请求期间禁用操作，保留插件声明的 `disabled`。可给图标加 `ui-busy-icon`，请求期间按[共享控件规则](UI_CONVENTIONS.md#共享控件)旋转。按钮没有额外参数，业务状态仍由后台校验。
 - 需要分开处理数据显示和查询时，widget 可声明 `"presentation": { "render": "redisplay", "actions": ["show_compact", "show_detailed"] }`。这些 ID 都须列入 widget 的 `actions`。切换语言时宿主调用 `render`，展示按钮调用对应的展示操作，两者都应只从已有结果生成 HTML。数据查询期间展示按钮仍可操作。调整宽度、窗口重新聚焦或再次显示已有组件均复用当前内容。首次显示、模型连接变化、定时检查及显式刷新仍走数据读取流程。
 - 紧凑文字可使用 `ui-adaptive-text` 容器，直接子元素分别标记 `data-full-text` 和 `data-short-text`，提供完整与简短文本。宿主按实际溢出、容器尺寸和字号变化选择版本；可见版本同步无障碍状态。插件决定哪些信息可缩短，例如额度显示可以只省略周期标签，保留余额币种。
 - `img src` 使用包内 SVG / PNG / WebP 相对路径，宿主复用插件图标资源路由解析。文字提示使用 `title` 或 `data-tooltip`，宿主统一转换为支持多行的共享悬停提示，也支持键盘聚焦。`a href` 支持 HTTP、HTTPS、mailto，点击通过已有宿主外部链接接口打开，不导航主界面。

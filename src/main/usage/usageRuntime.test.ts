@@ -22,6 +22,27 @@ beforeAll(async () => {
 })
 afterAll(async () => { await rm(directory, { recursive: true, force: true }) })
 afterEach(() => { clearUsageRuntime(); finishApplicationDataTransition(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+it('reads Sub2API with the configured model key from the environment and stops when disabled', async () => {
+  const provider = normalizeModelProvider({ ...defaults.provider_defaults, id: 'provider', name: 'Provider', protocol: 'anthropic_messages',
+    base_url: 'https://gateway.test/prefix/v1', api_key: '${ANAS_SUB2API_TEST_KEY}', usage: { manual_query: 'sub2api' },
+    models: [{ ...defaults.model_defaults, id: 'model', model: 'example' }] }, 0)
+  state.config.mockResolvedValue({ providers: [provider], settings: { language: 'en' } })
+  state.language.mockResolvedValue({ code: 'en' })
+  const fetcher = vi.fn(async () => Response.json({ mode: 'unrestricted', balance: 12 }))
+  vi.stubGlobal('fetch', fetcher)
+  vi.stubEnv('ANAS_SUB2API_TEST_KEY', '')
+  registerUsageIpc()
+  const read = state.handlers.get('usage:read')!
+  expect(await read({}, 'model')).toMatchObject({ configurationRequired: true })
+  expect(fetcher).not.toHaveBeenCalled()
+  vi.stubEnv('ANAS_SUB2API_TEST_KEY', 'unit-key')
+  expect((await read({}, 'model')).lines[0].value).toBe('$12.00')
+  expect(fetcher).toHaveBeenCalledWith('https://gateway.test/prefix/v1/usage',
+    expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer unit-key' }), redirect: 'error' }))
+  provider.usage!.enabled = false
+  expect(await read({}, 'model', true)).toBeNull()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
 it('does not start a prepared old-data query after restore has cleared the runtime', async () => {
   const provider = normalizeModelProvider({ ...defaults.provider_defaults, id: 'provider', name: 'Provider', protocol: 'openai_chat_completions',
     base_url: 'https://api.deepseek.com', api_key: 'fixture', models: [{ ...defaults.model_defaults, id: 'model', model: 'deepseek-chat' }] }, 0)

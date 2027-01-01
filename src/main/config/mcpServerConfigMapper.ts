@@ -48,6 +48,7 @@ function normalizeMcpType(value: string | undefined, hasCommand: boolean): McpSe
 
 export function normalizeMcpDefinition(raw: unknown, index: number): McpServerDefinition {
   const server = asRecord(raw) as RawMcpServer
+  if (server.enabled !== undefined && typeof server.enabled !== 'boolean') throw new Error('Invalid MCP enabled setting.')
   const command = parsePlatformValue(server.command === undefined ? '' : server.command, value => platformText(value).trim(), 'command')
   const type = normalizeMcpType(server.type?.trim(), Boolean(command))
   const id = normalizeMcpServerId(server.id)

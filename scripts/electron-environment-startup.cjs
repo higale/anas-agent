@@ -21,6 +21,15 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
     await mkdir(appData)
     const profile = join(root, '.anas')
     const userData = join(root, 'chromium')
+    const model = { ...require('../data/config/models.json').model_defaults, id: 'fixture-model', model: 'fixture', display_name: 'Fixture' }
+    const models = JSON.stringify({ version: 0, providers: [{ id: 'fixture-provider', name: 'Fixture', protocol: 'openai_chat_completions',
+      base_url: 'https://example.test/v1', models: [model] }] })
+    const preferences = JSON.stringify({ version: 0, show_model_rounds: false, default_model_id: model.id,
+      environment_context: { custom_information_enabled: 'invalid' } })
+    await mkdir(join(profile, 'config'), { recursive: true })
+    await writeFile(join(profile, 'config/settings.json'), preferences)
+    await writeFile(join(profile, 'config/models.json'), '\uFEFF' + models)
+    await writeFile(join(profile, 'config/plugins.json'), '{')
     const traceDirectory = join(profile, 'dev', 'model-http')
     await mkdir(traceDirectory, { recursive: true })
     await writeFile(join(traceDirectory, 'fixture.txt'), '1234567')
@@ -110,6 +119,16 @@ async function verifyEnvironmentStartup(repositoryRoot, executablePath) {
     })
     const page = await application.firstWindow({ timeout: 10_000 })
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible({ timeout: 10_000 })
+    const recovery = join(documents, 'Anas/recovery')
+    const copies = await readdir(recovery)
+    assert.equal(copies.length, 1)
+    const originals = join(recovery, copies[0], 'config')
+    assert.equal(await readFile(join(originals, 'settings.json'), 'utf8'), preferences)
+    assert.equal(await readFile(join(originals, 'models.json'), 'utf8'), '\uFEFF' + models)
+    assert.equal(await readFile(join(profile, 'config/models.json'), 'utf8'), models)
+    assert.equal(await page.evaluate(async () => (await globalThis.gale.config.get()).defaultModelId), model.id)
+    assert.equal(await readFile(join(originals, 'plugins.json'), 'utf8'), '{')
+    assert.equal(await page.evaluate(async () => (await globalThis.gale.config.get()).settings.showModelRounds), false)
     const profilePaths = await application.evaluate(({ app, session }) => ({
       userData: app.getPath('userData'), storage: session.defaultSession.getStoragePath()
     }))

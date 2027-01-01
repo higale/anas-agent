@@ -51,6 +51,7 @@ async function verifyModelSelection(launchApplication) {
     await mkdir(workspace)
     const settings = structuredClone(settingsDefaults)
     settings.language = 'en'
+    settings.default_model_id = 'removed-before-launch'
     settings.environment_context.custom_information = 'Controlled local model selection test.'
     await writeFile(join(profile, 'config', 'settings.json'), `${JSON.stringify(settings)}\n`)
     const capabilities = { ...structuredClone(capabilityDefaults), application_environment: false,
@@ -73,6 +74,9 @@ async function verifyModelSelection(launchApplication) {
     const pageErrors = []
     page.on('pageerror', error => pageErrors.push(String(error)))
     await expect(page.locator('[data-agent-composer-input]')).toBeVisible()
+    const initialConfig = await page.evaluate(() => globalThis.gale.config.get())
+    assert.equal(initialConfig.defaultModelId, undefined)
+    assert.equal(initialConfig.defaultModel, undefined)
     const selection = await page.evaluate(async (port) => {
       const api = globalThis.gale.config
       const saved = await api.saveModelProvider({ name: 'Controlled model server', protocol: 'openai_chat_completions',

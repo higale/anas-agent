@@ -339,7 +339,7 @@ function parseOpenRouter(payload: any, language: string): any {
         if (data[key] < 0)
             throw new Error('response');
         return { label, value: `USD ${value}`, compactSpendLabel: key !== spendKey ? undefined
-            : key === 'usage_daily' ? (zh ? '密钥今日' : 'Key today') : (zh ? '密钥累计' : 'Key spent') };
+            : key === 'usage_daily' ? (zh ? '今日' : 'Today') : (zh ? '累计' : 'Spent') };
     });
     if (data.limit_reset != null) {
         const resets: Record<string, string> = { daily: zh ? '每天' : 'Daily', weekly: zh ? '每周' : 'Weekly', monthly: zh ? '每月' : 'Monthly' };
@@ -355,7 +355,7 @@ function parseOpenRouter(payload: any, language: string): any {
     }
     return { lines: [{
         label: zh ? '密钥剩余额度' : 'Key remaining credits', compactRole: unlimited ? 'detail' : 'limit',
-        compactLabel: zh ? '密钥' : 'Key', value: remaining, breakdown,
+        compactLabel: '', value: remaining, breakdown,
         progress: unlimited ? undefined : remainingFraction(data.limit_remaining, data.limit)
     }] };
 }

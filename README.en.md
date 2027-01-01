@@ -39,7 +39,7 @@ See the [user guide](data/help/USER_GUIDE.en.md#plugins) for plugin installation
 
 ## Usage Information
 
-Enable **Show usage information** next to the API key in model settings. A ring at the bottom of the sidebar shows the remaining plan quota for the shortest available window. Hover to preview or click to pin the details and refresh. Support depends on the API URL. Tencent, Volcengine, Bailian and Qianwen AI have additional credential settings. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
+Enable **Show usage information** next to the API key in model settings. A ring at the bottom of the sidebar shows the remaining plan quota for the shortest available window. Hover to preview or click to pin the details and refresh. Anas recognizes supported API URLs automatically. For an unrecognized URL, use the gear to select Sub2API or New API manually. Tencent, Volcengine, Bailian and Qianwen AI have additional credential settings. See [supported providers](data/help/USER_GUIDE.en.md#usage-information).
 
 To set up RAM permissions for Bailian and Qianwen AI or troubleshoot queries, see the [setup guide](data/help/USER_GUIDE.en.md#bailian-ram-authorization-and-query-troubleshooting).
 

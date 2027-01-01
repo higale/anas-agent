@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { normalizeUsageSettings, usageEndpoint, type UsageContent, type UsageEndpoint, type UsageSettings } from '@shared/usageMeter'
+import { manualUsageQueries, normalizeUsageSettings, usageEndpoint, type UsageContent, type UsageEndpoint, type UsageSettings } from '@shared/usageMeter'
 import { requestJson } from './http'
 import * as parsers from './parsers'
 import * as tencent from './tencent'
@@ -9,6 +9,8 @@ import { bailianBrand, parseBailian } from './bailianPresentation'
 import { aliyunBalanceLine, queryAliyunBalance } from './aliyunBalance'
 import { parseStepFunBalance, parseStepPlan } from './stepfun'
 import { parseKimiCode } from './kimi'
+import { parseSub2Api } from './sub2api'
+import { parseNewApi } from './newApi'
 import { parseNanoBalance, parseNanoDaily, parseNanoPlan, parsePolzaBalance, parsePolzaKey } from './gatewayUsage'
 
 export interface UsageModel { id: string; providerId: string; model: string; baseUrl: string; apiKey?: string; usage?: UsageSettings }
@@ -16,6 +18,7 @@ const errors: Record<string, [string, string]> = {
   auth: ['请检查当前模型的 API Key。', 'Check the current model API key.'],
   rate: ['查询受到限流，请稍后刷新。', 'Rate limited. Try again later.'],
   network: ['用量查询失败，请稍后刷新。', 'Usage query failed. Try again later.'],
+  connect_timeout: ['连接用量接口超时，请检查网络后重试。', 'Connection to the usage service timed out. Check your network and retry.'],
   response: ['无法识别用量数据，请稍后重试或更新 Anas。', 'Unrecognized usage data. Retry later or update Anas.'],
   timeout: ['用量查询超时，请稍后刷新。', 'Usage query timed out. Try again later.'],
   quota: ['套餐未返回通用额度。', 'The plan returned no general quota.'],
@@ -44,7 +47,14 @@ const errors: Record<string, [string, string]> = {
   bailian_balance_timeout: ['阿里云余额查询超时，请刷新重试。', 'Alibaba Cloud balance query timed out. Refresh to retry.']
 }
 
-function errorCode(error: unknown): string { return error instanceof Error && Object.hasOwn(errors, error.message) ? error.message : 'network' }
+function errorCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'network'
+  if (Object.hasOwn(errors, error.message)) return error.message
+  // Node fetch can time out establishing a connection before our request deadline.
+  const cause = error.cause
+  if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'UND_ERR_CONNECT_TIMEOUT') return 'connect_timeout'
+  return 'network'
+}
 
 interface UsageQuery extends UsageEndpoint { day?: string }
 const utcDay = () => new Date().toISOString().slice(0, 10)
@@ -82,6 +92,8 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
       if (endpoint.day) return parseNanoDaily(data, language, endpoint.day)
       return endpoint.kind === 'plan' ? parseNanoPlan(data, language) : parseNanoBalance(data, language)
     case 'kimi': return parseKimiCode(data, language)
+    case 'sub2api': return parseSub2Api(data, language)
+    case 'newapi': return parseNewApi(data, language)
     case 'vercel': return parsers.parseVercel(data, language)
     case 'synthetic': return parsers.parseSynthetic(data, language)
     case 'tencent': title = tencent.title(endpoint.kind); parsed = tencent.parse(data, language); break
@@ -103,7 +115,7 @@ function presentation(endpoint: UsageQuery, data: any, model: UsageModel, langua
 }
 
 function queries(baseUrl: string, settings: UsageSettings): UsageQuery[] {
-  const endpoint = usageEndpoint(baseUrl, settings.glmQuery)
+  const endpoint = usageEndpoint(baseUrl, settings.glmQuery, settings.manualQuery)
   if (!endpoint || !settings.enabled) return []
   if (endpoint.provider === 'tencent' && !settings.tencentShowBalance && endpoint.kind === 'balance') return []
   if (endpoint.provider === 'volcengine') {
@@ -218,7 +230,8 @@ export function createUsageService() {
     const credentials = endpoint.provider === 'tencent' ? [settings.tencentSecretId, settings.tencentSecretKey]
       : endpoint.provider === 'volcengine' ? [settings.volcengineAccessKeyId, settings.volcengineSecretAccessKey]
       : endpoint.provider === 'bailian' ? [model.apiKey, settings.bailianAccessKeyId, settings.bailianAccessKeySecret] : [model.apiKey]
-    return createHash('sha256').update(JSON.stringify([endpoint.url ?? endpoint, credentials, endpoint.provider === 'tencent' ? tencent.monthStart() : '',
+    // A manual deployment prefix can resolve to the same URL as a built-in provider's API.
+    return createHash('sha256').update(JSON.stringify([endpoint.provider, endpoint.url ?? endpoint, credentials, endpoint.provider === 'tencent' ? tencent.monthStart() : '',
       endpoint.provider === 'tencent' ? settings.tencentShowBalance : endpoint.provider === 'bailian' && settings.bailianShowBalance])).digest('hex')
   }
   function clear() { for (const entry of cache.values()) entry.controller?.abort(); cache.clear() }
@@ -323,7 +336,11 @@ export function createUsageService() {
             const request: RequestInit = endpoint.provider === 'nanogpt' && endpoint.kind === 'balance'
               ? { method: 'POST', headers: { 'x-api-key': model.apiKey } }
               : { headers: { Authorization: endpoint.provider === 'glm' ? model.apiKey : `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' } }
-            data = await requestJson(endpoint.url!, { ...request, signal: controller.signal })
+            const options = { ...request, signal: controller.signal }
+            // Remaining quota requires both readings from the same refresh. Cache and cancel them together.
+            data = endpoint.provider === 'newapi'
+              ? await Promise.all([requestJson(`${endpoint.url}/subscription`, options), requestJson(`${endpoint.url}/usage`, options)])
+              : await requestJson(endpoint.url!, options)
           }
           controller.signal.throwIfAborted()
           const content = presentation(endpoint, data, model, language)
@@ -332,7 +349,7 @@ export function createUsageService() {
           if (!content.error) current.failures = 0
         } catch (error) {
           current.error = controller.signal.aborted ? 'timeout' : errorCode(error)
-          const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || endpoint.provider === 'polza'
+          const denied = current.error === 'auth' && (endpoint.provider === 'openrouter' || endpoint.provider === 'polza' || manualUsageQueries.some(query => query.value === endpoint.provider)
             || endpoint.provider === 'nanogpt' || (endpoint.provider === 'mimo' && endpoint.kind !== 'plan'))
           if (endpoint.provider === 'bailian' || denied || current.error === 'volcengine_auth') { current.data = undefined; current.updatedAt = undefined }
           current.nextAt = Date.now() + Math.min(300_000, 60_000 * 2 ** Math.min(current.failures++, 3))
@@ -354,7 +371,8 @@ export function createUsageService() {
     const content: UsageContent = current.data ? presentation(endpoint, current.data, model, language)
       : { title: endpoint.provider === 'bailian' ? bailianBrand(model.baseUrl, language)
         : endpoint.provider === 'volcengine' ? volcengine.title(endpoint.kind, language)
-        : endpoint.provider === 'tencent' ? tencent.title(endpoint.kind) : endpoint.provider, lines: [] }
+        : endpoint.provider === 'tencent' ? tencent.title(endpoint.kind)
+        : manualUsageQueries.find(query => query.value === endpoint.provider)?.label ?? endpoint.provider, lines: [] }
     if (error) {
       content.error = errors[error][zh ? 0 : 1]
       content.configurationRequired = /^(auth|tencent_(config|auth|permission)|bailian_|volcengine_config|volcengine_auth)/.test(error)
